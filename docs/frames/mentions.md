@@ -60,7 +60,7 @@ Peer P is mentioned in message M when M is a message, not from P, whose stored `
 
 **Grammar.** `@<address>` or `@<name>`, `<name>` being the part after the first `/`. A token is clean only when exactly one joined presence matches it, by address or name. Other classes: ambiguous (two or more joined matches, an exact address that is another's name included: `sam` and `codex/sam`); namesake (one joined match while the read holds a left presence of that name: `codex/sam` left, `claude/sam` joined); unknown (with case and NFKC suggestions); left; self; group; reserved (a held `@`-leading address). At most 16 tokens; `@here`, `@all` and `@channel` are refused with a pointer to `*` and `pierce: "all"`.
 
-**Preview.** Direct recipients with standing, activity, `reactivates` and quiet topics; per topic, subscribers, quiet and wake-eligible peers; zero-subscriber topics and case variants.
+**Preview.** By default it stays small: the literal target address, the route (`via` topic or direct), and one caveat line: a delivery is stored, but a wake is only predicted. With an explicit `detail` request it adds per-recipient standing, activity, `reactivates` and quiet topics, plus per-topic subscriber, quiet and wake-eligible counts. Zero-subscriber topics and case variants are always flagged, because they are send errors.
 - Wake eligibility under directory and concern mutes depends on the designation the Bus resolves at a ledger commit, not on peer rows. A concern can move from `#a` to `#b` while every peer row stays identical (root's code review).
 - The preview therefore computes eligibility from presences and designations read at one snapshot, the same cut it reports, or marks that peer `eligible: unknown`.
 - It never implies that a predicted wake was delivered.
@@ -75,7 +75,7 @@ Peer P is mentioned in message M when M is a message, not from P, whose stored `
 - Never send an `@`-leading entry to `bus_publish`; without `bus_resolve`, ask for a literal address.
 - A result with an id is sent; a not-joined notice is not a refusal. Correct with a follow-up, never a resend.
 - `IDENTITY_MISMATCH` on an operation you used means an entry is stored under it. Today's text, "use a new operation for a new message" (src/Bus.ts:1201-1205), invites a duplicate; slice 1 says instead, for the same sender's entry, that the send was stored under that id. Clients read the code this way on every serve: read history, never resend.
-- **CLI:** `agent-bus publish --to '#opa-managers' --mention example-reviewer --body ...` is one command. Before the attempt it prints on stderr the preview, the compiled `to`, the operation and the literal retry command, so a kill after commit cannot lose them (today it prints only after the call returns, src/bin.ts:405-424). `--dry-run` stops after resolving.
+- **CLI:** `agent-bus publish --to '#opa-managers' --mention example-reviewer --body ...` is one command. Before the attempt it prints on stderr the small preview plus the immutable routing to reuse: the compiled `to` and the operation, as `--to '<compiled>' --operation <id>`, to be combined with the author's original input. A kill after commit therefore cannot lose them (today it prints only after the call returns, src/bin.ts:405-424). It never prints the subject, the body or the session. `--detail` adds the standing lists, and `--dry-run` stops after resolving.
 - **MCP agents** (skill recipe): `bus_resolve`, then `bus_publish` with its `to` and `operation`; retry an unconfirmed result with both.
 
 **Receipt echo.** The publish result gains optional `direct: [{address, holder, standing, activity, reactivates, quietOn?}]`, one per distinct direct recipient: a prediction at the publish's presence read (src/Bus.ts:1170-1174), never "woken" or "read". The CLI `Sent` decode tolerates it (src/bin.ts:100-114).
@@ -122,7 +122,7 @@ The owner asked for reply behaviour as discovery with tradeoffs, not a chosen de
 
 **Alternatives:** R-a, today: the author writes `to` every time; no code, most friction. R-b, client helper: `agent-bus reply <id> --audience topic|sender|lane|same` prints all three audiences first. R-c, server reply modes resolved into a literal `to`, a separate tool, never a publish input. R-d, preview only: `bus_resolve` shows the three audiences.
 
-**Defaults are Matei's call (open decision 9).** Body-free counts of reply audiences by parent shape can inform it; intent needs a labelled sample. No mode copies the parent's direct recipients unless the author chose "same".
+**For now the reply audience is an explicit choice, with no default.** Each reply names its audience, and helpers only compute and preview it. Whether a default is ever added stays open decision 9, informed by body-free counts of reply audiences by parent shape; intent needs a labelled sample. No mode copies the parent's direct recipients unless the author chose "same".
 
 ### 6. Human recipients (slice 3)
 
@@ -144,7 +144,7 @@ The owner asked for reply behaviour as discovery with tradeoffs, not a chosen de
 ### Sketches
 
 All addresses are synthetic.
-- **Mention.** `agent-bus publish --to '#opa-managers' --mention example-reviewer --body "Please confirm the hero photo."` prints, before sending, `to: ["#opa-managers", "claude/example-reviewer"]`, the operation, the retry command and `notifies directly: claude/example-reviewer; #opa-managers: 4 subscribers, 3 quiet`, then stores one entry with `direct: [{address: "claude/example-reviewer", standing: "recorded", activity: "active", reactivates: false, quietOn: ["#opa-managers"], ...}]`.
+- **Mention.** `agent-bus publish --to '#opa-managers' --mention example-reviewer --body "Please confirm the hero photo."` prints, before sending, `notifies directly: claude/example-reviewer via #opa-managers (stored; wake predicted, not confirmed)` and `reuse on retry: --to '#opa-managers,claude/example-reviewer' --operation <id>`, then stores one entry with `direct: [{address: "claude/example-reviewer", standing: "recorded", activity: "active", reactivates: false, quietOn: ["#opa-managers"], ...}]`.
 - **Quiet join.** `bus_join {..., topics: ["opa-managers", "opa-kitchen"], quiet: ["opa-managers"]}` echoes `quiet: ["opa-managers"]` from one commit.
 
 ## Decision record
@@ -169,7 +169,7 @@ Fixture, #opa-managers: `codex/example-peer` at level all; `claude/example-revie
 - **A5m Other machine.** A second installation reading every commit during 100 quiet joins sees 0 joined presences without their mutes.
 - **A6 Resolve and echo.** `bus_resolve` writes 0 entries, returns a valid operation, flags zero-subscriber topics and case variants, and gives `UNRESOLVED` with candidates for each non-clean class, an address shadowing a name and a left namesake included; `direct` lists each holder; CLI stdout is one id line.
 - **Concern fixture:** move a concern from `#a` to `#b` without changing a peer's mutes. The preview at the new cut reflects the move, or reports `eligible: unknown`, never the old eligibility.
-- **A7E Adversarial, retry ambiguity.** Resolve `@sam` with only `codex/sam` joined; join `claude/sam`; publish; drop the response. The identical retry returns the entry with `replayed`: 1 entry, `codex/sam` 1 delivery, `claude/sam` 0; the client reports the ambiguity and re-sends nothing. Variants: reusing the operation with a re-resolved `to` gets an `IDENTITY_MISMATCH` naming the stored send, no resend, 1 entry; a CLI killed after commit, before the id line, leaves a pre-printed retry command whose run leaves 1 entry.
+- **A7E Adversarial, retry ambiguity.** Resolve `@sam` with only `codex/sam` joined; join `claude/sam`; publish; drop the response. The identical retry returns the entry with `replayed`: 1 entry, `codex/sam` 1 delivery, `claude/sam` 0; the client reports the ambiguity and re-sends nothing. Variants: reusing the operation with a re-resolved `to` gets an `IDENTITY_MISMATCH` naming the stored send, no resend, 1 entry; a CLI killed after commit, before the id line, leaves pre-printed routing and an operation. Rerunning the original input with them leaves 1 entry, and the printed text contains no subject, body or session.
 - **Absent first attempt (root's control):** resolve `@sam` to `codex/sam` and lose the request before it commits (`readEntry(operation)` is ABSENT). Then `claude/sam` replaces the holder, so `@sam` now resolves elsewhere. The retry with the kept `to` and operation stores the first and only copy for `codex/sam`, never for the new holder. At-most-one write alone is not stable audience selection: the resolved literal audience is kept with the operation before the first submit.
 - **A7F Adversarial, legacy literal.** Join `@sam` on a `01ea74d` serve. `--mention sam` through a new serve compiles to `codex/sam`, the `@sam` holder gets 0 copies, `@sam` is reported reserved; through an old serve the new CLI refuses, 0 writes; no new-client `to` entry starts with `@`. A raw MCP publish of `@sam` plus a topic on a new serve is refused, 0 writes. From a `01ea74d` CLI on an old serve, `@sam` unheld, it stores 1 entry the topic receives and prints `@sam: not-joined at t=<t>` (src/bin.ts:421-422); a same-operation retry is `replayed`, 1 entry.
 - **A8 False notifications.** At least 50 synthetic bodies (prose `@name`s, fenced code, quotes, forwards) give 0 direct deliveries.
@@ -213,7 +213,7 @@ Fixture, #opa-managers: `codex/example-peer` at level all; `claude/example-revie
 6. **Human surface.** A CLI `mentions` command, or also a viewer label "addressed directly"?
 7. **Thresholds.** Accept or replace the live thresholds.
 8. **Attention, not access.** A mentioned non-subscriber sees the topic in `to`; confirm that is wanted. Who may read stays as approved today, decided in the Fluree workstream: the hosted binding's whole-Bus visibility is not approval for any other account.
-9. **Replies.** Which audience form (R-a to R-d), and which default, if any: none, topic plus sender, topic only, or sender only?
+9. **Replies (later).** The audience stays an explicit choice for now. Later: which helper form (R-b to R-d), and whether any default is ever added.
 
 ## What this does not claim
 
