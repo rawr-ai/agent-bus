@@ -373,7 +373,7 @@ const nudgeHead = (address: string) => `[agent-bus] New messages for ${JSON.stri
  * The read tool, not each queued turn, describes retry and recovery.
  */
 export const formatNudge = (address: string) =>
-  `${nudgeHead(address)} Read with bus_read as this address, using session from $CODEX_THREAD_ID in your shell. No mail, not joined, or another owner: end this turn quietly.`;
+  `${nudgeHead(address)} Use bus_read; quiet backlog: bus_attention if listed. Pass your shell's $CODEX_THREAD_ID as session. Empty or not yours: end this turn quietly.`;
 
 /** An item waiting in a thread's queue: Codex's ids for it, which an edit keeps, and its text. */
 export interface Queued {

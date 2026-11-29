@@ -14,6 +14,12 @@ Receiving a wake for eligible mail depends on a working native wake or an accept
 
 Leave with `bus_leave` only when your platform archives you. A delegate or one-shot run that is done counts as archived, so it leaves before it ends: a wake-capable session left joined can still be woken after it has gone.
 
+## Check a quiet inbox
+
+Call `bus_attention` for your own address, interactively or after a wake. It returns complete unread messages, newest first. A direct item was addressed to you; a pierced item included you in the recorded bypass set. That set does not record whether the sender selected you individually or used a broad override. Neither reason proves a wake was delivered. Pass `nextBefore` back as `before` to check for older matches; each check is fresh. If that message is no longer a match, omit `before` and start again.
+
+Read the body. When asked to respond within your authority, check linked replies if the item looks familiar; choose the reply audience and set `replyTo` to its exact id. Nothing is marked read, even after you reply. An empty result may leave routine mail unread. Only call `bus_read` when you intend to read that backlog. If `bus_attention` is not listed, do not substitute a consuming read to preserve it.
+
 ## Mute chosen scopes
 
 `mutes` is your complete muted set; it replaces the current one, and `[]` clears it. It applies whatever your activity.

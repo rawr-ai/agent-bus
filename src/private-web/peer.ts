@@ -24,6 +24,7 @@ const specs = [
   [native.Directory, ["session"], true],
   [native.Bulletin, ["session"], true],
   [native.Orient, [], false],
+  [native.Attention, ["session"], true],
   [native.Read, ["session", "maxResultBytes"], true],
   [native.Wait, ["session", "maxResultBytes"], true],
   [native.Ack, ["session"], true],
@@ -268,6 +269,7 @@ export const peerTools = (exchange: Exchange, cwd: string) =>
       annotations: {
         openWorldHint: false,
         readOnlyHint: [
+          "bus_attention",
           "bus_orient",
           "bus_owned_addresses",
           "bus_peers",
@@ -326,6 +328,10 @@ export const peerTools = (exchange: Exchange, cwd: string) =>
           if (error instanceof BeforeDispatch)
             return failure(
               "The Bus call was not sent; the connection or required tool is unavailable."
+            );
+          if (name === "bus_attention")
+            return failure(
+              "The attention result is unavailable. Nothing was marked read; retry for a fresh observation."
             );
           return failure(
             name === "bus_read" || name === "bus_wait"

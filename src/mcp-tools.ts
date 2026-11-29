@@ -17,6 +17,7 @@ import {
   Runtime,
   WakeStanding,
 } from "./domain.ts";
+import { ATTENTION_BYTES, ATTENTION_ITEMS } from "./mailbox-attention.ts";
 import {
   EMPTY_READ_RESULT_BYTES,
   MAX_ENTRY_CARRIER_BYTES,
@@ -553,6 +554,30 @@ const readFields = {
     })
   ),
 };
+
+export const Attention = Tool.make("bus_attention", {
+  description: `Check your quiet inbox without marking anything read. Returns up to ${ATTENTION_ITEMS} whole unread messages routed directly to your address (direct) or with your address in the stored bypass set (pierce), newest commit first, descending id on ties. Pierce does not distinguish a named target from an all-target override; neither reason proves an actual wake. Reply using the item's message.id as replyTo and choose the audience. Each check is fresh, not a pinned traversal: nextBefore means older matches remain at this check; pass it as before to look behind that still-unread match. If it no longer matches, start again without before. Absence of nextBefore means no older matches at this check, not an empty ordinary inbox. Nothing is acknowledged or cleared, so the same item can return. Both text and structured copies together fit ${ATTENTION_BYTES} UTF-8 JSON bytes, excluding transport framing; a single oversized item is refused, never clipped.`,
+  parameters: Schema.Struct({
+    address: Address,
+    session: Session,
+    before: Schema.optionalKey(
+      Message.fields.id.annotate({
+        description:
+          "Exclusive id of a matching message still unread by this owner, normally the last result's nextBefore. Omit to start from newest.",
+      })
+    ),
+  }),
+  success: Schema.Struct({
+    items: Schema.Array(
+      Schema.Struct({
+        reason: Schema.Literals(["direct", "pierce"]),
+        message: ConversationMessage,
+      })
+    ),
+    nextBefore: Schema.optionalKey(Message.fields.id),
+  }),
+  failure: Failure,
+}).annotateMerge(Lookup);
 
 export const Read = Tool.make("bus_read", {
   description: `Read unread mail now, oldest first; a normal read marks the returned messages read. Reply with bus_publish, setting replyTo to the message id and choosing the audience. For origin or linked replies use bus_run_query: messages with args {ids:[id]} or thread with args {id}. ${READ_RECOVERY} Use peek: true only when the current tool list declares peek and bus_ack; it leaves mail unread until you pass its receipt to bus_ack.`,

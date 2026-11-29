@@ -116,6 +116,7 @@ test("hosted catalogue excludes hook and caller-controlled identity fields", () 
     "bus_directory",
     "bus_bulletin",
     "bus_orient",
+    "bus_attention",
     "bus_read",
     "bus_wait",
     "bus_ack",
@@ -205,6 +206,14 @@ test("hosted orientation forwards only an explicitly supplied lexical cwd and re
   await call("bus_orient", { cwd: "/project", candidateCursor: "continuation" });
   await call("bus_join", { address: "chatgpt/test" });
   await call("bus_read", { address: "chatgpt/test" });
+  await call("bus_attention", { address: "chatgpt/test", before: "prior" });
+  expect(calls[4]).toEqual({
+    name: "bus_attention",
+    args: { address: "chatgpt/test", before: "prior", session: actor.session },
+  });
+  expect((await call("bus_attention", { address: "chatgpt/test", session: "other" })).isError).toBe(
+    true
+  );
   expect(calls[0]).toEqual({ name: "bus_orient", args: {} });
   expect(calls[1]).toEqual({
     name: "bus_orient",
@@ -230,7 +239,7 @@ test("hosted orientation forwards only an explicitly supplied lexical cwd and re
   expect(
     (await read.execute({ address: "chatgpt/test" }, { actor, signal: abort.signal })).isError
   ).toBe(true);
-  expect(calls).toHaveLength(4);
+  expect(calls).toHaveLength(5);
 });
 
 const dir = mkdtempSync(join(tmpdir(), "agent-bus-hosted-peer-"));
@@ -297,6 +306,19 @@ test("hosted keyed reads replay, and a hosted peek is acknowledged by bus_ack wi
         )
       ).id;
     const first = await send("keyed");
+    const attention = tools.find((candidate) => candidate.name === "bus_attention");
+    if (!attention) throw new Error("missing attention observation");
+    expect(attention.annotations.readOnlyHint).toBe(true);
+    const address = "chatgpt/keyed";
+    const observed = await attention.execute({ address }, { actor: reader, signal });
+    if (!("structuredContent" in observed)) throw new Error("No structured attention result.");
+    expect(observed.structuredContent).toMatchObject({
+      items: [{ reason: "direct", message: { id: first, body: "keyed" } }],
+    });
+    expect(observed.content).toEqual([
+      { type: "text", text: JSON.stringify(observed.structuredContent) },
+    ]);
+    expect((await attention.execute({ address }, { actor: writer, signal })).isError).toBe(true);
     const served = outcome(
       await ok("bus_read", { address: "chatgpt/keyed", readId: joined.nextReadId })
     );
@@ -1146,7 +1168,7 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
         const wireBefore = await first.wire();
         // The in-process host must not take over this process's signal handling.
         expect(handlers()).toEqual(handlersBefore);
-        expect(before.tools.length).toBe(profile === "tools" ? 17 : 18);
+        expect(before.tools.length).toBe(profile === "tools" ? 18 : 19);
         expect(before.events?.definitions.length).toBe(profile === "tools" ? undefined : 1);
         expect(before.resources.map(({ uri }) => uri)).toContain("skill://agent-bus/SKILL.md");
         if (profile === "tools") {
