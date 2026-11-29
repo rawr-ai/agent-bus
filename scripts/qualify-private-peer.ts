@@ -23,6 +23,7 @@ import { servePeer } from "../src/private-web/program.ts";
 import { decodeServiceConfig, hostConfig } from "../src/private-web/service.ts";
 import * as Serve from "../src/serve.ts";
 import { freshLedger, stopFlureeServer } from "../test/fluree-server.ts";
+import { hostedTools } from "./fixtures/hosted-tools.ts";
 import {
   archiveHash,
   digest,
@@ -265,10 +266,18 @@ try {
       throw last;
     };
     const client = await connect();
-    const names = (await client.listTools()).tools.map((tool) => tool.name);
-    assert.equal(names.length, 17);
-    assert(names.includes("bus_ack"));
-    assert(!names.includes("bus_wake"));
+    const listed = (await client.listTools()).tools;
+    assert.deepEqual(listed.map(({ name }) => name).sort(), [...hostedTools].sort());
+    const attention = listed.find(({ name }) => name === "bus_attention");
+    assert(attention);
+    assert.equal(attention.annotations?.readOnlyHint, true);
+    assert.equal(attention.annotations?.destructiveHint, false);
+    assert.equal(attention.annotations?.openWorldHint, false);
+    assert.deepEqual(Object.keys(attention.inputSchema.properties ?? {}).sort(), [
+      "address",
+      "before",
+    ]);
+    assert.deepEqual(attention.inputSchema.required, ["address"]);
     // The host's closed outputs name every field the serve's do, nested ones included. Inputs
     // differ by design (the host supplies session and runtime), so only outputs are compared.
     const native = new Client({ name: "peer-http-qualifier-native", version: "1" });
@@ -281,8 +290,15 @@ try {
         (await from.listTools()).tools.map((tool) => [tool.name, propertyPaths(tool.outputSchema)])
       );
     const [hostedOutputs, nativeOutputs] = [await outputs(client), await outputs(native)];
-    for (const name of ["bus_publish", "bus_peers"])
+    for (const name of ["bus_publish", "bus_peers", "bus_attention"])
       assert.deepEqual(hostedOutputs.get(name), nativeOutputs.get(name), name);
+    for (const path of [
+      "items[].message.id",
+      "items[].message.body",
+      "items[].reason",
+      "nextBefore",
+    ])
+      assert(hostedOutputs.get("bus_attention")?.includes(path), path);
     for (const path of [
       "wake.ledger",
       "wake.t",
@@ -434,9 +450,24 @@ try {
       { from: "chatgpt/http-b", to: ["chatgpt/http-a"], body: largeBody },
       "chat-b"
     );
+    assert(typeof large === "object" && large !== null && "id" in large);
+    const lookup = { address: "chatgpt/http-a" };
+    await deniedCall("bus_attention", lookup, "chat-b");
+    assert.equal((await call("bus_attention", lookup)).isError, true);
+    const attentionResult = await success("bus_attention", lookup, "chat-a");
+    assert(
+      attentionResult &&
+        typeof attentionResult === "object" &&
+        "items" in attentionResult &&
+        Array.isArray(attentionResult.items)
+    );
+    assert.equal(attentionResult.items.length, 1);
+    assert.equal(attentionResult.items[0]?.reason, "direct");
+    assert.equal(attentionResult.items[0]?.message.id, large.id);
+    assert.equal(attentionResult.items[0]?.message.body, largeBody);
+    assert(!("nextBefore" in attentionResult));
     assert.equal((await call("bus_read", { address: "chatgpt/http-a" }, "chat-b")).isError, true);
     const largeRead = await success("bus_read", { address: "chatgpt/http-a" }, "chat-a");
-    assert(typeof large === "object" && large !== null && "id" in large);
     assert(
       typeof largeRead === "object" &&
         largeRead !== null &&
