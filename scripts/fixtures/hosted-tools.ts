@@ -1,0 +1,21 @@
+/** Expected forwarding surface, independent of the implementation; Events alone adds preparation. */
+export const hostedTools = [
+  "bus_join",
+  "bus_takeover",
+  "bus_publish",
+  "bus_activity",
+  "bus_directory",
+  "bus_bulletin",
+  "bus_orient",
+  "bus_attention",
+  "bus_read",
+  "bus_wait",
+  "bus_ack",
+  "bus_owned_addresses",
+  "bus_peers",
+  "bus_history",
+  "bus_query",
+  "bus_run_query",
+  "bus_queries",
+  "bus_leave",
+] as const;

@@ -6,6 +6,7 @@ import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { type DirectTool, type EventsProgram, type StaticSkill, serveTools } from "mcp-openapi";
+import { hostedTools } from "../scripts/fixtures/hosted-tools.ts";
 import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
 import * as Bus from "../src/Bus.ts";
 import { Message, Origin } from "../src/domain.ts";
@@ -108,26 +109,7 @@ test("principal and conversation are separated, stable and never raw", async () 
 
 test("hosted catalogue excludes hook and caller-controlled identity fields", () => {
   const tools = peerTools(async () => ({ content: [] }), "/fixture");
-  expect(tools.map((tool) => tool.name)).toEqual([
-    "bus_join",
-    "bus_takeover",
-    "bus_publish",
-    "bus_activity",
-    "bus_directory",
-    "bus_bulletin",
-    "bus_orient",
-    "bus_attention",
-    "bus_read",
-    "bus_wait",
-    "bus_ack",
-    "bus_owned_addresses",
-    "bus_peers",
-    "bus_history",
-    "bus_query",
-    "bus_run_query",
-    "bus_queries",
-    "bus_leave",
-  ]);
+  expect(tools.map((tool) => tool.name)).toEqual([...hostedTools]);
   for (const tool of tools) {
     const schema = tool.parameters["~standard"].jsonSchema.input({ target: "draft-2020-12" });
     const properties =
@@ -1168,7 +1150,9 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
         const wireBefore = await first.wire();
         // The in-process host must not take over this process's signal handling.
         expect(handlers()).toEqual(handlersBefore);
-        expect(before.tools.length).toBe(profile === "tools" ? 18 : 19);
+        expect(before.tools.map(({ name }) => name)).toEqual(
+          profile === "tools" ? [...hostedTools] : [...hostedTools, "bus_prepare_watch"]
+        );
         expect(before.events?.definitions.length).toBe(profile === "tools" ? undefined : 1);
         expect(before.resources.map(({ uri }) => uri)).toContain("skill://agent-bus/SKILL.md");
         if (profile === "tools") {
