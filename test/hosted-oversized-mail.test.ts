@@ -563,7 +563,8 @@ test("the largest admitted hosted read fits 4 MiB as received over HTTP; one car
     exact.map((message) => Bun.hash(message.body))
   );
   expect(largest.bytes).toBeLessThanOrEqual(HOSTED_RESULT_BYTES);
-  expect(pageOf(largest.result).every((message) => message.origin === undefined)).toBe(true);
+  // Inspect the wire rows too: decoding the public schema can strip an unexpected origin.
+  expect(field(largest.result.structuredContent, "messages")).toEqual(pageOf(largest.result));
   const compactBytes = Buffer.byteLength(
     JSON.stringify({
       content: largest.result.content,

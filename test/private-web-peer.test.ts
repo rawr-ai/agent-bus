@@ -8,7 +8,7 @@ import { FetchHttpClient } from "effect/http";
 import { type DirectTool, type EventsProgram, type StaticSkill, serveTools } from "mcp-openapi";
 import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
 import * as Bus from "../src/Bus.ts";
-import { Message } from "../src/domain.ts";
+import { Message, Origin } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { Messages } from "../src/mcp-tools.ts";
@@ -1157,6 +1157,12 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
           expect(wireBefore.resources.map(({ item }) => item.uri)).toContain(
             "skill://agent-bus/SKILL.md"
           );
+          const history = wireBefore.tools.find((tool) => tool.name === "bus_history");
+          expect(history?.description).toContain("bus_run_query");
+          expect(history?.description).toMatch(/\bmessages\b/);
+          expect(history?.description).not.toContain("History includes recorded origin");
+          expect(history?.outputSchema?.required).toEqual(["messages"]);
+          expect(JSON.stringify(history?.outputSchema)).not.toContain('"origin":');
         }
 
         const ok = async (name: string, args: Record<string, unknown>, chat: string) => {
@@ -1168,6 +1174,11 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
               _meta: { "openai/session": correlation },
             });
             expect(result.isError).not.toBe(true);
+            if (name === "bus_history" || name === "bus_run_query") {
+              const block = result.content[0];
+              if (block?.type !== "text") throw new Error(`Missing ${name} text result.`);
+              expect(JSON.parse(block.text)).toEqual(result.structuredContent);
+            }
             return result.structuredContent;
           }
           const tool = first.tools.find((candidate) => candidate.name === name);
@@ -1195,7 +1206,59 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
           { address: a, operation: Bun.randomUUIDv7(), activity: "inactive" },
           "a"
         );
-        await ok("bus_history", { participant: a }, "a");
+        if (profile === "tools") {
+          if (typeof sent?.id !== "string") throw new Error("Missing reply target.");
+          const query = "hostedprojectionneedle";
+          const compact = {
+            id: Bun.randomUUIDv7(),
+            ts: "2026-01-01T00:00:00.000Z",
+            from: b,
+            to: [a, `#catalogue-${profile}`],
+            kind: "message" as const,
+            body: `${query}\nComplete body: "quoted", backslash \\, and \u20ac.`,
+            subject: "Host projection",
+            replyTo: sent.id,
+          };
+          const origin = { host: "fixture-host", cwd: "/here", repo: "/repo", branch: "fixture" };
+          const t = await server.runPromise(
+            Effect.gen(function* () {
+              const ledger = yield* Ledger;
+              yield* ledger.append(new Message({ ...compact, origin: new Origin(origin) }));
+              return yield* ledger.end;
+            })
+          );
+          const window = { participant: a, limit: 1 };
+          expect(await ok("bus_history", window, "a")).toEqual({ messages: [compact] });
+          const rankedArgs = { ...window, query };
+          let ranked = await ok("bus_history", rankedArgs, "a");
+          for (
+            let attempt = 0;
+            attempt < 50 && Array.isArray(ranked?.messages) && ranked.messages.length === 0;
+            attempt++
+          ) {
+            await Bun.sleep(100);
+            ranked = await ok("bus_history", rankedArgs, "a");
+          }
+          expect(ranked).toEqual({ messages: [compact] });
+          const later = await ok("bus_publish", { from: b, to: [a], body: "after the pin" }, "b");
+          if (typeof later?.id !== "string") throw new Error("Missing post-snapshot message.");
+          expect(
+            await ok(
+              "bus_run_query",
+              { name: "messages", args: { ids: [compact.id, later.id] }, t },
+              "a"
+            )
+          ).toMatchObject({
+            t,
+            currentHeadT: t + 1,
+            notFound: [later.id],
+            rows: [expect.objectContaining({ ...compact, origin })],
+            damaged: 0,
+            complete: true,
+          });
+        } else {
+          await ok("bus_history", { participant: a }, "a");
+        }
         await ok("bus_leave", { address: a }, "a");
         await ok("bus_leave", { address: b }, "b");
 

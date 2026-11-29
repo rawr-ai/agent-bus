@@ -15,7 +15,7 @@ Both are presets over saved queries at the current head. They report no snapshot
 
 `bus_peers` lists current addresses, runtimes, topics, hosts and notes, not stored session claims or wake destinations. These lookups do not require a session. For calls that act for an address, native callers read their own session id from their runtime's shell, never from another peer; hosted identity is supplied by the bridge.
 
-`bus_history` takes `query` (words), `participant` (one address, `#topic` or `*`) and `limit` (default 50), and returns messages oldest first, newest last, with the inbox fields plus origin when recorded.
+`bus_history` takes `query` (words), `participant` (one address, `#topic` or `*`) and `limit` (default 50), and returns messages newest last, with the full body and other inbox fields but no origin. For recorded origin, look up the returned id with `bus_run_query`'s `messages` operation.
 
 | To find | Arguments |
 | --- | --- |
@@ -36,13 +36,13 @@ When you need to discover an operation, `bus_queries` lists each saved query wit
 
 When following a hit into a separate thread or exact-message lookup, pass both the page's `ledger` and its snapshot `t`. A row's own `t` is when it was written, not the cut its page was read at. On a ledger mismatch, don't substitute the replacement ledger for the cited source.
 
-An inbox message id identifies what to look up; it is not a snapshot. An ordinary read has no ledger-and-commit pin to forward. Use the first detail result's `ledger` and `t` for subsequent lookups at that same cut. An oversized detail row can be refused; the full body was already delivered by the inbox.
+An id from the inbox or `bus_history` identifies what to look up; it is not a snapshot. Neither has a ledger-and-commit pin to forward. Use the first detail result's `ledger` and `t` for subsequent lookups at that same cut. An oversized detail row can be refused; the original result already included the full body.
 
 | To find | Call |
 | --- | --- |
 | Messages on a topic since a time, oldest first | `{"name": "history", "args": {"participants": ["#<topic>"], "fromTs": "<UTC instant>"}}` |
 | The newest messages naming one peer | `{"name": "history", "args": {"participants": ["<address>"], "direction": "backward", "limit": 20}}` |
-| Particular messages by id | `{"name": "messages", "args": {"ids": ["<id>", "<id>"]}}` |
+| Particular messages by id, including recorded origin | `{"name": "messages", "args": {"ids": ["<id>", "<id>"]}}` |
 | A reply tree | `{"name": "thread", "args": {"id": "<any message in it>"}}` |
 | Ranked text matches | `{"name": "search", "args": {"text": "rollback"}}` |
 | Message counts per sender per day | `{"name": "counts", "args": {"groupBy": ["sender", "day"], "unit": "message"}}` |

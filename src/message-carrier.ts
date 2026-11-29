@@ -99,8 +99,10 @@ export const readableEntry = (message: Message, limit = MAX_STORED_ENTRY_BYTES) 
       );
 };
 
-/** Every field an inbox reader needs to understand and reply to the complete message. */
-const inboxMessage = (message: Message) => ({
+/** The complete message as shown in inboxes and ordinary history. */
+export const conversationMessage = (
+  message: Pick<Message, "id" | "ts" | "from" | "to" | "kind" | "body" | "subject" | "replyTo">
+) => ({
   id: message.id,
   ts: message.ts,
   from: message.from,
@@ -114,7 +116,7 @@ const inboxMessage = (message: Message) => ({
 /** Historical public projection used by write admission and persisted v1 acknowledgement evidence. */
 export const publicMessages = (messages: ReadonlyArray<Message>) => ({
   messages: messages.map((message) => ({
-    ...inboxMessage(message),
+    ...conversationMessage(message),
     ...(message.origin === undefined
       ? {}
       : {
@@ -191,12 +193,12 @@ export const readResult = (
   nextReadId: string
 ) => ({ ...publicMessages(messages), ...readMetadata(receipt, nextReadId) });
 
-/** Origin belongs in history and exact-message lookup, not repeated on each ordinary inbox row. */
+/** The inbox omits origin from the result without changing its durable carrier. */
 export const inboxResult = (
   messages: ReadonlyArray<Message>,
   receipt: ReadReceipt | undefined,
   nextReadId: string
-) => ({ messages: messages.map(inboxMessage), ...readMetadata(receipt, nextReadId) });
+) => ({ messages: messages.map(conversationMessage), ...readMetadata(receipt, nextReadId) });
 
 /**
  * The bytes an acknowledgement records as its carrier: the read-shaped public result of exactly

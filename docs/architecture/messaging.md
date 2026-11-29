@@ -112,7 +112,7 @@ Every entry (`src/domain.ts`) has:
 
 Repo and branch are optional metadata for queries. Each `git` call gets 2 seconds, and a field it misses is left out.
 
-This is the internal representation used for persistence, ownership and delivery after a restart. `bus_read` and `bus_wait` project the full message without origin. `bus_history` and exact-id lookup also return the named origin fields when recorded. All expose only public fields, never `presence` or other extra internal objects, even if an old ordinary message contains them. `bus_peers` projects only current address, runtime, topics, host and note. Neither projection rewrites stored entries or changes cursors; [interfaces](interfaces.md#mcp-tools) owns their result contracts.
+This is the internal representation used for persistence, ownership and delivery after a restart. `bus_read`, `bus_wait` and `bus_history` project the full message without origin. Saved queries that return message rows, including exact-id lookup, still expose the named origin fields when recorded. These projections expose only public fields, never `presence` or other extra internal objects on an ordinary message even if an old entry contains them. The projections do not rewrite stored entries or affect mailbox positions; [interfaces](interfaces.md#mcp-tools) owns the result contracts.
 
 In Fluree, each entry is a node `urn:agent-bus:message:<id>`, typed `bus:Message` or `bus:Presence` (`bus:` is `https://rawr.ai/ns/agent-bus#`). Its properties are:
 - `bus:id`, `bus:ts` (`xsd:dateTime`), `bus:from`, `bus:to` (one value per recipient), `bus:subject` and `bus:body`;
