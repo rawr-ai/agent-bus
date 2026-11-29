@@ -737,6 +737,24 @@ describe("the skill fits what hosts show", () => {
     expect(Buffer.byteLength(skill, "utf8")).toBeLessThanOrEqual(7_000);
   });
 
+  test("the inline mention example keeps the named peer out of the direct audience", () => {
+    // Read the JSON a sender can actually use, without coupling to its example names.
+    const examples = [...skill.matchAll(/`(\{"to":[^`]+\})`/g)].map((match) =>
+      JSON.parse(match[1]!)
+    );
+    expect(
+      examples.some(
+        ({ to, pierce }) =>
+          Array.isArray(to) &&
+          to.length === 1 &&
+          /^#\S+$/.test(to[0]) &&
+          Array.isArray(pierce) &&
+          pierce.length === 1 &&
+          /^[^#*]+\/.+/.test(pierce[0])
+      )
+    ).toBe(true);
+  });
+
   // Trimming toward the budget must not cut a route: every tool is named in the skill, and the
   // file hosts load links every reference, so guidance kept there (going inactive with
   // bus_activity, say) stays reachable from it.

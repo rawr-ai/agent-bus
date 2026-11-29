@@ -1158,6 +1158,11 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
             "skill://agent-bus/SKILL.md"
           );
           const history = wireBefore.tools.find((tool) => tool.name === "bus_history");
+          const publish = wireBefore.tools.find((tool) => tool.name === "bus_publish");
+          const opening = publish?.description?.slice(0, 512);
+          for (const term of ["mention", "pierce", "topic", "operation"])
+            expect(opening).toContain(term);
+          expect(publish?.inputSchema.properties).toHaveProperty("pierce");
           expect(history?.description).toContain("bus_run_query");
           expect(history?.description).toMatch(/\bmessages\b/);
           expect(history?.description).not.toContain("History includes recorded origin");

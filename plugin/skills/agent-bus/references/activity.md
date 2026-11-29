@@ -42,4 +42,4 @@ A message is stored regardless of wake eligibility; recipients read it according
 - Name members of the message's audience in `pierce`. Anyone the message doesn't already reach is refused, and nothing is sent.
 - Or pass `"all"`. The first call sends nothing and returns `NOT_SENT` with `bypass`, everyone it would wake despite inactivity or mutes, and a `digest`. Repeat the identical call with `confirm` set to that digest to send it. If anything changed, you get `NOT_SENT` again with the new set.
 
-Use it only when the message can't wait. A pierce doesn't make anyone active. Direct mail needs no pierce: it is already eligible to wake a recipient whose runtime can receive a wake.
+Name a subscriber when you need their attention on this post; leave ordinary FYIs unpierced. Reserve `"all"` for a message that can't wait for any of the listed recipients. A pierce doesn't make anyone active. Direct mail needs no pierce: it is already eligible to wake a recipient whose runtime can receive a wake.
