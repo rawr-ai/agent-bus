@@ -341,6 +341,10 @@ describe.each(["2025-11-25", "2025-06-18", "2025-03-26"])("official client over 
 
   test("lists the bus tools, with output schemas from 2025-06-18", async () => {
     const { tools } = await connect();
+    const publish = tools.find((tool) => tool.name === "bus_publish");
+    const opening = publish?.description?.slice(0, 512);
+    for (const term of ["mention", "pierce", "topic", "operation"]) expect(opening).toContain(term);
+    expect(publish?.inputSchema.properties).toHaveProperty("pierce");
     const required = {
       bus_join: ["address", "associations", "cursor", "nextReadId"],
       bus_takeover: ["address", "associations", "cursor", "nextReadId"],
