@@ -12,7 +12,7 @@ import {
 import { InvalidQuery, LedgerError, QueryCapacity, type Runtime, validSession } from "./domain.ts";
 import { Ledger } from "./Ledger.ts";
 import * as Tools from "./mcp-tools.ts";
-import { inboxResult } from "./message-carrier.ts";
+import { conversationMessage, inboxResult } from "./message-carrier.ts";
 import { updateBulletin, updateDirectory } from "./Orientation.ts";
 import { ORIENT_DEADLINE, orient } from "./OrientationView.ts";
 import { type OrientRequest } from "./orientation-model.ts";
@@ -82,18 +82,6 @@ const BusToolkit = Toolkit.make(
 const QUERY_PERMITS = 4;
 const PRESET_PAGE = 200;
 
-const publicEntry = (row: EntryRow): (typeof Tools.Messages.Type)["messages"][number] => ({
-  id: row.id,
-  ts: row.ts,
-  from: row.from,
-  to: row.to,
-  kind: row.kind,
-  body: row.body,
-  ...(row.subject === undefined ? {} : { subject: row.subject }),
-  ...(row.replyTo === undefined ? {} : { replyTo: row.replyTo }),
-  ...(row.origin === undefined ? {} : { origin: row.origin }),
-});
-
 /**
  * bus_history: without query, history backward from head (the newest window);
  * with query, search's best matches. Either pages at one t until limit, then
@@ -141,7 +129,7 @@ export const historyPreset = (input: {
         : // Ids break ties between messages sent in the same millisecond. A caller's operation id
           // carries its own clock, so such a tie follows the ids, not the order of sending.
           kept.sort((a, b) => a.ts.localeCompare(b.ts) || a.id.localeCompare(b.id));
-    return { messages: ordered.map(publicEntry) };
+    return { messages: ordered.map(conversationMessage) };
   }).pipe(
     Effect.provideServiceEffect(RankedSelections, callScoped(input.limit ?? DEFAULT_HISTORY_LIMIT))
   );

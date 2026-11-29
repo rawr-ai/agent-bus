@@ -165,15 +165,16 @@ const injectMalformedPosition = (
     "bus:mailboxHead": privateMarker,
   });
 
-test("the public message schema excludes presence and unknown objects at every level", () => {
+test("the compact history schema excludes origin, presence and unknown fields", () => {
   const message = new Message({
     ...publicMessage,
     origin: Object.assign(new Origin(publicMessage.origin), { internal: { privateMarker } }),
     presence: privatePresence,
   });
   Object.assign(message, { internal: { privateMarker } });
+  const { origin: _origin, ...compact } = publicMessage;
   expect(Schema.encodeSync(Messages)({ messages: [message] })).toEqual({
-    messages: [publicMessage],
+    messages: [compact],
   });
 });
 
@@ -473,7 +474,16 @@ describe.each(["2025-11-25", "2025-06-18", "2025-03-26"])("official client over 
       unlisted: 1,
     });
     const { operations } = await succeed("bus_queries", {});
-    expect(operations.length).toBeGreaterThan(0);
+    for (const name of ["history", "search", "thread", "messages"]) {
+      expect(
+        operations.find((operation: { name: string }) => operation.name === name)
+      ).toHaveProperty("row.properties.origin.properties", {
+        host: expect.any(Object),
+        cwd: expect.any(Object),
+        repo: expect.any(Object),
+        branch: expect.any(Object),
+      });
+    }
     for (const address of [a, b]) {
       expect(await succeed("bus_leave", { address, session: sid(address) })).toEqual({ address });
     }
@@ -502,7 +512,7 @@ describe.each(["2025-11-25", "2025-06-18", "2025-03-26"])("official client over 
     });
   });
 
-  test("compact inbox and exact message detail preserve content without exposing stored claims", async () => {
+  test("compact inbox and history preserve content, with recorded origin in pinned detail", async () => {
     const { succeed, tools } = await connect();
     const reader = `${version}/projection-reader`;
     const respondent = `${version}/projection-respondent`;
@@ -529,22 +539,28 @@ describe.each(["2025-11-25", "2025-06-18", "2025-03-26"])("official client over 
       activeSince: expect.any(String),
       mutes: [],
     });
+    const historyTool = tools.find((tool) => tool.name === "bus_history");
+    expect(historyTool?.description).toContain("bus_run_query");
+    expect(historyTool?.description).toMatch(/\bmessages\b/);
+    expect(historyTool?.description).not.toContain("History includes recorded origin");
     for (const name of ["bus_read", "bus_wait", "bus_history", "bus_peers"]) {
       const schema = JSON.stringify(tools.find((tool) => tool.name === name)?.outputSchema);
       if (structured) {
         for (const field of ["presence", "session", "installation", "codexThreadId", "rejoinOf"]) {
           expect(schema).not.toContain(`"${field}":`);
         }
-        if (name === "bus_read" || name === "bus_wait") expect(schema).not.toContain('"origin":');
+        if (name !== "bus_peers") expect(schema).not.toContain('"origin":');
       }
     }
     const head = () => server.runPromise(Effect.flatMap(Ledger, (ledger) => ledger.end));
     for (const name of ["bus_read", "bus_wait"]) {
+      const query = name === "bus_read" ? "readprojectionneedle" : "waitprojectionneedle";
       const expected = {
         ...publicMessage,
         id: Bun.randomUUIDv7(),
         from: respondent,
         to: [reader],
+        body: `${query}\n${publicMessage.body}`,
       };
       // This is legal in the legacy internal representation despite kind: message.
       const stored = new Message({
@@ -562,16 +578,23 @@ describe.each(["2025-11-25", "2025-06-18", "2025-03-26"])("official client over 
       expect(result.messages).toEqual([compact]);
       expect(Object.keys(result).sort()).toEqual(["messages", "nextReadId", "receipt"]);
       expect(JSON.stringify(result)).not.toContain(privateMarker);
-      const beforeDetail = await head();
-      const history = await succeed("bus_history", { participant: reader, limit: 1 });
-      expect(history).toEqual({ messages: [expected] });
-      const detail = await succeed("bus_run_query", {
-        name: "messages",
-        args: { ids: [expected.id] },
+      const beforeHistory = await head();
+      const window = { participant: reader, limit: 1 };
+      expect(await succeed("bus_history", window)).toEqual({ messages: [compact] });
+      const rankedArgs = { ...window, query };
+      let ranked = await succeed("bus_history", rankedArgs);
+      // Fluree's full-text index can trail the commit. Empty results don't exercise projection.
+      for (let attempt = 0; attempt < 50 && ranked.messages.length === 0; attempt++) {
+        await Bun.sleep(100);
+        ranked = await succeed("bus_history", rankedArgs);
+      }
+      expect(ranked).toEqual({ messages: [compact] });
+      const saved = await succeed("bus_run_query", {
+        name: "history",
+        args: { participants: [reader], direction: "backward", limit: 1 },
       });
-      expect(detail.rows).toEqual([expect.objectContaining({ ...compact, origin })]);
-      expect(JSON.stringify(detail)).not.toContain(privateMarker);
-      expect(await head()).toBe(beforeDetail);
+      expect(saved.rows).toEqual([expect.objectContaining({ ...compact, origin })]);
+      expect(await head()).toBe(beforeHistory);
 
       const reply = await succeed("bus_publish", {
         from: reader,
@@ -580,6 +603,24 @@ describe.each(["2025-11-25", "2025-06-18", "2025-03-26"])("official client over 
         body: "linked reply from compact result",
         replyTo: result.messages[0].id,
       });
+      const afterReply = await head();
+      expect(afterReply).toBeGreaterThan(saved.t);
+      const detail = await succeed("bus_run_query", {
+        name: "messages",
+        args: { ids: [expected.id, reply.id] },
+        t: saved.t,
+      });
+      expect(detail).toMatchObject({
+        ledger: saved.ledger,
+        t: saved.t,
+        currentHeadT: afterReply,
+        notFound: [reply.id],
+        rows: [expect.objectContaining({ ...compact, origin })],
+        damaged: 0,
+        complete: true,
+      });
+      expect(JSON.stringify(detail)).not.toContain(privateMarker);
+      expect(await head()).toBe(afterReply);
       const linked = await succeed("bus_read", { address: respondent, session: sid(respondent) });
       expect(linked.messages).toEqual([
         expect.objectContaining({ id: reply.id, to: [respondent], replyTo: expected.id }),
@@ -600,7 +641,7 @@ describe.each(["2025-11-25", "2025-06-18", "2025-03-26"])("official client over 
     });
     await succeed("bus_leave", { address: reader, session: claim });
     await succeed("bus_leave", { address: respondent, session: sid(respondent) });
-  });
+  }, 20_000);
 
   test("topic joins echo their effective subscriptions and malformed replacements are tool refusals", async () => {
     const { succeed, refused } = await connect();

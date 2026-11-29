@@ -11,7 +11,6 @@ import {
   MuteScope,
   NotJoined,
   NotOwner,
-  Origin,
   PresenceConflict,
   QueryCapacity,
   RecipientStanding,
@@ -63,14 +62,8 @@ const Failure = Schema.Union([
 ]);
 // Numbers are Finite or Int: Schema.Number's JSON Schema also admits "NaN" and "Infinity"
 // strings, and drops the description and bounds clients are shown.
-// Public fields are an allowlist, including origin: future internal fields stay internal.
-const PublicOrigin = Schema.Struct({
-  host: Origin.fields.host,
-  cwd: Origin.fields.cwd,
-  repo: Origin.fields.repo,
-  branch: Origin.fields.branch,
-});
-const InboxMessage = Schema.Struct({
+// Ordinary message fields are an allowlist: future internal fields stay internal.
+const ConversationMessage = Schema.Struct({
   id: Message.fields.id,
   ts: Message.fields.ts,
   from: Message.fields.from,
@@ -80,11 +73,7 @@ const InboxMessage = Schema.Struct({
   body: Message.fields.body,
   replyTo: Message.fields.replyTo,
 });
-const PublicMessage = Schema.Struct({
-  ...InboxMessage.fields,
-  origin: Schema.optionalKey(PublicOrigin),
-});
-export const Messages = Schema.Struct({ messages: Schema.Array(PublicMessage) });
+export const Messages = Schema.Struct({ messages: Schema.Array(ConversationMessage) });
 
 const ReadId = Schema.String.check(Schema.isPattern(READ_ID));
 const Position = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -127,7 +116,7 @@ const ReadReceipt = Schema.Struct({
     "Present whenever messages are: the batch's recorded or proposed acknowledgement. Absent from an older server, which ignores readId and peek and consumes the mail.",
 });
 export const ReadResult = Schema.Struct({
-  messages: Schema.Array(InboxMessage),
+  ...Messages.fields,
   receipt: Schema.optionalKey(ReadReceipt),
   nextReadId: NextReadId,
 });
@@ -673,7 +662,7 @@ export const ListPeers = Tool.make("bus_peers", {
 
 export const History = Tool.make("bus_history", {
   description:
-    "Past messages, newest last: without query, the newest limit messages; with query, the best full-text matches. Filter by a participant address. Does not change what is unread. History includes recorded origin as well as the ordinary inbox fields. A preset over bus_run_query's history and search at one commit; use bus_run_query for snapshots, paging and completeness.",
+    "Past messages, newest last: without query, the newest limit messages; with query, the best full-text matches. Filter by a participant address. Does not change what is unread. Returns the full body and other inbox fields without recorded origin. For origin, call bus_run_query with name 'messages' and args {ids:[id]}. This preset reads history or search at one commit but does not return its snapshot; use bus_run_query for snapshots, paging and completeness.",
   parameters: Schema.Struct({
     query: Schema.optionalKey(
       Schema.String.annotate({
