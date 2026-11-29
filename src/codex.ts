@@ -132,7 +132,12 @@ const appServer = (codex: string, timeout: Duration.Duration) =>
     const child = yield* Effect.acquireRelease(
       Effect.try({
         try: () =>
-          Bun.spawn([codex, "app-server"], { stdin: "pipe", stdout: "pipe", stderr: "pipe" }),
+          // The queue needs no plugins; a startup marketplace lookup can outlive this child.
+          Bun.spawn([codex, "app-server", "--disable", "plugins"], {
+            stdin: "pipe",
+            stdout: "pipe",
+            stderr: "pipe",
+          }),
         catch: (cause) => new CodexError({ method: "app-server", message: String(cause) }),
       }),
       (child) =>

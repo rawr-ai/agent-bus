@@ -1985,12 +1985,14 @@ describe("codex app-server queue", () => {
     const bin = join(dir, "codex");
     const log = join(dir, "requests");
     const pidFile = join(dir, "pid");
+    const argvFile = join(dir, "argv");
     writeFileSync(
       bin,
       `#!${process.execPath}
 import { appendFileSync } from "node:fs";
 const mode = ${JSON.stringify(mode)};
 await Bun.write(${JSON.stringify(pidFile)}, String(process.pid));
+await Bun.write(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));
 // A stubborn server outlives the end of its input.
 if (mode === "stubborn") setInterval(() => {}, 1000);
 const reply = (id, body) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...body }) + "\\n");
@@ -2024,7 +2026,8 @@ for await (const line of console) {
         .split("\n")
         .map((line) => JSON.parse(line) as { method: string; params?: Record<string, unknown> });
     const pid = () => Number(readFileSync(pidFile, "utf8"));
-    return { bin, requests, pid };
+    const argv = () => JSON.parse(readFileSync(argvFile, "utf8"));
+    return { bin, requests, pid, argv };
   };
 
   const withQueue = <A>(bin: string, use: (queue: Queue) => Effect.Effect<A, CodexError>) =>
@@ -2032,7 +2035,7 @@ for await (const line of console) {
       Effect.result(Effect.scoped(Effect.flatMap(appServerQueue(bin, Duration.seconds(1)), use)))
     );
 
-  test("lists and adds through an experimental app-server session", async () => {
+  test("lists and adds through a private app-server with plugins disabled", async () => {
     const codex = fakeCodex("answers");
     const result = await withQueue(codex.bin, (queue) =>
       Effect.gen(function* () {
@@ -2048,6 +2051,7 @@ for await (const line of console) {
       { id: "q3", clientUserMessageId: undefined, text: "" },
     ]);
     const [initialize, initialized, list, add] = codex.requests();
+    expect(codex.argv()).toEqual(["app-server", "--disable", "plugins"]);
     expect(initialize?.params?.capabilities).toEqual({ experimentalApi: true });
     expect(initialized?.method).toBe("initialized");
     expect(list?.params).toEqual({ threadId: "t-1", limit: 100, cursor: null });
