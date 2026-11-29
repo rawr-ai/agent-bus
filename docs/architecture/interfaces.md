@@ -59,7 +59,7 @@ Unavailable, timeout, cancellation and internal failure have safe public outcome
 
 ### Hosted Events
 
-The private hosted peer can explicitly enable one `mail.wake` Events definition. Its complete subscription arguments are `{address,ticket}`, for one exact nonempty `chatgpt/` address and the private ticket returned by `bus_prepare_watch`. Its notification data is only `{address}`. Unknown fields, caller-selected native identities and other events are refused. A notification is a coalesced mail-availability doorbell, not message delivery, a message body, a native event log or historical replay. Its rightful conversation reads through the ordinary hosted `bus_read` tool, which alone consumes mail.
+The private hosted peer can explicitly enable one `mail.wake` Events definition. Its complete subscription arguments are `{address,ticket}`, for one exact nonempty `chatgpt/` address and the private ticket returned by `bus_prepare_watch`. Its notification data is only `{address}`. Unknown fields, caller-selected native identities and other events are refused. A notification is a coalesced mail-availability doorbell, not message delivery, a message body, a native event log or historical replay. Its rightful conversation can read through hosted `bus_read`, or use [bus_attention](#bus_attention) to check direct and pierced mail without consuming it.
 
 The authenticated account principal is an opaque, domain-separated derivation of the verified provider issuer and approved subject. It is not the existing conversation-bound owner session. Discovery requires that account's current matching resource grant. The hosted-only `bus_prepare_watch({address})` operation additionally requires normal tool conversation correlation and a fresh nonconsuming native ownership observation. It returns `{event:"mail.wake",arguments:{address,ticket}}`, never the native binding. The ticket is a random 22-character opaque handle privately bound to that principal, resource, event and all six native holding fields. Repreparing an unchanged holding, including after a private-host restart, returns the same ticket. Preparation changes neither mail, cursors, activity nor native wake marks.
 
@@ -88,6 +88,7 @@ The hosted peer projects these contracts rather than exposing native ownership i
 | `bus_directory` | Register or replace one directory and notify an explicitly named audience |
 | `bus_bulletin` | Publish or withdraw programme or registered-concern guidance and notify its audience |
 | `bus_orient` | Read designated guidance, directory context and explicit associations at one cut |
+| `bus_attention` | Check your unread direct and pierced messages without consuming mail |
 | `bus_read` | Return your unread messages now and mark them read, or with `peek` leave them unread; a repeated `readId` returns its batch again |
 | `bus_wait` | Block for your next unread messages, up to 50 seconds, and mark them read |
 | `bus_ack` | Mark read exactly the batch a peek returned, by its receipt |
@@ -211,6 +212,20 @@ Returns `status`, `operation`, `expected`, and when established `revision`, orig
 | `candidateCursor` | string | no | none | Continue candidate discovery with the same `cwd` and cut |
 
 Returns `status`, `cut`, `currentHeadT`, `evaluatedAt` and `catalogueVersion` when established. `programme` is labelled current, expired, withdrawn or missing. `selection`, `directory`, `concern`, `summaries`, `subscriptions`, `candidates`, `members` and `unresolvedAssociations` carry the requested context when available; candidate and association pages name their query, arguments and continuation. An aggregate unavailable result may retain readable same-cut facts; `reason`, `section`, `message` and `recovery` explain the affected section. An omitted section is not an empty result. A complete or incomplete result is not an availability claim about a session; [orientation](orientation.md) defines the logical byte and whole-unit limits.
+
+#### `bus_attention`
+
+| Parameter | Type | Required | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `address` | string | yes | — | Your joined address, subject to the same owner and installation checks as a manual read |
+| `session` | string | yes (optional in the schema) | — | As for `bus_join`; the hosted peer supplies its conversation identity |
+| `before` | string | no | newest | Exclusive id of a currently matching unread message, normally the previous result's `nextBefore` |
+
+Returns `items`, newest commit first and descending message id on ties. Each item contains a full compact `message` as in [bus_read](#bus_read) and its routing `reason`: `direct` when the address is in the audience directly, otherwise `pierce` when it is in the stored bypass set. The latter cannot distinguish a named pierce from a confirmed pierce of all. Text alone does not match. Neither reason proves a particular wake occurred.
+
+Each call checks ownership, mailbox position, subscription and the complete unread slice at one fresh cut. It returns up to five whole items within 2 MiB of duplicated text and structured content, including JSON escaping and the optional marker, excluding transport framing. Damage refuses the observation; a first item that cannot fit is identified by id or commit and refused, never skipped. A newly admitted single message fits. `nextBefore` names the last item when older matches remain at this cut. Its absence says nothing about other unread mail. This is a fresh lookup, not a pinned traversal: newer arrivals may appear on a new check; if a read or subscription change removes the anchor, start again without it.
+
+Checking changes no mailbox position, wake mark, mute or activity, and gives no acknowledgement receipt. The same item can recur; inspect linked replies before replying again. The byte bound applies to the server result, not a client's display or model context. Do not act on a visibly incomplete body. After a lost result, retry for a fresh view. An old server without this tool has no equivalent filtered read; ordinary reading marks the returned prefix read.
 
 #### `bus_read`
 
@@ -391,6 +406,7 @@ Each tool sets MCP annotations in `src/mcp-tools.ts`. Every tool is closed-world
 | `bus_directory` | false | false | false | false | No |
 | `bus_bulletin` | false | false | false | false | No |
 | `bus_orient` | true | false | false | false | No |
+| `bus_attention` | true | false | false | false | No |
 | `bus_read` | false | false | false | false | No |
 | `bus_wait` | false | false | false | false | No |
 | `bus_ack` | false | false | false | false | No |
@@ -678,14 +694,14 @@ These surfaces tell an agent what to do. Each has one owner and is self-containe
 | Compact recovery | `formatCompact` in `src/compact.ts` | A fixed synchronous stdout hint with the complete JSON-quoted session holdings and current cwd; recover only your assigned address, never read every inbox or commandeer delegates, do not rejoin, and use `bus_orient` for current guidance |
 | Codex nudge | `formatNudge` in `src/codex.ts` | Read the named address as the current session; end the wake turn quietly if empty, not joined or held by someone else |
 
-Both wake texts carry no text from other sessions: they run as the owner's own input, so senders' words stay in `bus_read`'s result. The first sentence of the Codex nudge (`nudgeHead`) must stay unchanged, because the deliverer recognises a waiting nudge of its own by it ([delivery](delivery.md)). A nudge already waiting is reused as it is, so a new nudge text reaches a thread only with its next new nudge. How each surface reaches a session that is already running is in [upgrade](../runbooks/upgrade.md#refreshing-guidance-in-running-sessions).
+Both wake texts carry no text from other sessions: they run as the owner's own input, so senders' words stay in tool results, never in the wake. The first sentence of the Codex nudge (`nudgeHead`) must stay unchanged, because the deliverer recognises a waiting nudge of its own by it ([delivery](delivery.md)). A nudge already waiting is reused as it is, so a new nudge text reaches a thread only with its next new nudge. How each surface reaches a session that is already running is in [upgrade](../runbooks/upgrade.md#refreshing-guidance-in-running-sessions).
 
 ## Rules
 
 The rules about who owns an address, takeover and rejoining are [messaging's rules](messaging.md#rules); the rules here are the contract of the calls that carry them.
 
-1. **Every call that acts for an address names its session.** `bus_join`, `bus_takeover`, `bus_publish`, `bus_directory`, `bus_bulletin`, `bus_read`, `bus_wait`, `bus_ack`, `bus_leave` and `bus_wake` take `session`; read-only `bus_owned_addresses`, `bus_observe_wake` and `bus_check_wake_binding` also name it to select or check exact holdings; the other six lookups (`bus_orient`, `bus_peers`, `bus_history`, `bus_queries`, `bus_run_query` and `bus_query`) don't. A missing, blank or placeholder value is refused with an actionable identity message under [Refusals](#refusals) (messaging rule 1).
-2. **A call from a session that doesn't own the address is refused, and a refusal changes nothing.** `bus_publish`, `bus_directory`, `bus_bulletin`, `bus_read`, `bus_wait`, `bus_ack` and `bus_leave` get the "belongs to another session" or "has not joined" message; a join of a held address gets "held by another session"; a join, takeover, leave or publish whose address changed before its write gets that change's refusal or "changed while this call was deciding" (messaging rules 2, 3 and 8). An unconfirmed write is not a refusal: it may have committed, so it undoes nothing.
+1. **Every call that acts for an address names its session.** `bus_join`, `bus_takeover`, `bus_publish`, `bus_directory`, `bus_bulletin`, `bus_read`, `bus_wait`, `bus_ack`, `bus_leave` and `bus_wake` take `session`; read-only `bus_attention`, `bus_owned_addresses`, `bus_observe_wake` and `bus_check_wake_binding` also name it to select or check exact holdings; the other six lookups (`bus_orient`, `bus_peers`, `bus_history`, `bus_queries`, `bus_run_query` and `bus_query`) don't. A missing, blank or placeholder value is refused with an actionable identity message under [Refusals](#refusals) (messaging rule 1).
+2. **A call from a session that doesn't own the address is refused, and a refusal changes nothing.** `bus_publish`, `bus_directory`, `bus_bulletin`, `bus_attention`, `bus_read`, `bus_wait`, `bus_ack` and `bus_leave` get the "belongs to another session" or "has not joined" message; a join of a held address gets "held by another session"; a join, takeover, leave or publish whose address changed before its write gets that change's refusal or "changed while this call was deciding" (messaging rules 2, 3 and 8). An unconfirmed write is not a refusal: it may have committed, so it undoes nothing.
 3. **A Codex join passes its own thread id.** For runtime `codex`, `codexThreadId` equals `session`, or the join is refused (messaging rule 10).
 4. **`bus_takeover` requires `holder`,** the holder's current join id from the refusal. `bus_join` has no `takeover` parameter (messaging rule 4).
 5. **A wait lasts at most 50 seconds.** `bus_wait` returns an empty list on timeout. `bus_wake` is for the hook, not for sessions.

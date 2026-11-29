@@ -20,7 +20,7 @@ const HookInput = Schema.fromJsonString(
  * mid-turn: a stale hint should not stop the work already in progress.
  */
 export const formatWake = (address: string) =>
-  `[agent-bus] New messages for ${JSON.stringify(address)}. Read with bus_read as this address, using session from $CLAUDE_CODE_SESSION_ID in your shell. No mail, not joined, or another owner: carry on quietly.`;
+  `[agent-bus] New messages for ${JSON.stringify(address)}. Use bus_read; quiet backlog: bus_attention if listed. Pass your shell's $CLAUDE_CODE_SESSION_ID as session. Empty or not yours: carry on quietly.`;
 
 /**
  * Whether the hook's parent (Claude Code, or the shell it ran the hook in) is

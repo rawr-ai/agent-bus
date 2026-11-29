@@ -52,6 +52,7 @@ import {
   validSession,
 } from "./domain.ts";
 import { type CommandRead, type Entry, Ledger, validEntryId } from "./Ledger.ts";
+import { type AttentionWindow, attentionWindow } from "./mailbox-attention.ts";
 import {
   canStartVacancy,
   encodeMailboxFact,
@@ -434,6 +435,12 @@ export class Bus extends Context.Service<
     readonly read: (
       input: ReadInput
     ) => Effect.Effect<ReadOutcome, LedgerError | NotJoined | NotOwner | InvalidQuery>;
+    /** Observe direct or pierced unread mail for this owner without changing any mailbox state. */
+    readonly attention: (input: {
+      readonly address: string;
+      readonly session: string | undefined;
+      readonly before?: string | undefined;
+    }) => Effect.Effect<AttentionWindow, LedgerError | NotJoined | NotOwner | InvalidQuery>;
     /** An un-keyed read's messages alone. */
     readonly take: (
       address: string,
@@ -1996,6 +2003,22 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
         return undefined;
       }).pipe(exclusive(address), Effect.withSpan("Bus.deliver"));
 
+    const attention: Bus["Service"]["attention"] = ({ address, session, before }) =>
+      Effect.gen(function* () {
+        if (!validSession(session)) return yield* noSession(address);
+        const { entries: presence, cut } = yield* ledger.presenceAt();
+        const subscriber = yield* ownedIn(latestPresences(presence), address, session);
+        const basis = yield* mailboxBasis(subscriber, cut, true);
+        const { entries, damage } = yield* readMailboxSlice(
+          ledger,
+          basis.position,
+          cut,
+          subscriber
+        );
+        if (damage !== undefined) return yield* incompleteMailbox(damage);
+        return yield* attentionWindow(entries, address, before);
+      }).pipe(exclusive(address), Effect.withSpan("Bus.attention"));
+
     /** The owner's read: ownership, the read id and the position are decided under the lock. */
     const readOnce = (input: ReadInput) =>
       Effect.gen(function* () {
@@ -2363,6 +2386,7 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
       peers,
       localPeers,
       checkWakeBinding,
+      attention,
       observeWake,
       deliver,
       read,

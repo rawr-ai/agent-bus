@@ -4099,22 +4099,26 @@ describe("claude wake hook", () => {
       ["bus_wake", { session: sid("claude/a") }],
     ]);
     expect(formatWake("claude/a")).toStartWith(
-      '[agent-bus] New messages for "claude/a". Read with bus_read'
+      '[agent-bus] New messages for "claude/a". Use bus_read'
     );
   });
 
   test("wake text names only the owned inbox, how to read it, and what to do if the hint is stale", () => {
-    const address = 'quoted "address"\nnext line';
-    for (const { text, session, end } of [
-      { text: formatWake(address), session: "$CLAUDE_CODE_SESSION_ID", end: "carry on" },
-      { text: formatNudge(address), session: "$CODEX_THREAD_ID", end: "end this turn" },
-    ]) {
-      expect(text).toStartWith(`[agent-bus] New messages for ${JSON.stringify(address)}.`);
-      expect(text).not.toContain("\n");
-      expect(text.match(/\bbus_\w+/g)).toEqual(["bus_read"]);
-      expect(text).toContain(session);
-      expect(text).toContain(`No mail, not joined, or another owner: ${end} quietly.`);
-      expect(text).not.toMatch(/retry|rejoin|receipt|readId|peek/i);
+    for (const address of ["a", 'quoted "address"\nnext line'.repeat(6)]) {
+      for (const { text, session, end } of [
+        { text: formatWake(address), session: "$CLAUDE_CODE_SESSION_ID", end: "carry on" },
+        { text: formatNudge(address), session: "$CODEX_THREAD_ID", end: "end this turn" },
+      ]) {
+        expect(text).toStartWith(`[agent-bus] New messages for ${JSON.stringify(address)}.`);
+        expect(text).not.toContain("\n");
+        expect(text.match(/\bbus_\w+/g)).toEqual(["bus_read", "bus_attention"]);
+        expect(text).toContain("quiet backlog: bus_attention if listed");
+        expect(text).toContain(session);
+        expect(text).toContain(`Empty or not yours: ${end} quietly.`);
+        const prior = `[agent-bus] New messages for ${JSON.stringify(address)}. Read with bus_read as this address, using session from ${session} in your shell. No mail, not joined, or another owner: ${end} quietly.`;
+        expect(Buffer.byteLength(text)).toBeLessThanOrEqual(Buffer.byteLength(prior));
+        expect(text).not.toMatch(/retry|rejoin|receipt|readId|peek/i);
+      }
     }
   });
 
