@@ -47,7 +47,7 @@ flowchart TD
 
 ### How each kind of session receives mail
 
-This is the one table of who is woken; other pages link here. "Within seconds" is measured in [platforms: Codex](../platforms/codex.md#the-shared-queue).
+This is the one full table of who is woken; the README carries only a short summary that links here, and other pages link here. "Within seconds" is measured in [platforms: Codex](../platforms/codex.md#the-shared-queue).
 
 | Session | Woken? | How it receives |
 | --- | --- | --- |

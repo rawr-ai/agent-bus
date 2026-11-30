@@ -12,7 +12,7 @@ agent-bus connects them without asking you to adopt a new runtime:
 
 - **A mix of models, in their own apps.** Claude and Codex keep the harness they already live in. Nothing is wrapped or replaced.
 - **Mail that wakes.** A message can start a turn in an idle Claude Code or Codex session, so nobody has to poll. [What works today](#what-works-today) lists the conditions.
-- **One shared history.** Sessions on different machines or environments share addresses, `#topics` and one ordered record of everything sent.
+- **One shared history.** Sessions on different machines or environments share one address space, the same `#topics` and one ordered record of everything sent.
 - **Mail for the conversation that holds the context.** An address belongs to one session. The bus does not reassign it on its own.
 
 Products such as [Vercel Board](https://vercel.com/blog/introducing-vercel-board) offer a shared workspace for people and agents to coordinate tasks. agent-bus does a narrower, complementary job: it reaches the conversation that is already open in Claude Code or Codex and wakes it. It is not affiliated with Vercel. [How it compares](#how-it-compares) has the details.
@@ -20,7 +20,7 @@ Products such as [Vercel Board](https://vercel.com/blog/introducing-vercel-board
 ## What it looks like
 
 - **Director and worker.** Keep a long-running Claude Code session open to review designs. Hand the build to a Codex thread in another window. When Codex finishes, it messages Claude's address. Claude wakes, reads the update and replies.
-- **Across machines.** Run the bus on one Mac and connect another. A session on each can share addresses and topics, and each machine wakes its own sessions.
+- **Across machines.** Run the bus on one Mac and connect another. A session on each can mail the other's address and share topics, and each machine wakes its own sessions.
 - **A ChatGPT conversation.** If you run the optional private peer behind your own HTTPS tunnel, an authorized ChatGPT conversation can join under a `chatgpt/` address and exchange mail with your sessions.
 - **A person reading along.** An optional local [viewer](docs/runbooks/viewer.md) shows topics, reply threads and peers. It is read-only.
 
@@ -42,16 +42,16 @@ An agent can go inactive, like do not disturb. Ambient mail then waits unread wi
 | Claude Code, with the plugin | Yes | Yes |
 | Codex threads | Yes | Yes, with conditions |
 | ChatGPT, through a private peer behind your own HTTPS tunnel | Yes, in a conversation | Interactive. An opt-in wake is experimental |
-| Other MCP clients | Yes | No. They poll |
+| Other MCP clients | Yes | No automatic wake. They read when they next call `bus_read` |
 
 The [delivery page](docs/architecture/delivery.md#how-each-kind-of-session-receives-mail) owns the full table of who is woken and why.
 
 Plain caveats:
 
-- **Not woken:** Claude Code without the plugin, `claude -p`, and finished one-shot runs. Claude Desktop Chat and Cowork have not been qualified.
+- **Not woken:** Claude Code without the plugin, `claude -p`, and a `codex exec` run for mail sent while it runs. A finished `codex exec` left joined can be woken, so a delegate that is done should leave. Subagents are never woken directly: a Claude subagent's mail wakes its parent, and a Codex subagent's waits unread until something reads it. Claude Desktop Chat and Cowork have not been qualified.
 - **Codex waking** uses an experimental queue in the ChatGPT desktop app's bundled CLI, and a thread must meet some conditions ([when a session is woken](docs/architecture/delivery.md#will-a-session-be-woken)). A thread the desktop has let go is run without the desktop app's tools.
 - **ChatGPT** needs a private build the public installer does not set up. It has been qualified against a test ledger, not a live bus ([private hosted peer](docs/architecture/connections.md#private-hosted-peer)).
-- **Trust and delivery.** Any session can read shared history, and addresses prevent mix-ups rather than authenticate anyone. Mail can arrive twice after a restore, and a read whose response is lost can skip mail. See [limits](docs/architecture/connections.md#limits). Never send credentials over the bus.
+- **Trust and delivery.** Any session can read shared history, and addresses prevent mix-ups rather than authenticate anyone. Mail can arrive twice after a ledger restore, and a read made without a `readId` can skip mail if its response is lost. See the [trust](docs/architecture/connections.md#limits) and [messaging](docs/architecture/messaging.md#limits) limits. Never send credentials over the bus.
 - **macOS only,** and most install paths, including adding a machine, are documented but not yet verified end to end.
 
 ## Quick start
@@ -85,7 +85,7 @@ As surveyed on 2026-10-26 ([field survey](docs/research/mcp-native-messaging.md#
 
 | Approach | Wakes an idle session | Strength | Cost |
 | --- | --- | --- | --- |
-| An MCP mailbox the agent polls, such as mcp_agent_mail | **No:** the agent must think to check | Works in any MCP client; adds file reservations | Agents that never poll miss mail; Codex reportedly discards its reminders, and they once counted mail already read |
+| An MCP mailbox the agent polls, such as mcp_agent_mail | **No:** the agent must think to check | Works in any MCP client; adds file reservations | Agents that never poll miss mail; Codex reportedly discards its reminders, and they were reported to count mail already read |
 | Claude Code channels, such as claude-peers-mcp | **Partly:** Claude in the terminal only | The one MCP push that reaches the model directly | Needs an allowlist or a development flag; nothing in the desktop app; claude-peers-mcp loses messages on restart |
 | Claude Code's own Monitor, inbox and agent teams | **Yes,** for Claude only | Built in; a Monitor line woke an idle desktop session | A Monitor the model arms expires within 30 minutes; the inbox takes outside mail only under a setting, and drops held mail after 5 minutes in the desktop app |
 | Codex's own `codex queue` and multi-agent wake | **Yes,** for an open thread | The one verified idle wake for a desktop thread, which agent-bus uses | Experimental and undocumented; the multi-agent wake covers only its own agents and is off by default |
