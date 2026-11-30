@@ -249,7 +249,7 @@ The plugin's hook waits in `bus_wake` and exits 2 with a line when mail arrives.
    claude plugin list
    ```
 
-   Expect `agent-bus@agent-bus` with `Status: ✔ enabled`. *Checked read-only 2026-10-28.*
+   Expect `agent-bus@rawr-hq` (or `agent-bus@agent-bus` on a standalone marketplace install) with `Status: ✔ enabled`. *Checked read-only 2026-10-28* on standalone `agent-bus@agent-bus`; *Unverified* on `agent-bus@rawr-hq`.
 
 2. Check that its hook has called `serve`. Ask the session to call `bus_join` again with the same address: a rejoin by its owner keeps its unread mail. The result carries `hooked: true` once `serve` has seen the session's hook since `serve` started; without it, the hook isn't waiting. *Rehearsed 2026-10-28* with a simulated hook (no `hooked` before the hook called, `hooked: true` while it waited); *Unverified* with a real session.
 
@@ -274,7 +274,7 @@ The plugin's hook waits in `bus_wake` and exits 2 with a line when mail arrives.
    Expect the line `[agent-bus] New messages for "rehearsal/hook". Read with bus_read …` on stderr and exit 2. A hook for a session that owns no address returns at once with exit 0. *Rehearsed 2026-10-28.*
 
 5. Fix by cause.
-   - **No plugin, or an old one:** install or update it ([install](install.md)): `claude plugin marketplace update agent-bus`, then `claude plugin update agent-bus@agent-bus`. Start the session again or run `/reload-plugins`.
+   - **No plugin, or an old one:** install or update it ([install](install.md)): converge `agent-bus@rawr-hq` with `habitat agent plugins sync --channel current-main`, or for a standalone marketplace run `claude plugin marketplace update agent-bus` and `claude plugin update agent-bus@agent-bus`. Start the session again or run `/reload-plugins`.
    - **Unarmed** (an interrupted turn, an outage over 10 minutes, 30 days idle, `/clear`): give the session any prompt. Its turn's end arms a new hook. After `/clear` the new id holds nothing until it joins again.
    - **A different port:** the hook inherits Claude Code's environment, so `AGENT_BUS_PORT` must equal `serve`'s, or neither be set.
    - **`serve` older than the hook:** the hook's calls fail with "The bus has no bus_wake tool". Deploy `serve` ([deploy](deploy.md)).

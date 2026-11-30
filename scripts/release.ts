@@ -13,12 +13,16 @@
  *     The viewer steps keep their records and any unfinished start in one directory:
  *     `bindings/` beside the release's `releases/`, and for a restore the record's own
  *     directory. `--bindings DIR` is accepted only when it names that same directory.
- *   release.ts status [--launcher PATH] [--marketplace DIR] [--label LABEL] [--viewer-label LABEL]
- *     [--plist PATH] [--bindings DIR] [--claude /abs/claude|none] [--codex /abs/codex|none]
+ *   release.ts status [--launcher PATH] [--marketplace DIR|none] [--label LABEL]
+ *     [--viewer-label LABEL] [--plist PATH] [--bindings DIR]
+ *     [--claude /abs/claude|none] [--codex /abs/codex|none]
  *     An unfinished viewer start counts wherever a step could have left it: beside the
  *     launcher's or the viewer's release, or in --bindings (default ~/.local/share/agent-bus/bindings).
  *     A client found neither by its flag nor on PATH is reported unknown and does not
- *     agree; `none` excludes it on purpose.
+ *     agree; `none` excludes it on purpose. Plugins agree either through the standalone
+ *     release marketplace (`agent-bus@agent-bus` at the launcher's release) or through
+ *     `rawr-hq` (`agent-bus@rawr-hq` enabled across inspected clients at one version, with
+ *     the standalone marketplace directory absent or excluded as `none`).
  *
  * A built release carries this tool as app/release.js and the installer as
  * app/install-launch-agents.sh, so activating it needs no source checkout.
@@ -1022,15 +1026,87 @@ export const releaseCommands = (release: string) => ({
 });
 
 /**
- * One client's agent-bus plugin, from the client's own `plugin list --json`:
- * installed with its versions and whether every installed entry is enabled,
- * absent, excluded (left out of this report on purpose), or unknown (no client
- * could be asked, or it could not answer). A client that cannot be inspected is
- * never taken to be absent.
+ * The standalone release marketplace directory: `release` when it is a real
+ * directory whose `plugin` link names the launcher's `<release>/plugin` or a
+ * `<releases>/<id>/plugin` directory, `absent` when the directory does not
+ * exist, `excluded` when `--marketplace none` was given, `foreign` for any
+ * other on-disk shape (such as an empty leftover directory or non-release
+ * target), and `unknown` when it cannot be inspected or is not canonical.
+ */
+export type MarketplaceState = "absent" | "excluded" | "release" | "foreign" | "unknown";
+
+function inspectMarketplace(
+  path: string | null,
+  expectedRelease: string | null
+): {
+  readonly state: MarketplaceState;
+  readonly target: string | null;
+  readonly release: string | null;
+} {
+  if (path === null) return { state: "excluded", target: null, release: null };
+  if (!isAbsolute(path)) return { state: "unknown", target: null, release: null };
+  // Strip trailing separators so lstat inspects a symlink standing at `path` itself
+  // rather than dereferencing it, and require `normalize(trimmed) === trimmed` so
+  // `lstat(trimmed)` and `join(trimmed, "plugin")` cannot resolve different directories
+  // across an intermediate symlink + `..`.
+  const trimmed = path.replace(/\/+$/, "");
+  if (trimmed === "" || normalize(trimmed) !== trimmed)
+    return { state: "unknown", target: null, release: null };
+  let dirStat: ReturnType<typeof lstatSync>;
+  try {
+    dirStat = lstatSync(trimmed);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? { state: "absent", target: null, release: null }
+      : { state: "unknown", target: null, release: null };
+  }
+  if (!dirStat.isDirectory()) return { state: "foreign", target: null, release: null };
+  const link = join(trimmed, "plugin");
+  let linkStat: ReturnType<typeof lstatSync>;
+  try {
+    linkStat = lstatSync(link);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? { state: "foreign", target: null, release: null }
+      : { state: "unknown", target: null, release: null };
+  }
+  if (!linkStat.isSymbolicLink()) return { state: "foreign", target: null, release: null };
+  let target: string;
+  try {
+    target = readlinkSync(link);
+  } catch {
+    return { state: "unknown", target: null, release: null };
+  }
+  const validTarget =
+    isAbsolute(target) &&
+    !target.endsWith("/") &&
+    normalize(target) === target &&
+    basename(target) === "plugin" &&
+    dirname(target) !== "/";
+  const release = validTarget
+    ? (expectedRelease !== null && target === join(expectedRelease, "plugin")) ||
+      basename(dirname(dirname(target))) === "releases"
+      ? basename(dirname(target))
+      : null
+    : null;
+  return release === null
+    ? { state: "foreign", target, release: null }
+    : { state: "release", target, release };
+}
+
+/**
+ * One client's agent-bus plugin registrations, from the client's own
+ * `plugin list --json`: installed with its marketplace owners, versions and
+ * whether every installed entry is enabled, absent, excluded (left out of this
+ * report on purpose), or unknown (no client could be asked, or it could not
+ * answer). Every `agent-bus@...` registration is included so duplicate or
+ * mixed-marketplace residue cannot hide behind the active one. A client that
+ * cannot be inspected is never taken to be absent.
  */
 export type ClientPlugin =
   | {
       readonly state: "installed";
+      readonly marketplaces: ReadonlyArray<string>;
       readonly versions: ReadonlyArray<string>;
       readonly enabled: boolean;
     }
@@ -1038,6 +1114,11 @@ export type ClientPlugin =
 
 /** A client's listing, or null for a client excluded from the report. */
 export type ClientList = (client: "claude" | "codex") => { status: number; stdout: string } | null;
+
+const agentBusMarketplace = (pluginId: string): string | null => {
+  if (pluginId === "agent-bus") return "";
+  return pluginId.startsWith("agent-bus@") ? pluginId.slice("agent-bus@".length) : null;
+};
 
 export function clientPlugin(list: ClientList, client: "claude" | "codex"): ClientPlugin {
   const listed = list(client);
@@ -1049,26 +1130,78 @@ export function clientPlugin(list: ClientList, client: "claude" | "codex"): Clie
   } catch {
     return { state: "unknown" };
   }
-  const entries =
-    client === "claude"
-      ? Array.isArray(parsed)
-        ? parsed.filter((entry) => entry?.id === "agent-bus@agent-bus")
-        : null
-      : Array.isArray((parsed as { installed?: unknown })?.installed)
-        ? (parsed as { installed: Array<Record<string, unknown>> }).installed.filter(
-            (entry) => entry?.pluginId === "agent-bus@agent-bus" && entry?.installed !== false
-          )
-        : null;
+  let entries: Array<{
+    readonly marketplace: string;
+    readonly version: unknown;
+    readonly enabled: unknown;
+  }> | null = null;
+  if (client === "claude") {
+    if (
+      Array.isArray(parsed) &&
+      parsed.every(
+        (entry) =>
+          entry !== null &&
+          typeof entry === "object" &&
+          typeof (entry as Record<string, unknown>).id === "string"
+      )
+    ) {
+      entries = [];
+      for (const entry of parsed as Array<Record<string, unknown>>) {
+        const marketplace = agentBusMarketplace(entry.id as string);
+        if (marketplace === null) {
+          if (entry.name === "agent-bus") return { state: "unknown" };
+          continue;
+        }
+        if (entry.name !== undefined && entry.name !== "agent-bus") return { state: "unknown" };
+        entries.push({ marketplace, version: entry.version, enabled: entry.enabled });
+      }
+    }
+  } else {
+    const installed = (parsed as { installed?: unknown })?.installed;
+    if (
+      Array.isArray(installed) &&
+      installed.every(
+        (entry) =>
+          entry !== null &&
+          typeof entry === "object" &&
+          typeof (entry as Record<string, unknown>).pluginId === "string"
+      )
+    ) {
+      entries = [];
+      for (const entry of installed as Array<Record<string, unknown>>) {
+        const marketplace = agentBusMarketplace(entry.pluginId as string);
+        if (marketplace === null) {
+          if (entry.name === "agent-bus") return { state: "unknown" };
+          continue;
+        }
+        // In Codex `installed`, `installed: false` means config.toml residue whose cache or
+        // marketplace is missing; never skip it for an `agent-bus` entry.
+        if (entry.installed !== undefined && entry.installed !== true) return { state: "unknown" };
+        if (entry.name !== undefined && entry.name !== "agent-bus") return { state: "unknown" };
+        if (entry.marketplaceName !== undefined && entry.marketplaceName !== marketplace)
+          return { state: "unknown" };
+        entries.push({ marketplace, version: entry.version, enabled: entry.enabled });
+      }
+    }
+  }
   if (entries === null) return { state: "unknown" };
   if (entries.length === 0) return { state: "absent" };
   if (
     entries.some(
-      (entry) => typeof entry?.version !== "string" || typeof entry?.enabled !== "boolean"
+      (entry) =>
+        entry.marketplace === "" ||
+        entry.marketplace.trim() !== entry.marketplace ||
+        typeof entry.version !== "string" ||
+        entry.version === "" ||
+        entry.version.trim() !== entry.version ||
+        entry.version === "unknown" ||
+        typeof entry.enabled !== "boolean"
     )
   )
     return { state: "unknown" };
   return {
     state: "installed",
+    marketplaces: [...new Set(entries.map((entry) => entry.marketplace))].sort(),
     versions: entries.map((entry) => entry.version as string).sort(),
     enabled: entries.every((entry) => entry.enabled === true),
   };
@@ -1083,6 +1216,17 @@ export type ClientBin = string | null | undefined;
 /** The executable `--claude` or `--codex` names: a path, `none` to exclude, or PATH's. */
 export const clientBin = (named: string | undefined, onPath: string | null): ClientBin =>
   named === "none" ? null : (named ?? onPath ?? undefined);
+
+/** The standalone marketplace directory `--marketplace` names, or null when `none`. */
+export const marketplaceDir = (named: string | undefined, defaultDir: string): string | null => {
+  if (named === "none") return null;
+  const chosen = named ?? defaultDir;
+  if (!isAbsolute(chosen)) throw new Error("--marketplace must be an absolute path or none");
+  const trimmed = chosen.replace(/\/+$/, "");
+  if (trimmed === "" || normalize(trimmed) !== trimmed)
+    throw new Error("--marketplace must name a marketplace directory or none");
+  return trimmed;
+};
 
 /** Runs a client's own plugin listing, in the client homes this process names. */
 export const nativeClientList =
@@ -1102,15 +1246,21 @@ export const nativeClientList =
   };
 
 /**
- * The release each surface names, and whether every one is exactly the
- * launcher's release, live: the running serve and viewer by their own command
- * lines, the marketplace link by its exact target, both clients by their own
- * listings. Anything that cannot be inspected is reported as unknown and never
- * agrees. Agreement says nothing about what already running sessions loaded.
+ * The release each surface names, and whether every inspected surface agrees on a
+ * coherent deployment of the launcher's release, live: the running serve and
+ * viewer by their own command lines, and Claude/Codex plugins either through the
+ * standalone release marketplace (exactly one enabled `agent-bus@agent-bus`
+ * registration per participating client at the launcher's release) or through
+ * `rawr-hq` (exactly one enabled `agent-bus@rawr-hq` registration per
+ * participating client at one shared version, with the standalone marketplace
+ * directory absent or excluded). Anything that cannot be inspected is reported as
+ * unknown and never agrees. Agreement checks Claude/Codex topology only, not
+ * projected file contents, immutable tags, Antigravity plugins or what already
+ * running sessions loaded.
  */
 export function status(options: {
   readonly launcher: string;
-  readonly marketplace: string;
+  readonly marketplace: string | null;
   readonly label: string;
   readonly viewerLabel: string;
   readonly viewerPlist: string;
@@ -1126,12 +1276,7 @@ export function status(options: {
   const release = launcher.kind === "release" ? launcher.release : null;
   const id = release === null ? null : basename(release);
   const expected = release === null ? null : releaseCommands(release);
-  let plugin: string | null = null;
-  try {
-    plugin = readlinkSync(join(options.marketplace, "plugin"));
-  } catch {
-    plugin = null;
-  }
+  const marketplace = inspectMarketplace(options.marketplace, release);
   const serve = jobState(launchd, options.label, processOf);
   let viewer: "absent" | "foreign" | "source" | "release" | "unknown" = "absent";
   let viewerBinding: ReturnType<typeof parseViewerJob> = null;
@@ -1162,16 +1307,42 @@ export function status(options: {
   ].some((dir) => dir !== null && existsSync(pendingStart(dir, options.viewerLabel)));
   const claude = clientPlugin(options.clients, "claude");
   const codex = clientPlugin(options.clients, "codex");
-  const clientAgrees = (client: ClientPlugin) =>
+  const standaloneClientAgrees = (client: ClientPlugin) =>
     client.state === "excluded" ||
     (client.state === "installed" &&
       client.enabled &&
-      client.versions.every((version) => version === id));
+      client.marketplaces.length === 1 &&
+      client.marketplaces[0] === "agent-bus" &&
+      client.versions.length === 1 &&
+      client.versions[0] === id);
+  const inspectedClients = [claude, codex].filter((client) => client.state !== "excluded");
+  const isRawrInstalled = (
+    client: ClientPlugin
+  ): client is Extract<ClientPlugin, { readonly state: "installed" }> =>
+    client.state === "installed" &&
+    client.enabled &&
+    client.marketplaces.length === 1 &&
+    client.marketplaces[0] === "rawr-hq" &&
+    client.versions.length === 1 &&
+    client.versions[0] !== "local";
+  const standaloneAgrees =
+    release !== null &&
+    marketplace.state === "release" &&
+    marketplace.target === join(release, "plugin") &&
+    standaloneClientAgrees(claude) &&
+    standaloneClientAgrees(codex);
+  const rawrMarketplaceAgrees =
+    (marketplace.state === "absent" || marketplace.state === "excluded") &&
+    (inspectedClients.length === 0
+      ? marketplace.state === "excluded"
+      : inspectedClients.every(isRawrInstalled) &&
+        new Set(inspectedClients.map((client) => client.versions[0])).size === 1);
   const releaseIn = (command: string, pattern: RegExp) => pattern.exec(command)?.[1] ?? null;
   return {
     launcher: launcher.kind,
     launcherRelease: id,
-    pluginRelease: plugin === null ? null : basename(dirname(plugin)),
+    marketplace: marketplace.state,
+    pluginRelease: marketplace.release,
     serve: serve.state,
     serveRelease:
       serve.state === "running"
@@ -1190,7 +1361,6 @@ export function status(options: {
     agree:
       release !== null &&
       expected !== null &&
-      plugin === join(release, "plugin") &&
       serve.state === "running" &&
       serve.command === expected.serve &&
       (viewer === "absent"
@@ -1201,8 +1371,7 @@ export function status(options: {
           viewerJob.state === "running" &&
           viewerJob.command === expected.viewer) &&
       !viewerStartPending &&
-      clientAgrees(claude) &&
-      clientAgrees(codex),
+      (standaloneAgrees || rawrMarketplaceAgrees),
   };
 }
 
@@ -1327,7 +1496,10 @@ export function main(
         JSON.stringify(
           status({
             launcher: named.get("--launcher") ?? join(homedir(), ".local/bin/agent-bus"),
-            marketplace: named.get("--marketplace") ?? join(dataHome(), "marketplace"),
+            marketplace: marketplaceDir(
+              named.get("--marketplace"),
+              join(dataHome(), "marketplace")
+            ),
             label: named.get("--label") ?? "ai.rawr.agent-bus",
             viewerLabel: viewerLabel(),
             viewerPlist: viewerPlist(),

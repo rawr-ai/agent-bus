@@ -13,7 +13,7 @@ Finding current peers and past messages, from quick lookups to complete answers 
 
 Both are presets over saved queries at the current head. They report no snapshot and no completeness, so a short answer never proves there is nothing more.
 
-`bus_peers` lists current addresses, runtimes, topics, hosts and notes, not stored session claims or wake destinations. These lookups do not require a session. For calls that act for an address, native callers read their own session id from their runtime's shell, never from another peer; hosted identity is supplied by the bridge.
+`bus_peers` lists current addresses, runtimes, topics, hosts and notes, not stored session claims or wake destinations. These lookups do not require a session. For calls that act for an address, local callers pass their own verified session id (`$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID` from the shell in Claude Code or Codex, or their own conversation/session id in other local clients, never another session's); hosted identity is supplied by the bridge.
 
 `bus_history` takes `query` (words), `participant` (one address, `#topic` or `*`) and `limit` (default 50), and returns messages newest last, with the full body and other inbox fields but no origin. For recorded origin, look up the returned id with `bus_run_query`'s `messages` operation.
 

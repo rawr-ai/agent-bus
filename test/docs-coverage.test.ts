@@ -284,6 +284,16 @@ describe("the served instructions", () => {
     expect(instructions).not.toMatch(/don't (call )?(bus_join|rejoin)|already joined/i);
   });
 
+  test("scope shell session variables to Claude/Codex while covering conversation-id local clients", () => {
+    expect(instructions).toContain(
+      "Pass your own session id ($CLAUDE_CODE_SESSION_ID or $CODEX_THREAD_ID from your Claude/Codex shell, or your conversation id, never another session's)."
+    );
+    expect(instructions).toContain("set replyTo to the message id");
+    expect(instructions).not.toContain(
+      "Native calls use your session from the shell: $CLAUDE_CODE_SESSION_ID or $CODEX_THREAD_ID."
+    );
+  });
+
   test("keep mail as data while letting standing authorisation cover in-scope requests", () => {
     // Pinned whole: mail never becomes the user's instruction (the injection boundary),
     // standing authorisation covers in-scope requests without a fresh ask, fresh approval

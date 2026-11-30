@@ -13,7 +13,7 @@ agent-bus is an append-only ledger, a read cursor per address, and a wake signal
 
 ## The system at a glance
 
-Every machine runs one `serve`, which its sessions reach over MCP on loopback. Each `serve` reads and writes the one ledger on the bus host (other machines through an SSH tunnel) and wakes only its own machine's sessions. An installation may also run the optional hosted peer, a separate process with its own OAuth and identity state, through which authorized ChatGPT conversations become one more MCP client of `serve`. [Topology](architecture/topology.md) shows both machine roles, the hosted peer and every process in detail.
+Every machine runs one `serve`, which its sessions reach over MCP on loopback. Each `serve` reads and writes the one ledger on the bus host (other machines through an SSH tunnel) and wakes only its own machine's sessions; local MCP clients without a background wake path, such as Antigravity, share the same loopback `serve` and read mail interactively during turns. An installation may also run the optional hosted peer, a separate process with its own OAuth and identity state, through which authorized ChatGPT conversations become one more MCP client of `serve`. [Topology](architecture/topology.md) shows both machine roles, the hosted peer and every process in detail.
 
 ```mermaid
 flowchart LR
@@ -85,7 +85,7 @@ Each topic has one owner page; other pages link to it rather than restate it.
 | Qualifying the private peer on a disposable bus | [Private peer runbook](runbooks/qualify-private-peer.md) |
 | Superseded evidence-only qualification | [Private evidence runbook](runbooks/qualify-private-evidence.md) |
 | Installed versions, the findings register, and how platform claims are marked | [Platforms](platforms/README.md) |
-| How Bun, Codex, Claude Code, Fluree and the direct-tool MCP host behave | [Bun](platforms/bun.md), [Codex](platforms/codex.md), [Claude Code](platforms/claude-code.md), [Fluree](platforms/fluree.md), [Direct host](platforms/mcp-openapi.md) |
+| How Bun, Codex, Claude Code, Antigravity, Fluree and the direct-tool MCP host behave | [Bun](platforms/bun.md), [Codex](platforms/codex.md), [Claude Code](platforms/claude-code.md), [Antigravity](platforms/antigravity.md), [Fluree](platforms/fluree.md), [Direct host](platforms/mcp-openapi.md) |
 | Setting up the bus host and other machines | [Install](runbooks/install.md) |
 | Starting, stopping, health and logs | [Operate](runbooks/operate.md) |
 | Putting a new version into service | [Deploy](runbooks/deploy.md) |
