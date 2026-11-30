@@ -4,19 +4,21 @@ Exercise the hosted peer projection and its pinned direct host against a disposa
 
 ## Before you start
 
-Use a development worktree, the pinned Bun and Fluree on `PATH`, `gh` with access to the private host repository, and `openssl` for a disposable local certificate. Put the pinned Bun first on `PATH` for nested commands too, and check `bun --revision` against the [selected host cohort](../platforms/mcp-openapi.md#direct-host-and-http-admission); an absolute parent executable alone does not select nested bare `bun` commands. Older host runtimes are not a supported fallback. The tests start a supervised disposable Fluree instance and never load live provider credentials or a live ledger.
+Use a development worktree, the pinned Bun and Fluree on `PATH`, and `openssl` for a disposable local certificate. Put the pinned Bun first on `PATH` for nested commands too, and check `bun --revision` against the [selected host cohort](../platforms/mcp-openapi.md#direct-host-and-http-admission); an absolute parent executable alone does not select nested bare `bun` commands. Older host runtimes are not a supported fallback. The tests start a supervised disposable Fluree instance and never load live provider credentials or a live ledger.
 
-The Events consumer uses the genuine host package's exported types, not copied interfaces. The full developer installation has an explicit private-artifact prerequisite. Obtain the exact approved archive through its release owner's protected handoff or an authenticated download from the [released host](../platforms/mcp-openapi.md#direct-host-and-http-admission). Set `APPROVED_HOST_ARCHIVE` to that authorized local archive, then from the checkout root:
+The full developer install needs the pinned private host archive. From the checkout root, run the bootstrap below. Downloads require `gh` signed in with read access to `rawr-ai/mcp-openapi`. For an approved local handoff, set `APPROVED_HOST_ARCHIVE` to the archive path and run `bun --no-env-file run bootstrap:private-artifact --from "$APPROVED_HOST_ARCHIVE"`.
 
 ```sh
-mkdir -p dist/private-artifacts
-cp "$APPROVED_HOST_ARCHIVE" dist/private-artifacts/mcp-openapi-2.1.0-a1ca308.tgz
+bun --no-env-file run bootstrap:private-artifact
 HOST_ARCHIVE="$PWD/dist/private-artifacts/mcp-openapi-2.1.0-a1ca308.tgz"
-printf '%s  %s\n' 90ac182ec316eaff54b787573ca076aea5bd98e346d2f6290945f05a4c244cce "$HOST_ARCHIVE" | shasum -a 256 -c -
 bun --no-env-file install --frozen-lockfile --ignore-scripts
 ```
 
-Bun owns package installation and declarations through the relative `file:` dev dependency; no script extracts into `node_modules`. Keep the archive ignored and out of Git. A cold `bun install` cannot acquire the private release by itself, and an anonymous public checkout cannot complete this full developer install without authorized artifact access. CI needs separately authorized private-repository access; the public repository's ordinary token does not imply it. Never put credentials, transient signed URLs or absolute local paths into the manifest or lockfile. The builder separately checks the approved archive, installed raw host entry and host-relative required runtime, then bundles that runtime into the private host module. The native Bus runtime is not upgraded. The review manifest distinguishes the raw entry checksum from the transformed host checksum. These steps do not select a live bundle or change service configuration. *Rehearsed 2026-11-15 with the selected candidate handoff; this is not publication or anonymous installation proof.*
+The bootstrap reports a verified existing archive or stages one after checking its SHA-256. *Rehearsed 2026-11-30* in a fresh clone: authenticated download, reuse, checksum refusal, then a frozen install with the lockfile unchanged.
+
+If the download fails, check repository access or use the approved local handoff. A checksum refusal preserves the existing archive. Obtain the approved bytes and keep the pin. If the helper refuses the destination, resolve the symlink or other unexpected entry before retrying. For rollback, stage the archive pinned by the rollback target before its frozen install. Use that checkout's helper if available, or its recorded archive handoff.
+
+Bun installs the archive from the ignored path and verifies the lockfile integrity. Keep the archive ignored and out of Git; an anonymous checkout, or CI without separately authorized private-repository access, cannot complete this install. Never put credentials, transient signed URLs or absolute local paths into the manifest or lockfile. The builder separately checks the approved archive, installed raw host entry and host-relative required runtime, then bundles that runtime into the private host module. The review manifest distinguishes the raw entry checksum from the transformed host checksum. These steps do not select a live bundle or change service configuration. *Rehearsed 2026-11-15 with the selected candidate handoff.*
 
 The selected host speaks the modern wire contract only. The qualification-only helper sends `server/discover` and the required protocol metadata, asserts the complete-result/server-info envelope, and then checks the independent tool or Events carrier. It qualifies the host's JSON-response path, not general SSE-client interoperability. Legacy SDK `initialize` is not relabelled as modern client proof. The intended saved hosted client remains a separate deployment check; fixture transport changes do not establish its compatibility.
 

@@ -85,7 +85,7 @@ When a decision, constraint or trap changes, `update` its memory instead of addi
 
 ## Verification
 
-Full developer installs and checks require a private host artifact. Follow the [native bootstrap commands](docs/runbooks/qualify-private-peer.md#before-you-start) before `bun install`. The archive stays ignored and Bun manages its relative `file:` dev dependency. Native release packaging uses a separate production-only frozen install; its independence does not establish anonymous full development.
+Full developer installs and checks require the [pinned private archive](docs/runbooks/qualify-private-peer.md#before-you-start) before `bun install` in each new worktree.
 
 `bun test` cannot detect type errors or discarded Effects. After each coherent edit batch, run `bun run check:fast` with the Bun pinned in `package.json`, resolve introduced failures, then continue. Put that Bun first on `PATH` in the command's shell: an absolute `bun run` invocation alone does not select it for nested package scripts.
 
@@ -104,6 +104,7 @@ After compiler or lint-tool upgrades, run `bun run qualify:toolchain`. It checks
 Viewer changes use the [viewer verification lanes](docs/runbooks/viewer.md#verify-the-viewer): direct Bun pure tests for the tight loop, production-component Storybook plays for UI, native local Stagehand for representative connected journeys, and Nx for deterministic local check/build reuse. Never cache browser, integration, live-data or full qualification outcomes. The root tool launcher refuses dotenv before invocation and strips provider/cloud credentials; use the package commands rather than bypassing it. Browser tests have their own [instructions](tests/browser/AGENTS.md). Load the ignored local `agent-bus-workbench` skill where installed; it routes the actual workbench and upstream Browse skill, not the generic resource's older Stagehand API. No upstream skill cache is vendored or edited by this repository.
 
 ```sh
+bun --no-env-file run bootstrap:private-artifact
 bun install                 # also clones the Effect source into .repos/effect
 bun run check
 bun run qualify:fluree      # after upgrading Fluree

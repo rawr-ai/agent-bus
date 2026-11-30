@@ -57,12 +57,13 @@ Plain caveats:
 
 ## Quick start
 
-A source install currently needs a private build dependency, so `bun install` cannot finish without it ([before you start](docs/runbooks/qualify-private-peer.md#before-you-start)). The [install runbook](docs/runbooks/install.md) has the full steps, checks and recovery, and marks which steps are still unverified.
+Source installs require the [pinned private archive](docs/runbooks/qualify-private-peer.md#before-you-start). See the [install runbook](docs/runbooks/install.md) for the full steps, checks and recovery.
 
 You need macOS, the Bun version pinned in [package.json](package.json), the `fluree` CLI and `~/.local/bin` on your `PATH`, and `claude` and/or `codex`. Codex waking also needs the ChatGPT desktop app. Run these on the machine that hosts the bus, from a clean checkout you will keep, because the installed service runs from it:
 
 ```sh
 # 1. Install the bus and its background services
+bun --no-env-file run bootstrap:private-artifact
 bun install --frozen-lockfile --ignore-scripts
 bun run install:launch-agents
 

@@ -8,10 +8,11 @@ For a source build or a new viewer job, use a development checkout containing th
 
 ```sh
 bun --version
+bun --no-env-file run bootstrap:private-artifact
 bun --no-env-file install --frozen-lockfile --ignore-scripts
 ```
 
-Expected: the pinned dependencies install without changing the lockfile. `--ignore-scripts` avoids unrelated preparation work; repository Effect source setup, if needed for contributor research, is a separate existing procedure. Do not disable a minimum-release-age policy to select a newer dependency. *Rehearsed 2026-11-01 in the isolated development worktree; lockfile unchanged.*
+The bootstrap stages the [private archive](qualify-private-peer.md#before-you-start) a fresh worktree needs. Expected: the pinned dependencies install without changing the lockfile. `--ignore-scripts` avoids unrelated preparation work; repository Effect source setup, if needed for contributor research, is a separate existing procedure. Do not disable a minimum-release-age policy to select a newer dependency. *Rehearsed 2026-11-01 in the isolated development worktree; lockfile unchanged.*
 
 ## Build and start
 

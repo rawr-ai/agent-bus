@@ -50,6 +50,7 @@ What each machine needs:
 | Needs | On | Why |
 | --- | --- | --- |
 | macOS and `bun`, at the version pinned in `package.json` | Every machine | The installer writes LaunchAgents and runs `serve` with Bun. It selects `bun` on `PATH`, or an absolute executable supplied with `--bun` |
+| GitHub CLI (`gh`) signed in with read access to `rawr-ai/mcp-openapi`, or the approved archive | Every source install | See the [private archive procedure](qualify-private-peer.md#before-you-start). |
 | The `fluree` CLI on `PATH` | The bus host only | The installer runs the Fluree server from it. Other machines run none ([topology](../architecture/topology.md#two-machine-roles)) |
 | `~/.local/bin` on your shell's `PATH` | Every machine | `agent-bus` is the managed launcher there |
 | The Claude Code CLI, `claude` | Machines with Claude sessions | Registers the MCP server and installs the plugin |
@@ -80,13 +81,14 @@ Expected: the Bun version in `packageManager` in `package.json`; a Fluree versio
 
 State lives in `~/.agent-bus`. An isolated bus for checks, which moves it with the installer's overrides, is in [operate](operate.md).
 
-1. **Install the dependencies,** from the checkout:
+1. **Install the dependencies** from the checkout. See the [private archive procedure](qualify-private-peer.md#before-you-start).
 
    ```sh
+   bun --no-env-file run bootstrap:private-artifact
    bun install --frozen-lockfile
    ```
 
-   Expected: Bun's package summary, and on the first run Effect's source cloned into `.repos/effect` (the `prepare` script). A rerun reports no changes. The selected cohort's cold frozen install and existing-vendor update were *Rehearsed 2026-11-02*; development-only vendor preparation may be skipped for deployment as described in [deploy](deploy.md).
+   The frozen install prints Bun's package summary and clones Effect's source into `.repos/effect` on the first run (the `prepare` script). A rerun reports no changes. The selected cohort's cold frozen install and existing-vendor update were *Rehearsed 2026-11-02*. Deployment may skip development-only vendor preparation. See [deploy](deploy.md).
 
 2. **Run the installer:**
 
@@ -359,13 +361,14 @@ an existing-store authorization. This path does not create a remote ledger or
 grant rights over another installation's imported holdings. Never copy a
 binding or regenerate the identity of an established installation.
 
-1. **Prepare the approved canonical checkout, check [the prerequisites](#before-you-start)** (it needs no `fluree`), **and install the dependencies:**
+1. **Prepare the approved canonical checkout, check [the prerequisites](#before-you-start)** (it needs no `fluree`), **and install the dependencies.** See the [private archive procedure](qualify-private-peer.md#before-you-start).
 
    ```sh
+   bun --no-env-file run bootstrap:private-artifact
    bun install --frozen-lockfile
    ```
 
-   *Unverified*
+   Expect Bun's frozen install summary. *Unverified*.
 
 2. **Check that SSH works without prompts,** with the alias you will give the installer, as the account that owns `~/.agent-bus` on the bus host:
 

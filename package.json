@@ -10,6 +10,7 @@
     "agent-bus": "./src/bin.ts"
   },
   "scripts": {
+    "bootstrap:private-artifact": "./scripts/bootstrap-private-artifact.sh",
     "prepare": "./scripts/prepare-effect.sh",
     "typecheck": "bun --no-env-file scripts/typecheck.ts",
     "lint": "biome check .",
