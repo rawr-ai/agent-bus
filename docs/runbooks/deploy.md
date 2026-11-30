@@ -319,7 +319,7 @@ Confirm that the fetched tool description and schema match the served contract, 
 
 ### Update the existing hosted plugin's skill
 
-First establish **which definition owns the update**. For a GitHub-managed workspace marketplace, update the reviewed content in its existing source and ref; use its scheduled sync or select **Sync now** in the intended workspace. Check the sync report and reread the original plugin there. Do not upload a ZIP or use the Personal save below. A 404 in a different workspace is not evidence that the definition needs to be created. See the [source and update routes](../platforms/mcp-openapi.md#chatgpt-plugin-source-and-update-routes). *Workspace route documented; not rehearsed by the Personal update.*
+First establish **which definition owns the update**. For a GitHub-managed workspace marketplace, update the reviewed content in its existing source and ref; use its scheduled sync or select **Sync now** in the intended workspace. Check the sync report and reread the original plugin there. Do not upload a ZIP or use the Personal save below. A 404 in a different workspace is not evidence that the definition needs to be created. See the [source and update routes](../platforms/mcp-openapi.md#chatgpt-plugin-source-and-update-routes). When that marketplace vendors the skill with Habitat, [advance the hosted skill branch](#advance-the-hosted-skill-branch) instead of editing the skill. *Workspace route documented; not rehearsed by the Personal update.*
 
 For an approved update to an existing Personal definition with `apps: "./.app.json"`, preserve that definition and its app mapping. Stop on a different layout. Keep the package, mapping and private paths out of public records; no server restart, new connection or credential change is needed.
 
@@ -479,6 +479,71 @@ For an approved update to an existing Personal definition with `apps: "./.app.js
    ```
 
    Expected: only the owned staging directory is gone; `rmdir` refuses unexpected leftovers. On a failure, keep the remaining files and inspect them before retrying. *The extraction and retention commands have synthetic coverage; cleanup and rollback through the upload control remain unverified.*
+
+### Advance the hosted skill branch
+
+A workspace marketplace can vendor `plugin/skills/agent-bus` with Habitat's `vendors update` instead of copying it by hand. It tracks `refs/heads/release/hosted`, which names the newest release whose guidance the hosted peer supports. Guidance therefore reaches the hosted client only with a server that can honor it. Tracking `main` would let guidance land first. The marketplace's vendor lock admits one exact commit of this branch, so the branch and the lock move together.
+
+The hosted release is the source commit in the release record for the Bus that the hosted peer's selected source binds to (its `expectedBusVersion`). It is not `main`, the local primary, or the other machine's release. Adopting a marketplace for the first time means authoring its source, provenance, lock and release-input records by hand, because Habitat has no bootstrap command. The marketplace's own README records its update invocation.
+
+1. **Create the branch once, at the commit the lock admits.** With approval, set `release_commit` to the marketplace lock's `admitted.sourceCommit`, which must be the hosted release:
+
+   ```sh
+   (
+   set -eu
+   : "${release_commit:?set release_commit first}"
+   commit=$(git rev-parse --verify "$release_commit^{commit}")
+   test -n "$commit"
+   rc=0
+   git ls-remote --exit-code origin refs/heads/release/hosted >/dev/null || rc=$?
+   if [ "$rc" -ne 2 ]; then
+     echo 'release/hosted exists or the remote is unreachable; use step 2 or retry.' >&2
+     exit 1
+   fi
+   git push origin "${commit}:refs/heads/release/hosted"
+   test "$(git ls-remote origin refs/heads/release/hosted | cut -f1)" = "$commit"
+   )
+   ```
+
+   Expected: the branch exists at exactly that commit. Creating it from `main` or a newer release would put it past the lock, so the first update would author changes instead of converging. Protect the branch against deletion where the repository settings allow. If you also block force-pushes, allow the release operator to bypass the block, because the rollback in step 4 needs one. *Rehearsed 2026-11-30 against a disposable bare remote under zsh and bash:* an unset or empty commit, a second creation and an unreachable remote were refused. Creating the live branch is *Unverified*.
+
+2. **Advance it after each hosted transition.** After the [hosted transition](#when-a-hosted-peer-is-connected) passes its client check, set `release_commit` to the new hosted release and fast-forward the branch to it, never past it:
+
+   ```sh
+   (
+   set -eu
+   : "${release_commit:?set release_commit first}"
+   commit=$(git rev-parse --verify "$release_commit^{commit}")
+   test -n "$commit"
+   git fetch origin refs/heads/release/hosted
+   git merge-base --is-ancestor FETCH_HEAD "$commit"
+   git push origin "${commit}:refs/heads/release/hosted"
+   )
+   ```
+
+   Expected: the ancestry check succeeds and the push fast-forwards. If the branch is already at that commit, the push prints `Everything up-to-date` and nothing else changes. A failed check stops the block before the push. Never force-push this branch outside the rollback in step 4. *Rehearsed 2026-11-30 against a disposable bare remote under zsh and bash:* fast-forward, an up-to-date rerun, and refusal of a backward, unset or empty commit. A live advance is *Unverified*.
+
+3. **Author the marketplace change.** On a new branch of the marketplace repository, run `habitat agent plugins vendors update --source agent-bus`. Pass the marketplace's recorded content workspace, repository identity and content authority, its remote URL, the new branch's ref, its `HEAD` commit and tree, and its release-input path. Every flag is required, and a stale commit or tree is refused as `LocalDrift`. Expected: any advance authors a reviewable change, even when the skill bytes are unchanged, because the lock names the commit. A release that leaves the skill unchanged rewrites only `.habitat/release-input.json` and the source, provenance and lock records under `vendor/`. A release that changes the skill also replaces the vendored skill. Only in that case, bump the plugin's `.codex-plugin/plugin.json` version, which the update never edits. Review and merge each change: skipping one leaves the lock behind the branch. Then sync and reread the plugin as [above](#update-the-existing-hosted-plugins-skill). Don't edit the vendored skill by hand; the next update refuses local edits as drift. *Rehearsed 2026-11-30 against a disposable mirror:* the first update converged with no writes, a local skill edit was refused as drift, and a fast-forward authored exactly the new skill. A live advance is *Unverified*.
+
+4. **On rollback, move guidance first.** As in [release rollback](#release-rollback-and-partial-failure), decide guidance before rebinding the hosted Bus. If the previous server supports the current guidance, leave the branch and marketplace as they are. Otherwise, before the downgrade:
+   - Revert the marketplace merge that admitted the newer release. This restores the skill and all four records together; reverting only the records leaves the newer skill, which is refused as drift.
+   - In the same change, bump the plugin version forward.
+   - Merge, sync and reread the plugin.
+   - Rewind the branch. Set `previous_commit` to the reverted lock's `admitted.sourceCommit`, and `current_tip` to the branch's current commit from `git ls-remote`. Use that tip as the lease:
+
+   ```sh
+   (
+   set -eu
+   : "${current_tip:?}" "${previous_commit:?}"
+   tip=$(git rev-parse --verify "$current_tip^{commit}")
+   prev=$(git rev-parse --verify "$previous_commit^{commit}")
+   test -n "$tip" && test -n "$prev"
+   git merge-base --is-ancestor "$prev" "$tip"
+   git push --force-with-lease="refs/heads/release/hosted:${tip}" origin "${prev}:refs/heads/release/hosted"
+   )
+   ```
+
+   Expected: the hosted client shows the previous guidance before the Bus downgrade, and the branch again matches the lock. If the branch is rewound without reverting the marketplace, the next update is refused as `NonFastForward`, and the records need a reviewed correction. *Rehearsed 2026-11-30 against a disposable bare remote:* the leased rewind succeeded, and a stale lease or a commit that isn't an ancestor of the tip was refused. A live rollback is *Unverified*.
 
 ## Query tools
 
