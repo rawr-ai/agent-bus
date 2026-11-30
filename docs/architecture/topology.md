@@ -95,7 +95,7 @@ flowchart LR
 - **One Bus domain implementation.** The peer holds no Bus logic and no store access. Each admitted call becomes an ordinary MCP exchange with the machine's `serve`, which applies the same ownership, cursors and locks as for a local session.
 - **The external MCP server is the host library, not Effect.** The shared `mcp-openapi` library, built on the MCP SDK and FastMCP, owns the public MCP endpoint, HTTP admission and the OAuth flow. The peer's own adapter is written with Effect: it admits the caller and binds the conversation's session ([connections](connections.md#rules)), then calls `serve` through Effect's MCP client. `serve` itself is Effect's MCP server on loopback, with no OAuth.
 - **A shared library, not a shared process.** Other products build their own hosts from the same library; each runs in its own process with its own configuration and OAuth state. Nothing the peer holds is shared with them or with `serve`.
-- **Separate identity state.** The peer's configuration, principal grants, conversation session key and OAuth token storage are private files that its configuration names. They are not part of `~/.agent-bus`'s own state, `serve` never reads them, and a Bus release or rollback does not carry them ([deploy](../runbooks/deploy.md#when-a-hosted-peer-is-connected)).
+- **Separate identity state.** The peer's configuration, principal grants, conversation session key and OAuth token storage are private files that its configuration names. They are not part of `~/.agent-bus`'s own state, `serve` never reads them, and a Bus release or rollback does not carry them ([deploy](../runbooks/deploy-hosted-peer.md#when-a-hosted-peer-is-connected)).
 
 ### Processes
 
@@ -163,7 +163,7 @@ Each LaunchAgent keeps its process alive (`KeepAlive`, restarted at most every 1
 | Nothing but the port a `serve` binds keeps a second one off a machine: another `serve` on a different `AGENT_BUS_PORT` against the same ledger would have its own locks and marks | **Known limit** (inferred from the code) |
 | `serve`'s memory is lost on restart, which costs at most one extra wake per address and ends held search rankings, whose next pages are then refused | **Accepted** |
 | A binding change reaches newly started hooks immediately and `serve` only at its restart; waiting hooks retain their loaded cohort | **Known limit** |
-| Launcher, viewer and plugin selection are separate changes; failure between them can leave split bindings | **Known limit**; inspect per-surface agreement and restore one reviewed cohort ([deploy](../runbooks/deploy.md#release-rollback-and-partial-failure)) |
+| Launcher, viewer and plugin selection are separate changes; failure between them can leave split bindings | **Known limit**; inspect per-surface agreement and restore one reviewed cohort ([deploy](../runbooks/deploy-activate.md#release-rollback-and-partial-failure)) |
 | A normal serving binding proves a history floor, not that a restored copy has every later commit | **Known limit**; deliberate restore also verifies the last independently known cut and checks pending mail and acknowledgements ([recovery](../runbooks/recover.md)) |
 
 ## Rests on

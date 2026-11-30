@@ -31,8 +31,8 @@ Read AGENTS.md, the commission and its existing release decision or handoff.
 When resuming an interrupted release, reconcile recorded and observed bindings
 within the affected scope. Start with docs/runbooks/deploy.md and follow the
 affected installation, upgrade, operation, recovery or hosted-peer lane;
-docs/runbooks/viewer.md covers the viewer. Deploy's "When a hosted peer is
-connected" section covers the separate host's version binding. Trace the
+docs/runbooks/viewer.md covers the viewer. docs/runbooks/deploy-hosted-peer.md
+covers the separate host's version binding. Trace the
 relevant topology, delivery, interfaces and trust through docs/architecture/ and
 applicable docs/platforms/ claims. Load the relevant Graphite, Bun and domain
 skills, following their references and installed tools; use the agent-bus skill

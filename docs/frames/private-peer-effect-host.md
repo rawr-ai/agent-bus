@@ -83,7 +83,7 @@ discovery support, automatic Work invocation ownership, renewal or compaction.
 
 Current-state code recovery, actual saved-client exchange, any temporary Work
 observation and exact cleanup need a separately admitted consumer interval under
-[deployment](../runbooks/deploy.md#when-a-hosted-peer-is-connected). Preserve the
+[deployment](../runbooks/deploy-hosted-peer.md#when-a-hosted-peer-is-connected). Preserve the
 existing grants, keys, resources, OAuth/watch state, native servers and tunnels.
 No state initialization, snapshot rewind, new public route or activation is
 part of this source qualification. A successful successor cannot retrospectively

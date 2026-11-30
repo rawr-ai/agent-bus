@@ -14,7 +14,7 @@ Use this when the bus misbehaves: each symptom, how to check it, the fix and how
 
 | Symptom | Check | Fix | Verify |
 | --- | --- | --- | --- |
-| `agent-bus peers` says `MCP HTTP request failed`; `serve`'s job is `spawn scheduled`, or its log repeats an error | `launchctl print` for the job, and the end of the log | By the log line: [port held](#the-port-is-held), [config file](#the-config-file-is-bad), [bun missing](#bun-is-missing-from-the-plist) | `curl http://127.0.0.1:8096/health` answers `ok` |
+| `agent-bus peers` says `MCP HTTP request failed`; `serve`'s job is `spawn scheduled`, or its log repeats an error | `launchctl print` for the job, and the end of the log | By the log line, see [serve won't start](#serve-wont-start) | `curl http://127.0.0.1:8096/health` answers `ok` |
 | `serve` answers, but calls fail with `Transport error` or `Fluree 401`, or its log warns every 5 s | `curl http://127.0.0.1:8095/health` | [Fluree is down or unreachable](#fluree-is-down-or-unreachable) | The warnings stop and `agent-bus peers` lists the peers |
 | Fluree's job is `spawn scheduled`, or an unauthenticated request to it isn't refused | Its log, and the 401/200 test | [Fluree won't start, or the token isn't enforced](#fluree-wont-start-or-the-token-isnt-enforced) | 401 without the token, 200 with it |
 | On another machine, Fluree's port doesn't answer, but the bus host's does | The tunnel job and its log | [The tunnel is down](#the-tunnel-is-down) | The port answers; `serve`'s warnings stop |
@@ -56,11 +56,11 @@ While the cause stands, the job stays in `state = spawn scheduled` and launchd t
 If this installation previously had an identity, check access to
 `installation-id` in its bus state directory and restore a lost or damaged file
 from this installation's own backup; do not generate a replacement or copy
-another machine's file. Then [check that `serve` restarted](deploy.md#check-that-serve-restarted).
+another machine's file. Then [check that `serve` restarted](deploy-checks.md#check-that-serve-restarted).
 If the original cannot be recovered, keep the job held for reviewed repair.
 *Unverified as an installed recovery procedure; startup refusal is tested on a disposable state directory.*
 
-For a genuinely pre-identity installation, the [one-time upgrade](deploy.md#switch-to-stable-native-delivery)
+For a genuinely pre-identity installation, the [one-time upgrade](deploy-transitions.md#switch-to-stable-native-delivery)
 describes the earlier file-based rollout and its approved source. The current
 initializer refuses a nonempty pre-identity root; a direct upgrade from that
 state is not supported by this procedure. Preserve the root and use a reviewed
@@ -296,7 +296,7 @@ The plugin's hook waits in `bus_wake` and exits 2 with a line when mail arrives.
 
    | You see | Means | Do |
    | --- | --- | --- |
-   | Nothing for the address, though mail arrived | It may lack its own `codexThreadId` or be joined from another installation. An old hostname-only join cannot wake after the upgrade | Check the [native join](launch-agents.md#start-a-codex-thread-the-bus-can-wake) and the [one-time upgrade](deploy.md#switch-to-stable-native-delivery). `agent-bus peers` shows the runtime and descriptive host, not the installation match |
+   | Nothing for the address, though mail arrived | It may lack its own `codexThreadId` or be joined from another installation. An old hostname-only join cannot wake after the upgrade | Check the [native join](launch-agents.md#start-a-codex-thread-the-bus-can-wake) and the [one-time upgrade](deploy-transitions.md#switch-to-stable-native-delivery). `agent-bus peers` shows the runtime and descriptive host, not the installation match |
    | `Waking …: another Codex process holds its thread` | An app-server holds the thread and should run the nudge on its own poll (within about 10 s when idle, after the current turn when busy) | Wait, then step 3 |
    | `Not borrowing …: <reason>` | The thread can't be borrowed, so its nudge waits until the thread is next loaded | The [reasons](#why-a-thread-isnt-borrowed) |
    | `Could not wake …: <method>: <reason>. Next attempt in …` | A Codex step failed | The [failures](#why-a-wake-fails) |
@@ -475,7 +475,7 @@ A read or wait that refuses its oldest commit group has not advanced the cursor.
 
 ## Cursor format transition refused
 
-Follow the [deployment gate](deploy.md#change-the-cursor-format). Keep the owned writer disabled and stopped; preserve both directories, recognizable interrupted files, and any archived generations. Do not fall back to an older launcher against retained files or pick a cursor from the numerical maximum, minimum or preserved filename casing. An old aliased file cannot tell which address moved it. Use `cursor_cli` as defined in the deployment gate. These operator recovery steps are *Unverified on an installed service*.
+Follow the [deployment gate](deploy-transitions.md#change-the-cursor-format). Keep the owned writer disabled and stopped; preserve both directories, recognizable interrupted files, and any archived generations. Do not fall back to an older launcher against retained files or pick a cursor from the numerical maximum, minimum or preserved filename casing. An old aliased file cannot tell which address moved it. Use `cursor_cli` as defined in the deployment gate. These operator recovery steps are *Unverified on an installed service*.
 
 1. **Check the phase.** For a legacy import refusal, run `cursor_cli --action check` and retain the outcome privately. Expect a named legacy file and its first refusal (ambiguous, unattributed, damaged or ahead of the ledger), or a count and first holder when currently held local positions are missing. The holder diagnostic identifies the exact file and, where representable, its prior legacy filename. Inspect only the named incarnation. A query failure is not proof that its history was empty. Finder's `.DS_Store` and verified AppleDouble sidecars are not cursor positions and may coexist with them; a genuine `._` address remains a real cursor.
 
