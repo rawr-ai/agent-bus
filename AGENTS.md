@@ -18,7 +18,7 @@ Place content by its kind first, then by the concern or task it serves; never by
 | A new… | goes to | never |
 | --- | --- | --- |
 | fact about how Codex, Claude Code or Fluree behaves | `docs/platforms/<platform>.md`, marked verified live, read in code or inferred, with the version it was observed on; plus a row in the findings register when an upgrade could change it | restated elsewhere; other pages link to it |
-| rule, behaviour, reason or limit of agent-bus | the `docs/architecture/` page that owns the concern, in that page's fixed section | a second architecture page, the README or the overview |
+| rule, behaviour, reason or limit of agent-bus | the `docs/architecture/` page that owns the concern, in that page's fixed section | a second architecture page, the README or the overview, beyond the README's short support summary that links to its owner |
 | procedure an operator follows | `docs/runbooks/<task>.md` | inside reference pages, beyond a link |
 | guidance for agents using the bus | the skill; a single call's contract goes in that tool's description | the MCP instructions, beyond their minimum protocol |
 | plan, measurement, qualification or review of a release | that release's frame | current pages, except a verified fact or limit promoted to its owner |
