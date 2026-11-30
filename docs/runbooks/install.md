@@ -10,14 +10,14 @@ Earlier full-install rehearsal marks refer to the previous installer. The manage
 
 The full first-install and add-machine procedures below are the supported **source bootstrap**: install from the approved canonical checkout that `serve` will run, kept clean and detached ([deploy](deploy.md#before-you-start)). This binds the managed launcher to that checkout and an exact Bun executable; moving either requires controlled rebinding.
 
-An established installation can instead use [packaged deployment](deploy.md#deploy-a-packaged-release), now activated on the paired installations: its launcher binds a sealed release's own Bun, CLI/server and hooks, not the checkout. It needs this installation's existing valid `installation-id` and creates none. It does not provision Fluree or a tunnel. Keep the source bootstrap and rollback material; a release is not a replacement for first provisioning. Qualification and live-client limits are recorded separately in the deploy procedure.
+An established installation can instead use [packaged deployment](deploy-activate.md#deploy-a-packaged-release), now activated on the paired installations: its launcher binds a sealed release's own Bun, CLI/server and hooks, not the checkout. It needs this installation's existing valid `installation-id` and creates none. It does not provision Fluree or a tunnel. Keep the source bootstrap and rollback material; a release is not a replacement for first provisioning. Qualification and live-client limits are recorded separately in the deploy procedure.
 
 The paired file-to-ledger transition is limited to its identified existing
 installations. An additional fresh installation cannot yet attach to a migrated
 ledger whose ownership era was introduced after its first commit; do not
 initialize a replacement identity or delete transition evidence to force it.
 New installations may attach to an existing ledger born with the current era.
-See [deployment](deploy.md#import-file-positions-into-the-ledger) for the
+See [deployment](deploy-transitions.md#import-file-positions-into-the-ledger) for the
 paired transition and its held-state requirements.
 
 Before treating an absent serve plist as a fresh installation, also establish
@@ -216,7 +216,7 @@ Expected: `Status: ✔ Connected` and the URL for Claude Code; `enabled: true` a
 
 MCP registration exposes tools and the skill resources to supporting clients; it does not install the native hooks or establish that a client loads the skill. Choose one plugin distribution owner for the machine before installing native plugins:
 
-- **Curated `rawr-hq` marketplace (recommended when Habitat manages agent plugins on the machine):** `agent-bus` ships as `agent-bus@rawr-hq` for Claude Code and Codex and as `~/.gemini/config/plugins/agent-bus` for Antigravity, converged together by `habitat agent plugins sync --channel current-main`. Do not create `~/.local/share/agent-bus/marketplace` or install `agent-bus@agent-bus` alongside it: hooks invoke the managed `~/.local/bin/agent-bus` launcher, so daemon and CLI releases advance independently of the plugin unless `plugin/` itself changed ([deploy](deploy.md#deploy-a-packaged-release)). To retire an existing standalone marketplace installation in favor of `rawr-hq`, remove `agent-bus@agent-bus` and the `agent-bus` marketplace from both native clients with the four removal commands below, remove `~/.local/share/agent-bus/marketplace` once neither client references it, then converge `claude`, `codex` and `agy` targets through Habitat and check Antigravity with `agy plugin list` alongside `claude plugin list` and `"$CODEX_BIN" plugin list --marketplace rawr-hq --json` (on release-bound installations, `release.js status` additionally checks Claude/Codex registration topology, not Antigravity or source-bound launchers). *Native remove command flags checked read-only 2026-11-11; full live retirement cutover remains Unverified.*
+- **Curated `rawr-hq` marketplace (recommended when Habitat manages agent plugins on the machine):** `agent-bus` ships as `agent-bus@rawr-hq` for Claude Code and Codex and as `~/.gemini/config/plugins/agent-bus` for Antigravity, converged together by `habitat agent plugins sync --channel current-main`. Do not create `~/.local/share/agent-bus/marketplace` or install `agent-bus@agent-bus` alongside it: hooks invoke the managed `~/.local/bin/agent-bus` launcher, so daemon and CLI releases advance independently of the plugin unless `plugin/` itself changed ([deploy](deploy-activate.md#deploy-a-packaged-release)). To retire an existing standalone marketplace installation in favor of `rawr-hq`, remove `agent-bus@agent-bus` and the `agent-bus` marketplace from both native clients with the four removal commands below, remove `~/.local/share/agent-bus/marketplace` once neither client references it, then converge `claude`, `codex` and `agy` targets through Habitat and check Antigravity with `agy plugin list` alongside `claude plugin list` and `"$CODEX_BIN" plugin list --marketplace rawr-hq --json` (on release-bound installations, `release.js status` additionally checks Claude/Codex registration topology, not Antigravity or source-bound launchers). *Native remove command flags checked read-only 2026-11-11; full live retirement cutover remains Unverified.*
 
 - **Standalone source or release marketplace (when `rawr-hq` is not used):** choose the marketplace for the installed binding. For a source bootstrap, from the approved checkout:
 
@@ -280,7 +280,7 @@ What to know about it:
 - **Its hooks run the managed launcher:** `claude-wake` for mail and `compact-context --runtime claude` for ownership context. The launcher selects source or a release; a newly started hook uses that binding, while an already-waiting hook keeps its loaded code until it rearms ([delivery](../architecture/delivery.md#claude-code-sessions)).
 - **Both commands use the managed launcher's exact Bun**, not the `PATH` inherited from Claude Code.
 - **It needs the same `AGENT_BUS_PORT` as `serve`,** or neither set.
-- **Deploy `serve` before the plugin,** so the hook finds `bus_wake` ([deploy](deploy.md#when-the-plugin-changed)).
+- **Deploy `serve` before the plugin,** so the hook finds `bus_wake` ([deploy](deploy-activate.md#when-the-plugin-changed)).
 
 ### After a change to the plugin
 

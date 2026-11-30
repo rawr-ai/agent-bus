@@ -88,7 +88,7 @@ Each topic has one owner page; other pages link to it rather than restate it.
 | How Bun, Codex, Claude Code, Antigravity, Fluree and the direct-tool MCP host behave | [Bun](platforms/bun.md), [Codex](platforms/codex.md), [Claude Code](platforms/claude-code.md), [Antigravity](platforms/antigravity.md), [Fluree](platforms/fluree.md), [Direct host](platforms/mcp-openapi.md) |
 | Setting up the bus host and other machines | [Install](runbooks/install.md) |
 | Starting, stopping, health and logs | [Operate](runbooks/operate.md) |
-| Putting a new version into service | [Deploy](runbooks/deploy.md) |
+| Putting a new version into service | [Deploy](runbooks/deploy.md), with [activate](runbooks/deploy-activate.md), [checks](runbooks/deploy-checks.md), [hosted peer](runbooks/deploy-hosted-peer.md), [hosted guidance](runbooks/deploy-hosted-guidance.md) and [one-time transitions](runbooks/deploy-transitions.md) |
 | Capturing and verifying isolated provider copies before recovery | [Provider copies](runbooks/recover-provider-copy.md) |
 | Starting sessions the bus can wake | [Launch agents](runbooks/launch-agents.md) |
 | Publishing and reading orientation guidance | [Orientation runbook](runbooks/orientation.md) |

@@ -1,13 +1,13 @@
 # Recover provider copies
 
-Use this runbook to capture the installed Bus provider's entire store and prove that a private working copy recovers the expected ledger. For the one-time [mailbox retirement](deploy.md#retire-paired-mailbox-evidence), use the **same pinned provider executable** for the live store and the working copy. This is not a provider upgrade, a mailbox import, or authority to replace a live store. The [original paired transition](https://github.com/rawr-ai/agent-bus/blob/a32ae0aecb3413e1e04363f464242ae1a9136418/docs/runbooks/recover-provider-copy.md) is historical.
+Use this runbook to capture the installed Bus provider's entire store and prove that a private working copy recovers the expected ledger. For the one-time [mailbox retirement](deploy-transitions.md#retire-paired-mailbox-evidence), use the **same pinned provider executable** for the live store and the working copy. This is not a provider upgrade, a mailbox import, or authority to replace a live store. The [original paired transition](https://github.com/rawr-ai/agent-bus/blob/a32ae0aecb3413e1e04363f464242ae1a9136418/docs/runbooks/recover-provider-copy.md) is historical.
 
 ## Before you start
 
 - Release Operations needs the human's explicit authorization to stop the dedicated Bus provider. General release approval is not permission for database downtime. Without it, do not hold writers or stop the provider. A qualified storage-level snapshot could avoid a stop; a copy of a running directory or an RDF export cannot.
 - Identify the exact native service on each machine and the existing private host. Before sampling the cut, hold every writer, prove its process exited and its listener closed, and settle outstanding operations. Leave the tunnels, other Fluree jobs and credentials alone. The helper checks the **local** writer only; it does not establish the remote or hosted holds.
 - Keep separate evidence for **H/K** (original import), **R** (the committed history in the serving binding), and **S** (the current or last-known approved recovery point). Record S, its full native commit CID and ledger incarnation independently of the backup that will be tested. R and S may coincide at handoff. After later writes, R still establishes lineage but no longer establishes freshness. Retain independent receipts for a representative pending and acknowledged message.
-- Verify the pinned executable, original provider plist, canonical store and loopback port. Use only the installed service-specific binary. Never run a general installer to repair it. Use a private local parent, with space for the capture and an independent working copy. Exclude it from sync and off-host backups. Preserve both machines' protected admission and identity records as directed in [deploy](deploy.md#retire-paired-mailbox-evidence); a database backup cannot replace those records.
+- Verify the pinned executable, original provider plist, canonical store and loopback port. Use only the installed service-specific binary. Never run a general installer to repair it. Use a private local parent, with space for the capture and an independent working copy. Exclude it from sync and off-host backups. Preserve both machines' protected admission and identity records as directed in [deploy](deploy-transitions.md#retire-paired-mailbox-evidence); a database backup cannot replace those records.
 
 ### Load the steps
 
@@ -204,7 +204,7 @@ stop_copy() {
    stop_copy
    ```
 
-   Expect the isolated PID to exit and its own port to close. Keep the master capture, manifest, independent cut, identity evidence, and protected receipts. The working files contain private mail and credentials; do not attach them to a PR or transfer them through the Bus. If this is a retirement handoff, return to [deploy](deploy.md#retire-paired-mailbox-evidence) with application writers still held. Verify representative delivery there using the actual owners, not by reading their live inboxes as the operator. *Rehearsed 2026-11-26* for PID-owned cleanup; actual retirement and owner delivery are separate deployment checks.
+   Expect the isolated PID to exit and its own port to close. Keep the master capture, manifest, independent cut, identity evidence, and protected receipts. The working files contain private mail and credentials; do not attach them to a PR or transfer them through the Bus. If this is a retirement handoff, return to [deploy](deploy-transitions.md#retire-paired-mailbox-evidence) with application writers still held. Verify representative delivery there using the actual owners, not by reading their live inboxes as the operator. *Rehearsed 2026-11-26* for PID-owned cleanup; actual retirement and owner delivery are separate deployment checks.
 
 ## If it fails
 

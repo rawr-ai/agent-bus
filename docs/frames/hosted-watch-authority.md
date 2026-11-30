@@ -1,6 +1,6 @@
 # Explicit hosted watch authority
 
-The prepared-watch release separates notification authority from ordinary conversation identity. Current contracts belong to [interfaces](../architecture/interfaces.md#hosted-events), trust rules to [connections](../architecture/connections.md#rules), and operator steps to [deploy](../runbooks/deploy.md#when-a-hosted-peer-is-connected).
+The prepared-watch release separates notification authority from ordinary conversation identity. Current contracts belong to [interfaces](../architecture/interfaces.md#hosted-events), trust rules to [connections](../architecture/connections.md#rules), and operator steps to [deploy](../runbooks/deploy-hosted-peer.md#when-a-hosted-peer-is-connected).
 
 ## Objective and decision
 
@@ -36,4 +36,4 @@ Power-loss guarantees, other-user filesystem ownership and rollback to an identi
 | Rule | [Connections rule 17](../architecture/connections.md#rules) |
 | Agent guidance | [Hosted runtimes](../../plugin/skills/agent-bus/references/runtimes.md#hosted-chatgpt) |
 | Platform claim | [Optional Events](../platforms/mcp-openapi.md#optional-events) |
-| Procedure | [Hosted deployment](../runbooks/deploy.md#when-a-hosted-peer-is-connected), [qualification](../runbooks/qualify-private-peer.md) |
+| Procedure | [Hosted deployment](../runbooks/deploy-hosted-peer.md#when-a-hosted-peer-is-connected), [qualification](../runbooks/qualify-private-peer.md) |
