@@ -1,6 +1,6 @@
 # Delivery: how mail reaches each kind of session
 
-How agent-bus wakes the session that holds an address when the address has unread mail: the Claude Code hook, and the Codex nudge with its borrow, removal, eligibility and reconcile. Addresses, ownership, the ledger and cursors are in [messaging](messaging.md); where each process runs, in [topology](topology.md); what `serve` may touch and what it trusts, in [connections](connections.md); the tools and configuration, in [interfaces](interfaces.md). The Codex and Claude Code behaviour this rests on is in [platforms](../platforms/README.md).
+How agent-bus wakes the session that holds an address when the address has unread mail: the Claude Code hook, the Codex nudge with its borrow, removal, eligibility and reconcile, and why interactive clients such as Antigravity read during turns instead. Addresses, ownership, the ledger and cursors are in [messaging](messaging.md); where each process runs, in [topology](topology.md); what `serve` may touch and what it trusts, in [connections](connections.md); the tools and configuration, in [interfaces](interfaces.md). The Codex, Claude Code and Antigravity behaviour this rests on is in [platforms](../platforms/README.md).
 
 To learn whether a session will be woken, read the [next section](#will-a-session-be-woken) and its table, then [inactivity and mutes](#when-unread-mail-doesnt-wake-inactivity-and-mutes); to cite a rule, see [Rules](#rules); the mechanism for each runtime, its wake state and its timings lie between them.
 
@@ -58,6 +58,7 @@ This is the one full table of who is woken; the README carries only a short summ
 | Codex `codex` TUI, or a desktop SSH project | **Yes**, within seconds while the daemon has it loaded, with or without a client attached; after the current turn when busy. Once unloaded, or after a daemon stop, only if it is eligible | A nudge in its queue, run by the daemon, which `serve` borrows the thread into again, starting the daemon if it isn't running |
 | `codex exec` | **Mail sent after the run exits: yes**, borrowed like any thread loaded nowhere. **Mail sent while it runs: no.** The run may take the nudge and exit mid-turn, which leaves the thread interrupted, so it isn't borrowed until it gets new input ([limits](#for-codex-threads)) | A nudge in its queue. A delegate that is done should `bus_leave`, or reconciles keep waking it |
 | A Codex or Claude subagent | **Never directly** | Through its parent. A Codex subagent's queue refuses the nudge (rule 13); a Claude subagent shares its parent's session id, so its mail wakes the parent |
+| Antigravity conversation, or an Antigravity subagent with its own address | **No**: Antigravity has no background wake hook or external turn queue ([platforms: Antigravity](../platforms/antigravity.md#session-identity-and-waking)) | Interactive pull over Streamable HTTP: joins with runtime `other` and its conversation UUID as `session`, then calls `bus_read`, `bus_attention` or `bus_wait` during turns |
 | Hosted client with an accepted [Events watch](interfaces.md#hosted-events) for an authorized `chatgpt/` holding | **May be notified.** An accepted watch does not establish that the client woke or acted. | `mail.wake` names only the address. The owning conversation calls `bus_read` for the mail. |
 | Other clients, including hosted clients without an accepted watch | **No automatic wake** | They call `bus_read` or `bus_wait` |
 
@@ -244,6 +245,12 @@ The native plugin also declares a synchronous compact-only `SessionStart` comman
 
 This new lookup/helper changes no ledger, cursor, activity, hooked bit, waiter or wake mark. Claude's existing asynchronous compact wake remains separate and intentionally retains its fresh-ring behavior. No-mail compaction can therefore recover ownership context without manufacturing a mail wake. Failures and overflow are quiet rather than a misleading partial ownership list. Native installed recovery has been qualified for the bounded manual CLI cases and composition described on the platform pages; each activation still needs the owner-controlled checks in [install](../runbooks/install.md#after-a-change-to-the-plugin).
 
+### Antigravity sessions
+
+Antigravity conversations connect directly to the machine's loopback `serve` over Streamable HTTP ([platforms: Antigravity](../platforms/antigravity.md#mcp-client-and-transport)) and join an `agy/<task>` address with `runtime` set to `other` and their conversation UUID as `session`. Because Antigravity supports only synchronous command hooks and exposes no external queue or idle-session wake path ([platforms: Antigravity](../platforms/antigravity.md#plugins-and-hooks)), `serve` attempts no background wake for them. Senders addressing an unjoined `agy/` address still receive `not-joined` in `bus_publish`'s `wake` notice; once joined under `other`, the holding is recorded as interactive rather than lacking a native prerequisite ([interfaces](interfaces.md#bus_publish)).
+
+Sessions participate interactively during turns with `bus_read`, `bus_attention` or bounded `bus_wait`, and recover holdings explicitly with `bus_owned_addresses` and `bus_orient` (there is no compact-recovery hook for Antigravity). Each Antigravity subagent has its own conversation UUID: either the parent holds the address and relays, or an MCP-enabled subagent commissioned to coordinate directly joins its own `agy/<task>` address with its own UUID.
+
 ## Rules
 
 1. **A wake only signals; the owner's read delivers.** A change in the ledger only wakes readers. Reading from the address's cursor, under its lock, decides what is delivered, and a cursor advances only after a complete read. Only the owning session's read (`bus_read`, or `bus_wait` within a turn) marks its mail read.
@@ -392,6 +399,10 @@ Claude Code ([platforms: Claude Code](../platforms/claude-code.md)):
 - [hooks](../platforms/claude-code.md#hooks): `asyncRewake` waking idle sessions on exit 2, `SessionStart` starting a turn, the `timeout` as a kill deadline, the session id in the input, Claude Code's environment, and `claude -p` ending async hooks;
 - [session ids](../platforms/claude-code.md#session-ids): how `/clear`, forks and subagents change or share the id;
 - [plugin monitors](../platforms/claude-code.md#plugin-monitors), [the session inbox socket](../platforms/claude-code.md#the-session-inbox-socket) and [channels](../platforms/claude-code.md#channels): the routes rejected in [Why](#the-claude-wake).
+
+Antigravity ([platforms: Antigravity](../platforms/antigravity.md)):
+- [MCP client and transport](../platforms/antigravity.md#mcp-client-and-transport): user-scope Streamable HTTP connection to loopback `serve`;
+- [plugins and hooks](../platforms/antigravity.md#plugins-and-hooks) and [session identity and waking](../platforms/antigravity.md#session-identity-and-waking): synchronous-only hooks, distinct conversation UUIDs and interactive pull-only participation.
 
 Fluree ([platforms: Fluree](../platforms/fluree.md#the-event-stream)): the event stream that signals ledger changes.
 

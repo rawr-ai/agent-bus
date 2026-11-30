@@ -15,6 +15,8 @@ import {
   clientBin,
   clientPlugin,
   type Launchd,
+  main,
+  marketplaceDir,
   nativeClientList,
   pendingStart,
   releaseLauncher,
@@ -123,6 +125,7 @@ test("every surface exactly on the launcher's release agrees", () => {
   expect(report()).toMatchObject({
     launcher: "release",
     launcherRelease: ID,
+    marketplace: "release",
     pluginRelease: ID,
     serve: "running",
     serveRelease: ID,
@@ -130,8 +133,13 @@ test("every surface exactly on the launcher's release agrees", () => {
     viewerJob: "running",
     viewerRunningRelease: ID,
     viewerStartPending: false,
-    claudePlugin: { state: "installed", versions: [ID], enabled: true },
-    codexPlugin: { state: "installed", versions: [ID], enabled: true },
+    claudePlugin: {
+      state: "installed",
+      marketplaces: ["agent-bus"],
+      versions: [ID],
+      enabled: true,
+    },
+    codexPlugin: { state: "installed", marketplaces: ["agent-bus"], versions: [ID], enabled: true },
     agree: true,
   });
 });
@@ -172,6 +180,14 @@ const disagreements: Array<[string, () => void]> = [
     "Codex holding an old version beside this one",
     () => (world.codex = codexList("1.0.0-bbbbbbbbbbbb", ID)),
   ],
+  [
+    "Claude holding duplicate identical registrations of this release",
+    () => (world.claude = claudeList(ID, ID)),
+  ],
+  [
+    "Codex holding duplicate identical registrations of this release",
+    () => (world.codex = codexList(ID, ID)),
+  ],
   ["a client that cannot answer", () => (world.codex = { status: 1, stdout: "" })],
   [
     "Claude holding the plugin disabled",
@@ -190,6 +206,11 @@ const disagreements: Array<[string, () => void]> = [
     () => (world.claude = claudeEntries([{ version: ID, enabled: undefined }])),
   ],
   ["a client that answers nonsense", () => (world.claude = { status: 0, stdout: "{}" })],
+  [
+    "Claude holding agent-bus@rawr-hq beside standalone agent-bus@agent-bus at the same version",
+    () =>
+      (world.claude = claudeEntries([{ version: ID }, { id: "agent-bus@rawr-hq", version: ID }])),
+  ],
   [
     "an unfinished viewer start",
     () => {
@@ -264,4 +285,525 @@ test("an unfinished viewer start is found beside the release without naming a di
   mkdirSync(bindingsOf(other(R)), { recursive: true });
   writeFileSync(pendingStart(bindingsOf(other(R)), VIEWER), `${VIEWER}\n`);
   expect(unnamed().viewerStartPending).toBe(true);
+});
+
+const rawrClaudeEntries = (entries: Array<Record<string, unknown>>) => ({
+  status: 0,
+  stdout: JSON.stringify([
+    { id: "dev@rawr-hq", version: "1.0.0", enabled: true },
+    ...entries.map((entry) => ({
+      id: "agent-bus@rawr-hq",
+      version: "1.0.0",
+      enabled: true,
+      ...entry,
+    })),
+  ]),
+});
+const rawrCodexEntries = (entries: Array<Record<string, unknown>>) => ({
+  status: 0,
+  stdout: JSON.stringify({
+    installed: [
+      {
+        pluginId: "dev@rawr-hq",
+        name: "dev",
+        marketplaceName: "rawr-hq",
+        version: "1.0.0",
+        installed: true,
+        enabled: true,
+      },
+      ...entries.map((entry) => ({
+        pluginId: "agent-bus@rawr-hq",
+        name: "agent-bus",
+        marketplaceName: "rawr-hq",
+        version: "1.0.0",
+        installed: true,
+        enabled: true,
+        ...entry,
+      })),
+    ],
+    available: [],
+  }),
+});
+
+test("curated rawr-hq plugin installations agree once the standalone marketplace is retired", () => {
+  rmSync(paths().marketplace, { recursive: true, force: true });
+  world.claude = rawrClaudeEntries([{}]);
+  world.codex = rawrCodexEntries([{}]);
+
+  expect(report()).toMatchObject({
+    launcher: "release",
+    launcherRelease: ID,
+    marketplace: "absent",
+    pluginRelease: null,
+    serve: "running",
+    serveRelease: ID,
+    viewer: "release",
+    viewerJob: "running",
+    viewerRunningRelease: ID,
+    viewerStartPending: false,
+    claudePlugin: {
+      state: "installed",
+      marketplaces: ["rawr-hq"],
+      versions: ["1.0.0"],
+      enabled: true,
+    },
+    codexPlugin: {
+      state: "installed",
+      marketplaces: ["rawr-hq"],
+      versions: ["1.0.0"],
+      enabled: true,
+    },
+    agree: true,
+  });
+
+  // Explicit `--marketplace none` agrees with rawr-hq clients (including one excluded client)
+  // and when both clients are excluded, while refusing standalone `agent-bus@agent-bus` clients.
+  world.codex = null;
+  expect(
+    status({
+      ...paths(),
+      marketplace: null,
+      label: SERVE,
+      viewerLabel: VIEWER,
+      clients,
+      launchd,
+      processOf,
+    })
+  ).toMatchObject({
+    marketplace: "excluded",
+    pluginRelease: null,
+    codexPlugin: { state: "excluded" },
+    agree: true,
+  });
+
+  world.claude = null;
+  expect(
+    status({
+      ...paths(),
+      marketplace: null,
+      label: SERVE,
+      viewerLabel: VIEWER,
+      clients,
+      launchd,
+      processOf,
+    })
+  ).toMatchObject({
+    marketplace: "excluded",
+    claudePlugin: { state: "excluded" },
+    codexPlugin: { state: "excluded" },
+    agree: true,
+  });
+
+  world.claude = claudeList(ID);
+  world.codex = codexList(ID);
+  expect(
+    status({
+      ...paths(),
+      marketplace: null,
+      label: SERVE,
+      viewerLabel: VIEWER,
+      clients,
+      launchd,
+      processOf,
+    })
+  ).toMatchObject({
+    marketplace: "excluded",
+    agree: false,
+  });
+});
+
+const rawrDisagreements: Array<[string, () => void]> = [
+  [
+    "a leftover standalone marketplace link beside rawr-hq clients",
+    () => {
+      world.claude = rawrClaudeEntries([{ version: ID }]);
+      world.codex = rawrCodexEntries([{ version: ID }]);
+      mkdirSync(paths().marketplace, { recursive: true });
+      symlinkSync(join(R, "plugin"), join(paths().marketplace, "plugin"));
+    },
+  ],
+  [
+    "an empty leftover standalone marketplace directory",
+    () => mkdirSync(paths().marketplace, { recursive: true }),
+  ],
+  [
+    "Claude holding both agent-bus@agent-bus and agent-bus@rawr-hq at the same version and enabled state",
+    () => {
+      world.claude = rawrClaudeEntries([
+        { version: ID, enabled: true },
+        { id: "agent-bus@agent-bus", version: ID, enabled: true },
+      ]);
+      world.codex = rawrCodexEntries([{ version: ID, enabled: true }]);
+    },
+  ],
+  [
+    "Codex holding both agent-bus@agent-bus and agent-bus@rawr-hq at the same version and enabled state",
+    () => {
+      world.claude = rawrClaudeEntries([{ version: ID, enabled: true }]);
+      world.codex = rawrCodexEntries([
+        { version: ID, enabled: true },
+        {
+          pluginId: "agent-bus@agent-bus",
+          marketplaceName: "agent-bus",
+          version: ID,
+          enabled: true,
+        },
+      ]);
+    },
+  ],
+  [
+    "Codex retaining uninstalled agent-bus@agent-bus config residue alongside agent-bus@rawr-hq",
+    () => {
+      world.claude = rawrClaudeEntries([{ version: ID }]);
+      world.codex = rawrCodexEntries([
+        { version: ID },
+        {
+          pluginId: "agent-bus@agent-bus",
+          marketplaceName: "agent-bus",
+          version: ID,
+          installed: false,
+          enabled: false,
+        },
+      ]);
+    },
+  ],
+  [
+    "split clients between rawr-hq and standalone agent-bus at the same version",
+    () => {
+      world.claude = rawrClaudeEntries([{ version: ID }]);
+      world.codex = codexList(ID);
+    },
+  ],
+  [
+    "divergent rawr-hq plugin versions across clients",
+    () => (world.codex = rawrCodexEntries([{ version: "1.0.1" }])),
+  ],
+  [
+    "divergent rawr-hq plugin versions across scopes in one client",
+    () => (world.claude = rawrClaudeEntries([{ version: "1.0.0" }, { version: "1.0.1" }])),
+  ],
+  [
+    "Claude holding duplicate identical rawr-hq registrations",
+    () => (world.claude = rawrClaudeEntries([{}, {}])),
+  ],
+  [
+    "Codex holding duplicate identical rawr-hq registrations",
+    () => (world.codex = rawrCodexEntries([{}, {}])),
+  ],
+  ["a disabled rawr-hq plugin", () => (world.claude = rawrClaudeEntries([{ enabled: false }]))],
+  [
+    "an unversioned unknown rawr-hq entry",
+    () => {
+      world.claude = rawrClaudeEntries([{ version: "unknown" }]);
+      world.codex = null;
+    },
+  ],
+  [
+    "an unversioned local Codex rawr-hq entry",
+    () => {
+      world.claude = null;
+      world.codex = rawrCodexEntries([{ version: "local" }]);
+    },
+  ],
+  [
+    "a foreign marketplace entry beside rawr-hq",
+    () => {
+      world.claude = rawrClaudeEntries([{}, { id: "agent-bus@other" }]);
+      world.codex = rawrCodexEntries([
+        {},
+        { pluginId: "agent-bus@other", marketplaceName: "other" },
+      ]);
+    },
+  ],
+  [
+    "only a foreign marketplace owning agent-bus",
+    () => {
+      world.claude = rawrClaudeEntries([{ id: "agent-bus@other" }]);
+      world.codex = rawrCodexEntries([{ pluginId: "agent-bus@other", marketplaceName: "other" }]);
+    },
+  ],
+  [
+    "an absent standalone marketplace when both clients are excluded without --marketplace none",
+    () => {
+      world.claude = null;
+      world.codex = null;
+    },
+  ],
+  ["a stopped serve under rawr-hq plugins", () => (world.serve = "stopped")],
+  [
+    "a launcher bound to source under rawr-hq plugins",
+    () =>
+      writeFileSync(
+        paths().launcher,
+        "#!/bin/sh\n# agent-bus managed runtime launcher v1\nexec '/opt/bun' --no-env-file '/repo/src/bin.ts' \"$@\"\n"
+      ),
+  ],
+];
+
+for (const [name, change] of rawrDisagreements)
+  test(`rawr-hq mode does not agree with ${name}`, () => {
+    rmSync(paths().marketplace, { recursive: true, force: true });
+    world.claude = rawrClaudeEntries([{}]);
+    world.codex = rawrCodexEntries([{}]);
+    change();
+    expect(report().agree).toBe(false);
+  });
+
+test("standalone agreement works under a custom AGENT_BUS_RELEASES directory", () => {
+  const customR = join(root, "custom-store", ID);
+  mkdirSync(customR, { recursive: true });
+  writeFileSync(paths().launcher, releaseLauncher(customR));
+  rmSync(join(paths().marketplace, "plugin"));
+  symlinkSync(join(customR, "plugin"), join(paths().marketplace, "plugin"));
+  rmSync(paths().viewerPlist);
+  world.viewer = "absent";
+  world.serveCommand = `${customR}/runtime/bun --no-env-file --config=${customR}/app/bunfig.toml ${customR}/app/cli.js serve`;
+  world.claude = claudeList(ID);
+  world.codex = codexList(ID);
+
+  expect(report()).toMatchObject({
+    launcher: "release",
+    launcherRelease: ID,
+    marketplace: "release",
+    pluginRelease: ID,
+    viewer: "absent",
+    agree: true,
+  });
+
+  // A same-id plugin under a different custom parent directory does not agree.
+  rmSync(join(paths().marketplace, "plugin"));
+  symlinkSync(join(root, "other-store", ID, "plugin"), join(paths().marketplace, "plugin"));
+  expect(report()).toMatchObject({
+    marketplace: "foreign",
+    pluginRelease: null,
+    agree: false,
+  });
+});
+
+test("marketplaceDir and status reject relative, root, dot, non-canonical and symlinked marketplace paths", () => {
+  expect(marketplaceDir("none", "/default/marketplace")).toBeNull();
+  expect(marketplaceDir(undefined, "/default/marketplace")).toBe("/default/marketplace");
+  expect(marketplaceDir("/custom/marketplace///", "/default/marketplace")).toBe(
+    "/custom/marketplace"
+  );
+  expect(() => marketplaceDir("non", "/default/marketplace")).toThrow("absolute path or none");
+  for (const invalid of [
+    "/",
+    "/.",
+    "/custom/marketplace/.",
+    "/custom/marketplace/..",
+    "/custom/symlink/../marketplace",
+    "/custom//marketplace",
+  ])
+    expect(() => marketplaceDir(invalid, "/default/marketplace")).toThrow(
+      "marketplace directory or none"
+    );
+  expect(() => main(["status", "--marketplace", "non"], { launchd })).toThrow(
+    "absolute path or none"
+  );
+
+  // A dangling symlink at `marketplace`, even with a trailing slash, is `foreign`, never `absent`.
+  rmSync(paths().marketplace, { recursive: true, force: true });
+  symlinkSync(join(root, "missing-target"), paths().marketplace);
+  world.claude = rawrClaudeEntries([{}]);
+  world.codex = rawrCodexEntries([{}]);
+  for (const candidate of [paths().marketplace, `${paths().marketplace}/`])
+    expect(
+      status({
+        ...paths(),
+        marketplace: candidate,
+        label: SERVE,
+        viewerLabel: VIEWER,
+        clients,
+        launchd,
+        processOf,
+      })
+    ).toMatchObject({ marketplace: "foreign", pluginRelease: null, agree: false });
+
+  // A symlinked marketplace directory to a real directory holding `plugin -> R/plugin` is also `foreign`.
+  rmSync(paths().marketplace, { force: true });
+  const realElsewhere = join(root, "real-marketplace");
+  mkdirSync(realElsewhere, { recursive: true });
+  symlinkSync(join(R, "plugin"), join(realElsewhere, "plugin"));
+  symlinkSync(realElsewhere, paths().marketplace);
+  world.claude = claudeList(ID);
+  world.codex = codexList(ID);
+  for (const candidate of [paths().marketplace, `${paths().marketplace}/`])
+    expect(
+      status({
+        ...paths(),
+        marketplace: candidate,
+        label: SERVE,
+        viewerLabel: VIEWER,
+        clients,
+        launchd,
+        processOf,
+      })
+    ).toMatchObject({ marketplace: "foreign", pluginRelease: null, agree: false });
+
+  // A `plugin` link with a trailing slash in its target reports `foreign`, not `release`.
+  rmSync(paths().marketplace, { force: true });
+  mkdirSync(paths().marketplace, { recursive: true });
+  symlinkSync(`${join(R, "plugin")}/`, join(paths().marketplace, "plugin"));
+  expect(report()).toMatchObject({ marketplace: "foreign", pluginRelease: null, agree: false });
+
+  // Duplicate marketplaces and half-retired directories expose diagnostic fields directly.
+  rmSync(join(paths().marketplace, "plugin"), { force: true });
+  world.claude = rawrClaudeEntries([{ version: ID }, { id: "agent-bus@other", version: ID }]);
+  world.codex = rawrCodexEntries([
+    { version: ID },
+    { pluginId: "agent-bus@other", marketplaceName: "other", version: ID },
+  ]);
+  expect(report()).toMatchObject({
+    marketplace: "foreign",
+    claudePlugin: {
+      state: "installed",
+      marketplaces: ["other", "rawr-hq"],
+      versions: [ID, ID],
+      enabled: true,
+    },
+    codexPlugin: {
+      state: "installed",
+      marketplaces: ["other", "rawr-hq"],
+      versions: [ID, ID],
+      enabled: true,
+    },
+    agree: false,
+  });
+
+  // Reset to clean rawr-hq clients so `agree: false` below comes solely from `marketplace: "unknown"`.
+  rmSync(paths().marketplace, { recursive: true, force: true });
+  world.claude = rawrClaudeEntries([{}]);
+  world.codex = rawrCodexEntries([{}]);
+  const deepTarget = join(root, "nested/sub");
+  mkdirSync(deepTarget, { recursive: true });
+  symlinkSync(deepTarget, join(root, "hop"));
+  for (const invalid of [
+    "relative/marketplace",
+    "/",
+    `${paths().marketplace}/.`,
+    `${join(root, "hop")}/../marketplace`,
+    `${root}//data/marketplace`,
+  ])
+    expect(
+      status({
+        ...paths(),
+        marketplace: invalid,
+        label: SERVE,
+        viewerLabel: VIEWER,
+        clients,
+        launchd,
+        processOf,
+      })
+    ).toMatchObject({ marketplace: "unknown", agree: false });
+});
+
+test("malformed or config-residue client entries are reported unknown, while non-agent-bus uninstalled entries are ignored", () => {
+  expect(
+    clientPlugin(
+      () => ({ status: 0, stdout: JSON.stringify([{ pluginId: "wrong-schema" }]) }),
+      "claude"
+    )
+  ).toEqual({ state: "unknown" });
+  expect(
+    clientPlugin(
+      () => ({
+        status: 0,
+        stdout: JSON.stringify([
+          { id: "other@rawr-hq", name: "agent-bus", version: "1.0.0", enabled: true },
+        ]),
+      }),
+      "claude"
+    )
+  ).toEqual({ state: "unknown" });
+  expect(
+    clientPlugin(
+      () => ({
+        status: 0,
+        stdout: JSON.stringify([{ id: "agent-bus@rawr-hq", version: " 1.0.0 ", enabled: true }]),
+      }),
+      "claude"
+    )
+  ).toEqual({ state: "unknown" });
+  expect(
+    clientPlugin(
+      () => ({
+        status: 0,
+        stdout: JSON.stringify({
+          installed: [
+            {
+              pluginId: "agent-bus@rawr-hq",
+              marketplaceName: "agent-bus",
+              version: "1.0.0",
+              enabled: true,
+            },
+          ],
+        }),
+      }),
+      "codex"
+    )
+  ).toEqual({ state: "unknown" });
+  // A single otherwise-valid `agent-bus@rawr-hq` entry with `installed: false` reports `unknown`.
+  expect(
+    clientPlugin(
+      () => ({
+        status: 0,
+        stdout: JSON.stringify({
+          installed: [
+            {
+              pluginId: "dev@rawr-hq",
+              name: "dev",
+              marketplaceName: "rawr-hq",
+              version: "1.0.0",
+              installed: true,
+              enabled: true,
+            },
+            {
+              pluginId: "agent-bus@rawr-hq",
+              name: "agent-bus",
+              marketplaceName: "rawr-hq",
+              version: "1.0.0",
+              installed: false,
+              enabled: true,
+            },
+          ],
+        }),
+      }),
+      "codex"
+    )
+  ).toEqual({ state: "unknown" });
+  // Unrelated uninstalled plugins in Codex do not block a clean `agent-bus@rawr-hq` install.
+  expect(
+    clientPlugin(
+      () => ({
+        status: 0,
+        stdout: JSON.stringify({
+          installed: [
+            {
+              pluginId: "other@rawr-hq",
+              name: "other",
+              marketplaceName: "rawr-hq",
+              version: null,
+              installed: false,
+              enabled: true,
+            },
+            {
+              pluginId: "agent-bus@rawr-hq",
+              name: "agent-bus",
+              marketplaceName: "rawr-hq",
+              version: "1.0.0",
+              installed: true,
+              enabled: true,
+            },
+          ],
+        }),
+      }),
+      "codex"
+    )
+  ).toEqual({
+    state: "installed",
+    marketplaces: ["rawr-hq"],
+    versions: ["1.0.0"],
+    enabled: true,
+  });
 });

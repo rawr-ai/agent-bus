@@ -1,6 +1,6 @@
 # Install
 
-Use this to set up the bus host, add another machine, and register the MCP server and the Claude and Codex plugins. Upgrading an existing install is in [upgrade](upgrade.md); putting a new version into service is in [deploy](deploy.md).
+Use this to set up the bus host, add another machine, and register the MCP server and the Claude, Codex and Antigravity plugins. Upgrading an existing install is in [upgrade](upgrade.md); putting a new version into service is in [deploy](deploy.md).
 
 Each step's expected result ends with how it was verified ([runbook shape](../../AGENTS.md#page-shapes)). The rehearsals ran on a disposable instance with its own directory, ports and LaunchAgent labels (the overrides in the installer's header), which behaves as the default install does. The commands here use the default values.
 
@@ -54,6 +54,7 @@ What each machine needs:
 | `~/.local/bin` on your shell's `PATH` | Every machine | `agent-bus` is the managed launcher there |
 | The Claude Code CLI, `claude` | Machines with Claude sessions | Registers the MCP server and installs the plugin |
 | The Codex CLI, `codex`, and the ChatGPT desktop app | Machines with Codex threads | `codex` registers the MCP server. `serve` posts nudges through the desktop's bundled CLI, which has the queue methods |
+| The Antigravity CLI, `agy` | Machines with Antigravity sessions | Registers the user-scope MCP server and installs projected skill plugins |
 | An SSH alias for the bus host with key authentication, and `scp` | The other machine only | The installer copies the token with `scp` and keeps the tunnel with `ssh`, both without prompts (`BatchMode`) |
 
 Waking Codex threads has three more needs, which the installer doesn't set up:
@@ -196,6 +197,7 @@ Every session on a machine shares that machine's `serve`. Register it once per r
 ```sh
 claude mcp add --scope user --transport http agent-bus http://127.0.0.1:8096/mcp
 codex mcp add agent-bus --url http://127.0.0.1:8096/mcp
+agy mcp add --type http agent-bus http://127.0.0.1:8096/mcp
 ```
 
 Check each with the runtime's read-only command:
@@ -203,13 +205,18 @@ Check each with the runtime's read-only command:
 ```sh
 claude mcp get agent-bus
 codex mcp get agent-bus
+agy mcp list
 ```
 
-Expected: `Status: ✔ Connected` and the URL for Claude Code; `enabled: true` and the URL for Codex. A session picks the server up when it next starts. The `get` commands: *Checked read-only 2026-10-28*. *Observed live 2026-11-05:* the Claude `add` above registered the endpoint; the subsequent `get` reported `Status: ✔ Connected`, and the next client connection exposed the bus tools. The Codex `add` has not been run; its syntax is from `codex mcp add --help`: *Unverified*
+Expected: `Status: ✔ Connected` and the URL for Claude Code; `enabled: true` and the URL for Codex; `agent-bus` with `http://127.0.0.1:8096/mcp` in `~/.gemini/config/mcp_config.json` for Antigravity (registering in user scope rather than a plugin-bundled `mcp_config.json` avoids `<plugin>_<server>` name prefixing and keeps the server visible in `agy mcp list`; [platforms: Antigravity](../platforms/antigravity.md#mcp-client-and-transport)). A session picks the server up when it next starts. The Claude and Codex `get` commands: *Checked read-only 2026-10-28*. *Observed live 2026-11-05:* the Claude `add` above registered the endpoint; the subsequent `get` reported `Status: ✔ Connected`, and the next client connection exposed the bus tools. *Observed live 2026-11-30:* the Antigravity `add` and `list` commands registered `agent-bus` in `~/.gemini/config/mcp_config.json` and negotiated Streamable HTTP with `serve`. The Codex `add` has not been run; its syntax is from `codex mcp add --help`: *Unverified*
 
 ## Select the plugin marketplace
 
-MCP registration exposes tools and the skill resources to supporting clients; it does not install the native hooks or establish that a client loads the skill. Choose the marketplace for the installed binding before installing either native plugin. For a source bootstrap, from the approved checkout:
+MCP registration exposes tools and the skill resources to supporting clients; it does not install the native hooks or establish that a client loads the skill. Choose one plugin distribution owner for the machine before installing native plugins:
+
+- **Curated `rawr-hq` marketplace (recommended when Habitat manages agent plugins on the machine):** `agent-bus` ships as `agent-bus@rawr-hq` for Claude Code and Codex and as `~/.gemini/config/plugins/agent-bus` for Antigravity, converged together by `habitat agent plugins sync --channel current-main`. Do not create `~/.local/share/agent-bus/marketplace` or install `agent-bus@agent-bus` alongside it: hooks invoke the managed `~/.local/bin/agent-bus` launcher, so daemon and CLI releases advance independently of the plugin unless `plugin/` itself changed ([deploy](deploy.md#deploy-a-packaged-release)). To retire an existing standalone marketplace installation in favor of `rawr-hq`, remove `agent-bus@agent-bus` and the `agent-bus` marketplace from both native clients with the four removal commands below, remove `~/.local/share/agent-bus/marketplace` once neither client references it, then converge `claude`, `codex` and `agy` targets through Habitat and check Antigravity with `agy plugin list` alongside `claude plugin list` and `"$CODEX_BIN" plugin list --marketplace rawr-hq --json` (on release-bound installations, `release.js status` additionally checks Claude/Codex registration topology, not Antigravity or source-bound launchers). *Native remove command flags checked read-only 2026-11-11; full live retirement cutover remains Unverified.*
+
+- **Standalone source or release marketplace (when `rawr-hq` is not used):** choose the marketplace for the installed binding. For a source bootstrap, from the approved checkout:
 
 ```sh
 MARKETPLACE_ROOT="$PWD"
@@ -238,7 +245,9 @@ Set `CODEX_BIN` to the native executable checked in [the Codex section](#install
 
 ## Install the Claude plugin
 
-Claude sessions are woken by the agent-bus plugin. Install it once per machine, after the server, from [the selected marketplace](#select-the-plugin-marketplace). Skip `marketplace add` when that exact root is already registered:
+Skip this section when `rawr-hq` owns plugin distribution (`agent-bus@rawr-hq`): Habitat already installs and enables `agent-bus@rawr-hq` ([above](#select-the-plugin-marketplace)), and adding `agent-bus@agent-bus` alongside it creates a duplicate registration that `release.js status` refuses.
+
+On standalone marketplace installations (`agent-bus@agent-bus`), Claude sessions are woken by the agent-bus plugin. Install it once per machine, after the server, from [the selected marketplace](#select-the-plugin-marketplace). Skip `marketplace add` when that exact root is already registered:
 
 ```sh
 claude plugin marketplace add "$MARKETPLACE_ROOT"
@@ -288,7 +297,9 @@ Then repeat the cache check above and compare the complete copy with `BUS_PLUGIN
 
 ## Install the Codex skill plugin
 
-Install the complete plugin for each Codex home on each machine that runs bus participants, from [the selected marketplace](#select-the-plugin-marketplace). Use the native executable for the client being configured; the desktop bundle's path is shown below. Check its help before proceeding rather than assuming the shell's `codex` is the same executable ([platforms: Codex](../platforms/codex.md#the-bundled-cli-and-private-app-servers)).
+Skip this section when `rawr-hq` owns plugin distribution (`agent-bus@rawr-hq`): Habitat already converges `agent-bus@rawr-hq` into the Codex home ([above](#select-the-plugin-marketplace)), and adding `agent-bus@agent-bus` alongside it creates a duplicate registration that `release.js status` refuses.
+
+On standalone marketplace installations (`agent-bus@agent-bus`), install the complete plugin for each Codex home on each machine that runs bus participants, from [the selected marketplace](#select-the-plugin-marketplace). Use the native executable for the client being configured; the desktop bundle's path is shown below. Check its help before proceeding rather than assuming the shell's `codex` is the same executable ([platforms: Codex](../platforms/codex.md#the-bundled-cli-and-private-app-servers)).
 
 ```sh
 CODEX_BIN=/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
@@ -326,6 +337,17 @@ diff -r "$BUS_PLUGIN_ROOT" "$installed"
 Expected: the installed manifest and skill, all six references, no output from `diff`, then `agent-bus:agent-bus`, whose listing in the full prompt output points into that installed skill directory. A successful MCP connection or an enabled manifest alone does not verify skill discovery. *Checked read-only 2026-11-01:* both machines' installed plugin directories matched the source, and fresh prompt rendering listed the skill after it had been absent before installation. This checks discovery, not a model's use of the skill.
 
 A shell installation does not refresh the plugin set of an already-loaded desktop or daemon thread ([platforms: Codex](../platforms/codex.md#how-codex-finds-skills-and-shows-them-to-the-model)). Do not restart another owner's session to force it. Tell active participants where to read the updated skill and references now; normal later loads pick up the installed plugin.
+
+## Install the Antigravity skill plugin
+
+Antigravity has no user-managed Git marketplace CLI and expects `plugin.json` at the plugin root rather than `.claude-plugin/` or `.codex-plugin/` ([platforms: Antigravity](../platforms/antigravity.md#plugins-and-hooks)). On machines managed through `rawr-hq`, `habitat agent plugins sync --channel current-main` projects the root `plugin.json` and `skills/agent-bus/` tree and installs it into `$HOME/.gemini/config/plugins/agent-bus` via `agy plugin install`. Check the installed plugin read-only:
+
+```sh
+agy plugin list
+ls ~/.gemini/config/plugins/agent-bus/plugin.json ~/.gemini/config/plugins/agent-bus/skills/agent-bus/SKILL.md ~/.gemini/config/plugins/agent-bus/skills/agent-bus/references
+```
+
+Expected: `agent-bus` listed as installed and enabled, with root `plugin.json`, `SKILL.md` and the six `references/` files present. Antigravity plugins carry no background wake or compact hook ([delivery](../architecture/delivery.md#antigravity-sessions)). *Projected directory installation and `agy plugin list` verified live 2026-11-30; governed Habitat sync of `agent-bus` remains Unverified until the `rawr-hq` channel tag lands.*
 
 ## Add another machine
 

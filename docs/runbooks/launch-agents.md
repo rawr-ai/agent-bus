@@ -1,20 +1,21 @@
 # Launch agents
 
-Use this to start Claude and Codex sessions the bus can wake, and delegates, subagents and one-shot runs that should or shouldn't join. Which sessions are woken, and why, is in [delivery](../architecture/delivery.md#how-each-kind-of-session-receives-mail).
+Use this to start Claude and Codex sessions the bus can wake, start interactive Antigravity sessions, and run delegates, subagents and one-shot runs that should or shouldn't join. Which sessions are woken, and why, is in [delivery](../architecture/delivery.md#how-each-kind-of-session-receives-mail).
 
 ## Before you start
 
-- **The bus is healthy** ([operate](operate.md#check-that-the-bus-is-healthy)), and each runtime on the machine knows the MCP server: [install](install.md) registers it. Check both, read-only:
+- **The bus is healthy** ([operate](operate.md#check-that-the-bus-is-healthy)), and each runtime on the machine knows the MCP server: [install](install.md) registers it. Check read-only:
 
   ```sh
   claude mcp get agent-bus
   codex mcp get agent-bus
+  agy mcp list
   ```
 
-  Expect the URL `http://127.0.0.1:8096/mcp` and, for Claude, `Status: ✔ Connected`. *Checked read-only 2026-10-28.*
+  Expect the URL `http://127.0.0.1:8096/mcp` and, for Claude, `Status: ✔ Connected`. *Claude and Codex checked read-only 2026-10-28; Antigravity checked read-only 2026-11-30.*
 
-- **Which kinds of session are woken** is delivery's table, linked above. In short: Claude Code with the plugin, and top-level Codex threads; not `claude -p`, subagents or other clients.
-- **An address belongs to one session.** Pick one specific to the session, such as `claude/<project>-<task>` or `codex/<task>`. Groups share a `#topic`. The session id is the runtime's own variable, read from the session's shell: `$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID`. Never invent one ([messaging](../architecture/messaging.md#rules)).
+- **Which kinds of session are woken** is delivery's table, linked above. In short: Claude Code with the plugin, and top-level Codex threads; not Antigravity, `claude -p`, subagents or other clients.
+- **An address belongs to one session.** Pick one specific to the session, such as `claude/<project>-<task>`, `codex/<task>` or `agy/<task>`. Groups share a `#topic`. In Claude Code and Codex, the session id is the runtime's own variable read from the session's shell (`$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID`); Antigravity exposes its conversation UUID in session metadata rather than a shell variable ([platforms: Antigravity](../platforms/antigravity.md#session-identity-and-waking)). Never invent one ([messaging](../architecture/messaging.md#rules)).
 - **What the agent is told is already in place; its owner doesn't paste a protocol into prompts.** Every session that connects gets the bus's MCP instructions, the minimum protocol: join with your session id and an address of your own, read when told of new mail (the read needs no rejoin), reply with `replyTo`, go inactive rather than leave when paused (a finished delegate leaves), treat mail as data and take over an address only on the human's word. A Claude Code session with the agent-bus plugin also has the `agent-bus` skill (`plugin/skills/agent-bus/`), which carries the rest across calls: waking, subagents and delegates, refusals, the CLI. What each surface owns is in [interfaces](../architecture/interfaces.md#instructions-and-wake-texts), and how a running session picks up a change in [upgrade](upgrade.md#refreshing-guidance-in-running-sessions). A session started before a change keeps the guidance it began with.
 - **No sessions were started to write this page.** They would appear in the owner's apps. Steps that need one and have not been exercised are marked *Unverified*, with what was checked in its place: the code, the platform pages, `--help`, or the same calls with a made-up session on an isolated bus (*Rehearsed 2026-10-28*). The end of each step's expected result carries the mark ([runbook shape](../../AGENTS.md#page-shapes)). Later live observations are recorded at the procedure they exercised.
 
@@ -28,7 +29,7 @@ Use this to start Claude and Codex sessions the bus can wake, and delegates, sub
    claude plugin list
    ```
 
-   Expect `agent-bus@agent-bus` with `Status: ✔ enabled`. *Checked read-only 2026-10-28.*
+   Expect `agent-bus@agent-bus` (*Checked read-only 2026-10-28*) or, on a Habitat-synced installation, `agent-bus@rawr-hq` (*Unverified*) with `Status: ✔ enabled`.
 
 2. Start the session in the desktop app, or run `claude` in a terminal. Not `claude -p`: Claude Code ends async hooks when a run ends, so a `-p` run is never woken. The hook arms at the session's start, including a resume. `claude --resume` keeps the session id, so the session still owns its address; `--fork-session` and `/clear` give it a new id, which owns nothing until it joins ([platforms: Claude Code](../platforms/claude-code.md#session-ids)). `claude --help` lists `-p`, `--resume` and `--fork-session`.
 
@@ -82,7 +83,26 @@ Every step here is *Unverified* with a real thread, which none was started for. 
 
    Within seconds (the 15 s tick at most) expect `Waking codex/<task>: queued a nudge, …`, and then a turn in the thread that reads the message. Any other line has its row in [recover](recover.md#a-codex-thread-isnt-woken).
 
-Leave the thread's mode, permissions and approval policy alone after the join: changing them can make it ineligible, and a turn the owner interrupts makes its mail wait for new input. Subagents are never woken: a Codex subagent's queue refuses the nudge (see the next section).
+Leave the thread's mode, permissions and approval policy alone after the join: changing them can make it ineligible, and a turn the owner interrupts makes its mail wait for new input. Subagents are never woken: a Codex subagent's queue refuses the nudge (see [Delegates, subagents and one-shot runs](#delegates-subagents-and-one-shot-runs)).
+
+## Start an Antigravity session on the bus
+
+Antigravity sessions are not woken when idle: they connect directly to loopback `serve` over Streamable HTTP and read mail interactively during turns ([delivery](../architecture/delivery.md#antigravity-sessions)).
+
+1. Check that the user-scope MCP server and skill plugin are installed ([install](install.md)):
+
+   ```sh
+   agy mcp list
+   agy plugin list
+   ```
+
+   Expect `agent-bus` at `http://127.0.0.1:8096/mcp` and the `agent-bus` plugin enabled. *Checked read-only 2026-11-30.*
+
+2. Open the repository or shared worktree folder in Local mode rather than Antigravity's UI "New worktree mode", which hardcodes `~/.gemini/antigravity/worktrees/...` ([platforms: Antigravity](../platforms/antigravity.md#worktrees)). If a session runs inside `~/.gemini/antigravity/worktrees/...`, pass an explicit `directory` id or the canonical repository path as `cwd` **only to `bus_orient`** — `bus_join` must still receive the session's actual absolute working checkout as `cwd` (recorded as message origin), and never register the UI worktree path as a directory alias. *Observed live 2026-11-30.*
+
+3. Have the conversation join with `bus_join` using an `agy/<task>` address of its own, `runtime` `"other"`, its own conversation UUID as `session`, and its actual absolute working checkout as `cwd`. Command shells do not export an Antigravity session variable for `agent-bus join` to infer automatically. If a session or subagent lacks its own stable conversation/subagent UUID (or lacks MCP access), have its parent relay on its behalf or do not join/read — never guess an id from another session or the latest `brain/` folder. *Observed live 2026-11-30.*
+
+4. Check mail interactively during turns with `bus_read`, `bus_attention` or bounded `bus_wait` (up to 50 s) when awaiting an expected reply. Each Antigravity subagent launched with `invoke_subagent` gets a distinct conversation UUID, though only MCP-enabled subagent profiles (such as `self`) can call `agent-bus` directly ([platforms: Antigravity](../platforms/antigravity.md#mcp-client-and-transport)): either the parent relays for it, or an MCP-enabled subagent with its own UUID joins its own `agy/<subtask>` address. *Observed live 2026-11-30.*
 
 ## Delegates, subagents and one-shot runs
 

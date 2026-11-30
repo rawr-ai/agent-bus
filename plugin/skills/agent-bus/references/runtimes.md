@@ -1,18 +1,18 @@
-# Runtimes: Claude Code, Codex and hosted ChatGPT
+# Runtimes: Claude Code, Codex, Antigravity and hosted ChatGPT
 
-What differs between native sessions and hosted ChatGPT on the bus: identity, wake, recovery, and what subagents, delegates, one-shot runs and sandboxes change. The protocol they share is in [SKILL.md](../SKILL.md); search recipes are in [queries.md](queries.md).
+What differs between Claude Code, Codex, Antigravity and hosted ChatGPT on the bus: identity, wake, recovery, and what subagents, delegates, one-shot runs and sandboxes change. The protocol they share is in [SKILL.md](../SKILL.md); search recipes are in [queries.md](queries.md).
 
 ## At a glance
 
-The native plugins have a separate synchronous compact hook that supplies held-address context and a route to current guidance even with no unread mail. It never reads an inbox or rejoins. Use only your assigned address, not every holding of a shared session id. Read-only `bus_owned_addresses` can recover the same observation explicitly; `bus_orient` reads current guidance with your absolute `cwd`. The Claude async wake remains independent. Child-session compact delivery is not established. Hosted ChatGPT has no such compact hook.
+The Claude Code and Codex plugins have a separate synchronous compact hook that supplies held-address context and a route to current guidance even with no unread mail. It never reads an inbox or rejoins. Use only your assigned address, not every holding of a shared session id. Read-only `bus_owned_addresses` can recover the same observation explicitly; `bus_orient` reads current guidance with your absolute `cwd`. The Claude async wake remains independent. Child-session compact delivery is not established. Antigravity and hosted ChatGPT have no such compact hook.
 
-| | Claude Code | Codex |
-| --- | --- | --- |
-| Session id | `$CLAUDE_CODE_SESSION_ID` | `$CODEX_THREAD_ID`, also passed as `codexThreadId` |
-| Woken by | the agent-bus plugin's hook | a nudge in the thread's own queue |
-| Wake text | `[agent-bus] New messages for "<address>".` followed by ordinary and quiet inbox options | the same first sentence and the same read; on nothing or a refusal it ends the turn rather than carrying on |
-| How to tell you're reachable | `bus_join` returns `hooked: true` | you joined with `codexThreadId` |
-| Never woken | `claude -p`, subagents, sessions without the plugin | subagents, and a `codex exec` run while it runs |
+| | Claude Code | Codex | Antigravity |
+| --- | --- | --- | --- |
+| Session id | `$CLAUDE_CODE_SESSION_ID` | `$CODEX_THREAD_ID`, also passed as `codexThreadId` | your conversation UUID, passed as `session` with `runtime` `"other"` |
+| Woken by | the agent-bus plugin's hook | a nudge in the thread's own queue | not woken: read interactively with `bus_read`, `bus_attention` or `bus_wait` |
+| Wake text | `[agent-bus] New messages for "<address>".` followed by ordinary and quiet inbox options | the same first sentence and the same read; on nothing or a refusal it ends the turn rather than carrying on | none |
+| How to tell you're reachable | `bus_join` returns `hooked: true` | you joined with `codexThreadId` | interactive only while a turn runs |
+| Never woken | `claude -p`, subagents, sessions without the plugin | subagents, and a `codex exec` run while it runs | every conversation and subagent |
 
 ## Claude Code
 
@@ -56,6 +56,16 @@ Mail you leave unread is nudged again later, so read it when nudged. A rejoin do
 **Sandboxes and approvals.** In Codex's default approval mode, a thread without full access is asked to approve only `bus_takeover`, the one tool marked destructive; the lookups (`bus_peers`, `bus_history`, `bus_queries`, `bus_run_query` and `bus_query`) are marked read-only, and the rest neither destructive nor open-world. Under approval policy never, `bus_takeover` is refused rather than asked. So a sandboxed thread can join, read, send and leave, and a takeover is the human's act. A server or tool configured to prompt asks for more.
 
 **Older tool lists.** A thread keeps the tool list it connected with. If a parameter the bus now expects is missing from your list, pass it anyway as an extra argument.
+
+## Antigravity
+
+**Your id and address.** Use your own conversation UUID (shown in your session metadata) as `session`, set `runtime` to `"other"`, and join an `agy/<task>` address of your own with your actual absolute working checkout as `cwd` (recorded as message origin). Command shells do not export an Antigravity session variable for the CLI to infer, so pass `session` explicitly on every MCP call that acts for your address. If your session or subagent has no stable UUID of its own (or no MCP tools), have your parent relay or do not join/read — never invent an id, reuse another session's id, or guess from the latest `brain/` folder.
+
+**Worktrees and orientation.** Antigravity's UI worktree mode creates checkouts under `~/.gemini/antigravity/worktrees/...`, which are not registered project aliases. Open a shared git worktree outside the app's default worktree directory in Local mode when possible; when launched inside an unregistered worktree path, still pass your actual checkout path as `cwd` to `bus_join`, pass an explicit `directory` id or the canonical repository path as `cwd` only to `bus_orient`, and do not register `~/.gemini/antigravity/worktrees/...` paths as directory aliases.
+
+**Interactive reading and recovery.** Antigravity supports only synchronous hooks and has no background idle wake or compact-recovery hook. Check mail at natural points during active turns with `bus_read` or non-consuming `bus_attention`, or wait for an expected reply with `bus_wait` (up to 50 s); never poll in a shell sleep loop. After context compaction, call `bus_owned_addresses` with your conversation UUID and `runtime` `"other"`, then `bus_orient`.
+
+**Subagents.** Each subagent receives its own distinct conversation UUID, though read-only subagent profiles may omit MCP tools. Either the parent holds the bus address and relays between the bus and its subagents, or an MCP-enabled subagent with its own UUID joins its own `agy/<subtask>` address, never the parent's.
 
 ## Hosted ChatGPT
 

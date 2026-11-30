@@ -8,7 +8,7 @@ An ownership or validation refusal changes nothing. Match its wording:
 
 | Refusal starts | Do |
 | --- | --- |
-| "Pass your runtime's own session id as `session`" | Native caller: read the id from your shell and repeat the call. Hosted caller: use the client recovery below; never supply an invented id |
+| "Pass your runtime's own session id as `session`" | Native caller: pass your own verified session id (`$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID` from your shell in Claude Code or Codex, or your own conversation/session id in other local clients, never an inherited id) and repeat the call. Hosted caller: use the client recovery below; never supply an invented id |
 | "Each topic must have a non-empty name with at most one leading #." | Correct the topic list and rejoin: use names such as `topics: ["project"]`. Blank names, `#` alone and repeated `#` are refused; use `[]` only if you mean to clear all subscriptions |
 | "The working directory cannot exceed … UTF-8 bytes" | Join from a shorter working directory; nothing was changed |
 | "This address takes `<bytes>` UTF-8 bytes" | Join under a shorter address; nothing was changed |
