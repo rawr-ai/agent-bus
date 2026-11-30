@@ -362,7 +362,7 @@ const Address = Schema.String.annotate({
 const Session = Schema.optionalKey(
   Schema.String.annotate({
     description:
-      "Required: your own verified session id — $CODEX_THREAD_ID or $CLAUDE_CODE_SESSION_ID read from your shell in Codex or Claude Code, or your own conversation or session id in other clients (never an inherited one). Only the session that joined an address may use it.",
+      "Required: your own verified session id — $CODEX_THREAD_ID or $CLAUDE_CODE_SESSION_ID read from your shell in Codex or Claude Code, or your own conversation or session id in other clients (never another session's). Only the session that joined an address may use it.",
   })
 );
 

@@ -539,7 +539,7 @@ const associationsOf = (value: ReadonlyArray<Association>) =>
   );
 
 const sessionHelp =
-  "Pass your runtime's own session id as `session` ($CODEX_THREAD_ID or $CLAUDE_CODE_SESSION_ID from your Codex/Claude Code shell, or your own conversation or session id for other clients, never an inherited one).";
+  "Pass your runtime's own session id as `session` ($CODEX_THREAD_ID or $CLAUDE_CODE_SESSION_ID from your Codex/Claude Code shell, or your own conversation or session id for other clients, never another session's).";
 
 /** What an address's owner was last woken for: its join, and the mail that wake covered. */
 export interface Mark {

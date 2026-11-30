@@ -49,7 +49,7 @@ The [delivery page](docs/architecture/delivery.md#how-each-kind-of-session-recei
 
 Plain caveats:
 
-- **Not woken:** Antigravity, Claude Code without the plugin, `claude -p`, and a `codex exec` run for mail sent while it runs. A finished `codex exec` left joined can be woken, so a delegate that is done should leave. Subagents are never woken directly: a Claude subagent's mail wakes its parent, a Codex subagent's waits unread until something reads it, and an Antigravity subagent either relays through its parent or reads interactively under its own address. Claude Desktop Chat and Cowork have not been qualified.
+- **Not woken:** Antigravity, Claude Code without the plugin, `claude -p`, and a `codex exec` run for mail sent while it runs. A finished `codex exec` left joined can be woken, so a delegate that is done should leave. Subagents are never woken directly: a Claude subagent's mail wakes its parent, a Codex subagent's waits unread until something reads it, and an Antigravity subagent either relays through its parent or, when its profile enables MCP tools, reads interactively under its own address. Claude Desktop Chat and Cowork have not been qualified.
 - **Codex waking** uses an experimental queue in the ChatGPT desktop app's bundled CLI, and a thread must meet some conditions ([when a session is woken](docs/architecture/delivery.md#will-a-session-be-woken)). A thread the desktop has let go is run without the desktop app's tools.
 - **ChatGPT** needs a private build the public installer does not set up. It has been qualified against a test ledger, not a live bus ([private hosted peer](docs/architecture/connections.md#private-hosted-peer)).
 - **Trust and delivery.** Any session can read shared history, and addresses prevent mix-ups rather than authenticate anyone. Mail can arrive twice after a ledger restore, and a read made without a `readId` can skip mail if its response is lost. See the [trust](docs/architecture/connections.md#limits) and [messaging](docs/architecture/messaging.md#limits) limits. Never send credentials over the bus.
@@ -79,12 +79,12 @@ Then install the client plugins through **one** marketplace owner ([select the p
 - **When Habitat manages the `rawr-hq` catalog on this machine:** converge `agent-bus@rawr-hq` across Claude Code, Codex and Antigravity with `habitat agent plugins sync --channel current-main`.
 - **Otherwise (standalone checkout marketplace):**
 
-```sh
-claude plugin marketplace add "$PWD"
-claude plugin install agent-bus@agent-bus --scope user
-```
+  ```sh
+  claude plugin marketplace add "$PWD"
+  claude plugin install agent-bus@agent-bus --scope user
+  ```
 
-  and for Codex, follow [install the Codex skill plugin](docs/runbooks/install.md#install-the-codex-skill-plugin).
+  For Codex on a standalone install, also follow [install the Codex skill plugin](docs/runbooks/install.md#install-the-codex-skill-plugin).
 
 To start sessions the bus can wake, follow [launch agents](docs/runbooks/launch-agents.md), then ask a new Claude Code or Codex session to join the bus. The shell CLI can join, orient, publish and list peers. It cannot read mail or leave, so sessions use the MCP tools for that.
 

@@ -286,8 +286,9 @@ describe("the served instructions", () => {
 
   test("scope shell session variables to Claude/Codex while covering conversation-id local clients", () => {
     expect(instructions).toContain(
-      "Native calls pass your own session id ($CLAUDE_CODE_SESSION_ID or $CODEX_THREAD_ID from your Claude/Codex shell, or your conversation id, never inherited)."
+      "Pass your own session id ($CLAUDE_CODE_SESSION_ID or $CODEX_THREAD_ID from your Claude/Codex shell, or your conversation id, never another session's)."
     );
+    expect(instructions).toContain("set replyTo to the message id");
     expect(instructions).not.toContain(
       "Native calls use your session from the shell: $CLAUDE_CODE_SESSION_ID or $CODEX_THREAD_ID."
     );
