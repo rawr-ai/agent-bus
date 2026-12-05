@@ -302,6 +302,47 @@ test("both actual compact manifest commands use the managed runtime without chan
   }
 });
 
+test.each([
+  [
+    "Claude SessionStart compact",
+    manifest.hooks.SessionStart[0].hooks[0].command,
+    ["compact-context", "--runtime", "claude"],
+  ],
+  ["Claude SessionStart wake", hookCommand, ["claude-wake"]],
+  ["Claude Stop", manifest.hooks.Stop[0].hooks[0].command, ["claude-wake"]],
+  ["Claude StopFailure", manifest.hooks.StopFailure[0].hooks[0].command, ["claude-wake"]],
+  [
+    "Codex SessionStart compact",
+    codexManifest.hooks.hooks.SessionStart[0].hooks[0].command,
+    ["compact-context", "--runtime", "codex"],
+  ],
+] as const)("native hook %s respects launcher availability", async (_event, hook, expectedArgs) => {
+  const f = await fixture();
+  try {
+    const runHook = () => command(["/bin/sh", "-c", hook], f.env, f.bus, "{}\n");
+    const silentSuccess = { exitCode: 0, stdout: "", stderr: "" };
+    await executable(join(f.tools, "agent-bus"), 'echo "unexpected PATH lookup" >&2\nexit 92');
+    expect(await runHook()).toEqual(silentSuccess);
+
+    await executable(
+      f.launcher,
+      'printf "%s\\n" "$PATH" "$@"\necho "launcher failed" >&2\nexit 23'
+    );
+    chmodSync(f.launcher, 0o644);
+    expect(await runHook()).toEqual(silentSuccess);
+
+    chmodSync(f.launcher, 0o755);
+    const childPath = `${f.home}/.local/bin:${f.home}/.bun/bin:${f.env.PATH}`;
+    expect(await runHook()).toEqual({
+      exitCode: 23,
+      stdout: `${[childPath, ...expectedArgs].join("\n")}\n`,
+      stderr: "launcher failed\n",
+    });
+  } finally {
+    await f.dispose();
+  }
+});
+
 test.skipIf(process.platform !== "darwin")(
   "independent plist parse names only the launcher and preserves XML-sensitive paths",
   async () => {
