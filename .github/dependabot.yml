@@ -5,6 +5,9 @@ updates:
     schedule:
       interval: cron
       cronjob: "17 6 * * *"
+    cooldown:
+      exclude:
+        - "@openai/codex"
     allow:
       - dependency-name: "@openai/codex"
     open-pull-requests-limit: 1
