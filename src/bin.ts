@@ -137,6 +137,10 @@ const sessionOf = (of: string, runtime: Option.Option<Runtime>, explicit: Option
     return yield* Client.sessionFor(known, undefined);
   });
 
+const codexPath = Command.make("codex-path", {}, () => Console.log(defaultCodex())).pipe(
+  Command.withDescription("Print the default Codex helper path for this Bus installation")
+);
+
 const serve = Command.make(
   "serve",
   {
@@ -154,7 +158,7 @@ const serve = Command.make(
           Serve.layer({
             port,
             version: BUILD,
-            codex: Option.getOrElse(input.codex, defaultCodex),
+            codex: Option.getOrUndefined(input.codex),
           })
         ).pipe(Effect.provide(BusLayer(binding)))
       ),
@@ -658,6 +662,7 @@ const cli = Command.make("agent-bus").pipe(
   Command.withDescription("Pub/sub message bus between Claude and Codex sessions"),
   Command.withSubcommands([
     serve,
+    codexPath,
     verifyServeBinding,
     bindExistingLedger,
     initialize,

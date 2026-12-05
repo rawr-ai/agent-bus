@@ -592,6 +592,7 @@ Enabled Events also requires its independently initialized watch-map sibling, ow
 | `join` | Join as an address from the current directory; prints the effective topic list when returned by the server | `bus_join`, or `bus_takeover` with `--takeover` |
 | `orient` | Read orientation without joining or advancing a cursor | `bus_orient` |
 | `publish` | Send a message; prints the new id, and on stderr one `address: standing at t=…` line per recipient listed in `wake`, then `N more not listed at t=…` when `unlisted` is set | `bus_publish` |
+| `codex-path` | Print the absolute path of the default Codex queue helper | Local runtime |
 | `peers` | List joined peers, one per line: `address (runtime) on host #topics — note` | `bus_peers` |
 | `claude-wake` | The plugin's hook: reads the hook input on stdin, waits for mail, then prints the nudge to stderr and exits 2, which wakes the session | `bus_wake`, repeatedly |
 | `compact-context` | The synchronous compact hook: print fixed recovery context only for a complete nonempty ownership result; otherwise exit quietly | `bus_owned_addresses`, once |

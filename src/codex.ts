@@ -4,6 +4,7 @@ import { Clock, Duration, Effect, Option, Schema, type Scope, Stream } from "eff
 import { Bus, type Coverage, cover, type Pending } from "./Bus.ts";
 import type { Subscriber } from "./domain.ts";
 import { Ledger } from "./Ledger.ts";
+import { defaultCodex } from "./managed-codex.ts";
 import { readEligibility, type Stored } from "./rollout.ts";
 import {
   APP_SERVER_EXIT_GRACE,
@@ -127,13 +128,13 @@ const rpc = (write: (text: string) => void, timeout: Duration.Duration) => {
  * scope ends it, waiting for it to exit, so nothing it was asked to do can
  * land after the scope closes.
  */
-const appServer = (codex: string, timeout: Duration.Duration) =>
+const appServer = (codex: string | undefined, timeout: Duration.Duration) =>
   Effect.gen(function* () {
     const child = yield* Effect.acquireRelease(
       Effect.try({
         try: () =>
           // The queue needs no plugins; a startup marketplace lookup can outlive this child.
-          Bun.spawn([codex, "app-server", "--disable", "plugins"], {
+          Bun.spawn([codex ?? defaultCodex(), "app-server", "--disable", "plugins"], {
             stdin: "pipe",
             stdout: "pipe",
             stderr: "pipe",
@@ -283,14 +284,17 @@ const timedOut = (error: CodexError) => error.message.startsWith("no answer with
  * `codex app-server daemon start` runs the managed package, and returns once
  * it is ready, or at once if it is already running.
  */
-export const startDaemon = (codex: string, timeout: Duration.Duration = START_TIMEOUT) =>
+export const startDaemon = (
+  codex: string | undefined,
+  timeout: Duration.Duration = START_TIMEOUT
+) =>
   Effect.scoped(
     Effect.gen(function* () {
       const method = "app-server daemon start";
       const child = yield* Effect.acquireRelease(
         Effect.try({
           try: () =>
-            Bun.spawn([codex, "app-server", "daemon", "start"], {
+            Bun.spawn([codex ?? defaultCodex(), "app-server", "daemon", "start"], {
               stdin: "ignore",
               stdout: "ignore",
               stderr: "pipe",
@@ -428,7 +432,10 @@ const queuedItem = (item: unknown): Queued => {
  * after the current turn when it is busy; a thread nothing has loaded keeps it
  * until a server loads it.
  */
-export const appServerQueue = (codex: string, timeout: Duration.Duration = QUEUE_TIMEOUT) =>
+export const appServerQueue = (
+  codex: string | undefined,
+  timeout: Duration.Duration = QUEUE_TIMEOUT
+) =>
   Effect.map(
     appServer(codex, timeout),
     (server): Queue => ({
@@ -814,7 +821,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(function* (
 });
 
 /** Long-running deliverer: wakes now, then whenever the ledger changes, and on its 15 s tick. */
-export const runDeliverer = (codex: string) =>
+export const runDeliverer = (codex: string | undefined) =>
   Effect.gen(function* () {
     const ledger = yield* Ledger;
     const holds: Holds = new Map();

@@ -308,7 +308,7 @@ The plugin's hook waits in `bus_wake` and exits 2 with a line when mail arrives.
 2. See what waits in the thread's queue, without changing anything. This asks a short-lived Codex app-server of your own to list the queue, as `serve` does; it loads no thread.
 
    ```sh
-   codex_cli=/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+   codex_cli=$(agent-bus codex-path)  # use the explicit path if serve has --codex
    ( printf '%s\n' \
      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"check","title":"check","version":"0"},"capabilities":{"experimentalApi":true}}}' \
      '{"jsonrpc":"2.0","method":"initialized"}' \
@@ -357,7 +357,7 @@ The plugin's hook waits in `bus_wake` and exits 2 with a line when mail arrives.
 | `thread/resume: no answer within 15s`, `borrow: no answer within 25s`, or `borrow: not tried, since an earlier borrow this cycle got …` | The daemon accepted the connection and didn't answer, and the cycle skipped the rest | [The Codex daemon is wedged](#the-codex-daemon-is-wedged) |
 | `connect: the daemon refused the connection`, or `the control socket refused a connection (<code>)` | Something listens on the daemon's socket and refuses | Read the daemon's log, and restart it ([operate](operate.md#the-codex-daemon-file-limit-and-restarts)) |
 | `app-server daemon start: exited with <n>: …`, or `no answer within 10s` | `serve` found no daemon and couldn't start one | Run `codex app-server daemon start` yourself and read its error |
-| `app-server: …`, or `initialize: …` | The Codex CLI named by `serve --codex` (by default the desktop's bundled one) won't start | Check that the file exists and runs ([install](install.md)) |
+| `app-server: …`, or `initialize: …` | The Codex CLI named by `serve --codex` (by default the one printed by `agent-bus codex-path`) won't start | Check that the file exists and runs ([install](install.md)) |
 | `thread/queue/list: …` or `thread/queue/add: …` with "no rollout found" or "session is archived" | The thread id is unknown on this machine, or the thread is archived | Check the id; a thread belongs to the machine whose `~/.codex` holds it |
 | `queue nudge: no answer within 6s`, or `the listing didn't end after … pages` | `serve`'s own app-server was slow, or the queue is unusually long | Watch whether it repeats |
 

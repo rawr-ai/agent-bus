@@ -270,18 +270,19 @@ mem:decision-01m5x9h50yh252vteyr31k9jtk a mem:Decision ;
     mem:alternatives "lease token issued at join (must survive compaction and be handed to waits and hooks),identity in an HTTP header (connection headers stay fixed across /clear; one Codex daemon serves many threads),idle-based automatic takeover (inactivity cannot prove a session ended)" .
 
 mem:decision-01m5xn3ccvw8spz95s87csea3r a mem:Decision ;
-    mem:content "A Codex thread is woken by a nudge in its own queue: serve starts a short-lived app-server of its own on stdio (the desktop's bundled CLI, serve --codex), lists the thread's queue (thread/queue/list, every page) and adds one fixed nudge (thread/queue/add) only when none of ours waits for that address. The nudge carries no text from other sessions and marks nothing read; the thread's own bus_read moves its cursor." ;
+    mem:content "A Codex thread is woken by a nudge in its own queue. Serve starts a short-lived stdio app-server with the stable CLI pinned and qualified with its release, or the explicit serve --codex override. It lists every page and adds a fixed nudge only when none of ours waits for that address. The nudge carries no text from other sessions and marks nothing read. Only the owner's bus_read moves its cursor." ;
     mem:tag "codex" ;
     mem:tag "delivery" ;
     mem:tag "desktop" ;
     mem:tag "queue" ;
     mem:tag "wake" ;
     mem:scope mem:repo ;
-    mem:artifactRef "docs/frames/queue-wake.md" ;
+    mem:artifactRef "docs/architecture/delivery.md" ;
     mem:artifactRef "src/codex.ts" ;
+    mem:artifactRef "src/managed-codex.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-27T03:05:13.883838Z"^^xsd:dateTime ;
-    mem:updatedAt "2026-10-27T05:37:33.994907Z"^^xsd:dateTime ;
+    mem:updatedAt "2026-12-05T02:23:52.518387+00:00"^^xsd:dateTime ;
     mem:rationale "The desktop app runs a queued item as a turn within seconds in an idle open thread and stays the thread's only writer. Listing before adding keeps at most one nudge waiting, which bounds empty turns to one per read, survives serve restarts and reconciles adds whose outcome is unknown." ;
     mem:alternatives "the desktop coordination socket (spike, never run past Gate 0),a heartbeat automation in the thread (crude fallback only),the daemon taking the thread (second writer locks the owner out),the codex queue CLI with an in-memory mark (reads before a nudge runs stack empty turns; timed-out adds force duplicate or missed wake),thread/queue/start (could run the item in an app-server that is not the thread's owner)" .
 

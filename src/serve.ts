@@ -52,7 +52,7 @@ export const layer = (options: {
   readonly port: number;
   readonly version: string;
   /** The Codex CLI whose app-server queues nudges. */
-  readonly codex: string;
+  readonly codex: string | undefined;
 }) =>
   Layer.mergeAll(
     layerHttp(options),

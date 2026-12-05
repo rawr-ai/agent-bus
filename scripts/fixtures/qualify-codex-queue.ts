@@ -34,29 +34,43 @@ writeFileSync(
 );
 const binaries = process.argv.slice(3);
 for (const [index, binary] of binaries.entries()) {
-  const probe = Effect.scoped(
-    Effect.gen(function* () {
-      const queue = yield* appServerQueue(binary);
-      const text = "Agent Bus queue qualification";
-      if ((yield* queue.list(threadId)).length !== 0) throw new Error("expected an empty queue");
-      const posted = yield* queue.add(threadId, text);
-      const reader = yield* appServerQueue(binaries[(index + 1) % binaries.length]!);
-      const [listed] = yield* reader.list(threadId);
-      if (
-        !posted.id ||
-        !posted.clientUserMessageId ||
-        listed?.id !== posted.id ||
-        listed.text !== text
-      )
-        throw new Error("queue item did not round trip");
-      if ((yield* queue.rollout(threadId)).path !== realpathSync(path))
-        throw new Error("unexpected rollout path");
-      if (
-        !(yield* reader.remove(threadId, posted.id)) ||
-        (yield* queue.list(threadId)).length !== 0
-      )
-        throw new Error("queue item was not removed");
-    })
+  const text = "Agent Bus queue qualification";
+  const posted = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const writer = yield* appServerQueue(binary);
+        if ((yield* writer.list(threadId)).length !== 0) throw new Error("expected an empty queue");
+        const item = yield* writer.add(threadId, text);
+        if (!item.id || !item.clientUserMessageId || item.text !== text)
+          throw new Error("unexpected queue add result");
+        const stored = yield* writer.rollout(threadId);
+        if (
+          stored.path !== realpathSync(path) ||
+          !["legacy", "paginated"].includes(String(stored.historyMode))
+        )
+          throw new Error("unexpected rollout");
+        return { id: item.id, clientUserMessageId: item.clientUserMessageId };
+      })
+    )
   );
-  await Effect.runPromise(probe);
+  // The producer has exited before a fresh reader opens the queue.
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const reader = yield* appServerQueue(binaries[(index + 1) % binaries.length]!);
+        const [listed] = yield* reader.list(threadId);
+        if (
+          listed?.id !== posted.id ||
+          listed.clientUserMessageId !== posted.clientUserMessageId ||
+          listed.text !== text
+        )
+          throw new Error("queue item did not round trip");
+        if (
+          !(yield* reader.remove(threadId, posted.id)) ||
+          (yield* reader.list(threadId)).length !== 0
+        )
+          throw new Error("queue item was not removed");
+      })
+    )
+  );
 }
