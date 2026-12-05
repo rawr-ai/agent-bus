@@ -4,6 +4,8 @@ Refresh an existing direct MCP connection or update the skill in an existing hos
 
 ## Before you start
 
+For Business, run the [hosted tools baseline](deploy-hosted-peer.md#accept-hosted-tools-in-work) before deploying a changed tool contract or changing a direct connection's or workspace app's catalogue or tool policy. Hold routine changes until both stages pass. Use that procedure for a specifically scoped repair of a failing baseline.
+
 | When | Go to |
 | --- | --- |
 | A changed tool contract has been deployed to a direct connection | [Refresh directly connected MCP tools](#refresh-directly-connected-mcp-tools) |
@@ -14,7 +16,7 @@ Refresh an existing direct MCP connection or update the skill in an existing hos
 
 After deploying a changed tool contract, refresh the existing direct connection. In the observed Business UI, open the installed plugin's **More actions > Manage for workspace > Tools > Refresh**; the retained Enterprise/Edu app UI documents **Manage Legacy Apps > Enabled > Tool control**. Review workspace changes and apply them through the existing approval flow without changing unrelated tool policy. For the observed Personal UI, use **Settings > Manage app > Refresh tools**, then open the attached app under **View details > Apps**.
 
-Confirm that the fetched tool description and schema match the served contract, then exercise the changed call from a new conversation with the existing app. Record a missing metadata view or unavailable refresh control rather than inferring freshness from a working call or a package listing. Do not recreate the app or substitute a Git marketplace sync. See the [platform distinction](../platforms/mcp-openapi.md#chatgpt-plugin-source-and-update-routes) for the separate public directory path. *Observed live 2026-11-29 UTC for Business and Personal description readback; the full sequence remains unverified.*
+Confirm that the fetched tool description and schema match the served contract. For Business, use the [hosted tools acceptance check](deploy-hosted-peer.md#accept-hosted-tools-in-work) for the fresh conversation and member call. For Personal, exercise the changed call from a new conversation with the existing app. Record a missing metadata view or unavailable refresh control rather than inferring freshness from a working call or a package listing. Do not recreate the app or substitute a Git marketplace sync. See the [platform distinction](../platforms/mcp-openapi.md#chatgpt-plugin-source-and-update-routes) for the separate public directory path. *Observed live 2026-11-29 UTC for Business and Personal description readback; the full sequence remains unverified.*
 
 ## Update the existing hosted plugin's skill
 
