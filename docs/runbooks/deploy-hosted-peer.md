@@ -77,42 +77,11 @@ For a separately authorized principal-list change, use the same recorded host an
 
 Run this check around any Bus, private-host, tool catalogue or workspace plugin change that affects an installed ChatGPT Business connection. The named release-operations owner records the previous accepted binding and the proposed change in the existing private release record. Take the baseline before changing anything. Check the candidate after activation and any approved [tool refresh](deploy-hosted-guidance.md#refresh-directly-connected-mcp-tools). After marketplace sync, repeat the member check on the synced plugin before closing the release. A catalogue-only change uses the same record and check.
 
-1. **Check the exact hosted route.** Record the Bus release and advertised MCP version, private host bundle and selected `expectedBusVersion`, workspace plugin revision and vendor lock where applicable, and the saved app connection and its effective tool policy. Run the installation's approved authenticated protocol probe against the MCP endpoint the saved app uses. Require `server/discover`, a `tools/list` containing `bus_history` and the affected tools with their reviewed schemas, and one successful `bus_history` call with `limit: 1` scoped to an approved test participant. Keep credentials and raw discovery or tool results out of the release record. Use an already approved, mapped operator OAuth principal and its own grant for this layer. Record whose authorization the probe exercises. If none is available, record the protocol check as unverified. Preserve each member's existing OAuth connection, distinct approved grant and approved app access.
+1. **Check the exact hosted route.** Record the Bus release and advertised MCP version, private host bundle and selected `expectedBusVersion`, workspace plugin revision and vendor lock where applicable, and the saved app connection and its effective tool policy. Run the installation's approved authenticated protocol probe against the MCP endpoint the saved app uses. Require `server/discover`, a `tools/list` containing `bus_history` and the affected tools with their reviewed schemas, and one successful `bus_history` call with `limit: 1`. Scope both reads to an approved participant selector known to be empty or to match only existing synthetic test data. `bus_history` returns message bodies to the client even if the member asks for a count. Keep credentials and raw results out of the release record. Use an approved, mapped operator OAuth principal and its own grant for the protocol probe and record whose authorization it exercises. Preserve each member's existing OAuth connection, distinct approved grant and approved app access.
 
-   Where the installation has no separate probe command, use the existing [modern wire helper](../../scripts/private-modern-http.ts) from a reviewed worktree with frozen dependencies and pinned Bun. Supply the approved HTTPS MCP URL, the expected host server-info name and version from the selected bundle, and the test participant. Read an existing, protected operator bearer from standard input. Use a regular service- or operator-owned `0600` credential file, with shell tracing disabled. The operator's credential stays local.
+   Expected: the host identifies itself as recorded, the catalogue agrees with the review, and the bounded call returns zero or one row. Use the installation's canonical HTTPS resource without redirects and a short-lived, resource-scoped token from the operator's approved OAuth client. Leave member tokens and service token storage untouched. The [private peer qualifier](qualify-private-peer.md) retains the modern wire request and response checks for a disposable instance. Use it to diagnose protocol compatibility and [deploy checks](deploy-checks.md#query-tools) to diagnose the loopback Bus. Record the hosted protocol stage as unverified when an approved authenticated probe is unavailable. *Unverified against the installed hosted route.*
 
-   ```sh
-   bun --no-env-file -e '
-   import { modernHttp } from "./scripts/private-modern-http.ts";
-   let stage = "setup";
-   try {
-     const [endpoint, name, version, participant] = process.argv.slice(1);
-     if (!endpoint || !name || !version || !participant) throw new Error();
-     const url = new URL(endpoint);
-     if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw new Error();
-     const bearer = (await Bun.stdin.text()).trim();
-     if (!bearer || /\s/u.test(bearer)) throw new Error();
-     const client = modernHttp(url, "hosted-release-check", { authorization: `Bearer ${bearer}` }, { name, version });
-     stage = "server/discover";
-     await client.discover();
-     stage = "tools/list";
-     const { tools } = await client.listTools();
-     if (!tools.some((tool) => tool.name === "bus_history" && tool.annotations?.readOnlyHint === true)) throw new Error();
-     stage = "bus_history";
-     const result = await client.callTool({ name: "bus_history", arguments: { participant, limit: 1 } });
-     const messages = result.structuredContent?.messages;
-     if (result.isError || !Array.isArray(messages) || messages.length > 1) throw new Error();
-     console.log(`PASS hosted protocol: bus_history returned ${messages.length}`);
-   } catch {
-     console.error(`FAIL hosted protocol: ${stage}`);
-     process.exitCode = 1;
-   }
-   ' "$hosted_mcp_url" "$host_server_name" "$host_server_version" "$test_participant" < "$approved_bearer_file"
-   ```
-
-   Expected: the count is zero or one. Compare any changed tool schema through the installation's approved catalogue inspection before passing the protocol stage. *Rehearsed 2026-12-04 on disposable HTTPS with zero and one row, missing tool and oversized result controls. The installed hosted route is unverified.*
-
-2. **Observe a real member call.** Each affected authorized test account uses its own saved OAuth connection in the intended workspace. In a new ordinary **Work** conversation, explicitly attach the exact original plugin and ask it to call `bus_history` once with the same `participant` and `limit: 1` and report only the count. Exercise the changed tool through the same app when the release changes a callable contract, using the approved bounded operation in the release record. Require a visible successful invocation or an equivalent correlated provider trace of the member call. A confirmed zero-row result passes. An independently observed missing tool or refusal fails. If only an assistant report is available, record what the member saw and mark the result unverified. Use admin listings, refresh acknowledgements and results from a separate connector for diagnosis. Record the time in UTC, checked account and connection references, evidence basis and outcome privately, with request IDs when available. *Unverified as a passing Work acceptance procedure.*
+2. **Observe a real member call.** Each affected authorized test account uses its own saved OAuth connection in the intended workspace. In a new ordinary **Work** conversation, explicitly attach the exact original plugin and ask it to call `bus_history` once with the same `participant` and `limit: 1` and report only the count. Exercise the changed tool through the same app when the release changes a callable contract, using the approved bounded operation in the release record. Require a visible successful invocation or independently correlate the provider trace to the member, app, tool and time. If Work hides invocation details, the member can ask for the count and a marker from an approved pre-existing synthetic row to help correlate the result. Keep the expected marker out of the prompt and require independent evidence of the tool invocation. A confirmed zero-row result passes. An independently observed missing tool or refusal fails. If only an assistant report is available, record what the member saw and mark the result unverified. Use admin listings, refresh acknowledgements and results from a separate connector for diagnosis. Record the time in UTC, checked account and connection references, evidence basis and outcome privately, with request IDs when available. *Unverified as a passing Work acceptance procedure.*
 
 3. **Hold or restore on failure.** The release-operations owner records both stage results before advancing [`release/hosted`](deploy-activate.md#advance-the-hosted-skill-branch) or closing the hosted rollout. A failed or unverified stage holds promotion. If the protocol stage passes and Work fails, retain the evidence for the workspace owner or platform support and compare with the baseline before selecting a repair. If a change regresses the verified baseline, restore the previous compatible binding or catalogue through the recorded [rollback](deploy-activate.md#release-rollback-and-partial-failure) and the existing app update route. Preserve OAuth, per-account grants, sessions and Events state. Repeat both checks on the restored route. If the baseline was already failing or recovery remains unverified, record the actual binding and held status. *Unverified as a complete rollback procedure.*
 
