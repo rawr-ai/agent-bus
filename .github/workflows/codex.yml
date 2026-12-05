@@ -15,6 +15,7 @@ on:
       - src/version.ts
       - scripts/release.ts
       - scripts/qualify-codex.ts
+      - .github/dependabot.yml
       - .github/workflows/codex.yml
   workflow_dispatch:
 permissions:
