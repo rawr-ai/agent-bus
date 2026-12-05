@@ -52,6 +52,41 @@ test("an intact release verifies, here and after relocation, and reports only id
   expect(check(join(elsewhere, ID)).ok).toBe(true);
 });
 
+test("a release declaring managed Codex must contain its executable", () => {
+  const newDigest = reseal((manifest) => {
+    manifest.codexVersion = "1.2.3";
+  });
+  refused(check(dir, newDigest), "manifest needs the stable Codex pin and an executable helper");
+});
+
+test("a sealed helper needs executable mode, a stable version and the installed CLI selecting it", () => {
+  const vendor = join(dir, "runtime/codex");
+  const path = join(vendor, "bin/codex");
+  mutate(join(dir, "runtime"), 0o555, () => {
+    mkdirSync(join(vendor, "bin"), { recursive: true });
+    writeFileSync(path, "#!/bin/sh\necho codex-cli 1.2.3\n", { mode: 0o555 });
+    chmodSync(join(vendor, "bin"), 0o555);
+    chmodSync(vendor, 0o555);
+  });
+  const noPin = reseal((manifest) => {
+    manifest.files.push({
+      path: "runtime/codex/bin/codex",
+      sha256: fileSha256(path),
+      mode: "0555",
+    });
+  });
+  refused(check(dir, noPin), "manifest needs the stable Codex pin");
+  const wrongSelection = reseal((manifest) => {
+    manifest.codexVersion = "1.2.3";
+  });
+  refused(check(dir, wrongSelection), "installed CLI does not select the sealed Codex helper");
+  chmodSync(path, 0o444);
+  const noExec = reseal((manifest) => {
+    manifest.files.find((entry) => entry.path === "runtime/codex/bin/codex")!.mode = "0444";
+  });
+  refused(check(dir, noExec), "manifest needs the stable Codex pin");
+});
+
 test("a consistent edit of a file and its manifest hash fails the external anchor", () => {
   const cli = join(dir, "app/cli.js");
   mutate(join(dir, "app"), 0o555, () =>

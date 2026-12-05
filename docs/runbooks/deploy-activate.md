@@ -137,6 +137,7 @@ Do not bypass the current guarding installer.
 
    ```sh
    "$approved_bun" install --frozen-lockfile --ignore-scripts
+   "$approved_bun" install --cwd runtime/codex --frozen-lockfile --ignore-scripts  # on revisions with runtime/codex
    ```
 
    Expected: the locked install completes without changing the lockfile. The development-only Effect vendor preparation is not needed by the running server. A frozen-lockfile mismatch is a failure, not permission to update the lock. *Rehearsed 2026-11-02* for both selected and previous cohorts on the disposable installation.

@@ -1,0 +1,10 @@
+version: 2
+updates:
+  - package-ecosystem: bun
+    directory: /runtime/codex
+    schedule:
+      interval: cron
+      cronjob: "17 6 * * *"
+    allow:
+      - dependency-name: "@openai/codex"
+    open-pull-requests-limit: 1
