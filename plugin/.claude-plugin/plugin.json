@@ -12,7 +12,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -x \"$HOME/.local/bin/agent-bus\" ] || exit 0; PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$PATH\" exec \"$HOME/.local/bin/agent-bus\" compact-context --runtime claude",
+            "command": "[ -f \"$HOME/.local/bin/agent-bus\" ] && [ -x \"$HOME/.local/bin/agent-bus\" ] || exit 0; PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$PATH\" exec \"$HOME/.local/bin/agent-bus\" compact-context --runtime claude",
             "timeout": 5
           }
         ]
@@ -21,7 +21,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -x \"$HOME/.local/bin/agent-bus\" ] || exit 0; PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$PATH\" exec \"$HOME/.local/bin/agent-bus\" claude-wake",
+            "command": "[ -f \"$HOME/.local/bin/agent-bus\" ] && [ -x \"$HOME/.local/bin/agent-bus\" ] || exit 0; PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$PATH\" exec \"$HOME/.local/bin/agent-bus\" claude-wake",
             "asyncRewake": true,
             "timeout": 2592000
           }
@@ -33,7 +33,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -x \"$HOME/.local/bin/agent-bus\" ] || exit 0; PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$PATH\" exec \"$HOME/.local/bin/agent-bus\" claude-wake",
+            "command": "[ -f \"$HOME/.local/bin/agent-bus\" ] && [ -x \"$HOME/.local/bin/agent-bus\" ] || exit 0; PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$PATH\" exec \"$HOME/.local/bin/agent-bus\" claude-wake",
             "asyncRewake": true,
             "timeout": 2592000
           }
@@ -45,7 +45,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -x \"$HOME/.local/bin/agent-bus\" ] || exit 0; PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$PATH\" exec \"$HOME/.local/bin/agent-bus\" claude-wake",
+            "command": "[ -f \"$HOME/.local/bin/agent-bus\" ] && [ -x \"$HOME/.local/bin/agent-bus\" ] || exit 0; PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$PATH\" exec \"$HOME/.local/bin/agent-bus\" claude-wake",
             "asyncRewake": true,
             "timeout": 2592000
           }

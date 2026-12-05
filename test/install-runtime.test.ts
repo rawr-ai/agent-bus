@@ -18,6 +18,7 @@ import {
   readlink,
   realpath,
   rm,
+  rmdir,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -324,6 +325,10 @@ test.each([
     await executable(join(f.tools, "agent-bus"), 'echo "unexpected PATH lookup" >&2\nexit 92');
     expect(await runHook()).toEqual(silentSuccess);
 
+    await mkdir(f.launcher);
+    expect(await runHook()).toEqual(silentSuccess);
+    await rmdir(f.launcher);
+
     await executable(
       f.launcher,
       'printf "%s\\n" "$PATH" "$@"\necho "launcher failed" >&2\nexit 23'
@@ -333,11 +338,17 @@ test.each([
 
     chmodSync(f.launcher, 0o755);
     const childPath = `${f.home}/.local/bin:${f.home}/.bun/bin:${f.env.PATH}`;
-    expect(await runHook()).toEqual({
+    const launcherFailure = {
       exitCode: 23,
       stdout: `${[childPath, ...expectedArgs].join("\n")}\n`,
       stderr: "launcher failed\n",
-    });
+    };
+    expect(await runHook()).toEqual(launcherFailure);
+
+    const launcherTarget = join(f.root, "executable launcher");
+    renameSync(f.launcher, launcherTarget);
+    await symlink(launcherTarget, f.launcher);
+    expect(await runHook()).toEqual(launcherFailure);
   } finally {
     await f.dispose();
   }
