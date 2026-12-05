@@ -2,35 +2,27 @@
 
 How agent-bus wakes the session that holds an address when the address has unread mail: the Claude Code hook, the Codex nudge with its borrow, removal, eligibility and reconcile, and why interactive clients such as Antigravity read during turns instead. Addresses, ownership, the ledger and cursors are in [messaging](messaging.md); where each process runs, in [topology](topology.md); what `serve` may touch and what it trusts, in [connections](connections.md); the tools and configuration, in [interfaces](interfaces.md). The Codex, Claude Code and Antigravity behaviour this rests on is in [platforms](../platforms/README.md).
 
-To learn whether a session will be woken, read the [next section](#will-a-session-be-woken) and its table, then [inactivity and mutes](#when-unread-mail-doesnt-wake-inactivity-and-mutes); to cite a rule, see [Rules](#rules); the mechanism for each runtime, its wake state and its timings lie between them.
+Check [whether a session can be woken](#will-a-session-be-woken), then [whether its unread mail qualifies](#when-unread-mail-doesnt-wake-inactivity-and-mutes). Follow [the path from send to read](#how-a-message-moves) or go to the [wake rules](#rules).
 
 ## What it does
 
 ### Waking is separate from delivery
 
-A wake is a doorbell. It tells a session that an address it holds has unread mail, with a fixed line that names the address and carries no message text, and the session then reads its mail like any other read. What is delivered is decided by that read, from the address's cursor, under the address's lock ([messaging](messaging.md)). So a wake that is lost, ignored or repeated never loses or duplicates mail (rules 1 to 3).
-
-### Pure source observation
-
-`Bus.observeWake`, exposed only by the native loopback `bus_observe_wake` tool, observes one rightful local owner's eligible unread mail without acting on it. It shares the address lock, pinned read, routing, wake eligibility and coverage rule used by native delivery. It changes no cursor, presence, activity, hook observation, waiter or native wake mark. The [tool contract](interfaces.md#bus_observe_wake) owns its binding, cut, complete caller-retained coverage and byte limits. Primary message/presence damage fails; auxiliary standing or directory uncertainty keeps the existing wake law below.
-
-An external source owns its authorization, persisted pending notices and atomic capture/coverage transition. It captures only eligible news, never empty or suppressed observations, and must serialize observation through capture or CAS a retained revision. An owner's acknowledgement emits a ledger change; activation, restart, pending resolution and bounded-wait expiry still require fresh observation. This native primitive provides no hosted subscription, callback, replay or scheduler. A snapshot is evidence at its cut, not lasting permission to send.
-
-An already captured notice has a separate holding check: `Bus.checkWakeBinding`, through native-only [bus_check_wake_binding](interfaces.md#bus_check_wake_binding), validates the complete captured binding without mailbox, cursor, activity or mute reads. A later owner read, mute, inactivity or oversized unread backlog does not invalidate the captured notice while its holding remains valid; fresh capture still uses current wake eligibility. External grant, finite lease and callback checks remain separate. Address-only ownership observations cannot establish this complete binding, and mail observation can fail capacity while holding authority remains valid.
-
-The optional private hosted [Events program](interfaces.md#hosted-events) consumes these two primitives. Its `mail.wake` data contains only the address, never message text or protected binding/coverage. An occurrence's timestamp is `latestEligibleAt`, the latest currently eligible message send time from the complete native slice; it is not a notification clock or a claim that insertion order matches sender clocks. Stable source identity includes that timestamp and the complete relevant binding/coverage, not an unrelated advancing ledger head. The shared host owns durable pending notices and capture/coverage CAS; the Bus adds no second scheduler, retained subscription store or consuming read. A late callback can correctly lead to an empty rightful read.
+A wake signals eligible unread mail for an address. Native wake text and hosted notice data name the address and carry no message text. The owning session reads the mailbox from its cursor under the address's lock. Losing, ignoring or repeating a wake leaves that position intact (rules 1 to 3). [Messaging](messaging.md#reading-and-cursors) covers reads and acknowledgements.
 
 ### Will a session be woken?
 
-Mail is acted on by the `serve` of the machine the address was joined from (rule 4). Addresses and topics decide what is a session's to read; how the session runs decides whether it is woken. The diagram gives the decisions; the table after it, the outcome for each kind of session.
+Routing determines what the address can read. The [wake law](#when-unread-mail-doesnt-wake-inactivity-and-mutes) determines which unread messages qualify for a wake. Native wake work runs on the installation recorded by the latest join (rule 4). The session's runtime and launch determine which path is available.
 
 ```mermaid
 flowchart TD
-  mail["Unread mail for an address"] --> joined{"Address joined?"}
-  joined -- "No" --> none["Nobody is woken;<br/>it stays in bus_history"]
-  joined -- "Yes" --> runtime{"Runtime it<br/>joined with"}
-  runtime -- "claude" --> plugin{"Runs the agent-bus<br/>plugin, not claude -p?"}
-  plugin -- "Yes" --> hook["Its waiting hook wakes it:<br/>at once if idle,<br/>as queued input if busy"]
+  mail["Mail written to the ledger"] --> joined{"Address joined?"}
+  joined -- "No" --> none["No wake;<br/>mail stays in history"]
+  joined -- "Yes" --> eligibleMail{"Any unread mail passes<br/>the wake law (rule 17)?"}
+  eligibleMail -- "No" --> held["No wake for this mail;<br/>held-back mail stays unread"]
+  eligibleMail -- "Yes" --> runtime{"Runtime it<br/>joined with"}
+  runtime -- "claude" --> plugin{"An armed plugin hook on<br/>the joined installation?"}
+  plugin -- "Yes" --> hook["Its hook can wake it:<br/>at once if idle,<br/>as queued input if busy"]
   plugin -- "No" --> poll["Not woken: it reads with<br/>bus_read, or bus_wait in a turn"]
   runtime -- "codex" --> tid{"A top-level thread, joined<br/>from this machine with<br/>its own thread id?"}
   tid -- "No, or a subagent" --> poll
@@ -47,16 +39,16 @@ flowchart TD
 
 ### How each kind of session receives mail
 
-This is the one full table of who is woken; the README carries only a short summary that links here, and other pages link here. "Within seconds" is measured in [platforms: Codex](../platforms/codex.md#the-shared-queue).
+The table assumes eligible unread mail. A recorded native route can still fail or be unavailable (rules 4, 12 and 15). The platform pages report observed timings for the [Claude hook](../platforms/claude-code.md#hooks) and the [Codex queue](../platforms/codex.md#the-shared-queue).
 
 | Session | Woken? | How it receives |
 | --- | --- | --- |
-| Claude Code with the agent-bus plugin, desktop app or terminal | **Yes**, within seconds: at once when idle, as queued input when busy. Not after an interrupted turn whose hook already fired ([limits](#when-a-claude-session-isnt-armed)) | The plugin's hook, armed at session start and at every turn's end, wakes it with a line telling it to call `bus_read`. Its joins return `hooked: true` |
+| Claude Code with the agent-bus plugin, desktop app or terminal | **Yes**, when an armed hook can ring: as a new turn when idle or queued input when busy. Not after an interrupted turn whose hook already fired ([limits](#when-a-claude-session-isnt-armed)) | The plugin's hook, armed at session start and at every turn's end, wakes it with a line telling it to call `bus_read`. A join returns `hooked: true` once `serve` has seen that session's hook |
 | Claude Code without the plugin | **No** | It calls `bus_read`, or `bus_wait` within a turn |
 | `claude -p` | **No**: Claude Code ends async hooks when the run ends | As above |
-| Codex desktop Local thread | **Yes**, within seconds while the desktop has it loaded: at once when idle, after the current turn when busy. Once the desktop has let it go, only if it is eligible (rule 9) | A nudge in its queue, run by the desktop; once the desktop has let the thread go, the daemon borrows it to run the nudge, without the desktop app's features |
-| Codex `codex` TUI, or a desktop SSH project | **Yes**, within seconds while the daemon has it loaded, with or without a client attached; after the current turn when busy. Once unloaded, or after a daemon stop, only if it is eligible | A nudge in its queue, run by the daemon, which `serve` borrows the thread into again, starting the daemon if it isn't running |
-| `codex exec` | **Mail sent after the run exits: yes**, borrowed like any thread loaded nowhere. **Mail sent while it runs: no.** The run may take the nudge and exit mid-turn, which leaves the thread interrupted, so it isn't borrowed until it gets new input ([limits](#for-codex-threads)) | A nudge in its queue. A delegate that is done should `bus_leave`, or reconciles keep waking it |
+| Codex desktop Local thread | **Yes**, while the desktop has it loaded and can run queued input: when idle or after the current turn. Once the desktop has let it go, only if it is eligible (rule 9) | A nudge in its queue, run by the desktop; once the desktop has let the thread go, the daemon borrows it to run the nudge, without the desktop app's features |
+| Codex `codex` TUI, or a desktop SSH project | **Yes**, while the daemon has it loaded and can run queued input, with or without an attached client. If busy, it runs the nudge after the current turn. Once unloaded, or after a daemon stop, only if it is eligible | A nudge in its queue, run by the daemon, which `serve` borrows the thread into again, starting the daemon if it isn't running |
+| `codex exec` | **Mail sent after the run exits: yes, if eligible for a borrow.** **Mail sent while it runs: no.** The run may take the nudge and exit mid-turn, which leaves the thread interrupted, so it isn't borrowed until it gets new input ([limits](#for-codex-threads)) | A nudge in its queue. A delegate that is done should `bus_leave`, or reconciles keep waking it |
 | A Codex or Claude subagent | **Never directly** | Through its parent. A Codex subagent's queue refuses the nudge (rule 13); a Claude subagent shares its parent's session id, so its mail wakes the parent |
 | Antigravity conversation, or an Antigravity subagent with its own address | **No**: Antigravity has no background wake hook or external turn queue ([platforms: Antigravity](../platforms/antigravity.md#session-identity-and-waking)) | Interactive pull over Streamable HTTP: joins with runtime `other` and its conversation UUID as `session`, then calls `bus_read`, `bus_attention` or `bus_wait` during turns |
 | Hosted client with an accepted [Events watch](interfaces.md#hosted-events) for an authorized `chatgpt/` holding | **May be notified.** An accepted watch does not establish that the client woke or acted. | `mail.wake` names only the address. The owning conversation calls `bus_read` for the mail. |
@@ -64,10 +56,10 @@ This is the one full table of who is woken; the README carries only a short summ
 
 ### When unread mail doesn't wake: inactivity and mutes
 
-An owner can set its address inactive, which works like do-not-disturb, or mute scopes of ambient mail, with `bus_activity` ([interfaces](interfaces.md#bus_activity)). Neither changes what is the address's to read: `bus_read` and `bus_wait` read it without wake filtering, subject to their explicit limits. They change only which unread mail rings the doorbell, by the wake law (rule 16), applied to each message after its routing:
-1. **Mail that names the address directly** wakes it. If it was inactive, that mail also makes it active again: activity is folded from the ledger, and direct mail committed after the address went inactive makes it active, with nothing written.
-2. **Otherwise, mail whose sender pierced the address** wakes it without reactivating it. `bus_publish`'s `pierce` names members of the audience to wake deliberately, or `"all"` of those who would otherwise not be woken, after an "are you sure" round trip.
-3. **Otherwise,** the mail wakes the address only if it is active (or its activity is unknown) and at least one of the ambient routes by which it reaches the address (`*`, or a `#topic` it subscribes to) is not muted. A programme mute covers only `*`, so an unmuted matching topic still wakes.
+The owner uses [`bus_activity`](interfaces.md#bus_activity) to set do-not-disturb or mute scopes of ambient mail. `bus_read` and `bus_wait` still read all routed mail within their explicit limits. The wake law ([rule 17](#rules)) checks eligibility for each unread message after routing.
+1. **Mail that names the address directly** qualifies for a wake. If it was inactive, that mail also makes it active again: activity is folded from the ledger, and direct mail committed after the address went inactive makes it active, with nothing written.
+2. **Otherwise, mail whose sender pierced the address** qualifies for a wake and leaves its activity as it was. `bus_publish`'s `pierce` names members of the audience to wake deliberately, or `"all"` of those who would otherwise not be woken, after an "are you sure" round trip.
+3. **Otherwise,** the mail qualifies for a wake only if it is active (or its activity is unknown) and at least one of the ambient routes by which it reaches the address (`*`, or a `#topic` it subscribes to) is not muted. A programme mute covers only `*`, so an unmuted matching topic still qualifies.
 
 | Mute | Covers |
 | --- | --- |
@@ -76,16 +68,16 @@ An owner can set its address inactive, which works like do-not-disturb, or mute 
 | `{scope: "directory", directory}` | `#t` for every concern topic `t` the registered directory has when the message commits, so a concern added later is covered too |
 | `{scope: "concern", directory, concern}` | `#t` where that concern's topic is `t` when the message commits, so a remapped concern's new topic is covered |
 
-A directory that can't be read, or that isn't registered, covers nothing: the route wakes, erring toward contact. A presence or address command that can't be read is different: it leaves no standing to apply this law to, since the mutes it may have carried can't be known. Rules 1 and 2 need no standing, so the pass's direct and pierced mail still wakes the address and is all the wake rings for; its ambient mail is held back, unread and outside the wake's coverage, until the ledger can be read again, and it then wakes by rule 3 as held-back mail does. A pass with only ambient mail fails, as one with an unreadable entry does. No cursor moves either way. A leave, a join while absent or left, a takeover, or another session's join resets the address to active with no mutes. An ordinary rejoin and a replay keep them.
+An unregistered or unreadable directory covers no routes. If the mailbox read succeeds but activity or mute standing is unreadable, the pass treats only direct and pierced mail as eligible. Ambient mail stays unread and outside wake coverage. It can become eligible when the standing is readable again. A pass with unreadable standing and only ambient mail fails. Damage to the primary presence or message read also fails the pass.
+
+A leave, a join while absent or left, a takeover, or another session's join resets the address to active with no mutes. An ordinary rejoin and a replay keep them.
 
 ### How a message moves
 
-1. A session calls `bus_publish`, directly over MCP or through `agent-bus publish`, and its `serve` appends one entry to the ledger ([messaging](messaging.md)).
-2. The ledger's change stream tells every `serve` on every machine: Fluree's event stream, with a 15-second tick merged in and one wake after every reconnect.
-3. For each recipient, the `serve` of the machine it joined from acts:
-   - **A Claude session:** the hook that its start or its last turn's end started, waiting in `bus_wake`, sees unread mail it hasn't woken the session for. It exits with a wake line, which wakes the session.
-   - **A Codex thread:** `serve` adds one nudge to the thread's queue, unless one of its nudges is already waiting. Then it asks the machine's daemon to borrow the thread, if the thread is eligible. Whichever app-server has the thread loaded runs the nudge as a turn.
-4. The session reads its mail with `bus_read`, which marks it read and moves the cursor. A refused or failed read moves nothing.
+1. A committed [`bus_publish`](interfaces.md#bus_publish) appends one message to the shared ledger. The session reaches its own `serve` over MCP, including when it runs `agent-bus publish`.
+2. Fluree's event stream prompts each `serve` to check for changes. The shared stream also prompts a check every 15 seconds and after each reconnect.
+3. The native delivery pass checks the current local join, reads its unread mail at one ledger cut, and applies the wake law. An armed Claude hook waiting in `bus_wake` can exit with a wake line. For Codex, `serve` adds a nudge if one for that address is absent and requests a borrow if the thread qualifies. The app-server holding the thread runs the nudge as a turn. An optional hosted watch uses [pure source observation](#pure-source-observation) and its own capture and notification path. Interactive sessions can read during a turn.
+4. A fresh consuming [`bus_read`](interfaces.md#bus_read) or [`bus_wait`](interfaces.md#bus_wait) acknowledges its complete nonempty result before replying. A peek leaves the cursor in place until a valid [`bus_ack`](interfaces.md#bus_ack) acknowledges its batch. A missed wake leaves the mailbox cursor in place. If the result of a consuming call is lost, its acknowledgement may already have committed. Use the tool's retry contract to recover a keyed read or repeat an acknowledgement.
 
 ### Claude Code sessions
 
@@ -107,7 +99,8 @@ sequenceDiagram
   Serve-->>Hook: the addresses to wake for
   Hook-->>Host: one line per address on stderr, exit 2
   Host->>Model: a new turn if idle, queued input if busy
-  Model->>Serve: bus_read returns the mail and moves the cursor
+  Model->>Serve: bus_read requests the mail
+  Serve-->>Model: returns the batch after acknowledging it
   Host->>Hook: the turn ends, and Stop starts the next hook
 ```
 
@@ -169,7 +162,7 @@ sequenceDiagram
 
 #### A Codex address's wake state
 
-`serve` keeps what it knows about each Codex address in memory: the unread mail the last attempt covered (rule 18), the nudge it last added, the reason it last logged, and, for the join alone, a subagent refusal and the back-off. It belongs to the current run of joins (rule 11), and a `serve` restart forgets it. A cycle runs on every ledger change and on the 15 s tick.
+`serve` keeps what it knows about each Codex address in memory: the unread mail the last attempt covered (rule 19), the nudge it last added, the reason it last logged, and, for the join alone, a subagent refusal and the back-off. It belongs to the current run of joins (rule 11), and a `serve` restart forgets it. A cycle runs on every ledger change and on the 15 s tick.
 
 ```mermaid
 stateDiagram-v2
@@ -251,12 +244,22 @@ Antigravity conversations connect directly to the machine's loopback `serve` ove
 
 Sessions participate interactively during turns with `bus_read`, `bus_attention` or bounded `bus_wait`, and recover holdings explicitly with `bus_owned_addresses` and `bus_orient` (there is no compact-recovery hook for Antigravity). Each Antigravity subagent has its own conversation UUID: either the parent holds the address and relays, or an MCP-enabled subagent commissioned to coordinate directly joins its own `agy/<task>` address with its own UUID.
 
+### Pure source observation
+
+`Bus.observeWake`, exposed only by the native loopback `bus_observe_wake` tool, observes one rightful local owner's eligible unread mail without acting on it. It shares the address lock, pinned read, routing, wake eligibility and coverage rule used by native delivery. It changes no cursor, presence, activity, hook observation, waiter or native wake mark. The [tool contract](interfaces.md#bus_observe_wake) owns its binding, cut, complete caller-retained coverage and byte limits. Primary message/presence damage fails; auxiliary standing or directory uncertainty keeps the [wake law](#when-unread-mail-doesnt-wake-inactivity-and-mutes).
+
+An external source owns its authorization, persisted pending notices and atomic capture/coverage transition. It captures only eligible news, never empty or suppressed observations, and must serialize observation through capture or CAS a retained revision. An owner's acknowledgement emits a ledger change; activation, restart, pending resolution and bounded-wait expiry still require fresh observation. This native primitive provides no hosted subscription, callback, replay or scheduler. A snapshot is evidence at its cut, not lasting permission to send.
+
+An already captured notice has a separate holding check: `Bus.checkWakeBinding`, through native-only [bus_check_wake_binding](interfaces.md#bus_check_wake_binding), validates the complete captured binding without mailbox, cursor, activity or mute reads. A later owner read, mute, inactivity or oversized unread backlog does not invalidate the captured notice while its holding remains valid; fresh capture still uses current wake eligibility. External grant, finite lease and callback checks remain separate. Address-only ownership observations cannot establish this complete binding, and mail observation can fail capacity while holding authority remains valid.
+
+The optional private hosted [Events program](interfaces.md#hosted-events) consumes these two primitives. Its `mail.wake` data contains only the address, never message text or protected binding/coverage. An occurrence's timestamp is `latestEligibleAt`, the latest currently eligible message send time from the complete native slice; it is not a notification clock or a claim that insertion order matches sender clocks. Stable source identity includes that timestamp and the complete relevant binding/coverage, not an unrelated advancing ledger head. The shared host owns durable pending notices and capture/coverage CAS; the Bus adds no second scheduler, retained subscription store or consuming read. A late callback can correctly lead to an empty rightful read.
+
 ## Rules
 
-1. **A wake only signals; the owner's read delivers.** A change in the ledger only wakes readers. Reading from the address's cursor, under its lock, decides what is delivered, and a cursor advances only after a complete read. Only the owning session's read (`bus_read`, or `bus_wait` within a turn) marks its mail read.
+1. **A wake only signals; the owner's read delivers.** A ledger change prompts readers to check. The owning session reads from its address's cursor under the address lock. A consuming `bus_read` or `bus_wait` advances the cursor only for a complete nonempty batch. The owner can also acknowledge a validated peek batch with `bus_ack`. See [messaging](messaging.md#reading-and-cursors) for the cursor rules.
 2. **A wake carries no text and marks nothing read.** The Claude wake line and the Codex nudge name only the recipient address and tell the session to call `bus_read`. No body, subject or sender from another session enters a session as its owner's input or as the host's own text.
 3. **An empty wake scan writes nothing.** Like the owner's empty read, it may remember how far it checked, but its acknowledged position, Codex coverage and hosted observation comparisons are independent of the hint ([messaging](messaging.md)).
-4. **Each installation selects only its own joins.** The Codex and Claude paths require the installation ID of the latest join they observe to match the one loaded by `serve`. `serve` checks this again under its local address lock before scanning or advancing a delivery cursor, posting a nudge, or retracting one. This is not a fence against a change another `serve` commits after that read; Codex's borrow still runs outside the lock. `origin.host` is descriptive, not a routing key. Hostname changes do not move joins, and an older join with no installation ID remains readable by its owner but is not woken by a new `serve`. See the [one-time upgrade](../runbooks/deploy-transitions.md#switch-to-stable-native-delivery). A direct sender sees such a recipient, or one not joined, in `bus_publish`'s `wake` notice, read from its own ownership read before the append; `bus_peers` shows the same standing. A `recorded` standing means only that the join carries what this rule routes by, not that a hook, queue or `serve` will wake it, and no notice never promises a wake ([interfaces](interfaces.md#bus_publish)).
+4. **Each installation selects only its own joins.** The Codex and Claude paths require the installation ID of the latest join they observe to match the one loaded by `serve`. `serve` checks this again under its local address lock before scanning the mailbox, posting a nudge or retracting one. This is not a fence against a change another `serve` commits after that read; Codex's borrow still runs outside the lock. `origin.host` is descriptive, not a routing key. Hostname changes do not move joins, and an older join with no installation ID remains readable by its owner but is not woken by a new `serve`. See the [one-time upgrade](../runbooks/deploy-transitions.md#switch-to-stable-native-delivery). A direct sender sees such a recipient, or one not joined, in `bus_publish`'s `wake` notice, read from its own ownership read before the append; `bus_peers` shows the same standing. A `recorded` standing means only that the join carries what this rule routes by, not that a hook, queue or `serve` will wake it, and no notice never promises a wake ([interfaces](interfaces.md#bus_publish)).
 5. **Once per change in unread mail, with explicit recovery points.** A session is woken once for each change in an address's unread mail: mail that may wake it and that it wasn't yet woken for, or a partial read. Mail left unread doesn't wake it again, except a Claude compact hook may emit one fresh response, and a Codex thread follows rule 10's schedule.
 6. **One nudge waits per address.** At most one bus nudge waits in a Codex thread's queue for each address, so at most one empty turn follows a read. `serve` lists the whole queue and adds a nudge only when no item starts with that address's nudge sentence. A waiting nudge also covers mail that arrives after it.
 7. **`serve` removes only its own nudge.** It records the `id`, `clientUserMessageId` and exact text that Codex answered its own add with; a nudge found waiting isn't recorded, since the owner can queue the same text. Once the address has no unread mail, it lists the queue under the address's lock and deletes the recorded item only if it still has both ids and exactly that text. It never deletes by prefix, adopts a found nudge, or touches any other item, and it forgets the record whatever happened. This is tried once, with failures logged at debug level and not retried. The owner chose this policy, accepting the race in [Limits](#for-codex-threads).
@@ -336,8 +339,8 @@ Rejected and retired Codex routes:
 
 | Limit | Status |
 | --- | --- |
-| **Unread mail is re-read on every pass.** Each delivery cycle and each pass of a waiting `bus_wake`, at every ledger change and every 15 s tick, reads each address from its oldest unread entry, however long the mail waits. An in-memory scan mark per join would end it if it starts to cost | Known limit |
-| **One `serve` per machine.** Locks, the woken marks and the Codex wake state are per process, and a wake can move a cursor past non-mail. A second `serve` on the same ledger and machine could add duplicate nudges or move a cursor back. Checks run extra `serve`s only with a store of their own | Known limit |
+| **Pending unread mail is re-read on each pass.** The change stream and 15 s tick prompt delivery and waiting `bus_wake` calls to read from each address's mailbox position. A matching empty-scan hint can skip entries already checked with no unread mail. Once unread mail is found, the pass applies the wake law again using the current cut | Known limit |
+| **One `serve` per machine.** Locks, wake marks and Codex wake state are per process. A second `serve` on the same ledger and machine could add duplicate nudges. Checks run extra `serve`s only with a store of their own | Known limit |
 
 | **Activity reads grow with history.** A pass with pending ambient mail folds the address's activity from every presence and command in the ledger at its cut, and `bus_peers` and orientation members do the same per query. Cost grows with the number of presences and commands, not with mail | Known limit |
 | **Do-not-disturb holds per machine.** Each `serve` wakes only its own joins, so an address joined from a machine whose `serve` predates `bus_activity` is woken as before. Its commands are kept and apply once that `serve` is upgraded | Known limit, by design ([deploy](../runbooks/deploy.md)) |
@@ -414,5 +417,5 @@ Fluree ([platforms: Fluree](../platforms/fluree.md#the-event-stream)): the event
 
 The frames that made delivery, indexed with what superseded what in [frames](../frames/README.md):
 - **Codex:** [codex-wake](../frames/codex-wake.md) (the writer-lock incident), [queue-wake](../frames/queue-wake.md) (the nudge in the thread's own queue), [one-codex-route](../frames/one-codex-route.md) (one route for every thread), [simplification-pass](../frames/simplification-pass.md) (the `Stop` hook retired), [load-on-mail](../frames/load-on-mail.md) (the borrow, eligibility and reconcile) and [nudge-hygiene](../frames/nudge-hygiene.md) (runs of joins, removal, interrupted threads).
-- **Inactivity:** [reachable-inactivity](../frames/reachable-inactivity.md) (activity, mutes, the wake law and pierce). Review found that a first-to-last wake mark lost the wake for held-back mail that became eligible and rang again when mail was only held back, so both runtimes now record the ids rung for plus the read position (rule 18); the frame keeps its original wording.
+- **Inactivity:** [reachable-inactivity](../frames/reachable-inactivity.md) (activity, mutes, the wake law and pierce). Review found that a first-to-last wake mark lost the wake for held-back mail that became eligible and rang again when mail was only held back, so both runtimes now record the ids rung for plus the read position (rule 19); the frame keeps its original wording.
 - **Claude Code:** [claude-wake](../frames/claude-wake.md) (the `asyncRewake` hook) and [finish-swap](../frames/finish-swap.md) (the one-manifest plugin, and `wait` removed).

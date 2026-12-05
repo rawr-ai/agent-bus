@@ -303,6 +303,8 @@ What not to do:
 
 A bus of your own lets you call tools, join addresses and break things without touching the running one. Calls write the ledger and consume messages, so never point a check at port 8096. There are two ways.
 
+**Test boundary.** A check is isolated only when its state directory, ledger, ports and, for installed jobs, LaunchAgent labels and launcher are all its own, and every call is shown to reach them. Nothing else is isolated: your user account, `~/.codex`, client plugins and MCP registrations are shared, and real sessions normally stay connected to the running bus. A pass shows how the code under test and any stand-in behaved there. It is not evidence of a real client's join, wake or read, of Codex delivery, of another machine or of the installed bus.
+
 **A throwaway bus in the foreground**, for trying tools with the MCP Inspector. Its Fluree is in memory with no authentication, so it exists only while the commands run.
 
 1. Start a throwaway Fluree and a `serve` against it, from the checkout.
@@ -331,7 +333,7 @@ A bus of your own lets you call tools, join addresses and break things without t
      --tool-name bus_join --tool-arg address=claude/check runtime=claude session=check cwd=$PWD
    ```
 
-   Expect the ten tools, then a join result with a `cursor`. The Inspector exits with status 5 when a tool returns `isError`. `test/mcp-official.test.ts` makes the same kind of calls with the official TypeScript SDK on every `bun run check`. *Rehearsed 2026-10-28*, with the package from the local `npx` cache (`--offline`); a first run downloads it.
+   Expect the native tools (currently 21, the toolkit in `src/mcp.ts`; listed in [interfaces](../architecture/interfaces.md#mcp-tools)), then a join result with a `cursor`. The Inspector exits with status 5 when a tool returns `isError`. `test/mcp-official.test.ts` makes the same kind of calls with the official TypeScript SDK on every `bun run check`. *Rehearsed 2026-10-28*, when there were ten tools, with the package from the local `npx` cache (`--offline`); a first run downloads it. The current count is read in code, not rehearsed.
 
 3. Stop both by pid, and move the directory to the Trash.
 
@@ -364,6 +366,8 @@ Do the whole rehearsal in a separate shell session, or in a subshell, so the fiv
    ```
 
    Expect the join and the peer line. *Rehearsed 2026-10-28.*
+
+   Before running a block elsewhere that calls bare `agent-bus`, such as [recover's hook exercise](recover.md#a-claude-session-isnt-woken), verify isolation in this same shell: `AGENT_BUS_DIR`, `AGENT_BUS_PORT`, `AGENT_BUS_LABEL` and `AGENT_BUS_LAUNCHER` still name the instance, its job is running, and `agent-bus` resolves to the instance's launcher (put that launcher's directory first on this shell's `PATH`, then confirm with `command -v agent-bus`). If any of these fails or can't be shown, don't run the block. *Unverified*.
 
 3. Remove it when you are done: unload both jobs and move their files to the Trash.
 

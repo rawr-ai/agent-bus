@@ -8,6 +8,8 @@ Start with [deploy's prerequisites](deploy.md#before-you-start). For an ordinary
 
 ## Deploy a packaged release
 
+**If this change affects an installed ChatGPT Business connection,** complete the [hosted tools baseline](deploy-hosted-peer.md#accept-hosted-tools-in-work) before activation in step 3 or any earlier binding or catalogue change. Follow that procedure's hold and scoped-repair conditions.
+
 This lane needs an established installation and its valid delivery identity. First provisioning still follows [install](install.md). The release carries its own runtime, bundles and installer; the destination needs no build, dependency install or checkout change. Retain previous releases, runtimes, source dependencies and recorded launcher/viewer bindings for rollback. Never edit a sealed release or remove one named by a running process or rollback record.
 
 The binding mechanism, source/release transitions and complete rollback have been rehearsed under disposable launchd jobs. These newly written manual steps remain *Unverified as an exact operator sequence*; their individual mechanisms have qualification and rehearsal coverage. Do not equate that with live client proof. *Observed live 2026-11-11:* both installations' CLI/server/plugin bindings agreed on one release; the existing viewer on one installation agreed too. A fresh native desktop session there loaded the skill and handled an independently sent idle wake/read, and its viewer rendered six pinned rows. An existing Claude session on the other installation handled its installed-hook wake/read; a [fresh interactive CLI session](../platforms/claude-code.md#plugins) later loaded the skill and handled an idle wake/read there too; **a fresh desktop Code-tab session there remains Unverified.** This is not a claim that all release checks are complete.
@@ -105,6 +107,8 @@ If a same-format step fails, inspect `status` per surface and re-run only the fa
 
 ## Deploy a new version
 
+**If this change affects an installed ChatGPT Business connection,** complete the [hosted tools baseline](deploy-hosted-peer.md#accept-hosted-tools-in-work) before activation in step 4 or any earlier binding or catalogue change. Follow that procedure's hold and scoped-repair conditions.
+
 This is the supported **source-binding lane**, including source rollback. For an installation already bound to a package, use [the release lane](#deploy-a-packaged-release) instead; do not advance its retained primary merely to activate a release.
 
 Use the [same binding preflight](deploy.md#check-a-paired-admission-target) in a separate checkout
@@ -189,7 +193,7 @@ newest=$cache/$(claude plugin list | awk '/agent-bus@agent-bus/{f=1} f&&/Version
 ls "$newest/.claude-plugin/plugin.json" "$newest/skills/agent-bus/SKILL.md" "$newest/skills/agent-bus/references"
 ```
 
-Expected: the manifest and `SKILL.md` listed, then `queries.md` and `runtimes.md`; the directory is the one named by the `Version` that `claude plugin list` shows. Don't pick the newest directory by time: an update writes an `.orphaned_at` marker into the old one, which makes it the newest. A cache made before the skill shipped has only the manifest, and `ls` then says `No such file or directory` for the skill: update the plugin. *Rehearsed 2026-10-28* on a copy of `plugin/` laid out as the cache; the live cache, made before the skill shipped, correctly lacked it (*Checked read-only 2026-10-28*).
+Expected: the manifest and `SKILL.md` listed, then the same reference files as the selected tree's `skills/agent-bus/references/` (currently six: `activity.md`, `addressing.md`, `orientation.md`, `queries.md`, `refusals.md` and `runtimes.md`); the directory is the one named by the `Version` that `claude plugin list` shows. Don't pick the newest directory by time: an update writes an `.orphaned_at` marker into the old one, which makes it the newest. A cache made before the skill shipped has only the manifest, and `ls` then says `No such file or directory` for the skill: update the plugin. *Rehearsed 2026-10-28* on a copy of `plugin/` laid out as the cache, when the references were `queries.md` and `runtimes.md`; the live cache, made before the skill shipped, correctly lacked it (*Checked read-only 2026-10-28*). The six-file list is read from the tracked tree, *Unverified* against a cache.
 
 Also refresh the Codex plugin on every machine and Codex home with participants, following [the native installation and discovery check](install.md#install-the-codex-skill-plugin). MCP registration exposes the skill resources but does not install native hooks or establish that Codex loads them. Notify active participants of the changed guidance and its source path; do not equate an installed cache with a refresh of already-loaded threads. *Observed live 2026-11-01:* native refresh repaired a manifest-only installation on one machine and installed the missing plugin on the other. Source equality and fresh prompt discovery were *Checked read-only 2026-11-01* on both.
 

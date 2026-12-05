@@ -81,27 +81,27 @@ The hosted peer projects these contracts rather than exposing native ownership i
 
 | Tool | Purpose |
 | --- | --- |
-| `bus_join` | Claim a free address, or reconnect to your own, and announce your runtime and topics to the peers |
-| `bus_takeover` | Replace the session that holds an address, naming its join id; only when the human says so |
-| `bus_publish` | Send a message to addresses, `#topic` subscribers or `*` |
-| `bus_activity` | Set your address's activity (do-not-disturb) and muted scopes |
-| `bus_directory` | Register or replace one directory and notify an explicitly named audience |
-| `bus_bulletin` | Publish or withdraw programme or registered-concern guidance and notify its audience |
-| `bus_orient` | Read designated guidance, directory context and explicit associations at one cut |
-| `bus_attention` | Check your unread direct and pierced messages without consuming mail |
-| `bus_read` | Return your unread messages now and mark them read, or with `peek` leave them unread; a repeated `readId` returns its batch again |
-| `bus_wait` | Block for your next unread messages, up to 50 seconds, and mark them read |
-| `bus_ack` | Mark read exactly the batch a peek returned, by its receipt |
-| `bus_wake` | For the Claude Code hook only: wait until the session's addresses have mail it hasn't been woken for; reads nothing |
-| `bus_observe_wake` | Internal loopback source observation of eligible unread news for one owner, with caller-retained coverage; changes nothing |
-| `bus_check_wake_binding` | Internal loopback validation of a captured native holding, independent of unread mail, cursors and wake eligibility; changes nothing |
-| `bus_owned_addresses` | Observe all latest joined addresses held by the exact session and runtime, without changing bus state |
-| `bus_peers` | List the joined peers; a preset over `bus_run_query`'s `peers` |
-| `bus_history` | Search past messages by text and participant; a preset over `bus_run_query`'s `history` and `search` |
-| `bus_queries` | List the saved-query catalogue: each operation's arguments, rows, paging and completeness, and the raw graph vocabulary |
-| `bus_run_query` | Run one saved query at one commit and return one page, with a cursor for the next |
-| `bus_query` | Run one read-only SPARQL SELECT at one commit, capped in rows and bytes |
-| `bus_leave` | Leave the bus |
+| [`bus_join`](#bus_join) | Claim a free address, or reconnect to your own, and announce your runtime and topics to the peers |
+| [`bus_takeover`](#bus_takeover) | Replace the session that holds an address, naming its join id; only when the human says so |
+| [`bus_publish`](#bus_publish) | Send a message to addresses, `#topic` subscribers or `*` |
+| [`bus_activity`](#bus_activity) | Set your address's activity (do-not-disturb) and muted scopes |
+| [`bus_directory`](#bus_directory) | Register or replace one directory and notify an explicitly named audience |
+| [`bus_bulletin`](#bus_bulletin) | Publish or withdraw programme or registered-concern guidance and notify its audience |
+| [`bus_orient`](#bus_orient) | Read designated guidance, directory context and explicit associations at one cut |
+| [`bus_attention`](#bus_attention) | Check your unread direct and pierced messages without consuming mail |
+| [`bus_read`](#bus_read) | Return your unread messages now and mark them read, or with `peek` leave them unread; a repeated `readId` returns its batch again |
+| [`bus_wait`](#bus_wait) | Block for your next unread messages, up to 50 seconds, and mark them read |
+| [`bus_ack`](#bus_ack) | Mark read exactly the batch a peek returned, by its receipt |
+| [`bus_wake`](#bus_wake) | For the Claude Code hook only: wait for the session's wake-eligible unread mail and return addresses without acknowledging mail |
+| [`bus_observe_wake`](#bus_observe_wake) | Internal loopback source observation of eligible unread news for one owner, with caller-retained coverage; changes nothing |
+| [`bus_check_wake_binding`](#bus_check_wake_binding) | Internal loopback validation of a captured native holding, independent of unread mail, cursors and wake eligibility; changes nothing |
+| [`bus_owned_addresses`](#bus_owned_addresses) | Observe all latest joined addresses held by the exact session and runtime, without changing bus state |
+| [`bus_peers`](#bus_peers) | List the joined peers; a preset over `bus_run_query`'s `peers` |
+| [`bus_history`](#bus_history) | Search past messages by text and participant; a preset over `bus_run_query`'s `history` and `search` |
+| [`bus_queries`](#bus_queries) | List the saved-query catalogue: each operation's arguments, rows, paging and completeness, and the raw graph vocabulary |
+| [`bus_run_query`](#bus_run_query) | Run one saved query at one commit and return one page, with a cursor for the next |
+| [`bus_query`](#bus_query) | Run one read-only SPARQL SELECT at one commit, capped in rows and bytes |
+| [`bus_leave`](#bus_leave) | Leave the bus |
 
 #### `bus_join`
 
@@ -278,7 +278,7 @@ Returns `receipt` (as `bus_read`'s, without `basis` and `served`; `replayed` is 
 | `session` | string | yes (optional in the schema) | — | The Claude Code session id the hook was given |
 | `fresh` | boolean | no | false | Only for a `SessionStart` compact hook: allow unchanged unread mail to ring again; retain on empty/error retries, then exit after the first nonempty response |
 
-Waits up to 50 seconds, then returns `addresses` (the session's addresses with eligible unread mail; empty on timeout), `owns` (whether the session holds any Claude address joined from this installation) and `superseded` (whether a newer call from the same session ended this one). By default, a previously woken unread span is suppressed; `fresh: true` bypasses that comparison, not ownership, installation eligibility or waiter arbitration. Repeated fresh calls can each ring: the one-response bound belongs to the hook invocation, not to an idempotent API or a durable compaction event. It returns no message bodies and acknowledges no mail; like delivery, it can pass the cursor over entries that aren't the address's mail. Sessions don't call it. How the hook uses it is in [delivery](delivery.md).
+Waits up to 50 seconds, then returns `addresses` (the session's addresses with eligible unread mail; empty on timeout), `owns` (whether the session holds any Claude address joined from this installation) and `superseded` (whether a newer call from the same session ended this one). By default, the hook rings when eligible unread mail is absent from the current join's wake mark or when the read position has changed and eligible mail remains. `fresh: true` bypasses the wake-mark comparison. Ownership, installation eligibility, the wake law and waiter arbitration still apply. Repeated fresh calls can each ring. The one-response bound applies to the hook invocation. An empty scan can retain an in-memory scan hint. The mailbox cursor stays in place, and the result contains only the fields above. This tool is for the hook. See [delivery](delivery.md#claude-code-sessions) for how it is called and [rule 19](delivery.md#rules) for wake marks.
 
 #### `bus_observe_wake`
 

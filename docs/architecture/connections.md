@@ -1,14 +1,16 @@
 # Connections and trust boundaries
 
-Every connection the bus makes or depends on, what protects it, what it trusts, and what each party may do to another's address, thread or queue item. The bus host runs Fluree and `serve`; every other machine runs `serve` and an SSH tunnel to the bus host. [Topology](topology.md) shows where each process runs and where its state lives; who is woken, and how, is in [delivery](delivery.md); what an owner of an address is and may do is in [messaging](messaging.md).
+This page explains what a client, `serve`, or the hosted peer can access and what each connection trusts. See [topology](topology.md) for process placement, [messaging](messaging.md) for ownership, and [delivery](delivery.md) for wake eligibility.
 
 ## What it does
 
 ### Connections
 
+Local MCP clients can look up shared history. A session claim separates cooperating inbox owners. The Fluree token protects direct data and admin access. Hosted calls enter through a separate account, grant and conversation boundary. The numbered rules below define those checks.
+
 | From | To | Transport | Protection | Trusts |
 | --- | --- | --- | --- | --- |
-| A Claude or Codex session | `serve` | HTTP on `127.0.0.1:8096/mcp` | `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (stops DNS rebinding); any browser `Origin` is rejected. Each call names its session, and only an address's owner may use it ([messaging](messaging.md#rules)), which keeps cooperating sessions apart but proves nothing | Every process of the user on the machine; loopback is not authentication |
+| A local MCP client | `serve` | HTTP on `127.0.0.1:8096/mcp` | Rules 1 and 2 govern Host and Origin. A caller acting for an address must supply the owner's session claim ([messaging](messaging.md#rules)) | The user's local processes |
 | A browser | Optional separately started viewer | Same-origin loopback HTTP | The viewer's [request and projection policy](viewer.md#rules), not a new browser route in `serve` | Local access to public observations, not an authenticated principal |
 | Optional viewer | Existing `serve` | Loopback MCP | Only the fixed public lookup capability under [viewer rule 1](viewer.md#rules); no browser-selected upstream or incoming-header forwarding | The existing public bus endpoint; no store capability |
 | `serve` on the bus host | Fluree | HTTP on `127.0.0.1:8095` | Bearer token (`~/.agent-bus/fluree-token`, mode 0600) on the data and admin APIs; CORS off | Holders of the token |
@@ -27,11 +29,11 @@ The first rows are what a session can do through `serve`; the rest are what `ser
 | Actor | Does | To | Only when | Held by |
 | --- | --- | --- | --- | --- |
 | A session | Sends | Any address, `#topic` or `*` | It owns the address it sends from | The ownership check under the address's lock |
-| A session | Reads, waits on, leaves, sends from | An address another session holds | Never: the call is refused, and nothing changes | The same check, under the address's lock |
+| A session | Reads, acknowledges, waits on, leaves, or sends from | An address another session holds | Refused before acting for that address | The same check, under the address's lock |
 | A session | Joins | An address another session holds | Never with `bus_join`, whose refusal says what the bus knows of the holder (runtime, machine, note, last call, whether a wait is open) and gives its join id. `bus_takeover` with that join id replaces the holder, which is refused from then on. The human's word is asked for by the tool's description and its destructive annotation, not checked | A match of the holder's join id only |
 | A session | Rewinds with `replay` | Its own cursor | Always | The ownership check |
-| A session | Looks up | Messages and peers at any commit (`bus_history`, `bus_peers`, `bus_queries`, `bus_run_query`, `bus_query`) | Always: there is no privacy between addresses | Rule 6; the response projection of rule 13, on every query surface |
-| A Codex session | Has `serve` nudge | The thread id it names, which must equal its own `session` | It joined from this machine, and the address has unread mail | The join check. A session id is self-asserted, so nothing proves the thread is the caller's |
+| A session | Looks up | Shared history and peer presence through the [query tools](interfaces.md#bus_queries) | Within the selected tool's time, scope and result bounds. Shared lookup is independent of inbox ownership | Rules 6 and 13 |
+| A Codex session | Has `serve` nudge | The thread id it names, which must equal its own `session` | Its join binds to this installation and the holding and mail qualify under the [delivery rules](delivery.md#rules) | The join check validates the two self-asserted fields |
 | `serve` | Lists the queue, and adds one nudge | The queue of that Codex thread | [Delivery rules 2 and 6](delivery.md#rules): a fixed text with no text from other sessions, and none of its nudges already waits for that address | `src/codex.ts` |
 | `serve` | Removes its nudge | The queue item it added | [Delivery rule 7](delivery.md#rules). Its race is delivery's [limit](delivery.md#limits) | `src/codex.ts` |
 | `serve` | Borrows | A thread loaded nowhere | [Delivery rules 8 and 9](delivery.md#rules): the thread is eligible, and the writer lock is free | The daemon's writer lock ([platforms: Codex](../platforms/codex.md#one-writer-per-thread)) |
@@ -75,7 +77,7 @@ Its opt-in [Events program](interfaces.md#hosted-events) adds one address-only m
 - **Loopback, a `Host` check and an `Origin` check, rather than a credential on `serve`.** The bus serves one user's processes on one machine, and a session's id is only a claim it makes. Ownership was added after two unrelated sessions shared an address and one consumed the other's reply, as collision protection, with no pretence of security.
 - **A token on Fluree, as well as loopback.** CORS off alone doesn't stop a cross-origin `text/plain` POST from writing, so the token is what protects the loopback server. The token has no subject because Fluree holds a token that names an identity to its identity policies, and those deny writes on a ledger that has none.
 - **An open event stream.** It carries only change notices, so the install leaves its authentication off and `serve` sends no token. Fluree would refuse the bus's subject-less token there if events authentication were required ([platforms: Fluree](../platforms/fluree.md#the-event-stream)).
-- **A fixed refusal rather than a query filter.** Confining syntax, predicates and the ledger does not establish that hidden facts cannot influence permitted rows through policy or inference. An effective-governance receipt has not been qualified. Refusal closes this public execution route without changing stored JSON, credentials, ownership, cursors or delivery. Native-policy and privileged-export replacements remain design options, not proven impossible; none is automatically enabled.
+- **A pinned, allowlisted query path.** Rule 6 describes the current raw SPARQL route. Its public predicate list and pinned ledger scope define what the Bus accepts. They do not qualify how a provider's policy or inference might influence permitted rows. History records the earlier temporary refusal.
 - **A queue for waking, not a socket that starts turns.** `serve` adds a fixed nudge to the thread's own queue and lets the thread's writer run it, so it never drives a turn itself. The borrow loads a thread only so that its queue runs, behind the writer lock. This keeps the bus's reach to a text the owner can see, in a place the owner can edit.
 - **Rejected: starting or steering turns through the daemon,** as the first Codex route did. It made the bus a second writer, which locked the owner out of a desktop thread.
 - **Rejected: the desktop's IPC router,** to start or steer a turn in a window that owns the thread. It is private and unauthenticated, any same-user process can use it, and the queue already wakes idle Local threads. It was never built.

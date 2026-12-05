@@ -18,7 +18,7 @@ Use this when the bus misbehaves: each symptom, how to check it, the fix and how
 | `serve` answers, but calls fail with `Transport error` or `Fluree 401`, or its log warns every 5 s | `curl http://127.0.0.1:8095/health` | [Fluree is down or unreachable](#fluree-is-down-or-unreachable) | The warnings stop and `agent-bus peers` lists the peers |
 | Fluree's job is `spawn scheduled`, or an unauthenticated request to it isn't refused | Its log, and the 401/200 test | [Fluree won't start, or the token isn't enforced](#fluree-wont-start-or-the-token-isnt-enforced) | 401 without the token, 200 with it |
 | On another machine, Fluree's port doesn't answer, but the bus host's does | The tunnel job and its log | [The tunnel is down](#the-tunnel-is-down) | The port answers; `serve`'s warnings stop |
-| A Claude session isn't woken for mail | The plugin, then `hooked` in its join result | [A Claude session isn't woken](#a-claude-session-isnt-woken) | The next message wakes it in seconds |
+| A Claude session isn't woken for mail | Wake eligibility, plugin, and the original join result if available | [A Claude session isn't woken](#a-claude-session-isnt-woken) | A fresh direct test message starts a turn and the owner reads it |
 | A Codex thread doesn't act on its mail | The log lines for its address, its queue and its native turn history | [A Codex thread isn't woken](#a-codex-thread-isnt-woken) | The original owner reads the expected mail |
 | `Could not wake …: … no answer within 15s` for several threads | The daemon's process and log | [The Codex daemon is wedged](#the-codex-daemon-is-wedged) | The next cycle logs `Waking <address>` |
 | Borrowed turns fail with "out of credits", or run as the earlier user | Whether the Codex login changed since the daemon started | [Borrowed turns run as an earlier user](#borrowed-turns-run-as-an-earlier-user) | A borrowed turn succeeds |
@@ -239,9 +239,18 @@ On another machine, `serve` reaches the bus host's Fluree on `127.0.0.1:8095` th
    agent-bus peers
    ```
 
+## Before diagnosing a missed wake
+
+For either runtime. Keep the holding as it is: a missed wake is no reason to take over, replay, leave and rejoin, move a cursor, resend repeatedly or read with another session's id, inherited or copied. *Unverified as an operator sequence*; it follows delivery's rules and the skill.
+
+1. **Record what happened before anything is read:** the time, the address and `serve`'s log lines for it. For a Codex thread, also inspect its queue and turn history now (steps 1 and 2, and the inspection in step 4, of [its section](#a-codex-thread-isnt-woken)): after the owner reads, `serve` may remove its waiting nudge.
+2. **Check that a wake was due.** The address joined as `claude` or `codex` from this machine, by a session that [can be woken](../architecture/delivery.md#will-a-session-be-woken). Check its activity and mutes with the `bus_peers` tool. Ambient mail to an inactive address, or on muted routes only, stays unread without a wake [by design](../architecture/delivery.md#when-unread-mail-doesnt-wake-inactivity-and-mutes); direct mail is wake-eligible and reactivates, and pierced mail is wake-eligible without reactivating. Unread mail already woken for doesn't normally ring again ([rule 5](../architecture/delivery.md#rules)).
+3. **Have the owner read:** `bus_read` with its address and session, without rejoining. If an earlier read's result was lost or uncertain, it repeats that read with its `readId`; without one, it checks `bus_history` before reading again ([skill](../../plugin/skills/agent-bus/SKILL.md#when-a-wake-arrives)). Only the owner reads. If it can't, leave the mail unread.
+4. **Then diagnose the wake** in the runtime's section, and verify with fresh direct mail that the owner reads itself.
+
 ## A Claude session isn't woken
 
-The plugin's hook waits in `bus_wake` and exits 2 with a line when mail arrives. [Delivery](../architecture/delivery.md#when-a-claude-session-isnt-armed) lists every way a session can be unarmed. Mail that wasn't woken for stays unread and readable with `bus_read`.
+Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). The plugin's hook waits in `bus_wake` and exits 2 with a line when mail arrives. [Delivery](../architecture/delivery.md#when-a-claude-session-isnt-armed) lists every way a session can be unarmed. Mail that wasn't woken for stays unread and readable with `bus_read`.
 
 1. Check that the plugin is installed and enabled, and that the session is one that can be woken: a desktop or terminal session, not `claude -p`.
 
@@ -251,7 +260,7 @@ The plugin's hook waits in `bus_wake` and exits 2 with a line when mail arrives.
 
    Expect `agent-bus@rawr-hq` (or `agent-bus@agent-bus` on a standalone marketplace install) with `Status: ✔ enabled`. *Checked read-only 2026-10-28* on standalone `agent-bus@agent-bus`; *Unverified* on `agent-bus@rawr-hq`.
 
-2. Check that its hook has called `serve`. Ask the session to call `bus_join` again with the same address: a rejoin by its owner keeps its unread mail. The result carries `hooked: true` once `serve` has seen the session's hook since `serve` started; without it, the hook isn't waiting. *Rehearsed 2026-10-28* with a simulated hook (no `hooked` before the hook called, `hooked: true` while it waited); *Unverified* with a real session.
+2. If the original join result is available, look for `hooked: true`. This means `serve` saw the session's hook since startup. A currently waiting hook still needs a delivery check. After a restart, waking remains unconfirmed until an observation of the hook or a real wake. Keep the original holding while you diagnose. *Rehearsed 2026-10-28* with a simulated hook (no `hooked` before the hook called, `hooked: true` while it waited).
 
 3. Check that the hook can run at all.
 
@@ -261,7 +270,7 @@ The plugin's hook waits in `bus_wake` and exits 2 with a line when mail arrives.
 
    Expect exit 0. *Checked read-only 2026-10-28.*
 
-4. To see what the hook does, run it by hand on an isolated bus ([operate](operate.md#run-an-isolated-bus-for-checks)) with a made-up session id. **Never run it with a real session's id on the running bus:** its call replaces that session's own waiting hook.
+4. To see what the hook does, run it by hand on an isolated bus ([operate](operate.md#run-an-isolated-bus-for-checks)) with a made-up session id. **Never run it with a real session's id on the running bus:** its call replaces that session's own waiting hook. Run the block only in the same shell that set up the LaunchAgent instance, after [verifying its isolation](operate.md#run-an-isolated-bus-for-checks) there. The block relies on the shell's selected launcher and port. With the defaults, it can write to the running bus. The isolation check was added later and is *Unverified*.
 
    ```sh
    agent-bus join --address rehearsal/hook --runtime claude --session check-1
@@ -276,17 +285,18 @@ The plugin's hook waits in `bus_wake` and exits 2 with a line when mail arrives.
 5. Fix by cause.
    - **No plugin, or an old one:** install or update it ([install](install.md)): converge `agent-bus@rawr-hq` with `habitat agent plugins sync --channel current-main`, or for a standalone marketplace run `claude plugin marketplace update agent-bus` and `claude plugin update agent-bus@agent-bus`. Start the session again or run `/reload-plugins`.
    - **Unarmed** (an interrupted turn, an outage over 10 minutes, 30 days idle, `/clear`): give the session any prompt. Its turn's end arms a new hook. After `/clear` the new id holds nothing until it joins again.
+   - **Rung but not received** (the turn was interrupted after its hook fired, or the hook's result was lost): a new hook doesn't normally ring again for the same mail, so the owner's read recovers it.
    - **A different port:** the hook inherits Claude Code's environment, so `AGENT_BUS_PORT` must equal `serve`'s, or neither be set.
    - **`serve` older than the hook:** the hook's calls fail with "The bus has no bus_wake tool". Deploy `serve` ([deploy](deploy.md)).
    - **Not the session's address:** "belongs to another session" means it was taken over, or its id changed after `/clear` or a fork. Join an address of its own.
 
    *Unverified: each needs a real Claude session. The causes are from delivery's limits and the platform page.*
 
-6. Verify: send the session a message from another address and watch for the wake. *Unverified: needs a real session.*
+6. Verify: send the session a message from another address and watch for the wake. Send it directly, while the session is idle, and require the session's own read of it as well. *Unverified: needs a real session.*
 
 ## A Codex thread isn't woken
 
-`serve` wakes a Codex thread in two acts: it puts a nudge in the thread's queue, then asks the daemon to borrow the thread so that something runs it ([delivery](../architecture/delivery.md#codex-threads)). The log says which act stopped.
+Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). `serve` wakes a Codex thread in two acts: it puts a nudge in the thread's queue, then asks the daemon to borrow the thread so that something runs it ([delivery](../architecture/delivery.md#codex-threads)). The log says which act stopped.
 
 1. Read the log lines for the address, and pick the row.
 
@@ -296,7 +306,7 @@ The plugin's hook waits in `bus_wake` and exits 2 with a line when mail arrives.
 
    | You see | Means | Do |
    | --- | --- | --- |
-   | Nothing for the address, though mail arrived | It may lack its own `codexThreadId` or be joined from another installation. An old hostname-only join cannot wake after the upgrade | Check the [native join](launch-agents.md#start-a-codex-thread-the-bus-can-wake) and the [one-time upgrade](deploy-transitions.md#switch-to-stable-native-delivery). `agent-bus peers` shows the runtime and descriptive host, not the installation match |
+   | Nothing for the address, though mail arrived | Ambient mail may be held back by inactivity or mutes ([first checks](#before-diagnosing-a-missed-wake)). Or the join may lack its own `codexThreadId` or be from another installation. An old hostname-only join cannot wake after the upgrade | Check the [native join](launch-agents.md#start-a-codex-thread-the-bus-can-wake) and the [one-time upgrade](deploy-transitions.md#switch-to-stable-native-delivery). `agent-bus peers` shows the runtime and descriptive host, not the installation match |
    | `Waking …: another Codex process holds its thread` | An app-server holds the thread and should run the nudge on its own poll (within about 10 s when idle, after the current turn when busy) | Wait, then step 3 |
    | `Not borrowing …: <reason>` | The thread can't be borrowed, so its nudge waits until the thread is next loaded | The [reasons](#why-a-thread-isnt-borrowed) |
    | `Could not wake …: <method>: <reason>. Next attempt in …` | A Codex step failed | The [failures](#why-a-wake-fails) |
@@ -319,7 +329,7 @@ The plugin's hook waits in `bus_wake` and exits 2 with a line when mail arrives.
    Expect each waiting item, whose text starts `[agent-bus] New messages for "<address>"` when it is a bus nudge; no items means nothing waits. An unknown thread answers "no rollout found". Reading `~/.codex/queue_1.sqlite` with `sqlite3 -readonly` also works, but its layout is Codex's own. *Checked read-only 2026-10-28* (the queue files were unchanged).
 
 3. If a nudge waits and nothing runs it, find who holds the thread, or whether it is interrupted.
-   - **A running `codex exec` holds it.** An `exec` run holds the thread's writer lock but doesn't dispatch queued input, so a borrow answers "held" and nobody runs the nudge. It is neither unloaded nor necessarily interrupted. Wait for the run to finish; the next borrow or reconcile after that handles it (5 minutes after the last attempt, then 15 and 60). Look for the run with `ps -axo pid,command | grep '[c]odex exec'`. If it exits mid-turn, the thread is left interrupted: the next case. *Unverified: no `exec` run was started. The case is read in `src/codex.ts` and the platform page.*
+   - **A running `codex exec` holds it.** An `exec` run holds the thread's writer lock, so a borrow answers "held". It is neither unloaded nor necessarily interrupted. Don't count on the run to handle the nudge, or assume it can't: one observed `codex exec resume` run took a queued item and was cut off ([platforms: Codex](../platforms/codex.md#codex-exec) records the version and limits). Wait for the run to finish; the next borrow or reconcile after that handles it (5 minutes after the last attempt, then 15 and 60). Look for the run with `ps -axo pid,command | grep '[c]odex exec'`. If it exits mid-turn, the thread is left interrupted: the next case. *Unverified: no `exec` run was started. The case is read in `src/codex.ts` and the platform page.*
    - **Interrupted** (`its last turn was interrupted`). Codex runs no queued input after an interrupted turn until new input starts a turn ([platforms: Codex](../platforms/codex.md#an-interrupted-thread-runs-no-queued-input)). Type anything in the thread. *Unverified: needs a real thread.*
    - **Loaded nowhere, and not interrupted.** A queued item runs within a second of the next load by any app-server. Open the thread: in the desktop for a Local thread, or `codex resume <thread id>` in a terminal. *Unverified: needs a real thread.*
    - **Held by the desktop** (the thread shows "open in another app" in a second window). Open each thread from one place: the desktop and the daemon both read `~/.codex`, but only one can be a thread's writer.

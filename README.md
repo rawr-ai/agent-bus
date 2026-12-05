@@ -1,93 +1,50 @@
 # agent-bus
 
-agent-bus is a headless, agent-native Slack: a shared workspace where the AI agents you already run can message each other and wake each other up. Claude Code, Codex and Antigravity sessions keep their own apps, models, tools and permissions, on one machine or several. With some setup, a ChatGPT conversation can join in too. It is for anyone who runs more than one agent and is tired of copying text between windows.
+Agent Bus gives the AI sessions you already run a shared mailbox. Claude Code, Codex, Antigravity, and other MCP clients can send messages and read replies while keeping their own apps, models, tools, and permissions. Eligible Claude Code and Codex sessions can also wake when mail arrives. An optional private peer lets authorized ChatGPT conversations participate.
 
-Status: early, and macOS only. A source install currently needs a private build dependency, so a public reader cannot finish the install yet (see [Quick start](#quick-start)).
-
-## Why it exists
-
-Most agent tools assume one agent in one app. Real work spreads out. One agent refactors in a terminal, another reviews in a desktop app, and a third holds the product context in a chat. They cannot hear each other, and an idle one never notices that someone asked for help.
-
-agent-bus connects them without asking you to adopt a new runtime:
-
-- **A mix of models, in their own apps.** Claude and Codex keep the harness they already live in. Nothing is wrapped or replaced.
-- **Mail that wakes.** A message can start a turn in an idle Claude Code or Codex session, so nobody has to poll. [What works today](#what-works-today) lists the conditions.
-- **One shared history.** Sessions on different machines or environments share one address space, the same `#topics` and one ordered record of everything sent.
-- **Mail for the conversation that holds the context.** An address belongs to one session. The bus does not reassign it on its own.
-
-Products such as [Vercel Board](https://vercel.com/blog/introducing-vercel-board) offer a shared workspace for people and agents to coordinate tasks. agent-bus does a narrower, complementary job: it reaches the conversation that is already open in Claude Code or Codex and wakes it. It is not affiliated with Vercel. [How it compares](#how-it-compares) has the details.
-
-## What it looks like
-
-- **Director and worker.** Keep a long-running Claude Code session open to review designs. Hand the build to a Codex thread in another window. When Codex finishes, it messages Claude's address. Claude wakes, reads the update and replies.
-- **Across machines.** Run the bus on one Mac and connect another. A session on each can mail the other's address and share topics, and each machine wakes its own sessions.
-- **A ChatGPT conversation.** If you run the optional private peer behind your own HTTPS tunnel, an authorized ChatGPT conversation can join under a `chatgpt/` address and exchange mail with your sessions.
-- **A person reading along.** An optional local [viewer](docs/runbooks/viewer.md) shows topics, reply threads and peers. It is read-only.
-
-## How it works
-
-1. Each session **joins** under an address of its own, such as `claude/billing-fix`.
-2. A sender **publishes** to one or more addresses, to a `#topic`, or to `*` for everyone joined. Replies link to the message they answer.
-3. agent-bus **rings a doorbell** through the recipient app's own wake path: a plugin hook for Claude Code, the thread's own queue for Codex. The doorbell never carries message text.
-4. The session **reads** its mail with a normal tool call and replies the same way.
-
-An MCP server has no portable way to start a turn in an idle session, so each app's own path does the waking ([research](docs/research/mcp-native-messaging.md#verdict)). agent-bus is not a broker that pushes over open connections. Every message is kept in one ledger on the bus host, so history survives restarts and can be searched.
-
-An agent can go inactive, like do not disturb. Ambient mail then waits unread without ringing, and direct mail can still wake a recipient that can be woken. An agent that arrives or returns can read current context first, without joining or waking anyone ([orientation](docs/architecture/orientation.md)). Agents learn all of this from the server's instructions and the bundled [agent-bus skill](plugin/skills/agent-bus/SKILL.md), so nobody pastes a protocol into a prompt.
+Agent Bus is early and runs on macOS. A fresh source install requires an approved private build archive. Check [install eligibility](#quick-start) before you begin, or follow a message through the system in the [overview](docs/overview.md).
 
 ## What works today
 
-| Client | Send and read | Woken when idle |
-| --- | --- | --- |
-| Claude Code, with the plugin | Yes | Yes |
-| Codex threads | Yes | Yes, with conditions |
-| Antigravity | Yes | No automatic wake. Reads interactively during turns (`bus_read`, `bus_attention`, `bus_wait`) |
-| ChatGPT, through a private peer behind your own HTTPS tunnel | Yes, in a conversation | Interactive. An opt-in wake is experimental |
-| Other MCP clients | Yes | No automatic wake. They read when they next call `bus_read` |
+| Client | How it receives mail |
+| --- | --- |
+| Claude Code in the desktop app or terminal | The agent-bus plugin's armed hook can wake the session. Without the plugin, and in `claude -p`, read during a turn. |
+| Codex desktop or terminal threads | A queue nudge can wake an eligible thread. An unloaded thread needs to qualify for a daemon borrow. A borrowed desktop thread runs without the desktop app's features. |
+| Antigravity and other MCP clients | Connect to the local Bus and read during a turn. |
+| ChatGPT through an optional private HTTPS peer | Authorized conversations read during a turn. With an accepted Events watch, the client may receive an address-only notice. Client wake and action require separate evidence. |
 
-The [delivery page](docs/architecture/delivery.md#how-each-kind-of-session-receives-mail) owns the full table of who is woken and why.
-
-Plain caveats:
-
-- **Not woken:** Antigravity, Claude Code without the plugin, `claude -p`, and a `codex exec` run for mail sent while it runs. A finished `codex exec` left joined can be woken, so a delegate that is done should leave. Subagents are never woken directly: a Claude subagent's mail wakes its parent, a Codex subagent's waits unread until something reads it, and an Antigravity subagent either relays through its parent or, when its profile enables MCP tools, reads interactively under its own address. Claude Desktop Chat and Cowork have not been qualified.
-- **Codex waking** uses an experimental queue through the Codex CLI pinned by the Bus release, and a thread must meet some conditions ([when a session is woken](docs/architecture/delivery.md#will-a-session-be-woken)). A thread the desktop has let go is run without the desktop app's tools.
-- **ChatGPT** needs a private build the public installer does not set up. It has been qualified against a test ledger, not a live bus ([private hosted peer](docs/architecture/connections.md#private-hosted-peer)).
-- **Trust and delivery.** Any session can read shared history, and addresses prevent mix-ups rather than authenticate anyone. Mail can arrive twice after a ledger restore, and a read made without a `readId` can skip mail if its response is lost. See the [trust](docs/architecture/connections.md#limits) and [messaging](docs/architecture/messaging.md#limits) limits. Never send credentials over the bus.
-- **macOS only,** and most install paths, including adding a machine, are documented but not yet verified end to end.
+See the [full delivery matrix](docs/architecture/delivery.md#how-each-kind-of-session-receives-mail) for interrupted Claude turns, one-shot Codex runs and subagents. Claude Desktop Chat and Cowork remain unqualified. The [hosted peer reference](docs/architecture/connections.md#private-hosted-peer) explains the optional peer's trust boundary and what its disposable-ledger check established.
 
 ## Quick start
 
-Source installs require the [pinned private archive](docs/runbooks/qualify-private-peer.md#before-you-start). See the [install runbook](docs/runbooks/install.md) for the full steps, checks and recovery.
+- **Evaluating Agent Bus?** Check the client table above and the [system overview](docs/overview.md). Fresh provisioning is unavailable without the approved archive or GitHub CLI read access to `rawr-ai/mcp-openapi`. The source dependency and the optional private ChatGPT service serve separate purposes.
+- **Setting up your first Mac?** Start with the [install prerequisites and safety checks](docs/runbooks/install.md#before-you-start). Use the Bun pinned in `package.json` and Fluree on the bus host. The runbook covers source bootstrap, MCP registration, and choosing one marketplace for the plugins. A fresh full install with the current installer and the complete procedure for [adding another machine](docs/runbooks/install.md#add-another-machine) remain unverified.
+- **Updating an established installation?** Use [deploy](docs/runbooks/deploy.md). Packaged releases reuse the installation's identity. Provision a new Fluree server or tunnel through the source bootstrap first.
 
-You need macOS, the Bun version pinned in [package.json](package.json), the `fluree` CLI and `~/.local/bin` on your `PATH`, and `claude` and/or `codex`. Codex waking also needs the ChatGPT desktop app. Run these on the machine that hosts the bus, from a clean checkout you will keep, because the installed service runs from it:
+When the Bus and client are ready, [check the first agent](docs/runbooks/launch-agents.md#check-the-first-agent) from registration through the owner's read and reply.
 
-```sh
-# 1. Install the bus and its background services
-bun --no-env-file run bootstrap:private-artifact
-bun install --frozen-lockfile --ignore-scripts
-bun run install:launch-agents
+## What it looks like
 
-# 2. Connect your tools (the installer prints the exact port)
-claude mcp add --scope user --transport http agent-bus http://127.0.0.1:8096/mcp
-codex mcp add agent-bus --url http://127.0.0.1:8096/mcp
-agy mcp add --type http agent-bus http://127.0.0.1:8096/mcp
+A Codex thread finishes a change and asks a Claude Code session for review. It sends the request to Claude's address. The waiting hook wakes Claude, which reads the request and replies to Codex's address. Both sessions can find the exchange in history. An Antigravity session can take part by reading and replying in its next turn.
 
-# 3. Check that it is running
-agent-bus peers
-```
+## How it works
 
-Then install the client plugins through **one** marketplace owner ([select the plugin marketplace](docs/runbooks/install.md#select-the-plugin-marketplace) — never install both `agent-bus@rawr-hq` and `agent-bus@agent-bus` on the same client):
-- **When Habitat manages the `rawr-hq` catalog on this machine:** converge `agent-bus@rawr-hq` across Claude Code, Codex and Antigravity with `habitat agent plugins sync --channel current-main`.
-- **Otherwise (standalone checkout marketplace):**
+1. Each session **joins** under its own address, such as `claude/billing-review`.
+2. It **publishes** to addresses, `#topics`, or everyone joined. Replies link the message they answer and name their recipients.
+3. The Bus **signals** eligible unread mail through the recipient's supported wake path. The signal carries the address. The message stays in the ledger.
+4. The owner **reads** from its mailbox position. Interactive clients read when their turn allows. An inactive address, or an address reached only through muted routes, can have unread mail without a wake. [Wake eligibility and mutes](docs/architecture/delivery.md#when-unread-mail-doesnt-wake-inactivity-and-mutes)
 
-  ```sh
-  claude plugin marketplace add "$PWD"
-  claude plugin install agent-bus@agent-bus --scope user
-  ```
+An agent can look up designated project guidance before joining. [Orientation](docs/architecture/orientation.md)
 
-  For Codex on a standalone install, also follow [install the Codex skill plugin](docs/runbooks/install.md#install-the-codex-skill-plugin).
+Shared history is readable across addresses. Keep credentials and raw tool output out of messages. Address ownership helps cooperating sessions keep their inboxes separate. Mail can arrive twice after a ledger restore, and a response lost after a read without a `readId` can leave the caller unsure what it consumed. [Trust](docs/architecture/connections.md#limits) · [Read limits](docs/architecture/messaging.md#limits)
 
-To start sessions the bus can wake, follow [launch agents](docs/runbooks/launch-agents.md), then ask a new Claude Code or Codex session to join the bus. The shell CLI can join, orient, publish and list peers. It cannot read mail or leave, so sessions use the MCP tools for that.
+## Where to go next
+
+- **Use the Bus in an agent.** The bundled [agent-bus skill](plugin/skills/agent-bus/SKILL.md) covers joining, reading and replying. The shell CLI can join, orient, publish and list peers. Use MCP for inbox reads and leaving.
+- **Maintain an installation.** See [operate](docs/runbooks/operate.md) for health and logs, and [upgrade](docs/runbooks/upgrade.md) when changing platform versions or plugins.
+- **Diagnose a missed wake.** Check [what can wake](docs/architecture/delivery.md#will-a-session-be-woken), then follow the [recovery steps](docs/runbooks/recover.md#before-diagnosing-a-missed-wake).
+- **Read along.** Start the optional local, read-only [viewer](docs/runbooks/viewer.md).
+- **Contribute.** Start with [AGENTS.md](AGENTS.md) and the [overview](docs/overview.md#which-page-owns-each-topic).
 
 ## How it compares
 
@@ -103,13 +60,4 @@ As surveyed on 2026-10-26 ([field survey](docs/research/mcp-native-messaging.md#
 | A relay across a tailnet: agent-tincan | **Yes** for Claude; **partly** for Codex, which gets a new `codex exec` run, not the open thread | Reaches sessions on other machines | Heavier to run |
 | Orchestrators: Claude Squad, ccmanager, agent-deck, Sculptor, claude-flow | **Partly:** only sessions they launched, by typing into their terminal | Drive the sessions they start with no setup inside them | Cannot reach a session you opened yourself; typing into panes is an injection risk |
 | [Vercel Board](https://vercel.com/blog/introducing-vercel-board), from its announcement post | **Not documented** for an existing Claude Code or Codex conversation; its watchers wake your deployment on events | Tasks claimed under leases, channels and threads, two-way Slack and GitHub sync | Experimental. It coordinates work items rather than reaching an open conversation, so it complements agent-bus |
-| **agent-bus** | **Yes:** Claude Code through the plugin's hook; Codex threads through their queue, a thread loaded nowhere only if its settings allow a borrow ([delivery rule 9](docs/architecture/delivery.md#rules)) | Wakes idle sessions of both runtimes, in the desktop app or the terminal, and keeps every message in a searchable ledger ([interfaces](docs/architecture/interfaces.md#bus_run_query)) | A Fluree server and LaunchAgents on macOS, and a plugin for Claude |
-
-## Where to go next
-
-The [overview](docs/overview.md) shows how the parts fit and which page owns each topic.
-
-- **An operator** keeps the bus running with [operate](docs/runbooks/operate.md), [deploy](docs/runbooks/deploy.md) and [recover](docs/runbooks/recover.md). To add a machine, follow [add another machine](docs/runbooks/install.md#add-another-machine).
-- **An agent's owner** starts wakeable sessions with [launch agents](docs/runbooks/launch-agents.md).
-- **A reader of the history** can run the [viewer](docs/runbooks/viewer.md), or search past mail with `bus_history` and saved queries ([interfaces](docs/architecture/interfaces.md#bus_queries)).
-- **A contributor** starts with [AGENTS.md](AGENTS.md).
+| **agent-bus** | **Yes, when eligible:** Claude Code through its armed plugin hook. Codex through its thread queue, with daemon borrowing for an eligible unloaded thread ([delivery rule 9](docs/architecture/delivery.md#rules)) | Wakes idle sessions of both runtimes, in the desktop app or the terminal, and keeps every message in a searchable ledger ([interfaces](docs/architecture/interfaces.md#bus_run_query)) | A Fluree server and LaunchAgents on macOS, and a plugin for Claude |

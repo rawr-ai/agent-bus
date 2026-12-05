@@ -66,28 +66,34 @@ An address is in one of five states: free (never joined, or joined only by prese
 
 ### Reading and cursors
 
-Each address has a cursor: how far its owner has read. Only the owner's read consumes mail.
-- **[`bus_attention`](interfaces.md#bus_attention)** lets the owner inspect direct or pierced unread mail without reading through earlier routine traffic. It has no separate handled mark; observing or replying to a message does not acknowledge it.
-- **`bus_read`** returns the unread mail, oldest first, and moves the cursor past everything it looked at. With a limit, it stops at the last message it returns, and the cursor moves only that far.
-- **Count and byte admission** select a whole-message prefix under the same address lock, before moving the cursor. They stop only between commits, so messages sharing one commit cannot be split; if the oldest unread commit cannot fit, the call refuses without moving the cursor. Without either limit, the usual complete read remains.
-- **`bus_wait`** reads the same way. If nothing is waiting, it reads again at each change in the ledger, until mail arrives or its timeout ends.
-- **A failed or refused read** moves nothing: the cursor advances only after a complete read.
+The cursor records the commit through which the address's owner has acknowledged its mailbox. Pick the operation by what you need to do:
+
+| Task | Operation | Effect on unread mail |
+| --- | --- | --- |
+| Read the oldest unread batch | [`bus_read`](interfaces.md#bus_read) | Acknowledges a complete nonempty batch before returning it |
+| Wait for a batch during a turn | [`bus_wait`](interfaces.md#bus_wait) | Uses the same consuming read. A timeout with no mail leaves the position in place |
+| Inspect a batch and acknowledge it later | [Peek with `bus_read`](interfaces.md#bus_read), then [`bus_ack`](interfaces.md#bus_ack) | Peek leaves mail unread. The owner acknowledges the exact validated batch with its receipt |
+| Check a quiet inbox for direct or pierced mail | [`bus_attention`](interfaces.md#bus_attention) | Observes matching unread mail. A reply leaves that mail unread too |
+| Look up past messages | [`bus_history`](interfaces.md#bus_history) or [saved queries](interfaces.md#bus_run_query) | Reads history independently of any inbox |
+
+The read selects the oldest batch under the address lock and admits whole commits. A complete nonempty read through the pinned cut acknowledges that cut. When a limit stops the read early, it acknowledges only the admitted prefix. If the first unread commit cannot fit, the bus reports what that commit needs and leaves the position in place. Rule 12 explains when damage stops a read.
 
 ```mermaid
 flowchart TD
-  read["The owner's bus_read or bus_wait"] --> scan["Each entry after the address's cursor, oldest first"]
-  scan --> kind{"A message, not a presence entry,<br/>and not sent from this address?"}
-  kind -- "No" --> past["Passed over"]
-  kind -- "Yes" --> addressed{"Its to names this address,<br/>a #topic it subscribes to, or *?"}
-  addressed -- "No" --> past
-  addressed -- "Yes" --> mail["Returned as mail"]
-  past --> moved["The cursor moves past everything read"]
-  mail --> moved
+  read["Owner reads from the current position"] --> scan["Select and validate oldest unread mail<br/>in whole commit groups"]
+  scan --> outcome{"Read outcome"}
+  outcome -- "Empty" --> empty["Return no mail"]
+  outcome -- "Definite refusal" --> refuse["Report cause, keep position"]
+  outcome -- "Nonempty peek" --> peek["Return batch and receipt, keep position"]
+  outcome -- "Nonempty consuming read" --> ack["Record acknowledgement before returning"]
+  peek -- "Owner calls bus_ack" --> check["Rebuild batch and check receipt's basis"]
+  check -- "Valid basis" --> ack
+  check -- "Definite refusal" --> refuse
 ```
 
-The wake paths look at unread mail without consuming it. An empty pass can remember how far it scanned in memory; it does not advance the ledger position ([delivery](delivery.md)).
+An empty result writes no acknowledgement. Repeating a recorded `readId` within its valid run replays that batch. An unconfirmed acknowledgement may already have committed. After a lost response, retry with the same `readId` or peek receipt, as applicable. Without the id, look up candidate messages in history and report the uncertainty before reading again. History supplies messages but cannot identify the acknowledged batch. The [tool contracts](interfaces.md#bus_read) cover refusal and retry cases.
 
-A change in the ledger only wakes readers; reading from the cursor decides what is delivered. Each `serve` has one change stream, shared by every waiter: Fluree's event stream, with a 15-second poll behind it, and one extra wake each time the stream reconnects, since commits may have landed meanwhile.
+[Wake paths](delivery.md) observe unread mail. They leave the acknowledged position in place. An empty scan can remember how far it checked in memory. Each `serve` shares one Fluree change stream across its waiters, with a 15-second poll and a check on reconnect.
 
 On Fluree, each initialized mailbox has one marker and one reference to its current receipt. Only the receipt holds the position: the commit `t` through which mail has been acknowledged, or the starting cut before the first read. A join that sets a starting position writes the presence, receipt and reference in one commit; an offline import can also establish a position. An acknowledgement records the run, subscription, data cut, range, ordered message-id digest and result size. The same commit replaces the reference, conditional on both the marker and the previous reference still having the assertions the reader observed. A takeover inherits that reference rather than copying a position.
 
@@ -127,7 +133,7 @@ The ledger's config graph enables inline full-text scoring on `bus:body` and `bu
 ## Rules
 
 1. **An address belongs to the session that joined it,** identified by its runtime and that session's own verified id: `$CODEX_THREAD_ID` or `$CLAUDE_CODE_SESSION_ID` read from the shell in Codex or Claude Code, or the conversation or session id of its own in other clients (never another session's). Every call that acts for the address passes it as `session`. A missing or blank id, or a placeholder that was never expanded (`${…}`, or a value starting with `$`), is refused. A join compares runtime and id, so the same id under another runtime can't join a held address; the later calls compare the id alone, so they accept it under any runtime.
-2. **Only the owner may read, wait on, leave or send from the address.** Every refusal changes nothing: not the cursor, the presence or the ledger.
+2. **Only the owner may read, acknowledge, wait on, leave or send from the address.** A definite refusal leaves the cursor and presence in place. Rule 8 covers writes whose outcome is unconfirmed.
 3. **A different session's join is refused** with what the bus knows of the holder: its runtime, machine, join time, note, last call, whether it has a wait open on this machine, and its join id. The policy is to pick another address, not to take the held one.
 4. **A takeover (`bus_takeover`, or `agent-bus join --takeover`) must name the holder's current join id,** and is only for replacing a session that has ended, when the human says so. It inherits the same ledger position and any unread mail, also across installations; it never copies an earlier position over a later acknowledgement. It begins a new run, so the previous holder's read ids can be neither replayed nor acknowledged. The previous owner is refused according to rule 8.
 5. **Rejoining with the same id keeps unread mail,** after a leave too. A new owner of an address that was left starts at the present, so a left address's mail isn't handed to another session. A join with `replay` starts at the ledger's beginning instead, whoever makes it.
