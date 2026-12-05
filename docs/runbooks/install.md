@@ -8,17 +8,54 @@ Earlier full-install rehearsal marks refer to the previous installer. The manage
 
 ## Before you start
 
-The full first-install and add-machine procedures below are the supported **source bootstrap**: install from the approved canonical checkout that `serve` will run, kept clean and detached ([deploy](deploy.md#before-you-start)). This binds the managed launcher to that checkout and an exact Bun executable; moving either requires controlled rebinding.
+**A fresh source install needs macOS, the Bun pinned in `package.json`, and access to the approved private build archive.** If you lack the archive or read access to `rawr-ai/mcp-openapi`, use the [overview](../overview.md) to evaluate the system. The archive is a source dependency. Running the private ChatGPT peer is a separate choice. A fresh full install with the current installer remains *Unverified* on launchd.
 
-An established installation can instead use [packaged deployment](deploy-activate.md#deploy-a-packaged-release), now activated on the paired installations: its launcher binds a sealed release's own Bun, CLI/server and hooks, not the checkout. It needs this installation's existing valid `installation-id` and creates none. It does not provision Fluree or a tunnel. Keep the source bootstrap and rollback material; a release is not a replacement for first provisioning. Qualification and live-client limits are recorded separately in the deploy procedure.
+Choose the path that matches the machine:
 
-The paired file-to-ledger transition is limited to its identified existing
-installations. An additional fresh installation cannot yet attach to a migrated
-ledger whose ownership era was introduced after its first commit; do not
-initialize a replacement identity or delete transition evidence to force it.
-New installations may attach to an existing ledger born with the current era.
-See [deployment](deploy-transitions.md#import-file-positions-into-the-ledger) for the
-paired transition and its held-state requirements.
+- **First bus host.** Use the approved canonical checkout that `serve` will run, kept clean and detached. Source bootstrap binds the managed launcher to that checkout and an exact Bun executable. See [deploy](deploy.md#before-you-start) for controlled rebinding.
+- **Another machine.** Start from a working bus host and check the [attachment prerequisites](#add-another-machine). A fresh installation can attach to a ledger born with the current ownership era. An existing paired migration with an era introduced after the first commit supports only its identified installations. Preserve its evidence and identity if attachment is refused. [Paired transition requirements](deploy-transitions.md#import-file-positions-into-the-ledger)
+- **Established installation.** Use [packaged deployment](deploy-activate.md#deploy-a-packaged-release) to bind the launcher to a sealed release and its own Bun. This path reuses the installation's valid `installation-id`. Provision Fluree and the tunnel through source bootstrap first, and retain the source rollback material.
+
+1. Check the prerequisites and [verify that the fresh job is absent](#check-for-an-existing-job) before installing.
+2. [Install on the bus host](#install-on-the-bus-host), then [add another machine](#add-another-machine) if needed.
+3. [Register the MCP server](#register-the-mcp-server) with each runtime you use.
+4. [Choose one plugin distribution owner](#select-the-plugin-marketplace), then follow the instructions for [Claude Code](#install-the-claude-plugin), [Codex](#install-the-codex-skill-plugin), or [Antigravity](#install-the-antigravity-skill-plugin).
+5. [Check the first agent](launch-agents.md#check-the-first-agent) for registration, join, and delivery.
+
+What each machine needs:
+
+| Needs | On | Why |
+| --- | --- | --- |
+| macOS and `bun`, at the version pinned in `package.json` | Every machine | The installer writes LaunchAgents and runs `serve` with Bun. It selects `bun` on `PATH`, or an absolute executable supplied with `--bun` |
+| GitHub CLI (`gh`) signed in with read access to `rawr-ai/mcp-openapi`, or the approved archive | Every source install | See the [private archive procedure](qualify-private-peer.md#before-you-start). |
+| The `fluree` CLI on `PATH` | The bus host only | The installer runs the Fluree server from it. Other machines run none ([topology](../architecture/topology.md#two-machine-roles)) |
+| `~/.local/bin` on your shell's `PATH` | Every machine | `agent-bus` is the managed launcher there |
+| The Claude Code CLI, `claude` | Machines with Claude sessions | Registers the MCP server and installs the plugin |
+| The Codex CLI, `codex`. The ChatGPT desktop app for desktop threads | Machines with Codex threads | `codex` registers the MCP server. `serve` posts nudges through the pinned Codex CLI distributed with the Bus |
+| The Antigravity CLI, `agy` | Machines with Antigravity sessions | Registers the user-scope MCP server and installs projected skill plugins |
+| An SSH alias for the bus host with key authentication, and `scp` | The other machine only | The installer copies the token with `scp` and keeps the tunnel with `ssh`, both without prompts (`BatchMode`) |
+
+Waking Codex threads has three more needs, which the installer doesn't set up:
+- **A queue-capable Codex CLI, run by the user who owns the thread, with that user's Codex home, on the machine that owns it.** For a desktop SSH project that machine is the SSH host. `serve` runs the Bus release’s pinned Codex CLI by default (`serve --codex` replaces it), with no `PATH` fallback ([why](../architecture/delivery.md#the-codex-wake)).
+- **A Codex daemon, for borrows.** `serve` runs `codex app-server daemon start` when nothing listens on the daemon's socket, which needs a managed daemon package, or an invoking CLI that can install one. How the daemon starts, which one a desktop SSH project keeps running, and how it updates are in [platforms: Codex](../platforms/codex.md#the-daemon).
+- **A daemon whose login is the one its turns should run under.** It keeps the login it started with, so after the owner changes the Codex login, restart it ([recover](recover.md)).
+
+### Check the prerequisites
+
+Run on the machine you are installing:
+
+```sh
+bun --version
+fluree --version
+command -v claude codex
+echo "$PATH" | tr ':' '\n' | grep -x "$HOME/.local/bin"
+```
+
+Expected: the Bun version pinned in both `engines.bun` and `packageManager` in `package.json`, a Fluree version (bus host only), a path for each CLI you will use, and `~/.local/bin` echoed back. Fix anything missing first. With no `fluree`, the installer prints `fluree is not on PATH; install the Fluree CLI (docs/runbooks/install.md), then rerun` and exits with status 1 ([If it fails](#if-it-fails)). *Checked read-only 2026-10-28* for the prerequisite commands. The two-pin requirement is read in the current installer. The installer's message was *Rehearsed 2026-10-28*.
+
+For Antigravity, also confirm that `command -v agy` returns the client path. If you obtain the archive through GitHub, confirm that `gh` is available and has repository read access. See the [archive procedure](qualify-private-peer.md#before-you-start) for the approved archive alternative. These extra prerequisite checks are *Unverified* here as part of a full install sequence.
+
+### Check for an existing job
 
 Before treating an absent serve plist as a fresh installation, also establish
 that no job with that label remains loaded. A job can outlive the plist used to
@@ -45,37 +82,6 @@ the existing job and original installation state; do not initialize a new
 identity or boot it out. This is an operator check, not an atomic exclusion of a
 concurrent load. *Unverified as an installed first-install sequence.*
 
-What each machine needs:
-
-| Needs | On | Why |
-| --- | --- | --- |
-| macOS and `bun`, at the version pinned in `package.json` | Every machine | The installer writes LaunchAgents and runs `serve` with Bun. It selects `bun` on `PATH`, or an absolute executable supplied with `--bun` |
-| GitHub CLI (`gh`) signed in with read access to `rawr-ai/mcp-openapi`, or the approved archive | Every source install | See the [private archive procedure](qualify-private-peer.md#before-you-start). |
-| The `fluree` CLI on `PATH` | The bus host only | The installer runs the Fluree server from it. Other machines run none ([topology](../architecture/topology.md#two-machine-roles)) |
-| `~/.local/bin` on your shell's `PATH` | Every machine | `agent-bus` is the managed launcher there |
-| The Claude Code CLI, `claude` | Machines with Claude sessions | Registers the MCP server and installs the plugin |
-| The Codex CLI, `codex`, and the ChatGPT desktop app | Machines with Codex threads | `codex` registers the MCP server. `serve` posts nudges through the pinned Codex CLI distributed with the Bus |
-| The Antigravity CLI, `agy` | Machines with Antigravity sessions | Registers the user-scope MCP server and installs projected skill plugins |
-| An SSH alias for the bus host with key authentication, and `scp` | The other machine only | The installer copies the token with `scp` and keeps the tunnel with `ssh`, both without prompts (`BatchMode`) |
-
-Waking Codex threads has three more needs, which the installer doesn't set up:
-- **A queue-capable Codex CLI, run by the user who owns the thread, with that user's Codex home, on the machine that owns it.** For a desktop SSH project that machine is the SSH host. `serve` runs the Bus release’s pinned Codex CLI by default (`serve --codex` replaces it), with no `PATH` fallback ([why](../architecture/delivery.md#the-codex-wake)).
-- **A Codex daemon, for borrows.** `serve` runs `codex app-server daemon start` when nothing listens on the daemon's socket, which needs a managed daemon package, or an invoking CLI that can install one. How the daemon starts, which one a desktop SSH project keeps running, and how it updates are in [platforms: Codex](../platforms/codex.md#the-daemon).
-- **A daemon whose login is the one its turns should run under.** It keeps the login it started with, so after the owner changes the Codex login, restart it ([recover](recover.md)).
-
-### Check the prerequisites
-
-Run on the machine you are installing:
-
-```sh
-bun --version
-fluree --version
-command -v claude codex
-echo "$PATH" | tr ':' '\n' | grep -x "$HOME/.local/bin"
-```
-
-Expected: the Bun version in `packageManager` in `package.json`; a Fluree version (bus host only); a path for each CLI you will use; and `~/.local/bin` echoed back. Fix anything missing first: with no `fluree`, the installer prints `fluree is not on PATH; install the Fluree CLI (docs/runbooks/install.md), then rerun` and exits with status 1 ([If it fails](#if-it-fails)). *Checked read-only 2026-10-28*; the installer's message *Rehearsed 2026-10-28*
-
 ## Install on the bus host
 
 State lives in `~/.agent-bus`. An isolated bus for checks, which moves it with the installer's overrides, is in [operate](operate.md).
@@ -95,7 +101,7 @@ State lives in `~/.agent-bus`. An isolated bus for checks, which moves it with t
    bun run install:launch-agents
    ```
 
-   To bind a particular executable, pass `-- --bun /absolute/path/to/bun`. Its version must match both exact source pins.
+   To bind a particular executable, pass `-- --bun /absolute/path/to/bun`. Its version must match both Bun fields in `package.json`, as checked above.
 
    Expected on a first install, in about a second, with full paths:
 
@@ -272,7 +278,7 @@ newest=$cache/$(claude plugin list | awk '/agent-bus@agent-bus/{f=1} f&&/Version
 ls "$newest/.claude-plugin/plugin.json" "$newest/skills/agent-bus/SKILL.md" "$newest/skills/agent-bus/references"
 ```
 
-Expected: the manifest and `SKILL.md` listed, then `queries.md` and `runtimes.md`; the directory is the one named by the `Version` that `claude plugin list` shows. Don't pick the newest directory by time: an update writes an `.orphaned_at` marker into the old one, which makes it the newest. A plugin installed before the skill shipped has only the manifest, and `ls` says `No such file or directory` for the skill until the plugin is updated. *Rehearsed 2026-10-28* on a copy of `plugin/` laid out as the cache; the live cache was made before the skill shipped and correctly lacked it (*Checked read-only 2026-10-28*).
+Expected: the manifest and `SKILL.md` listed, then the same reference files as the selected tree's `skills/agent-bus/references/` (currently six: `activity.md`, `addressing.md`, `orientation.md`, `queries.md`, `refusals.md` and `runtimes.md`); the directory is the one named by the `Version` that `claude plugin list` shows. Don't pick the newest directory by time: an update writes an `.orphaned_at` marker into the old one, which makes it the newest. A plugin installed before the skill shipped has only the manifest, and `ls` says `No such file or directory` for the skill until the plugin is updated. *Rehearsed 2026-10-28* on a copy of `plugin/` laid out as the cache, when the references were `queries.md` and `runtimes.md`; the live cache was made before the skill shipped and correctly lacked it (*Checked read-only 2026-10-28*). The six-file list is read from the tracked tree, *Unverified* against a cache.
 
 What to know about it:
 - **The plugin is hook manifests and the agent skill:** `plugin/.claude-plugin/plugin.json` (three async wake arming events and synchronous compact recovery) and `plugin/skills/agent-bus/`. Claude Code maintains a cache copy; local-marketplace skill loading can also name its source ([platforms: Claude Code](../platforms/claude-code.md#plugins)). Refresh a changed skill through the native client rather than assuming cache or loaded-session adoption.
@@ -419,7 +425,7 @@ binding or regenerate the identity of an established installation.
 
    Expected: both agents `running`, `ok`, a Fluree status through the tunnel, and the same peers as on the bus host. The token check (step 6 above) works unchanged through the tunnel. *Unverified*
 
-6. **Register the MCP server and install the plugin,** with the commands above.
+6. **Register the MCP server and install the plugin,** with the commands above. Then [check the first agent](launch-agents.md#check-the-first-agent) on this machine.
 
 ### `bun` on the other machine's remote shell
 
@@ -439,4 +445,4 @@ The other machine's non-interactive SSH `PATH` may lack `bun`, so a command run 
 | `The Fluree server at … does not enforce the bus token` | Another server holds the Fluree port. Find it with `lsof -nP -iTCP:8095 -sTCP:LISTEN`, stop it by its pid, rerun. *Rehearsed 2026-10-28* |
 | `Nothing answers at … ; see <log>` | A server didn't come up within 20 s. Read the log it names ([operate](operate.md)) |
 | `could not copy the token from <host>` | The `scp` failed or the file isn't a token. Repeat step 2 of [Add another machine](#add-another-machine) |
-| Installed, but sessions aren't woken or a Codex thread is stuck | [Recover](recover.md) |
+| Installed, but sessions aren't woken or a Codex thread is stuck | Start [before diagnosing a missed wake](recover.md#before-diagnosing-a-missed-wake) |

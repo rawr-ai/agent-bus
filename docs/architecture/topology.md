@@ -1,14 +1,15 @@
 # Topology: machines, processes and stores
 
-Where agent-bus runs: which processes run on which machine, how they reach each other, and where every piece of state lives, including the optional hosted peer. What protects each connection is in [connections and trust boundaries](connections.md); how mail reaches a session is in [delivery](delivery.md); what the ledger holds and how cursors read it is in [messaging](messaging.md); installing, restarting and reading the logs of these processes is in the [runbooks](../runbooks/operate.md).
+Find the process, socket, or state that owns a part of Agent Bus. See [connections](connections.md) for trust, [delivery](delivery.md) for wakes, and [operate](../runbooks/operate.md) for health and logs.
 
 ## What it does
 
 ### Two machine roles
 
-The bus has one ledger and one `serve` per machine.
+One Fluree ledger holds the shared history. Each Bus machine runs one local `serve`.
+
 - **The bus host** runs the Fluree transaction server that holds the ledger, and its own `serve`.
-- **Every other machine** runs its own `serve` and an SSH tunnel to the bus host's Fluree server, on the same local port. It runs no Fluree of its own.
+- **Every other Bus machine** runs its own `serve` and forwards the Fluree port through SSH to the bus host.
 
 Sessions and the CLI never touch the store; they are MCP clients of their own machine's `serve` (rule 1).
 
@@ -41,19 +42,21 @@ A message sent on one machine is one ledger commit. Fluree's event stream, throu
 
 ### Inside one machine
 
-Both machines run the same set of session processes. The desktop app on either machine can also open an SSH project on the other, which reaches that machine's Codex daemon; that is Codex's own connection, not the bus's.
+Each machine runs the clients its users need. A desktop SSH project opens a Codex thread on the SSH host through Codex's own proxy. The thread then reaches the remote machine's local Bus.
 
 ```mermaid
 flowchart TB
   cc["Claude Code session<br/>desktop app or terminal"] -- "child process" --> hook["claude-wake hook<br/>~/.local/bin/agent-bus"]
   cli["agent-bus CLI<br/>join, publish, peers"]
+  interactive["Antigravity or other interactive MCP client"]
   app["ChatGPT desktop app"] -- "stdio" --> desk["Codex desktop app-server<br/>Local threads"]
   tui["codex TUI"] -- "unix socket" --> daemon["Codex daemon<br/>TUI and SSH-project threads"]
   remote["The other machine's<br/>desktop app"] -- "SSH" --> proxy["codex app-server proxy"]
   proxy -- "unix socket" --> daemon
   serve["agent-bus serve<br/>127.0.0.1:8096"]
-  cc & hook & cli & desk & daemon -- "MCP, loopback HTTP" --> serve
+  cc & hook & cli & interactive & desk & daemon -- "MCP, loopback HTTP" --> serve
   serve -- "stdio: thread/queue/list, add, delete,<br/>thread/read" --> own["serve's Codex app-server<br/>one per post or removal"]
+  serve -- "daemon control socket: borrow" --> daemon
   codexhome[("~/.codex<br/>rollouts, state_5.sqlite,<br/>queue_1.sqlite, thread-writer-locks/")]
   desk --- codexhome
   daemon --- codexhome
@@ -103,13 +106,14 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | Fluree server | Bus host | LaunchAgent `ai.rawr.agent-bus.fluree` | HTTP, `127.0.0.1:8095` | `~/.agent-bus/fluree.log` |
 | SSH tunnel | Other machines | LaunchAgent `ai.rawr.agent-bus.tunnel` | Listens on `127.0.0.1:8095` | `~/.agent-bus/tunnel.log` |
-| `agent-bus serve` | Every machine | LaunchAgent `ai.rawr.agent-bus`, running the checkout's `src/bin.ts` with Bun | HTTP, `127.0.0.1:8096` (`/mcp`, `/health`) | `~/.agent-bus/agent-bus.log` |
+| `agent-bus serve` | Every Bus machine | LaunchAgent `ai.rawr.agent-bus`, through the managed `~/.local/bin/agent-bus` launcher | HTTP, `127.0.0.1:8096` (`/mcp`, `/health`) | `~/.agent-bus/agent-bus.log` |
 | `serve`'s Codex app-server | Every machine serving Codex peers (the Bus release’s pinned CLI by default; `serve --codex` replaces it) | `serve`, on every attempt that reaches the post (whether or not it adds a nudge) and on every removal; ended before the address's lock is released | stdio | Into `serve`'s log, on failure |
 | `claude-wake` hook | Every machine | Claude Code, in the background at `SessionStart`, `Stop` and `StopFailure` | Calls `serve` over HTTP | Its nudge goes to the session; nothing is logged |
 | `agent-bus join`, `publish`, `peers` | Any machine | A shell | Calls `serve` over HTTP | — |
 | Codex desktop app-server | Every machine with the desktop app | The ChatGPT desktop app | stdio, from the app | The app's logs |
 | Codex daemon | Any machine with Codex | Codex itself ([how](../platforms/codex.md#the-daemon)), or `serve` when it borrows a thread and finds none; nothing starts it at boot | The control socket | Codex's own log ([platforms: Codex](../platforms/codex.md#the-daemon)) |
 | Hosted peer (optional) | The machine its installation chooses, beside that machine's `serve` | The installation's own service, from a private bundle (`scripts/build-private-peer.ts`); not the public installer | HTTP on a configured loopback port; reachable from outside only by whatever HTTPS front the installation puts before it | Its service's own log |
+| Viewer (optional) | The machine running the local viewer and its upstream `serve` | The operator, in the foreground or as a separate viewer LaunchAgent | Browser HTTP on loopback. The viewer reaches `serve` over MCP | [Viewer runbook](../runbooks/viewer.md) |
 
 Each LaunchAgent keeps its process alive (`KeepAlive`, restarted at most every 10 s) and sets `AGENT_BUS_DIR` and `AGENT_BUS_PORT`. `scripts/install-launch-agents.sh` writes them ([install](../runbooks/install.md)). The managed `~/.local/bin/agent-bus` launcher binds either an exact Bun and the canonical checkout's entry point, or an immutable release's own Bun, bundled CLI and sealed Bun configuration. Both the hook and the `serve` LaunchAgent invoke it; [deploy](../runbooks/deploy.md) changes that binding without moving the store. How to restart a process and read its log is in [operate](../runbooks/operate.md).
 
@@ -129,8 +133,9 @@ Each LaunchAgent keeps its process alive (`KeepAlive`, restarted at most every 1
 | Release bindings | Each machine: `~/.local/share/agent-bus/bindings/` | The installer and release tool | Retained previous launcher/viewer bindings and any unfinished viewer-start marker |
 | Release marketplace | Optional, each machine: `~/.local/share/agent-bus/marketplace/` | The release tool, when plugins are not distributed through `rawr-hq` | A real directory with a `plugin` symlink to the selected release; absent when clients install `agent-bus@rawr-hq` instead |
 | The plugin | Each machine: Claude Code's, Codex's and Antigravity's plugin directories | Each client's native plugin command or Habitat sync | Hook manifests (Claude Code and Codex) and the agent skill, from `rawr-hq`, source or the selected release; installed equality does not prove adoption by a running session |
-| `serve`'s memory | Each machine | `serve` | Two locks per address (one for reads and deliveries, one for ownership and sends); which sessions' hooks have called (`hooked`); each address's last call and open waits; the marks of what each session was last woken for, and each session's current wake wait; for Codex peers, the back-off, refused joins, covered mail, logged reason and recorded nudge; and the rankings that searches hold for their later pages (each entry's commit, id, score and node names, never message text), each until its 10-minute expiry. Lost on restart, which costs at most one extra wake per address and ends every held search: its cursor is then refused, and the search starts again ([interfaces](interfaces.md#limits)) |
-| Hosted peer state | The machine that runs the peer: private absolute paths named by its configuration | The operator, and the host library for its OAuth token storage | The peer's configuration, principal grants, conversation session key and OAuth token storage. Not part of `~/.agent-bus`'s own state; [connections](connections.md#private-hosted-peer) says how it is used |
+| `serve`'s memory | Each machine | `serve` | Address locks, hook observations, waiters, last-call information, empty-scan hints, and the [native wake state](delivery.md#rules). It also holds search rankings for later pages until their 10-minute expiry. A restart clears this state. Unread mail can wake again and held search cursors are refused. See [search limits](interfaces.md#limits) |
+| Hosted peer state | The machine that runs the peer, at private paths named by its configuration | The operator and private host | Configuration, principal grants, conversation session key, OAuth token storage, and optional Events and watch state. See [hosted admission](connections.md#private-hosted-peer) and the [Events state contract](interfaces.md#hosted-events) |
+| Viewer observations | The local viewer and browser | The viewer process and browser | Bounded query results and current reading state. The browser persists only its appearance preference. See [viewer](viewer.md#rules) |
 | Codex state | Each machine: `~/.codex` | The Codex app-servers; `serve`'s app-server only lists, adds to and deletes its own nudges from the queue, and reads a thread's record | Rollouts, the thread index, the queue and the writer locks. [Platforms: Codex](../platforms/codex.md#what-codex-keeps-where) describes them |
 
 `~/.agent-bus` is `AGENT_BUS_DIR` when that is set, and `serve`'s port is `AGENT_BUS_PORT` (8096 by default).
@@ -142,7 +147,7 @@ Each LaunchAgent keeps its process alive (`KeepAlive`, restarted at most every 1
 3. **Servers listen on loopback only.** Fluree is on `127.0.0.1:8095` and `serve` on `127.0.0.1:8096`. Nothing listens on a network address. A hosted peer also binds loopback only; any external HTTPS front is the installation's own, not installed by the bus.
 4. **Another machine reaches Fluree only through an SSH tunnel,** on the same local port, so its `config.json` names the same URL as the bus host's.
 5. **Native queues and hooks stay local to their installation.** The wake-selection rule is in [delivery](delivery.md#rules).
-6. **Message text lives only in the ledger.** Cursors, `serve`'s memory and wakes hold addresses and positions, never mail; a held search ranking holds entry ids, scores and node names, and every page reads its messages from the ledger.
+6. **The ledger is the Bus's durable message store.** Mailbox positions, wake state and held search rankings carry no message text. A held ranking stores entry ids, scores and node names. Each page reads its messages from the ledger, and a client such as the viewer can hold bounded query results.
 7. **`serve` and the hook use the same managed launcher.** Source and runtime changes are controlled together at deploy ([deploy](../runbooks/deploy.md)). A release binds exact immutable files, not a moving `current` link. Already-running hooks retain their loaded code and runtime until they rearm; keep every release still named by a process, binding or rollback record.
 8. **Each ledger instance contains its own mailbox positions.** A replaced history does not inherit them ([messaging rule 11](messaging.md#rules)).
 9. **A named ledger is not an authorized store.** Before listening, `serve` checks the installation identity and exact configured target against its serving binding, opens the ledger existing-only, and verifies the incarnation, active ownership era and exact historical commit. It never treats missing evidence as a new installation. Only a current-format exclusive targeted first-create reservation permits one conflict-safe create; an already-present target spends the reservation without attaching. Older unspent grants do not carry forward. New attachments to existing history require an independent anchor and explicit operator action. An already verified native era-1 bootstrap can carry forward its original incarnation.
@@ -161,7 +166,7 @@ Each LaunchAgent keeps its process alive (`KeepAlive`, restarted at most every 1
 | --- | --- |
 | Unit tests run on a JSONL ledger, plus the Fluree suites when the `fluree` CLI is installed. Fluree is also covered by `bun run qualify:fluree` and live use | **Accepted** |
 | Nothing but the port a `serve` binds keeps a second one off a machine: another `serve` on a different `AGENT_BUS_PORT` against the same ledger would have its own locks and marks | **Known limit** (inferred from the code) |
-| `serve`'s memory is lost on restart, which costs at most one extra wake per address and ends held search rankings, whose next pages are then refused | **Accepted** |
+| A restart clears native wake state, so eligible unread mail can wake again. It also ends held search rankings, whose next pages are then refused | **Accepted** |
 | A binding change reaches newly started hooks immediately and `serve` only at its restart; waiting hooks retain their loaded cohort | **Known limit** |
 | Launcher, viewer and plugin selection are separate changes; failure between them can leave split bindings | **Known limit**; inspect per-surface agreement and restore one reviewed cohort ([deploy](../runbooks/deploy-activate.md#release-rollback-and-partial-failure)) |
 | A normal serving binding proves a history floor, not that a restored copy has every later commit | **Known limit**; deliberate restore also verifies the last independently known cut and checks pending mail and acknowledgements ([recovery](../runbooks/recover.md)) |

@@ -1,10 +1,14 @@
 # Viewer: local public observations
 
-The optional browser viewer's reading model, implementation boundary and limits. The public bus tools are owned by [interfaces](interfaces.md), audience and reply meaning by [messaging](messaging.md), and core connection policy by [connections](connections.md). Starting and recovering the viewer belongs in its [runbook](../runbooks/viewer.md).
+Use this reference to interpret what the local viewer shows. Start or recover it with the [viewer runbook](../runbooks/viewer.md). See [messaging](messaging.md) for audiences and replies and [connections](connections.md) for transport trust.
 
 ## What it does
 
-The viewer is a separate loopback process, not another `serve`. It serves built React assets and four fixed oRPC procedures (history, peers, a conversation's reply tree and one page of a pinned investigation), which use a narrowly scoped Effect MCP reader of the existing machine's `serve`. The reader calls one tool, `bus_run_query`, with fixed operations and arguments. It discovers that server once and shares one reference-counted client and its tool list, so each page is a single tool call; an observation follows a traversal's pages at the first page's commit, under one permit and one deadline that covers every page, so pages each within it can still fail together. Cancelling an observation aborts the page in flight and starts no other. A failed discovery or a missing tool is discovered again on the next read. A client superseded by a missing tool closes when the last read still using it finishes. It imports no core bus, ledger, cursor or wake implementation. The core executable and its deployment are unchanged.
+The viewer runs on loopback and reads public history and peers through the existing `serve`. Live history is a bounded observation. A conversation reads an explicit reply tree. A pinned investigation follows an agent's reference at its designated commit. Each view carries its own criteria and evidence limits. Browsing leaves inboxes unread.
+
+The viewer serves built React assets and four fixed oRPC procedures for history, peers, a conversation's reply tree, and one page of a pinned investigation. Their Effect MCP reader uses only [`bus_run_query`](interfaces.md#bus_run_query). It shares a reference-counted client and its discovered tool list. Each page takes one call. An observation follows pages at the first page's commit under a single permit and deadline for the traversal.
+
+Cancellation aborts the in-flight page and stops traversal. After failed discovery or a missing tool, the next read discovers the server again. A superseded client closes when its last read finishes. The viewer imports no core Bus, ledger, cursor or wake implementation.
 
 ```mermaid
 flowchart LR
