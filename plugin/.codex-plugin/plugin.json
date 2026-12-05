@@ -11,7 +11,7 @@
           "hooks": [
             {
               "type": "command",
-              "command": "PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$PATH\" exec \"$HOME/.local/bin/agent-bus\" compact-context --runtime codex",
+              "command": "[ -f \"$HOME/.local/bin/agent-bus\" ] && [ -x \"$HOME/.local/bin/agent-bus\" ] || exit 0; PATH=\"$HOME/.local/bin:$HOME/.bun/bin:$PATH\" exec \"$HOME/.local/bin/agent-bus\" compact-context --runtime codex",
               "timeout": 5
             }
           ]
