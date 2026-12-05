@@ -421,14 +421,6 @@ const queuedItem = (item: unknown): Queued => {
 };
 
 /**
- * The Codex CLI to reach queues with: the desktop app's own, whose
- * experimental protocol matches the app that runs the items. A machine
- * without the desktop app passes its own CLI with `serve --codex`.
- */
-export const defaultCodex =
-  "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
-
-/**
  * Thread queues through an app-server of serve's own (`thread/queue/*`, which
  * the protocol marks experimental). Listing, adding, removing and reading load the
  * thread nowhere. Whichever app-server has the thread loaded (the desktop

@@ -28,7 +28,7 @@ Qualify the exact executable in a development checkout before activation. Rechec
 
 ## After upgrading Codex (CLI or desktop app)
 
-`serve` uses the desktop app's bundled CLI, so a desktop update changes the Codex that `serve` talks to. The daemon is a separate process that can run a different version. Check all of them.
+Dependabot checks the pinned stable `@openai/codex` dependency daily and opens a PR. CI checks the candidate's version and protocol and runs a queue round trip on an unloaded disposable thread. A sealed Bus release carries the verified native package. Activate it through [deploy](deploy.md) to move the helper. A desktop update changes the desktop separately. The daemon is a separate process that can run a different version. Check all of them.
 
 1. **Read what is installed now:**
 
@@ -40,11 +40,11 @@ Qualify the exact executable in a development checkout before activation. Rechec
    ps -axo pid,lstart,command | grep -E 'app-server( .*)? --listen unix://' | grep -v grep | cut -c1-120
    ```
 
-   Expected: the CLI on `PATH`; the bundled CLI (what `serve` runs); the desktop app's version; JSON whose `cliVersion`, `managedCodexVersion` and `appServerVersion` say which versions the CLI, the managed package and the running daemon are; and the daemon's process with its start time. Compare each with the installed-versions table. The daemon's version may lag the CLI's: a managed daemon updates itself ([platforms: Codex](../platforms/codex.md#the-daemon)), and an SSH-started one never does (inferred). *Checked read-only 2026-10-28*
+   Expected: the CLI on `PATH`; the desktop’s bundled CLI; the desktop app's version; JSON whose `cliVersion`, `managedCodexVersion` and `appServerVersion` say which versions the CLI, the managed package and the running daemon are; and the daemon's process with its start time. Compare each with the installed-versions table. The daemon's version may lag the CLI's: a managed daemon updates itself ([platforms: Codex](../platforms/codex.md#the-daemon)), and an SSH-started one never does (inferred). *Checked read-only 2026-10-28*
 
-2. **List the findings to recheck** with the command in [Before you start](#before-you-start), pattern `Codex|daemon|desktop app is|bundled CLI`. Rerun each experiment its row names or links, on throwaway threads. The queue methods are experimental and the register says to retest them after every Codex upgrade, but no script does it: a retest is a nudge round trip to a throwaway Codex thread, watching `serve`'s log for `Waking <address>: …` and for the thread running the nudge ([delivery](../architecture/delivery.md#codex-threads)). *Unverified*
+2. **List the findings to recheck** with the command in [Before you start](#before-you-start), pattern `Codex|daemon|desktop app is|bundled CLI`. Rerun each experiment its row names or links, on throwaway threads. The queue methods are experimental and the register says to retest them after every Codex upgrade, and CI qualifies the unloaded queue. The live retest is a nudge round trip to a throwaway Codex thread, watching `serve`'s log for `Waking <address>: …` and for the thread running the nudge ([delivery](../architecture/delivery.md#codex-threads)). *Unverified*
 
-3. **Let `serve` meet the new bundled CLI.** `serve` starts a fresh Codex app-server for every post and removal, so the next attempt after the desktop update already runs the new CLI, and `serve` needs no restart for it (read from [topology](../architecture/topology.md#processes)). Watch its log for new warnings:
+3. **Verify delivery after activating the new Bus release.** Its next post and removal use the release’s pinned helper ([topology](../architecture/topology.md#processes)). Watch its log for new warnings:
 
    ```sh
    tail -n 50 ~/.agent-bus/agent-bus.log

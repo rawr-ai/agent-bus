@@ -11,7 +11,7 @@
   },
   "scripts": {
     "bootstrap:private-artifact": "./scripts/bootstrap-private-artifact.sh",
-    "prepare": "./scripts/prepare-effect.sh",
+    "prepare": "bun run install:codex && ./scripts/prepare-effect.sh",
     "typecheck": "bun --no-env-file scripts/typecheck.ts",
     "lint": "biome check .",
     "lint:effect": "biome lint --config-path=biome.effect.json .",
@@ -39,7 +39,8 @@
     "nx": "bun --no-env-file scripts/local-tool.ts nx",
     "qualify:viewer-cache": "bun --no-env-file scripts/qualify-viewer-cache.ts",
     "test:orientation:unit": "bun --no-env-file test test/orientation-model.test.ts test/orientation-intent.test.ts test/orientation-coherence.test.ts test/orientation-partial.test.ts",
-    "check:fast": "bun --no-env-file scripts/local-tool.ts nx run-many -t typecheck lint test-viewer-unit test-orientation-unit --parallel=1"
+    "check:fast": "bun --no-env-file scripts/local-tool.ts nx run-many -t typecheck lint test-viewer-unit test-orientation-unit --parallel=1",
+    "install:codex": "bun install --cwd runtime/codex --frozen-lockfile --ignore-scripts"
   },
   "nx": {
     "includedScripts": []

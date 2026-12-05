@@ -49,6 +49,8 @@ import { builtinModules } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, posix, resolve } from "node:path";
 
+import { installedCodexRoot } from "../src/managed-codex.ts";
+
 export const SCHEMA = "agent-bus-release-v1";
 /**
  * Every run of release code names this sealed, empty Bun config. Without an
@@ -74,6 +76,9 @@ export const REQUIRED = [
 ] as const;
 
 const EXECUTABLE = new Set(["runtime/bun"]);
+// The platform package includes executable helpers as well as non-executable resources.
+const executable = (path: string, mode: number) =>
+  EXECUTABLE.has(path) || (path.startsWith("runtime/codex/") && (mode & 0o111) !== 0);
 const FILE_MODE = 0o444;
 const EXEC_MODE = 0o555;
 const DIR_MODE = 0o555;
@@ -276,7 +281,7 @@ export function verify(
       problems.push(`missing file: ${path}`);
       continue;
     }
-    const expectedMode = EXECUTABLE.has(path) ? EXEC_MODE : FILE_MODE;
+    const expectedMode = executable(path, Number.parseInt(entry.mode, 8)) ? EXEC_MODE : FILE_MODE;
     if (entry.mode !== octal(expectedMode)) problems.push(`manifest mode is wrong: ${path}`);
     if (actual.mode !== expectedMode) problems.push(`file mode differs: ${path}`);
     if (fileSha256(join(root, path)) !== entry.sha256) problems.push(`content differs: ${path}`);
@@ -346,7 +351,7 @@ function setModes(root: string, at = "") {
     const child = at === "" ? name : posix.join(at, name);
     const stat = lstatSync(join(root, child));
     if (stat.isDirectory()) setModes(root, child);
-    else chmodSync(join(root, child), EXECUTABLE.has(child) ? EXEC_MODE : FILE_MODE);
+    else chmodSync(join(root, child), executable(child, stat.mode) ? EXEC_MODE : FILE_MODE);
   }
   chmodSync(path, DIR_MODE);
 }
@@ -370,7 +375,7 @@ export function seal(
   const files = listFiles(stage).map((path) => ({
     path,
     sha256: fileSha256(join(stage, path)),
-    mode: octal(EXECUTABLE.has(path) ? EXEC_MODE : FILE_MODE),
+    mode: octal(executable(path, lstatSync(join(stage, path)).mode) ? EXEC_MODE : FILE_MODE),
   }));
   const manifest: Manifest = {
     schema: SCHEMA,
@@ -548,6 +553,27 @@ export function build(options: {
       writeFileSync(path, `${JSON.stringify({ ...plugin, version: id }, null, 2)}\n`);
     }
     writeFileSync(join(stage, "runtime/bun"), readFileSync(bun));
+    const codexPackage = join(src, "runtime/codex/package.json");
+    // Older source revisions have no managed Codex. Keep their held-release build usable.
+    if (existsSync(codexPackage)) {
+      const codexVersion = JSON.parse(readFileSync(codexPackage, "utf8")).dependencies[
+        "@openai/codex"
+      ];
+      must(
+        [bun, "install", "--production", "--frozen-lockfile", "--ignore-scripts"],
+        "the frozen Codex install",
+        { cwd: dirname(codexPackage), env }
+      );
+
+      const destination = join(stage, "runtime/codex");
+      copyTree(installedCodexRoot(src), destination);
+      const reported = must(
+        [join(destination, "bin/codex"), "--version"],
+        "checking the packaged Codex CLI"
+      );
+      if (reported.trim() !== `codex-cli ${codexVersion}`)
+        throw new Error("packaged Codex does not match the dependency pin");
+    }
     const manifestSha256 = seal(stage, {
       id,
       version,

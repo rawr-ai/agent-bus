@@ -8,7 +8,6 @@ import { FetchHttpClient } from "effect/http";
 import * as Bus from "./Bus.ts";
 import { claudeWake } from "./claude.ts";
 import * as Client from "./client.ts";
-import { defaultCodex } from "./codex.ts";
 import { compactRecovery, readCompactInput } from "./compact.ts";
 import { Association, LedgerError, Runtime } from "./domain.ts";
 import * as Fluree from "./Fluree.ts";
@@ -20,6 +19,7 @@ import {
   spendExistingAttachment,
   spendMailboxBootstrap,
 } from "./mailbox-bootstrap.ts";
+import { defaultCodex } from "./managed-codex.ts";
 import { Peers, Published } from "./mcp-tools.ts";
 import { OrientationResult } from "./orientation-model.ts";
 import { QueryGateway } from "./Query.ts";
@@ -142,9 +142,9 @@ const serve = Command.make(
   {
     codex: Flag.String("codex").pipe(
       Flag.withDescription(
-        "The Codex CLI whose app-server queues nudges (default: the desktop app's own)"
+        "The Codex CLI whose app-server queues nudges (default: the Bus release's pinned CLI)"
       ),
-      Flag.withDefault(defaultCodex)
+      Flag.optional
     ),
   },
   (input) =>
@@ -154,7 +154,7 @@ const serve = Command.make(
           Serve.layer({
             port,
             version: BUILD,
-            codex: input.codex,
+            codex: Option.getOrElse(input.codex, defaultCodex),
           })
         ).pipe(Effect.provide(BusLayer(binding)))
       ),

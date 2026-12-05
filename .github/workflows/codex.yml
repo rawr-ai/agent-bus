@@ -1,0 +1,36 @@
+name: Qualify managed Codex
+on:
+  pull_request:
+    paths:
+      - package.json
+      - bun.lock
+      - runtime/codex/**
+      - scripts/fixtures/qualify-codex-queue.ts
+      - src/bin.ts
+      - src/managed-codex.ts
+      - src/codex.ts
+      - scripts/release.ts
+      - scripts/qualify-codex.ts
+      - .github/workflows/codex.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  protocol:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --production --frozen-lockfile --ignore-scripts
+      - run: bun run install:codex
+      - name: Build and verify the sealed native release, then exercise both helpers
+        run: |
+          releases="$RUNNER_TEMP/releases"
+          receipt=$(bun --no-env-file scripts/release.ts build --out "$releases" --bun "$(bun -p process.execPath)")
+          id=$(jq -er 'select(.verified == true) | .id' <<< "$receipt")
+          bun --no-env-file scripts/qualify-codex.ts "$releases/$id/runtime/codex/bin/codex"

@@ -600,7 +600,7 @@ Enabled Events also requires its independently initialized watch-map sibling, ow
 
 | Subcommand | Flag | Required | Default | Meaning |
 | --- | --- | --- | --- | --- |
-| `serve` | `--codex` | no | The Codex CLI bundled in the ChatGPT desktop app (`defaultCodex` in `src/codex.ts`) | The Codex CLI whose app-server queues nudges. A machine without the desktop app passes its own |
+| `serve` | `--codex` | no | The pinned Codex CLI from the Bus release or source installation | The Codex CLI whose app-server queues nudges. An explicit path overrides the pin |
 | `initialize-installation` | `--fluree-url`, `--fluree-ledger` | together, for new-ledger bootstrap | none | The exact intended provider origin and ledger for a new identity's one-shot grant; neither changes an existing identity |
 | `verify-serve-binding` | `--allow-first-create` | no | false | For local full installation only: recognize an unspent targeted reservation, printing `first-create-reservation-v1` without checking the provider or granting creation |
 | `verify-serve-binding` | `--expected-recovery-head`, `--expected-recovery-commit` | together for a deliberate restore with an independently known cut | none | Also check that the recovered history contains the independently retained commit at that exact height, at or after its serving anchor. Mutually exclusive with `--allow-first-create`; this is not evidence about writes beyond the retained cut |
