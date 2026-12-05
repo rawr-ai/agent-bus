@@ -4,6 +4,8 @@ Refresh an existing direct MCP connection or update the skill in an existing hos
 
 ## Before you start
 
+For Business, run the [hosted tools baseline](deploy-hosted-peer.md#accept-hosted-tools-in-work) before deploying a changed tool contract or changing a direct connection's or workspace app's catalogue or tool policy. Hold routine changes until both stages pass. Use that procedure for a specifically scoped repair of a failing baseline.
+
 | When | Go to |
 | --- | --- |
 | A changed tool contract has been deployed to a direct connection | [Refresh directly connected MCP tools](#refresh-directly-connected-mcp-tools) |
