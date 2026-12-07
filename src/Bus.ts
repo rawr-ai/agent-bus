@@ -108,6 +108,9 @@ import {
 
 export const ORIENTATION_JOIN_TOO_LARGE = "Orientation cannot fit alongside this committed join.";
 
+/** Process-wide retained routing bytes and keys for native Codex wake at one exact commit. */
+const MAX_NATIVE_WAKE_PROOF_BYTES = 512 * 1024;
+
 /** An owner's read of its unread mail; every field after the session is optional. */
 export interface ReadInput {
   readonly address: string;
@@ -1643,8 +1646,8 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
         )
       );
 
-    // Retain only routing proof for the current native cut, using the existing wake observation
-    // byte scale across all addresses. Eligibility and queue coverage still run on every pass.
+    // Retain only routing proof for the current native cut across all addresses.
+    // Eligibility and queue coverage still run on every pass.
     const wakeProofs = new Map<string, Uint8Array>();
     let proofCut: string | undefined;
     let proofBytes = 0;
@@ -1685,15 +1688,19 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
             message: { id, ts, to, ...optional("pierce", pierce) },
           })
         );
-        if (native !== undefined && routing.length > 0 && proofBytes < MAX_WAKE_OBSERVATION_BYTES) {
+        if (
+          native !== undefined &&
+          routing.length > 0 &&
+          proofBytes < MAX_NATIVE_WAKE_PROOF_BYTES
+        ) {
           const keyBytes = Buffer.byteLength(readKey, "utf8");
-          const encoded = encodeProof(routing, MAX_WAKE_OBSERVATION_BYTES - keyBytes - proofBytes);
+          const encoded = encodeProof(routing, MAX_NATIVE_WAKE_PROOF_BYTES - keyBytes - proofBytes);
           if (
             encoded !== undefined &&
             (yield* nativeCommitMatches(cut, native)) &&
             key === proofCut &&
             !wakeProofs.has(readKey) &&
-            proofBytes + keyBytes + encoded.byteLength <= MAX_WAKE_OBSERVATION_BYTES
+            proofBytes + keyBytes + encoded.byteLength <= MAX_NATIVE_WAKE_PROOF_BYTES
           ) {
             wakeProofs.set(readKey, encoded);
             proofBytes += keyBytes + encoded.byteLength;
