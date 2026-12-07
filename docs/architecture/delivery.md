@@ -352,7 +352,7 @@ Rejected and retired Codex routes:
 
 | Limit | Status |
 | --- | --- |
-| **Routing proof has a 64 KiB process-wide byte budget.** An over-budget proof or a provider that supplies no native commit identity uses the ordinary history scan. A new commit clears the old proof. Restart loses it | Known limit |
+| **Codex routing proof has a 512 KiB process-wide byte budget.** This internal budget lets multiple inboxes retain routing for long unread ranges at one native commit. An over-budget proof or a provider that supplies no native commit identity uses the ordinary history scan. A new commit clears the old proof. Restart loses it | Known limit |
 | **One retained presence response fits within the activity query's 32 MiB body cap.** A larger presence response can still serve the presence check. The activity fold then uses its existing bounded query and refuses if that query cannot establish the presence history | Known limit |
 | **The empty-turn bound is per address, not per thread.** A thread that holds two addresses can have two nudges waiting, and so an empty turn if it reads both inboxes in the first one's turn | Known limit |
 | **A nudge the writer takes before the next cycle still runs empty,** after a read inside a running turn, whether or not the delete reports success | Known limit |

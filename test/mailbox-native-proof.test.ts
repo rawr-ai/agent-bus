@@ -304,10 +304,13 @@ test("native wake proofs share one byte budget across inboxes", async () => {
     const { cursor: aPosition } = await f.join(a);
     const { cursor: bPosition } = await f.join(b);
     await f.join(sender);
-    const routes = Array.from({ length: 220 }, (_, i) => `other/proof-${i}-${"x".repeat(165)}`);
-    const first = await f.send([a, ...routes], "first wide route");
-    const second = await f.send([b, ...routes], "second wide route");
-    const cut = await f.cut();
+    const routes = (width: number) =>
+      Array.from({ length: 260 }, (_, i) => `other/proof-${i}-${"x".repeat(width)}`);
+    const moderate = routes(275);
+    expect(Buffer.byteLength(JSON.stringify(moderate), "utf8")).toBeGreaterThan(64 * 1024);
+    const first = await f.send([a, ...moderate], "first wide route");
+    const second = await f.send([b, ...moderate], "second wide route");
+    const originalCut = await f.cut();
     const aReply = { eligible: [first], unread: [first], cursor: aPosition };
     const bReply = { eligible: [second], unread: [second], cursor: bPosition };
     const count = async (address: string, reply: typeof aReply) => {
@@ -317,11 +320,31 @@ test("native wake proofs share one byte budget across inboxes", async () => {
     };
     const coldA = await count(a, aReply);
     const coldB = await count(b, bReply);
-    const warmA = await count(a, aReply);
-    expect(await count(b, bReply)).toBe(coldB);
-    if (cut.optimized) expect(warmA).toBeLessThan(coldA);
-    else expect(warmA).toBe(coldA);
-    expect(await f.cut()).toEqual(cut);
+    for (const [address, reply, cold] of [
+      [a, aReply, coldA],
+      [b, bReply, coldB],
+    ] as const) {
+      const warm = await count(address, reply);
+      if (originalCut.optimized) expect(warm).toBeLessThan(cold);
+      else expect(warm).toBe(cold);
+    }
+    expect(await f.cut()).toEqual(originalCut);
+
+    // Each inbox still fits individually. Together they exceed the process-wide cap.
+    const wide = routes(1_100);
+    const third = await f.send([a, ...wide], "advancing first route");
+    const fourth = await f.send([b, ...wide], "advancing second route");
+    const nextCut = await f.cut();
+    expect(nextCut.head).toBeGreaterThan(originalCut.head);
+    const aExpanded = { eligible: [first, third], unread: [first, third], cursor: aPosition };
+    const bExpanded = { eligible: [second, fourth], unread: [second, fourth], cursor: bPosition };
+    const expandedColdA = await count(a, aExpanded);
+    const expandedColdB = await count(b, bExpanded);
+    const expandedWarmA = await count(a, aExpanded);
+    expect(await count(b, bExpanded)).toBe(expandedColdB);
+    if (nextCut.optimized) expect(expandedWarmA).toBeLessThan(expandedColdA);
+    else expect(expandedWarmA).toBe(expandedColdA);
+    expect(await f.cut()).toEqual(nextCut);
   } finally {
     await f.stop();
   }
