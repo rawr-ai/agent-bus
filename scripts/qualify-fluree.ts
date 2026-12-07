@@ -6,9 +6,9 @@
  * 1. Restart and catch-up: a cursor taken before a server restart reads every
  *    message committed after it, and a waiting reader is woken through the
  *    reconnected event stream.
- * 2. Search across the index boundary: with background indexing held back,
- *    full-text search finds both indexed messages and a fresh unindexed canary,
- *    and finds the same messages once the index catches up.
+ * 2. Search across the index boundary: with a 32 KiB indexing threshold on an
+ *    already indexed store, full-text search finds both indexed messages and a
+ *    fresh unindexed canary, including after restart and after index catch-up.
  * 3. Snapshot resume: a saved-query traversal pinned at one commit, interrupted
  *    by a server restart and by later appends, resumes from its cursor with
  *    exactly the rows a single uninterrupted read at that commit returns.
@@ -81,30 +81,37 @@ const AUTH = ["data", "admin"].flatMap((scope) => [
 ]);
 const config = { url: `http://127.0.0.1:${port}`, ledger: "agent-bus-qualify:main", token };
 const api = `${config.url}/v1/fluree`;
-// Novelty this large is never indexed during the run, holding the index back.
-const HOLD_INDEX = ["--reindex-min-bytes", "1000000000", "--reindex-max-bytes", "2000000000"];
+const configFile = join(dir, ".fluree", "config.toml");
+const serverEnv = Object.fromEntries(
+  Object.entries(process.env).filter(
+    (entry): entry is [string, string] =>
+      entry[1] !== undefined &&
+      !["FLUREE_INDEXING_ENABLED", "FLUREE_REINDEX_MIN_BYTES", "FLUREE_REINDEX_MAX_BYTES"].includes(
+        entry[0]
+      )
+  )
+);
 
 Bun.spawnSync([fluree, "init"], { cwd: dir, stdout: "ignore" });
 
 let server: Supervised | undefined;
 
-const start = async (extra: ReadonlyArray<string> = []) => {
+const start = async () => {
   server = spawnSupervised(
     [
       fluree,
       "server",
       "run",
       "--config",
-      join(dir, ".fluree", "config.toml"),
+      configFile,
       "--storage-path",
       join(dir, "storage"),
       "--listen-addr",
       `127.0.0.1:${port}`,
       "--",
       ...AUTH,
-      ...extra,
     ],
-    { cwd: dir, stdout: "ignore", stderr: "ignore" }
+    { cwd: dir, env: serverEnv, stdout: "ignore", stderr: "ignore" }
   );
   for (let attempt = 0; attempt < 100; attempt++) {
     if (
@@ -124,12 +131,18 @@ const stop = async () => {
   await server?.exited;
 };
 
-const indexLag = async () => {
+const indexState = async () => {
   const info = (await fetch(`${api}/info/${encodeURIComponent(config.ledger)}`, {
     headers: { authorization: `Bearer ${token}` },
-  }).then((r) => r.json())) as { ledger: { "commit-t": number; "index-t": number } };
-  return info.ledger["commit-t"] - info.ledger["index-t"];
+  }).then((r) => r.json())) as {
+    commitId: string;
+    ledger: { "commit-t": number; "index-t": number };
+  };
+  const head = info.ledger["commit-t"];
+  return { head, id: info.commitId, lag: head - info.ledger["index-t"] };
 };
+
+const indexLag = async () => (await indexState()).lag;
 
 const waitForIndex = async () => {
   for (let attempt = 0; attempt < 300; attempt++) {
@@ -827,9 +840,12 @@ try {
   await waitForIndex();
   check("corpus indexed", (await indexLag()) === 0);
 
-  // Restart with indexing held back; the reader's cursor predates the restart.
+  // Use the same config-file setting as the installed-provider procedure.
+  // The initial index already exists, and this canary fits below the threshold.
+  const originalConfig = await Bun.file(configFile).text();
   await stop();
-  await start(HOLD_INDEX);
+  await Bun.write(configFile, `${originalConfig}\n[server.indexing]\nreindex_min_bytes = 32768\n`);
+  await start();
   await withBus(
     Effect.gen(function* () {
       const bus = yield* Bus.Bus;
@@ -841,8 +857,9 @@ try {
       });
     })
   );
-  const lag = await indexLag();
-  check("canary is unindexed novelty", lag > 0, `commit-t minus index-t = ${lag}`);
+  await Bun.sleep(1_000);
+  const canaryState = await indexState();
+  check("idle canary stays below the indexing threshold", canaryState.lag === 1);
 
   const searchHeld = await search("deploy adapters");
   const expected = ["canary: redeployed adapter", "indexed: deploying the adapters"];
@@ -852,16 +869,36 @@ try {
     bodies(searchHeld).join(" | ")
   );
 
+  await stop();
+  await start();
+  const unauthenticated = await fetch(`${api}/info/${encodeURIComponent(config.ledger)}`);
+  check("reopened provider still requires authentication", unauthenticated.status === 401);
+  await unauthenticated.body?.cancel();
+  const searchRecovered = await search("deploy adapters");
+  const recoveredState = await indexState();
+  check(
+    "restart reopens the same commit with both search matches",
+    recoveredState.head === canaryState.head &&
+      typeof canaryState.id === "string" &&
+      recoveredState.id === canaryState.id &&
+      JSON.stringify(bodies(searchRecovered).sort()) === JSON.stringify([...expected].sort()),
+    `index lag ${recoveredState.lag}, ${bodies(searchRecovered).length} search matches`
+  );
+
   const caughtUp = await withBus(
     Effect.gen(function* () {
       const bus = yield* Bus.Bus;
-      return yield* bus.take("codex/reader", READER);
+      const recovered = yield* bus.take("codex/reader", READER);
+      const again = yield* bus.take("codex/reader", READER);
+      return { recovered, again };
     })
   );
   check(
-    "cursor catches up across restart",
-    caughtUp.length === corpus.length + 2,
-    `${caughtUp.length} messages`
+    "cursor delivers indexed and recovered novelty messages once",
+    caughtUp.recovered.length === corpus.length + 2 &&
+      caughtUp.recovered.at(-1)?.body === "canary: redeployed adapter" &&
+      caughtUp.again.length === 0,
+    `${caughtUp.recovered.length} messages`
   );
 
   // A waiting reader survives the server restarting underneath its event stream.
@@ -896,7 +933,20 @@ try {
     bodies(woken.messages).join() === "after restart",
     `${woken.ms} ms`
   );
+  check("sub-threshold writes after restart remain in novelty", (await indexLag()) > 0);
 
+  await withBus(
+    Effect.gen(function* () {
+      const bus = yield* Bus.Bus;
+      // One commit crosses the threshold on its own, leaving no later writes to index.
+      yield* bus.publish({
+        from: "claude/a",
+        session: SENDER,
+        to: ["*"],
+        body: "threshold ballast ".repeat(1_400),
+      });
+    })
+  );
   await waitForIndex();
   const searchIndexed = await search("deploy adapters");
   check(
@@ -904,6 +954,10 @@ try {
     JSON.stringify(bodies(searchIndexed)) === JSON.stringify(expected),
     bodies(searchIndexed).join(" | ")
   );
+
+  await stop();
+  await Bun.write(configFile, originalConfig);
+  await start();
 
   // A pinned traversal survives a restart and later appends, resuming at its own t.
   const first = await historyPage({});

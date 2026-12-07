@@ -113,7 +113,7 @@ Follow the new version's own documentation first: it is installed with the CLI, 
    bun run qualify:fluree
    ```
 
-   Expected: six `PASS` lines (corpus indexed; canary is unindexed novelty; search spans indexed and novelty; cursor catches up across restart; waiting reader woken after restart; same matches once indexed), exit status 0, in about 20 seconds. One `Fluree events disconnected, reconnecting` warning in the middle is the server restart it performs. A `FAIL` line means a claim in [platforms: Fluree](../platforms/fluree.md) no longer holds. It took 17 s in the rehearsal. *Rehearsed 2026-10-28*
+   Expect exit status 0 with `PASS` results for indexed and unindexed search, authenticated restart, delivery, pinned history and guarded writes. The event-stream reconnect warning during the restart is expected. Investigate any `FAIL` against the corresponding platform claim before upgrading the live server. *Rehearsed 2026-12-06.* [Fluree platform findings](../platforms/fluree.md)
 
 3. **Recheck by hand what the qualification doesn't:** text search on a new ledger. `bun run qualify:fluree` doesn't recheck the delay before a fresh ledger's first search finds anything, nor the unexplained miss of a new install's earliest messages ([platforms: Fluree](../platforms/fluree.md#full-text-search) has both, and what to expect). On an isolated bus ([operate](operate.md#run-an-isolated-bus-for-checks)), publish one message and search for a word in it with `bus_history` straight away and again five seconds later. Then send a few more and search for the first message's word: it must be found. If it isn't, record that in the platform page. *Unverified* for an upgrade; the search itself was rehearsed on a default server and on the installer's settings.
 
