@@ -209,7 +209,10 @@ export const isFor = (message: Message, subscriber: Subscriber): boolean =>
   );
 
 /** The ambient routes by which a message reaches a subscriber: `*` and its matching #topics. */
-export const ambientRoutes = (message: Message, subscriber: Subscriber): Array<string> =>
+export const ambientRoutes = (
+  message: Pick<Message, "to">,
+  subscriber: Subscriber
+): Array<string> =>
   message.to.filter((recipient) => recipient === "*" || subscribes(subscriber, recipient));
 
 /**

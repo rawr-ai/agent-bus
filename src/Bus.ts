@@ -290,12 +290,19 @@ type PublishError = LedgerError | NotJoined | NotOwner | PresenceConflict | Inva
  * what a wake needs to tell new mail from mail it already rang for: the ids of all the
  * subscriber's unread mail, held back or not, and its read position.
  */
-export interface Pending {
+type WakeMessage = Pick<Message, "id" | "ts" | "to" | "pierce">;
+interface DeliveryEntry<M extends WakeMessage> {
+  readonly end: number;
+  readonly message: M;
+}
+
+export interface Pending<M extends WakeMessage = Message> {
   readonly subscriber: Subscriber;
-  readonly messages: ReadonlyArray<Message>;
+  readonly messages: ReadonlyArray<M>;
   readonly unread: ReadonlyArray<string>;
   readonly cursor: number;
 }
+export type WakePending = Pending<WakeMessage>;
 
 /** What a wake rang for: the eligible mail, while it stays unread, and the read position then. */
 export interface Coverage {
@@ -312,7 +319,7 @@ export interface Coverage {
  */
 export const cover = (
   covered: Coverage | undefined,
-  { messages, unread, cursor }: Pending
+  { messages, unread, cursor }: WakePending
 ): { readonly news: boolean; readonly coverage: Coverage } => {
   const rung = new Set(covered?.rung);
   const news =
@@ -426,6 +433,12 @@ export class Bus extends Context.Service<
     readonly deliver: <A, E, E2 = never>(
       address: string,
       nudge: (pending: Pending) => Effect.Effect<A, E>,
+      options?: DeliveryOptions<E2>
+    ) => Effect.Effect<A | undefined, LedgerError | NotJoined | E | E2>;
+    /** The same delivery decision with only the fields the native wake needs. */
+    readonly deliverWake: <A, E, E2 = never>(
+      address: string,
+      nudge: (pending: WakePending) => Effect.Effect<A, E>,
       options?: DeliveryOptions<E2>
     ) => Effect.Effect<A | undefined, LedgerError | NotJoined | E | E2>;
     /**
@@ -1107,10 +1120,14 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
      * with none, the pass fails, as an unreadable entry does. Either way the ambient mail stays
      * unread until the ledger can be read again.
      */
-    const eligibleOf = (subscriber: Subscriber, entries: ReadonlyArray<Entry>, cut: number) =>
+    const eligibleOf = <M extends WakeMessage>(
+      subscriber: Subscriber,
+      entries: ReadonlyArray<DeliveryEntry<M>>,
+      cut: number
+    ) =>
       Effect.gen(function* () {
         const { address } = subscriber;
-        const reaches = (message: Message) =>
+        const reaches = (message: WakeMessage) =>
           message.to.includes(address) || (message.pierce ?? []).includes(address);
         const all = entries.map((entry) => entry.message);
         const direct = all.filter(reaches);
@@ -1122,7 +1139,7 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
         if (Option.isNone(read)) return direct;
         const { standing, activity } = read.value;
         const concerns: Concerns = new Map();
-        const eligible: Array<Message> = [];
+        const eligible: Array<M> = [];
         for (const { message, end } of entries) {
           if (
             reaches(message) ||
@@ -1527,7 +1544,14 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
         } satisfies MailboxBasis;
       });
 
-    const hints = new Map<string, { readonly basis: string; readonly through: number }>();
+    const hints = new Map<
+      string,
+      {
+        readonly basis: string;
+        readonly through: number;
+        readonly nativeCommit: string | undefined;
+      }
+    >();
     const hintBasis = ({ subscriber, cut, positionOperation }: MailboxBasis) =>
       JSON.stringify([
         cut.incarnation,
@@ -1536,39 +1560,147 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
         subscriber.presence.topics,
       ]);
 
-    /** Shared pinned proof; only a successful empty pass may choose to retain its progress. */
-    const pending = (basis: MailboxBasis) =>
+    const nativeCommitMatches = (cut: Pin, expected: string) =>
+      ledger.sourceCommitAt(cut).pipe(
+        Effect.map((found) => found === expected),
+        Effect.orElseSucceed(() => false)
+      );
+
+    const pendingStart = (basis: MailboxBasis) =>
       Effect.gen(function* () {
         const { subscriber, cut, position } = basis;
         const hint = hints.get(subscriber.address);
-        let from = position;
-        if (hint !== undefined) {
-          if (
-            hint.basis === hintBasis(basis) &&
-            hint.through >= position &&
-            hint.through <= cut.head
-          ) {
-            from = hint.through;
-          } else {
-            hints.delete(subscriber.address);
+        if (hint === undefined) return position;
+        if (
+          hint.basis === hintBasis(basis) &&
+          hint.through >= position &&
+          hint.through <= cut.head
+        ) {
+          const nativeCommit = ledger.nativeCommitFor?.(cut);
+          if (nativeCommit === undefined) {
+            if (ledger.nativeCommitFor === undefined) return hint.through;
+          } else if (hint.nativeCommit !== undefined) {
+            const same =
+              hint.through === cut.head
+                ? hint.nativeCommit === nativeCommit
+                : yield* nativeCommitMatches(
+                    { head: hint.through, incarnation: cut.incarnation },
+                    hint.nativeCommit
+                  );
+            if (same) return hint.through;
           }
         }
-        return yield* readMailboxSlice(ledger, from, cut, subscriber);
-      }).pipe(Effect.withSpan("Bus.pending"));
+        hints.delete(subscriber.address);
+        return position;
+      });
 
-    const rememberEmpty = (basis: MailboxBasis) =>
-      Effect.sync(() => {
-        if (basis.cut.head > basis.position) {
-          hints.set(basis.subscriber.address, { basis: hintBasis(basis), through: basis.cut.head });
+    const confirmNativeCut = (cut: Pin) =>
+      Effect.gen(function* () {
+        const native = ledger.nativeCommitFor?.(cut);
+        if (native !== undefined && !(yield* nativeCommitMatches(cut, native))) {
+          return yield* new LedgerError({
+            message: "The native commit changed or could not be confirmed. Nothing was delivered.",
+          });
         }
       });
 
-    const wholeRead = (basis: MailboxBasis) =>
-      pending(basis).pipe(
+    /** Shared pinned proof; only a successful empty pass may choose to retain its progress. */
+    const pending = (basis: MailboxBasis, start?: number) =>
+      Effect.gen(function* () {
+        const { subscriber, cut } = basis;
+        const from = start ?? (yield* pendingStart(basis));
+        const result = yield* readMailboxSlice(ledger, from, cut, subscriber);
+        if (from > basis.position) yield* confirmNativeCut(cut);
+        return result;
+      }).pipe(Effect.withSpan("Bus.pending"));
+
+    const rememberEmpty = (basis: MailboxBasis) =>
+      Effect.gen(function* () {
+        const {
+          cut,
+          position,
+          subscriber: { address },
+        } = basis;
+        if (cut.head <= position) return;
+        const nativeCommit = ledger.nativeCommitFor?.(cut);
+        if (ledger.nativeCommitFor !== undefined && nativeCommit === undefined) return;
+        const identity = hintBasis(basis);
+        const previous = hints.get(address);
+        if (
+          previous?.basis === identity &&
+          previous.through === cut.head &&
+          previous.nativeCommit === nativeCommit
+        )
+          return;
+        if (nativeCommit !== undefined && !(yield* nativeCommitMatches(cut, nativeCommit))) return;
+        hints.set(address, { basis: identity, through: cut.head, nativeCommit });
+      });
+
+    const wholeRead = (basis: MailboxBasis, start?: number) =>
+      pending(basis, start).pipe(
         Effect.flatMap(({ entries, damage }) =>
           damage === undefined ? Effect.succeed(entries) : Effect.fail(incompleteMailbox(damage))
         )
       );
+
+    // Retain only routing proof for the current native cut, using the existing wake observation
+    // byte scale across all addresses. Eligibility and queue coverage still run on every pass.
+    const wakeProofs = new Map<string, Uint8Array>();
+    let proofCut: string | undefined;
+    let proofBytes = 0;
+    const encodeProof = (routing: ReadonlyArray<DeliveryEntry<WakeMessage>>, budget: number) => {
+      const parts: string[] = [];
+      let bytes = 2;
+      for (const entry of routing) {
+        const part = JSON.stringify(entry);
+        bytes += Buffer.byteLength(part, "utf8") + (parts.length === 0 ? 0 : 1);
+        if (bytes > budget) return undefined;
+        parts.push(part);
+      }
+      return new TextEncoder().encode(`[${parts.join(",")}]`);
+    };
+    const wakeEntries = (basis: MailboxBasis) =>
+      Effect.gen(function* () {
+        const { cut, subscriber } = basis;
+        const start = yield* pendingStart(basis);
+        const native = ledger.nativeCommitFor?.(cut);
+        const key =
+          native === undefined ? undefined : JSON.stringify([cut.incarnation, cut.head, native]);
+        if (key !== proofCut) {
+          wakeProofs.clear();
+          proofBytes = 0;
+          proofCut = key;
+        }
+        const readKey = JSON.stringify([subscriber.address, hintBasis(basis), start]);
+        const previous = wakeProofs.get(readKey);
+        if (previous !== undefined) {
+          return JSON.parse(new TextDecoder().decode(previous)) as ReadonlyArray<
+            DeliveryEntry<WakeMessage>
+          >;
+        }
+        const entries = yield* wholeRead(basis, start);
+        const routing: ReadonlyArray<DeliveryEntry<WakeMessage>> = entries.map(
+          ({ end, message: { id, ts, to, pierce } }) => ({
+            end,
+            message: { id, ts, to, ...optional("pierce", pierce) },
+          })
+        );
+        if (native !== undefined && routing.length > 0 && proofBytes < MAX_WAKE_OBSERVATION_BYTES) {
+          const keyBytes = Buffer.byteLength(readKey, "utf8");
+          const encoded = encodeProof(routing, MAX_WAKE_OBSERVATION_BYTES - keyBytes - proofBytes);
+          if (
+            encoded !== undefined &&
+            (yield* nativeCommitMatches(cut, native)) &&
+            key === proofCut &&
+            !wakeProofs.has(readKey) &&
+            proofBytes + keyBytes + encoded.byteLength <= MAX_WAKE_OBSERVATION_BYTES
+          ) {
+            wakeProofs.set(readKey, encoded);
+            proofBytes += keyBytes + encoded.byteLength;
+          }
+        }
+        return routing;
+      }).pipe(Effect.withSpan("Bus.wakeEntries"));
 
     /**
      * The comparators for a receipt's identity witnesses, its run and its served subscription:
@@ -1967,41 +2099,50 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
           });
     });
 
-    const deliver = <A, E, E2 = never>(
-      address: string,
-      nudge: (pending: Pending) => Effect.Effect<A, E>,
-      { accepts, idle }: DeliveryOptions<E2> = {}
-    ) =>
-      Effect.gen(function* () {
-        // Discovery is not authority: membership, position and mail are all read at this cut.
-        const { entries: presence, cut } = yield* ledger.presenceAt();
-        const subscriber = latestPresences(presence).get(address);
-        if (
-          subscriber?.presence.status !== "joined" ||
-          !local(subscriber) ||
-          accepts?.(subscriber) === false
-        ) {
-          return undefined;
-        }
-        const basis = yield* mailboxBasis(subscriber, cut);
-        const entries = yield* wholeRead(basis);
-        if (entries.length > 0) {
-          const eligible = yield* eligibleOf(subscriber, entries, cut.head);
-          if (eligible.length > 0) {
-            return yield* nudge({
-              subscriber,
-              messages: eligible,
-              unread: entries.map((entry) => entry.message.id),
-              cursor: basis.position,
-            });
+    const deliverWith =
+      <M extends WakeMessage>(
+        read: (basis: MailboxBasis) => Effect.Effect<ReadonlyArray<DeliveryEntry<M>>, LedgerError>,
+        confirm: (cut: Pin) => Effect.Effect<void, LedgerError> = () => Effect.void
+      ) =>
+      <A, E, E2 = never>(
+        address: string,
+        nudge: (pending: Pending<M>) => Effect.Effect<A, E>,
+        { accepts, idle }: DeliveryOptions<E2> = {}
+      ) =>
+        Effect.gen(function* () {
+          // Discovery is not authority: membership, position and mail are all read at this cut.
+          const { entries: presence, cut } = yield* ledger.presenceAt();
+          const subscriber = latestPresences(presence).get(address);
+          if (
+            subscriber?.presence.status !== "joined" ||
+            !local(subscriber) ||
+            accepts?.(subscriber) === false
+          ) {
+            return undefined;
           }
-          // Suppressed: nothing wakes it, and its unread mail stays unread and unacknowledged.
+          const basis = yield* mailboxBasis(subscriber, cut);
+          const entries = yield* read(basis);
+          if (entries.length > 0) {
+            const eligible = yield* eligibleOf(subscriber, entries, cut.head);
+            yield* confirm(cut);
+            if (eligible.length > 0) {
+              return yield* nudge({
+                subscriber,
+                messages: eligible,
+                unread: entries.map((entry) => entry.message.id),
+                cursor: basis.position,
+              });
+            }
+            // Suppressed: nothing wakes it, and its unread mail stays unread and unacknowledged.
+            return undefined;
+          }
+          yield* confirm(cut);
+          yield* rememberEmpty(basis);
+          if (idle !== undefined) yield* idle(subscriber);
           return undefined;
-        }
-        yield* rememberEmpty(basis);
-        if (idle !== undefined) yield* idle(subscriber);
-        return undefined;
-      }).pipe(exclusive(address), Effect.withSpan("Bus.deliver"));
+        }).pipe(exclusive(address), Effect.withSpan("Bus.deliver"));
+    const deliver = deliverWith(wholeRead);
+    const deliverWake = deliverWith(wakeEntries, confirmNativeCut);
 
     const attention: Bus["Service"]["attention"] = ({ address, session, before }) =>
       Effect.gen(function* () {
@@ -2389,6 +2530,7 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
       attention,
       observeWake,
       deliver,
+      deliverWake,
       read,
       take,
       wait,

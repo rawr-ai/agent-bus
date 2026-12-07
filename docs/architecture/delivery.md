@@ -158,6 +158,7 @@ sequenceDiagram
 - **Reading eligibility.** No Codex call reports a thread's stored settings without loading it, so `serve` reads them from the thread's rollout, its session file, where a resume reads them: the registered tools and any fork from its first record, the approval policy from the latest settings record, the status from the latest status event, and the permissions and collaboration mode from the latest snapshot the thread wrote itself. It reads the first line, then backwards from the end a chunk at a time. Anything it can't read in time or doesn't recognise is not eligible. An ineligible thread keeps its nudge, and `serve` logs why it isn't borrowed, once per run of joins, and again when the reason changes or after an eligible attempt.
 - **The borrow.** `serve` checks that something listens on the daemon's control socket, connects, sends `thread/resume` with `excludeTurns` and `config: {thread_unload_delay_secs: 5}`, then `thread/unsubscribe`, and disconnects (rule 8). The daemon runs whatever waits in the queue, and lets the thread go 5 s after it is idle and unsubscribed; a run of mail keeps it until the run ends. A thread that "is closing" is asked again once, a second later. If nothing listens, `serve` runs `codex app-server daemon start` with the same CLI, then tries once more. A daemon that listens but refuses the connection is left alone, and the attempt backs off. Once a borrow times out, the cycle's other borrows fail at once and back off, so a wedged daemon delays the other peers by one deadline, not one each.
 - **Removal.** On a cycle that finds no unread mail and a recorded nudge, `serve` lists the queue through a short-lived app-server, under the address's lock, and deletes the item only if it still has the recorded ids and exactly the recorded text (rule 7). It forgets the record whatever happened, and logs the outcome at debug level.
+- **Reusing a mailbox scan.** Codex delivery can reuse validated message ids, times and routes when the native commit, mailbox position, run and subscription still match. The pass reads ownership and the current position under the address lock, then applies the wake law and coverage again. The proof holds no message bodies. A new native commit requires its own proof.
 - **Approval.** Whether a Codex thread is asked to approve a bus call depends on each tool's annotations, listed in [interfaces](interfaces.md#tool--annotation--approval), and on Codex's own rule ([platforms: Codex](../platforms/codex.md#approvals-for-mcp-tools)).
 
 #### A Codex address's wake state
@@ -339,7 +340,7 @@ Rejected and retired Codex routes:
 
 | Limit | Status |
 | --- | --- |
-| **Pending unread mail is re-read on each pass.** The change stream and 15 s tick prompt delivery and waiting `bus_wake` calls to read from each address's mailbox position. A matching empty-scan hint can skip entries already checked with no unread mail. Once unread mail is found, the pass applies the wake law again using the current cut | Known limit |
+| **Each pass checks ownership, position and wake eligibility.** The change stream and 15 s tick prompt delivery and waiting `bus_wake` calls from each address's mailbox position. A matching empty-scan hint can skip entries already checked with no unread mail. Codex can also reuse a complete routing proof within the same native commit | Known limit |
 | **One `serve` per machine.** Locks, wake marks and Codex wake state are per process. A second `serve` on the same ledger and machine could add duplicate nudges. Checks run extra `serve`s only with a store of their own | Known limit |
 
 | **Activity reads grow with history.** A pass with pending ambient mail folds the address's activity from every presence and command in the ledger at its cut, and `bus_peers` and orientation members do the same per query. Cost grows with the number of presences and commands, not with mail | Known limit |
@@ -350,6 +351,7 @@ Rejected and retired Codex routes:
 
 | Limit | Status |
 | --- | --- |
+| **Routing proof has a 64 KiB process-wide byte budget.** An over-budget proof or a provider that supplies no native commit identity uses the ordinary history scan. A new commit clears the old proof. Restart loses it | Known limit |
 | **The empty-turn bound is per address, not per thread.** A thread that holds two addresses can have two nudges waiting, and so an empty turn if it reads both inboxes in the first one's turn | Known limit |
 | **A nudge the writer takes before the next cycle still runs empty,** after a read inside a running turn, whether or not the delete reports success | Known limit |
 | **Only a nudge this `serve` added in the current run of joins is removed.** One found waiting (an add whose answer timed out, one from an earlier run, or one from before a `serve` restart) covers the mail but runs once, empty, after a mid-turn read | Known limit |

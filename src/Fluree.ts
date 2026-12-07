@@ -132,7 +132,11 @@ export const flureeLedgerExists = (config: FlureeConfig) =>
     Effect.scoped,
     Effect.timeoutOrElse({ duration: QUERY_TIMEOUT, orElse: () => Effect.fail(invalidResponse()) })
   );
-const Info = Schema.Struct({ ledger: Schema.Struct({ t: Schema.Number }) });
+const Info = Schema.Struct({
+  ledger: Schema.Struct({ t: Schema.Number }),
+  t: Schema.optionalKey(Schema.Unknown),
+  commitId: Schema.optionalKey(Schema.Unknown),
+});
 const Commit = Schema.Struct({ id: Schema.String });
 const NativeCommit = Schema.Struct({
   id: Schema.String,
@@ -460,18 +464,29 @@ export const layerFluree = (
 
       const writeConfig = postJson(`/update?ledger=${ledger}`, fullTextConfig(config.ledger));
 
-      const observedHead = (value: unknown) =>
+      const observedTip = (value: unknown) =>
         decode(Info)(value).pipe(
           Effect.map((info) => {
+            const head = info.ledger.t;
             if (summary !== undefined) {
               const index = (value as { ledger: { "index-t"?: unknown } }).ledger["index-t"];
-              summary.hints(info.ledger.t, index);
+              summary.hints(head, index);
             }
-            return info.ledger.t;
+            const commitId = info.commitId;
+            return {
+              head,
+              nativeCommit:
+                info.t === head &&
+                typeof commitId === "string" &&
+                /^b[a-z2-7]{1,127}$/.test(commitId)
+                  ? commitId
+                  : undefined,
+            };
           })
         );
       const end = send("info", HttpClientRequest.get(`${api}/info/${ledger}`)).pipe(
-        Effect.flatMap(observedHead),
+        Effect.flatMap(observedTip),
+        Effect.map(({ head }) => head),
         Effect.withSpan("Ledger.end")
       );
 
@@ -546,9 +561,10 @@ export const layerFluree = (
         Effect.flatMap(decode(Commit)),
         Effect.map((commit) => commit.id)
       );
-      const guardedHead = guardedSend("info", HttpClientRequest.get(`${api}/info/${ledger}`)).pipe(
-        Effect.flatMap(observedHead)
+      const guardedTip = guardedSend("info", HttpClientRequest.get(`${api}/info/${ledger}`)).pipe(
+        Effect.flatMap(observedTip)
       );
+      const guardedHead = guardedTip.pipe(Effect.map(({ head }) => head));
       const validOperation = (id: string) =>
         typeof id === "string" &&
         /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);
@@ -1029,12 +1045,14 @@ export const layerFluree = (
        * rather than letting an ownership decision rest on a standing that read can't establish.
        */
       const transitions = new WeakMap<Pin, Map<string, Transition>>();
+      const nativeCommits = new WeakMap<Pin, string>();
       const presenceAt = (at?: number) =>
         bounded(
           Effect.gen(function* () {
             const id = yield* guardedIncarnation;
             if (id !== instance) return yield* replaced();
-            const head = at ?? (yield* guardedHead);
+            const { head, nativeCommit } =
+              at === undefined ? yield* guardedTip : { head: at, nativeCommit: undefined };
             // The complete history through the ordinary query, uncapped as every presence read
             // has been, pinned at the cut: no application byte cap, so a complete result or a failure.
             const read = yield* query("presence", head, {
@@ -1045,6 +1063,7 @@ export const layerFluree = (
             if ((yield* guardedIncarnation) !== id) return yield* replaced();
             const cut = { head, incarnation: id };
             witnesses.set(cut, read);
+            if (nativeCommit !== undefined) nativeCommits.set(cut, nativeCommit);
             const latest = new Map<string, Transition>();
             for (const { t, message } of read) {
               const prior = latest.get(message.from);
@@ -1454,6 +1473,7 @@ export const layerFluree = (
               })
             ).pipe(Effect.withSpan("Ledger.ownershipEraAt")),
           sourceCommitAt,
+          nativeCommitFor: (source) => nativeCommits.get(source),
           admit: (entry, basis) => admitEntry(entry, basis, false),
           ...mailbox,
           appendCommand,
