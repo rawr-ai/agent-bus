@@ -3,6 +3,11 @@ import type { DirectScan, InvalidQuery, LedgerError, Logged, Message } from "./d
 import type { MailboxAck, MailboxFact, MailboxStart, MailboxState } from "./mailbox-model.ts";
 import type { Pin } from "./Query.ts";
 
+/** Only native Codex delivery shares a validated presence projection at its current cut. */
+export const NativePresenceRead = Context.Reference<boolean>("agent-bus/NativePresenceRead", {
+  defaultValue: () => false,
+});
+
 /** Server-selected namespaces: callers cannot name an arbitrary ledger subject. */
 export type DesignationScope =
   | { readonly kind: "directory"; readonly directory: string }
@@ -247,7 +252,10 @@ export class Ledger extends Context.Service<
     /** The operation's command at one pinned cut; any failure to read it is UNAVAILABLE. */
     readonly readCommand: (operation: string) => Effect.Effect<CommandRead>;
     /** Every presence entry and command node committed at or before `t`, oldest first. */
-    readonly log: (t: number) => Effect.Effect<ReadonlyArray<Logged>, LedgerError>;
+    readonly log: (
+      t: number,
+      presenceCut?: Pin
+    ) => Effect.Effect<ReadonlyArray<Logged>, LedgerError>;
     /**
      * The direct candidates for `address` committed in (after, upTo]: entries whose recipients
      * name it, decoded, until the first that qualifies.

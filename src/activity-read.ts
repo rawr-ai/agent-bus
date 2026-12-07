@@ -174,11 +174,13 @@ export const presencesOf = (response: unknown, t: number) =>
   });
 
 /** Every presence entry and command node visible at `t`, in commit order. */
-export const logAt = (gateway: Gateway, t: number) =>
+export const logAt = (gateway: Gateway, t: number, witness?: ReadonlyArray<LocatedPresence>) =>
   Effect.gen(function* () {
-    const presences = yield* gateway
-      .jsonld(t, PRESENCE_NODES)
-      .pipe(Effect.flatMap((response) => presencesOf(response, t)));
+    const presences =
+      witness ??
+      (yield* gateway
+        .jsonld(t, PRESENCE_NODES)
+        .pipe(Effect.flatMap((response) => presencesOf(response, t))));
     const commands = yield* gateway
       .jsonld(t, {
         // Every typed command node, a missing value included: one isn't dropped from the fold.
