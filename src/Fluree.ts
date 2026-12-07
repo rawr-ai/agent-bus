@@ -382,6 +382,11 @@ export const layerFluree = (
         new LedgerError({
           message: `Fluree's response exceeded ${bytes} bytes; narrow the query.`,
         });
+      const decodeJsonBody = (bytes: ArrayBuffer | Uint8Array) =>
+        Effect.try({
+          try: (): unknown => JSON.parse(new TextDecoder().decode(bytes)),
+          catch: invalidResponse,
+        });
       /**
        * A pinned query: at most `maxBytes` of response are read, and the request
        * is interrupted after QUERY_TIMEOUT. Upstream error bodies are never read. As in
@@ -393,7 +398,8 @@ export const layerFluree = (
         request: HttpClientRequest.HttpClientRequest,
         maxBytes: number,
         overflow?: LedgerError,
-        cut?: number
+        cut?: number,
+        inspectBody?: (bytes: Uint8Array) => void
       ) =>
         Effect.gen(function* () {
           const response = yield* execute(operation, request, cut);
@@ -409,11 +415,10 @@ export const layerFluree = (
               }
             )
           );
-          const text = new TextDecoder().decode(Buffer.concat(chunks.parts));
-          return yield* Effect.try({
-            try: (): unknown => JSON.parse(text),
-            catch: invalidResponse,
-          });
+          const bytes = Buffer.concat(chunks.parts);
+          const value = yield* decodeJsonBody(bytes);
+          inspectBody?.(bytes);
+          return value;
         }).pipe(
           Effect.catchTag("HttpClientError", () =>
             Effect.fail(new LedgerError({ message: "Fluree could not complete the request." }))
@@ -1048,7 +1053,13 @@ export const layerFluree = (
       const transitions = new WeakMap<Pin, Map<string, Transition>>();
       const nativeCommits = new WeakMap<Pin, string>();
       const activityWitnesses = new WeakMap<Pin, ReadonlyArray<LocatedPresence>>();
-      let previousPresence: { readonly commit: string; readonly bytes: ArrayBuffer } | undefined;
+      let previousPresence:
+        | { readonly commit: string; readonly bytes: ArrayBuffer; commands?: Uint8Array }
+        | undefined;
+      const atNativeCommit = (commit: string, body: Record<string, unknown>) =>
+        HttpClientRequest.post(
+          `${api}/query/${encodeURIComponent(`${config.ledger}@commit:${commit}`)}`
+        ).pipe(HttpClientRequest.bodyJsonUnsafe({ "@context": context, ...body }));
       const confirmedPresenceCut = (cut: Pin, commit: string) =>
         sourceCommitAt(cut).pipe(
           Effect.map((actual) => actual === commit),
@@ -1058,16 +1069,11 @@ export const layerFluree = (
         Effect.gen(function* () {
           const cached = previousPresence;
           if (cached?.commit === commit && (yield* confirmedPresenceCut(cut, commit))) {
-            const response = yield* Effect.try({
-              try: (): unknown => JSON.parse(new TextDecoder().decode(cached.bytes)),
-              catch: invalidResponse,
-            });
+            const response = yield* decodeJsonBody(cached.bytes);
             return Option.some({ response, bytes: cached.bytes, alreadyConfirmed: true });
           }
           previousPresence = undefined;
-          const request = HttpClientRequest.post(
-            `${api}/query/${encodeURIComponent(`${config.ledger}@commit:${commit}`)}`
-          ).pipe(HttpClientRequest.bodyJsonUnsafe({ "@context": context, ...PRESENCE_NODES }));
+          const request = atNativeCommit(commit, PRESENCE_NODES);
           // A borrowed witness must fit the activity path's cap in actual response bytes.
           // Effect's JSON decoder uses the same cached buffer, so it does not read the body again.
           return yield* Effect.gen(function* () {
@@ -1120,7 +1126,10 @@ export const layerFluree = (
               (native.value.alreadyConfirmed || (yield* confirmedPresenceCut(cut, nativeCommit)))
             ) {
               activityWitnesses.set(cut, read);
-              if (read.every(({ message }) => message.kind === "presence")) {
+              if (
+                previousPresence?.bytes !== native.value.bytes &&
+                read.every(({ message }) => message.kind === "presence")
+              ) {
                 previousPresence = { commit: nativeCommit, bytes: native.value.bytes };
               }
             }
@@ -1499,6 +1508,39 @@ export const layerFluree = (
         update,
         messageNode: toGuardedNode,
       });
+      const activityLog = Effect.fn("Ledger.log")(function* (t: number, presenceCut?: Pin) {
+        const cut = presenceCut?.head === t ? presenceCut : undefined;
+        const witness = cut === undefined ? undefined : activityWitnesses.get(cut);
+        const commit = cut === undefined ? undefined : nativeCommits.get(cut);
+        const memo = previousPresence;
+        if (witness === undefined || memo === undefined || memo.commit !== commit) {
+          return yield* logAt({ ...gateway, jsonld: jsonldAt("activity_log") }, t, witness);
+        }
+        const retained = memo.commands;
+        let candidate: Uint8Array | undefined;
+        const nativeGateway = {
+          ...gateway,
+          jsonld: (_t: number, body: Record<string, unknown>) =>
+            retained === undefined
+              ? sendBounded(
+                  "activity_log",
+                  atNativeCommit(memo.commit, body),
+                  JSONLD_RESPONSE_BYTES,
+                  undefined,
+                  t,
+                  (bytes) => {
+                    if (memo.bytes.byteLength + bytes.byteLength <= JSONLD_RESPONSE_BYTES) {
+                      candidate = bytes;
+                    }
+                  }
+                )
+              : decodeJsonBody(retained),
+        };
+        const log = yield* logAt(nativeGateway, t, witness);
+        // Admit only after the whole command relation validated and its presence still owns the slot.
+        if (candidate !== undefined && previousPresence === memo) memo.commands = candidate;
+        return log;
+      });
 
       return Context.make(
         Ledger,
@@ -1528,12 +1570,7 @@ export const layerFluree = (
           ...mailbox,
           appendCommand,
           readCommand,
-          log: (t, presenceCut) =>
-            logAt(
-              { ...gateway, jsonld: jsonldAt("activity_log") },
-              t,
-              presenceCut?.head === t ? activityWitnesses.get(presenceCut) : undefined
-            ).pipe(Effect.withSpan("Ledger.log")),
+          log: activityLog,
           direct: (address, after, upTo) =>
             directAt({ ...gateway, jsonld: jsonldAt("direct_scan") }, address, after, upTo).pipe(
               Effect.withSpan("Ledger.direct")
