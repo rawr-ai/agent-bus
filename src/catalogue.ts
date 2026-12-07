@@ -1261,6 +1261,17 @@ const propertyValues = (properties: ReadonlyArray<string>) =>
 const rankedTextProperties = propertyValues(["bus:body", "bus:subject"]);
 const rankedParticipantProperties = propertyValues(["bus:from", "bus:to"]);
 
+const literalParticipantJoin = (participants: ReadonlyArray<string>) => [
+  "union",
+  ...participants.flatMap((participant) => {
+    const value = { "@value": participant, "@type": "xsd:string" };
+    return [
+      { "@id": "?m", "bus:from": value },
+      { "@id": "?m", "bus:to": value },
+    ];
+  }),
+];
+
 /**
  * A search traversal's ranking, evaluated once: one row per entry (t, id), with its best score
  * and every typed node that matched as that entry, best first and ties in commit order. Matches
@@ -1273,19 +1284,34 @@ const selectRanked = (
   Effect.gen(function* () {
     const gateway = yield* QueryGateway;
     const { policy } = yield* RankedSelections;
-    const scoped = args.participants !== undefined;
+    const participants = args.participants;
+    // Fixed sender/recipient probes keep a small ranked scope from joining
+    // every text candidate to the participant relation. Wider scopes stay in
+    // VALUES, as do tokens Fluree would parse as WHERE variables.
+    const literalParticipants =
+      participants !== undefined &&
+      participants.length <= 2 &&
+      participants.every((participant) => !participant.startsWith("?"))
+        ? participants
+        : undefined;
+    const variableScope = participants !== undefined && literalParticipants === undefined;
     const rows = yield* gateway
       .jsonld(t, {
         select: ["?t", "?id", "(as (max ?score) ?best)", "(as (collect-distinct ?m) ?subjects)"],
         ...valuesOf([
           ["?q", [args.text]],
-          ["?p", args.participants ?? []],
+          ["?textProperty", literalParticipants === undefined ? [] : rankedTextProperties],
+          ["?p", literalParticipants === undefined ? (participants ?? []) : []],
         ]),
         where: [
           // The separate predicate relations let Fluree plan the scans together.
           // A correlated UNION can reopen historical scans for each candidate.
-          ["values", ["?textProperty", rankedTextProperties]],
-          ...(scoped ? [["values", ["?participantProperty", rankedParticipantProperties]]] : []),
+          ...(literalParticipants === undefined
+            ? [["values", ["?textProperty", rankedTextProperties]]]
+            : []),
+          ...(variableScope
+            ? [["values", ["?participantProperty", rankedParticipantProperties]]]
+            : []),
           ...typed("?m", ["message"]),
           candidate("?m"),
           { "@id": "?m", "?textProperty": "?text" },
@@ -1293,7 +1319,10 @@ const selectRanked = (
           ["filter", "(> ?score 0)"],
           // A positive match lets Fluree plan membership with the other scans.
           // Grouping by entry folds the multiple membership rows into it.
-          ...(scoped ? [{ "@id": "?m", "?participantProperty": "?p" }] : []),
+          ...(variableScope ? [{ "@id": "?m", "?participantProperty": "?p" }] : []),
+          ...(literalParticipants === undefined
+            ? []
+            : [literalParticipantJoin(literalParticipants)]),
         ],
         groupBy: ["?t", "?id"],
         orderBy: [["desc", "?best"], "?t", "?id"],

@@ -1005,7 +1005,7 @@ describe("entries", () => {
     expect(ids(wide.rows).sort()).toEqual([plain.id, variableLike.id].sort());
   });
 
-  test("search binds the text and participant predicates as separate values", async () => {
+  test("search uses exact literal probes for very small participant scopes", async () => {
     // A shape guard, not integration proof: a correlated exists after the scoring made Fluree
     // test every scored row, and on a ledger of a few thousand messages it failed with HTTP 507.
     const queries: Array<Json> = [];
@@ -1018,29 +1018,44 @@ describe("entries", () => {
         }),
       sparql: () => Effect.die("unexpected query"),
     });
-    await Effect.runPromise(
-      search
-        .fetch(
-          { text: "kiwi", participants: ["claude/a"], limit: 5 },
-          { t: 1, position: { offset: 0 } }
-        )
-        .pipe(
-          Effect.provideService(QueryGateway, gateway),
-          Effect.provideServiceEffect(
-            Selections.RankedSelections,
-            Selections.make(Selections.PROCESS_POLICY)
+    const plan = (participants: ReadonlyArray<string>) =>
+      Effect.runPromise(
+        search
+          .fetch({ text: "kiwi", participants, limit: 5 }, { t: 1, position: { offset: 0 } })
+          .pipe(
+            Effect.provideService(QueryGateway, gateway),
+            Effect.provideServiceEffect(
+              Selections.RankedSelections,
+              Selections.make(Selections.PROCESS_POLICY)
+            )
           )
-        )
-    );
-    const where = queries[0]?.where as Array<unknown>;
-    expect(queries[0]?.values).toEqual([["?q", "?p"], [["kiwi", "claude/a"]]]);
-    expect(where).toContainEqual([
-      "values",
+      );
+    const predicates = ["bus:body", "bus:subject"].map((property) => ({
+      "@value": property,
+      "@type": "@id",
+    }));
+    const fixed = ["claude/a", 'codex/"b"'];
+    await plan(fixed);
+    const fast = queries[0];
+    expect(fast?.values).toEqual([["?q", "?textProperty"], predicates.map((iri) => ["kiwi", iri])]);
+    expect(fast?.where).toContainEqual({ "@id": "?m", "?textProperty": "?text" });
+    expect(fast?.where).toContainEqual([
+      "union",
+      ...fixed.flatMap((token) => [
+        { "@id": "?m", "bus:from": { "@value": token, "@type": "xsd:string" } },
+        { "@id": "?m", "bus:to": { "@value": token, "@type": "xsd:string" } },
+      ]),
+    ]);
+    await plan(["claude/a", "?text"]);
+    const where = queries[1]?.where as Array<unknown>;
+    expect(queries[1]?.values).toEqual([
+      ["?q", "?p"],
       [
-        "?textProperty",
-        ["bus:body", "bus:subject"].map((property) => ({ "@value": property, "@type": "@id" })),
+        ["kiwi", "claude/a"],
+        ["kiwi", "?text"],
       ],
     ]);
+    expect(where).toContainEqual(["values", ["?textProperty", predicates]]);
     expect(where).toContainEqual({ "@id": "?m", "?textProperty": "?text" });
     expect(where).not.toContainEqual([
       "union",
@@ -1055,7 +1070,7 @@ describe("entries", () => {
       ],
     ]);
     expect(where).toContainEqual({ "@id": "?m", "?participantProperty": "?p" });
-    expect(JSON.stringify(where)).not.toContain('"exists"');
+    expect(queries.every((query) => !JSON.stringify(query.where).includes('"exists"'))).toBe(true);
   });
 });
 
