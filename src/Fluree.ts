@@ -33,6 +33,7 @@ import {
   Ledger,
   type LocatedSlice,
   messageIri,
+  NativePresenceRead,
   type PresenceRead,
   revisionIri,
   type Slice,
@@ -1046,6 +1047,38 @@ export const layerFluree = (
        */
       const transitions = new WeakMap<Pin, Map<string, Transition>>();
       const nativeCommits = new WeakMap<Pin, string>();
+      const activityWitnesses = new WeakMap<Pin, ReadonlyArray<LocatedPresence>>();
+      let previousPresence: { readonly commit: string; readonly bytes: ArrayBuffer } | undefined;
+      const confirmedPresenceCut = (cut: Pin, commit: string) =>
+        sourceCommitAt(cut).pipe(
+          Effect.map((actual) => actual === commit),
+          Effect.orElseSucceed(() => false)
+        );
+      const nativePresence = (cut: Pin, commit: string) =>
+        Effect.gen(function* () {
+          const cached = previousPresence;
+          if (cached?.commit === commit && (yield* confirmedPresenceCut(cut, commit))) {
+            const response = yield* Effect.try({
+              try: (): unknown => JSON.parse(new TextDecoder().decode(cached.bytes)),
+              catch: invalidResponse,
+            });
+            return Option.some({ response, bytes: cached.bytes, alreadyConfirmed: true });
+          }
+          previousPresence = undefined;
+          const request = HttpClientRequest.post(
+            `${api}/query/${encodeURIComponent(`${config.ledger}@commit:${commit}`)}`
+          ).pipe(HttpClientRequest.bodyJsonUnsafe({ "@context": context, ...PRESENCE_NODES }));
+          // A borrowed witness must fit the activity path's cap in actual response bytes.
+          // Effect's JSON decoder uses the same cached buffer, so it does not read the body again.
+          return yield* Effect.gen(function* () {
+            const response = yield* execute("presence", request, cut.head);
+            return {
+              response: yield* response.json,
+              bytes: yield* response.arrayBuffer,
+              alreadyConfirmed: false,
+            };
+          }).pipe(Effect.scoped, Effect.option);
+        });
       const presenceAt = (at?: number) =>
         bounded(
           Effect.gen(function* () {
@@ -1053,15 +1086,21 @@ export const layerFluree = (
             if (id !== instance) return yield* replaced();
             const { head, nativeCommit } =
               at === undefined ? yield* guardedTip : { head: at, nativeCommit: undefined };
-            // The complete history through the ordinary query, uncapped as every presence read
-            // has been, pinned at the cut: no application byte cap, so a complete result or a failure.
-            const read = yield* query("presence", head, {
-              from: `${config.ledger}@t:${head}`,
-              ...PRESENCE_NODES,
-            }).pipe(Effect.flatMap((response) => presencesOf(response, head)));
+            const cut = { head, incarnation: id };
+            const native =
+              nativeCommit !== undefined && (yield* NativePresenceRead)
+                ? yield* nativePresence(cut, nativeCommit)
+                : Option.none();
+            // Both reads are complete or fail. Only the optional retained witness has a byte cap.
+            const response = Option.isSome(native)
+              ? native.value.response
+              : yield* query("presence", head, {
+                  from: `${config.ledger}@t:${head}`,
+                  ...PRESENCE_NODES,
+                });
+            const read = yield* presencesOf(response, head);
             const entries = read.map((entry) => entry.message);
             if ((yield* guardedIncarnation) !== id) return yield* replaced();
-            const cut = { head, incarnation: id };
             witnesses.set(cut, read);
             if (nativeCommit !== undefined) nativeCommits.set(cut, nativeCommit);
             const latest = new Map<string, Transition>();
@@ -1074,6 +1113,17 @@ export const layerFluree = (
               latest.set(message.from, { id: message.id, previous: prior?.id ?? null, t });
             }
             transitions.set(cut, latest);
+            if (
+              nativeCommit !== undefined &&
+              Option.isSome(native) &&
+              native.value.bytes.byteLength <= JSONLD_RESPONSE_BYTES &&
+              (native.value.alreadyConfirmed || (yield* confirmedPresenceCut(cut, nativeCommit)))
+            ) {
+              activityWitnesses.set(cut, read);
+              if (read.every(({ message }) => message.kind === "presence")) {
+                previousPresence = { commit: nativeCommit, bytes: native.value.bytes };
+              }
+            }
             return { entries, cut } satisfies PresenceRead;
           })
         ).pipe(Effect.withSpan("Ledger.presenceAt"));
@@ -1478,10 +1528,12 @@ export const layerFluree = (
           ...mailbox,
           appendCommand,
           readCommand,
-          log: (t) =>
-            logAt({ ...gateway, jsonld: jsonldAt("activity_log") }, t).pipe(
-              Effect.withSpan("Ledger.log")
-            ),
+          log: (t, presenceCut) =>
+            logAt(
+              { ...gateway, jsonld: jsonldAt("activity_log") },
+              t,
+              presenceCut?.head === t ? activityWitnesses.get(presenceCut) : undefined
+            ).pipe(Effect.withSpan("Ledger.log")),
           direct: (address, after, upTo) =>
             directAt({ ...gateway, jsonld: jsonldAt("direct_scan") }, address, after, upTo).pipe(
               Effect.withSpan("Ledger.direct")

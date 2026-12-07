@@ -4,7 +4,7 @@ import { Clock, Duration, Effect, Option, Schema, type Scope, Stream } from "eff
 import { Bus, type Coverage, cover, type WakePending } from "./Bus.ts";
 import type { Subscriber } from "./domain.ts";
 import { RequestOrigin } from "./fluree-request-summary.ts";
-import { Ledger } from "./Ledger.ts";
+import { Ledger, NativePresenceRead } from "./Ledger.ts";
 import { defaultCodex } from "./managed-codex.ts";
 import { readEligibility, type Stored } from "./rollout.ts";
 import {
@@ -598,228 +598,233 @@ const noDirectInput = (error: CodexError) =>
  * nudge if it still waits with the ids Codex gave it and our exact text, so
  * it doesn't run as an empty turn. Removal is best effort: it is tried once.
  */
-export const deliverOnce = Effect.fn("Codex.deliverOnce")(function* (
-  openQueue: Effect.Effect<Queue, CodexError, Scope.Scope>,
-  daemon: Daemon,
-  holds: Holds
-) {
-  const bus = yield* Bus;
-  const now = yield* Clock.currentTimeMillis;
-  let stalled: CodexError | undefined;
-  const targets = (yield* bus.localPeers).filter(hasCodexThread);
-  // An ordinary rejoin keeps what was learned, but a subagent refusal and failures belong to the join.
-  for (const peer of targets) {
-    const hold = holds.get(peer.address);
-    if (hold !== undefined && hold.joinId !== peer.joinId && carries(hold, peer)) {
-      holds.set(peer.address, {
-        ...hold,
-        joinId: peer.joinId,
-        refused: false,
-        failures: 0,
-        until: 0,
-      });
-    }
-  }
-  // Back-off holds off posting, not removing a nudge whose mail has been read.
-  const ready = targets.filter((peer) => {
-    const hold = holds.get(peer.address);
-    return (
-      hold === undefined ||
-      hold.joinId !== peer.joinId ||
-      (!hold.refused && (hold.until <= now || hold.posted !== undefined))
-    );
-  });
-
-  for (const peer of ready) {
-    // The bus hands over the subscriber as it is now, under the address's lock;
-    // what happens belongs to that subscriber, which may have rejoined since `peer` was read.
-    let attempted: Subscriber = peer;
-    const current = () => {
+export const deliverOnce = Effect.fn("Codex.deliverOnce")(
+  function* (
+    openQueue: Effect.Effect<Queue, CodexError, Scope.Scope>,
+    daemon: Daemon,
+    holds: Holds
+  ) {
+    const bus = yield* Bus;
+    const now = yield* Clock.currentTimeMillis;
+    let stalled: CodexError | undefined;
+    const targets = (yield* bus.localPeers).filter(hasCodexThread);
+    // An ordinary rejoin keeps what was learned, but a subagent refusal and failures belong to the join.
+    for (const peer of targets) {
       const hold = holds.get(peer.address);
-      return hold !== undefined && carries(hold, attempted) ? hold : undefined;
-    };
-    /** The hold, if it is for the attempted join itself: a subagent refusal and the back-off belong to the join. */
-    const joined = () => {
-      const hold = current();
-      return hold?.joinId === attempted.joinId ? hold : undefined;
-    };
-    /** Changes what is known about the attempted subscriber's thread, keeping the rest. */
-    const update = (change: Partial<Hold>) => {
-      const known = current();
-      holds.set(peer.address, {
-        joinId: attempted.joinId,
-        run: runOf(attempted),
-        refused: joined()?.refused ?? false,
-        failures: joined()?.failures ?? 0,
-        until: joined()?.until ?? 0,
-        covered: known?.covered,
-        backlog: known?.backlog,
-        warned: known?.warned,
-        posted: known?.posted,
-        ...change,
-      });
-    };
-    const hold = (change: Partial<Hold>) => update({ failures: 0, until: 0, ...change });
-    const observeBacklog = ({ messages, cursor }: WakePending) =>
-      Effect.gen(function* () {
-        const first = messages[0];
-        const previous = current()?.backlog;
-        const watch = previous?.cursor === cursor ? previous : undefined;
-        if (first === undefined || watch?.warned) return;
-        const at = yield* Clock.monotonicTimeNanos;
-        // Keep our witness even when an earlier, previously suppressed message becomes eligible.
-        if (watch === undefined || !messages.some(({ id }) => id === watch.id)) {
-          update({ backlog: { cursor, id: first.id, since: at, warned: false } });
-        } else if (at - watch.since >= Duration.toNanosUnsafe(UNREAD_WARNING_AGE)) {
-          update({ backlog: { ...watch, warned: true } });
-          yield* Effect.logWarning(
-            `${peer.address} still has unread mail observed at least ${Duration.toMinutes(UNREAD_WARNING_AGE)} minutes ago at the same read position.`
-          );
-        }
-      });
-    const post = (found: WakePending) =>
-      Effect.gen(function* () {
-        const { subscriber } = found;
-        attempted = subscriber;
-        const threadId = subscriber.presence.codexThreadId;
-        if (threadId === undefined) return undefined;
-        yield* observeBacklog(found);
-        if ((joined()?.until ?? 0) > now) return undefined;
-        const covered = current()?.covered;
-        const { news, coverage } = cover(covered?.coverage, found);
-        const again = covered !== undefined && !news;
-        if (again && now < covered.at + Duration.toMillis(reconcileDelay(covered.reconciles))) {
-          return undefined;
-        }
-        // The app-server is ended before the lock is released, so an add can't land later.
-        const queued = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const queue = yield* openQueue;
-            const ours = formatNudge(subscriber.address);
-            // Any nudge of ours covers the mail, but only one this deliverer added is ever removed:
-            // the owner can queue our text too.
-            const waiting = (yield* queue.list(threadId)).some(({ text }) =>
-              text.startsWith(nudgeHead(subscriber.address))
-            );
-            if (!waiting) update({ posted: postedOf(yield* queue.add(threadId, ours)) });
-            return { added: !waiting, stored: yield* queue.rollout(threadId) };
-          })
-        ).pipe(timeLimit("queue nudge", NUDGE_TIMEOUT));
-        return { threadId, coverage, reconciles: again ? covered.reconciles + 1 : 0, ...queued };
-      });
-    // Reading the rollout and the borrow run outside the lock: the owner's read needn't wait on them.
-    // With the mail read, our nudge would run as an empty turn: remove it if it still waits unchanged.
-    const retract = (subscriber: Subscriber) =>
-      Effect.gen(function* () {
-        attempted = subscriber;
-        if (current()?.backlog !== undefined) update({ backlog: undefined });
-        const posted = current()?.posted;
-        const threadId = subscriber.presence.codexThreadId;
-        if (posted === undefined || threadId === undefined) return;
-        update({ posted: undefined });
-        const outcome = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const queue = yield* openQueue;
-            const item = (yield* queue.list(threadId)).find(({ id }) => id === posted.id);
-            if (item === undefined) return "it had already run";
-            if (
-              item.clientUserMessageId !== posted.clientUserMessageId ||
-              item.text !== posted.text
-            ) {
-              return "it was edited, so it was left";
-            }
-            return (yield* queue.remove(threadId, posted.id)) ? "removed it" : "it had already run";
-          })
-        ).pipe(timeLimit("remove nudge", NUDGE_TIMEOUT), Effect.result);
-        yield* Effect.logDebug(
-          outcome._tag === "Success"
-            ? `${peer.address} read its mail while our nudge waited: ${outcome.success}`
-            : `Could not remove ${peer.address}'s nudge: ${outcome.failure.method}: ${outcome.failure.message.replaceAll(threadId, "<thread>")}`
-        );
-      });
-    const waking = Effect.gen(function* () {
-      const posted = yield* bus.deliverWake(peer.address, post, {
-        accepts: hasCodexThread,
-        idle: retract,
-      });
-      if (posted === undefined) return undefined;
-      const eligibility = yield* readEligibility(posted.threadId, posted.stored);
-      if (!eligibility.eligible) return { ...posted, eligibility, borrowed: undefined };
-      if (stalled !== undefined) {
-        return yield* new CodexError({
-          method: "borrow",
-          message: `not tried, since an earlier borrow this cycle got ${stalled.message}`,
+      if (hold !== undefined && hold.joinId !== peer.joinId && carries(hold, peer)) {
+        holds.set(peer.address, {
+          ...hold,
+          joinId: peer.joinId,
+          refused: false,
+          failures: 0,
+          until: 0,
         });
       }
-      const borrowed = yield* daemon.borrow(posted.threadId).pipe(
-        Effect.tapError((error) =>
-          Effect.sync(() => {
-            if (timedOut(error)) stalled = error;
-          })
-        )
+    }
+    // Back-off holds off posting, not removing a nudge whose mail has been read.
+    const ready = targets.filter((peer) => {
+      const hold = holds.get(peer.address);
+      return (
+        hold === undefined ||
+        hold.joinId !== peer.joinId ||
+        (!hold.refused && (hold.until <= now || hold.posted !== undefined))
       );
-      return { ...posted, eligibility, borrowed };
     });
-    const outcome = yield* Effect.result(waking);
 
-    if (outcome._tag === "Success") {
-      const woken = outcome.success;
-      if (woken === undefined) continue;
-      const at = yield* Clock.currentTimeMillis;
-      const ineligible = woken.eligibility.eligible ? undefined : woken.eligibility.reason;
-      const warned = ineligible !== undefined && current()?.warned === ineligible;
-      hold({
-        covered: { coverage: woken.coverage, at, reconciles: woken.reconciles },
-        warned: ineligible,
+    for (const peer of ready) {
+      // The bus hands over the subscriber as it is now, under the address's lock;
+      // what happens belongs to that subscriber, which may have rejoined since `peer` was read.
+      let attempted: Subscriber = peer;
+      const current = () => {
+        const hold = holds.get(peer.address);
+        return hold !== undefined && carries(hold, attempted) ? hold : undefined;
+      };
+      /** The hold, if it is for the attempted join itself: a subagent refusal and the back-off belong to the join. */
+      const joined = () => {
+        const hold = current();
+        return hold?.joinId === attempted.joinId ? hold : undefined;
+      };
+      /** Changes what is known about the attempted subscriber's thread, keeping the rest. */
+      const update = (change: Partial<Hold>) => {
+        const known = current();
+        holds.set(peer.address, {
+          joinId: attempted.joinId,
+          run: runOf(attempted),
+          refused: joined()?.refused ?? false,
+          failures: joined()?.failures ?? 0,
+          until: joined()?.until ?? 0,
+          covered: known?.covered,
+          backlog: known?.backlog,
+          warned: known?.warned,
+          posted: known?.posted,
+          ...change,
+        });
+      };
+      const hold = (change: Partial<Hold>) => update({ failures: 0, until: 0, ...change });
+      const observeBacklog = ({ messages, cursor }: WakePending) =>
+        Effect.gen(function* () {
+          const first = messages[0];
+          const previous = current()?.backlog;
+          const watch = previous?.cursor === cursor ? previous : undefined;
+          if (first === undefined || watch?.warned) return;
+          const at = yield* Clock.monotonicTimeNanos;
+          // Keep our witness even when an earlier, previously suppressed message becomes eligible.
+          if (watch === undefined || !messages.some(({ id }) => id === watch.id)) {
+            update({ backlog: { cursor, id: first.id, since: at, warned: false } });
+          } else if (at - watch.since >= Duration.toNanosUnsafe(UNREAD_WARNING_AGE)) {
+            update({ backlog: { ...watch, warned: true } });
+            yield* Effect.logWarning(
+              `${peer.address} still has unread mail observed at least ${Duration.toMinutes(UNREAD_WARNING_AGE)} minutes ago at the same read position.`
+            );
+          }
+        });
+      const post = (found: WakePending) =>
+        Effect.gen(function* () {
+          const { subscriber } = found;
+          attempted = subscriber;
+          const threadId = subscriber.presence.codexThreadId;
+          if (threadId === undefined) return undefined;
+          yield* observeBacklog(found);
+          if ((joined()?.until ?? 0) > now) return undefined;
+          const covered = current()?.covered;
+          const { news, coverage } = cover(covered?.coverage, found);
+          const again = covered !== undefined && !news;
+          if (again && now < covered.at + Duration.toMillis(reconcileDelay(covered.reconciles))) {
+            return undefined;
+          }
+          // The app-server is ended before the lock is released, so an add can't land later.
+          const queued = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const queue = yield* openQueue;
+              const ours = formatNudge(subscriber.address);
+              // Any nudge of ours covers the mail, but only one this deliverer added is ever removed:
+              // the owner can queue our text too.
+              const waiting = (yield* queue.list(threadId)).some(({ text }) =>
+                text.startsWith(nudgeHead(subscriber.address))
+              );
+              if (!waiting) update({ posted: postedOf(yield* queue.add(threadId, ours)) });
+              return { added: !waiting, stored: yield* queue.rollout(threadId) };
+            })
+          ).pipe(timeLimit("queue nudge", NUDGE_TIMEOUT));
+          return { threadId, coverage, reconciles: again ? covered.reconciles + 1 : 0, ...queued };
+        });
+      // Reading the rollout and the borrow run outside the lock: the owner's read needn't wait on them.
+      // With the mail read, our nudge would run as an empty turn: remove it if it still waits unchanged.
+      const retract = (subscriber: Subscriber) =>
+        Effect.gen(function* () {
+          attempted = subscriber;
+          if (current()?.backlog !== undefined) update({ backlog: undefined });
+          const posted = current()?.posted;
+          const threadId = subscriber.presence.codexThreadId;
+          if (posted === undefined || threadId === undefined) return;
+          update({ posted: undefined });
+          const outcome = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const queue = yield* openQueue;
+              const item = (yield* queue.list(threadId)).find(({ id }) => id === posted.id);
+              if (item === undefined) return "it had already run";
+              if (
+                item.clientUserMessageId !== posted.clientUserMessageId ||
+                item.text !== posted.text
+              ) {
+                return "it was edited, so it was left";
+              }
+              return (yield* queue.remove(threadId, posted.id))
+                ? "removed it"
+                : "it had already run";
+            })
+          ).pipe(timeLimit("remove nudge", NUDGE_TIMEOUT), Effect.result);
+          yield* Effect.logDebug(
+            outcome._tag === "Success"
+              ? `${peer.address} read its mail while our nudge waited: ${outcome.success}`
+              : `Could not remove ${peer.address}'s nudge: ${outcome.failure.method}: ${outcome.failure.message.replaceAll(threadId, "<thread>")}`
+          );
+        });
+      const waking = Effect.gen(function* () {
+        const posted = yield* bus.deliverWake(peer.address, post, {
+          accepts: hasCodexThread,
+          idle: retract,
+        });
+        if (posted === undefined) return undefined;
+        const eligibility = yield* readEligibility(posted.threadId, posted.stored);
+        if (!eligibility.eligible) return { ...posted, eligibility, borrowed: undefined };
+        if (stalled !== undefined) {
+          return yield* new CodexError({
+            method: "borrow",
+            message: `not tried, since an earlier borrow this cycle got ${stalled.message}`,
+          });
+        }
+        const borrowed = yield* daemon.borrow(posted.threadId).pipe(
+          Effect.tapError((error) =>
+            Effect.sync(() => {
+              if (timedOut(error)) stalled = error;
+            })
+          )
+        );
+        return { ...posted, eligibility, borrowed };
       });
-      const posted = woken.added ? "queued a nudge" : "a nudge was already waiting";
-      const doing = woken.reconciles > 0 ? "Still waking" : "Waking";
-      if (ineligible !== undefined) {
-        if (!warned) {
-          yield* Effect.logWarning(
-            `Not borrowing ${peer.address}'s Codex thread: ${ineligible.replaceAll(woken.threadId, "<thread>")}. Its nudge stays queued.`
+      const outcome = yield* Effect.result(waking);
+
+      if (outcome._tag === "Success") {
+        const woken = outcome.success;
+        if (woken === undefined) continue;
+        const at = yield* Clock.currentTimeMillis;
+        const ineligible = woken.eligibility.eligible ? undefined : woken.eligibility.reason;
+        const warned = ineligible !== undefined && current()?.warned === ineligible;
+        hold({
+          covered: { coverage: woken.coverage, at, reconciles: woken.reconciles },
+          warned: ineligible,
+        });
+        const posted = woken.added ? "queued a nudge" : "a nudge was already waiting";
+        const doing = woken.reconciles > 0 ? "Still waking" : "Waking";
+        if (ineligible !== undefined) {
+          if (!warned) {
+            yield* Effect.logWarning(
+              `Not borrowing ${peer.address}'s Codex thread: ${ineligible.replaceAll(woken.threadId, "<thread>")}. Its nudge stays queued.`
+            );
+          }
+          if (woken.added) {
+            yield* Effect.logInfo(`${doing} ${peer.address}: queued a nudge`);
+          }
+        } else if (woken.borrowed === "loaded") {
+          yield* Effect.logInfo(
+            `${doing} ${peer.address}: ${posted}, and the Codex daemon loaded its thread to run it`
+          );
+        } else {
+          yield* Effect.logInfo(
+            `${doing} ${peer.address}: ${posted}; another Codex process holds its thread`
           );
         }
-        if (woken.added) {
-          yield* Effect.logInfo(`${doing} ${peer.address}: queued a nudge`);
-        }
-      } else if (woken.borrowed === "loaded") {
-        yield* Effect.logInfo(
-          `${doing} ${peer.address}: ${posted}, and the Codex daemon loaded its thread to run it`
-        );
-      } else {
-        yield* Effect.logInfo(
-          `${doing} ${peer.address}: ${posted}; another Codex process holds its thread`
-        );
+        continue;
       }
-      continue;
-    }
-    const error = outcome.failure;
-    if (error._tag !== "CodexError") {
-      yield* Effect.logWarning(`Could not nudge ${peer.address}: ${error.message}`);
-      continue;
-    }
-    // Codex names the thread in some errors; logs name the address instead.
-    const threadId = attempted.presence.codexThreadId;
-    const reason =
-      threadId === undefined ? error.message : error.message.replaceAll(threadId, "<thread>");
-    if (noDirectInput(error)) {
-      hold({ refused: true });
+      const error = outcome.failure;
+      if (error._tag !== "CodexError") {
+        yield* Effect.logWarning(`Could not nudge ${peer.address}: ${error.message}`);
+        continue;
+      }
+      // Codex names the thread in some errors; logs name the address instead.
+      const threadId = attempted.presence.codexThreadId;
+      const reason =
+        threadId === undefined ? error.message : error.message.replaceAll(threadId, "<thread>");
+      if (noDirectInput(error)) {
+        hold({ refused: true });
+        yield* Effect.logWarning(
+          `Not waking ${peer.address}: its Codex thread takes no direct input (${reason}). Its messages stay unread for bus_read until it rejoins.`
+        );
+        continue;
+      }
+      const failures = (joined()?.failures ?? 0) + 1;
+      const delay = Duration.min(Duration.times(FIRST_RETRY, 2 ** (failures - 1)), LAST_RETRY);
+      // The delay runs from the failure, which may have taken a request timeout to arrive.
+      const failedAt = yield* Clock.currentTimeMillis;
+      hold({ failures, until: failedAt + Duration.toMillis(delay) });
       yield* Effect.logWarning(
-        `Not waking ${peer.address}: its Codex thread takes no direct input (${reason}). Its messages stay unread for bus_read until it rejoins.`
+        `Could not wake ${peer.address}: ${error.method}: ${reason}. Next attempt in ${Duration.format(delay)}.`
       );
-      continue;
     }
-    const failures = (joined()?.failures ?? 0) + 1;
-    const delay = Duration.min(Duration.times(FIRST_RETRY, 2 ** (failures - 1)), LAST_RETRY);
-    // The delay runs from the failure, which may have taken a request timeout to arrive.
-    const failedAt = yield* Clock.currentTimeMillis;
-    hold({ failures, until: failedAt + Duration.toMillis(delay) });
-    yield* Effect.logWarning(
-      `Could not wake ${peer.address}: ${error.method}: ${reason}. Next attempt in ${Duration.format(delay)}.`
-    );
-  }
-});
+  },
+  Effect.provideService(NativePresenceRead, true)
+);
 
 /** Long-running deliverer: wakes now, then whenever the ledger changes, and on its 15 s tick. */
 export const runDeliverer = (codex: string | undefined) =>

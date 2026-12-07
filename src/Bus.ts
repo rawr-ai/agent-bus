@@ -1042,9 +1042,9 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
       }).pipe(exclusive(address), claiming(address), Effect.withSpan("Bus.leave"));
 
     /** An address's standing and activity at commit `t`, from the one indexed basis. */
-    const standingAt = (address: string, t: number) =>
+    const standingAt = (address: string, t: number, presenceCut?: Pin) =>
       Effect.gen(function* () {
-        const standing = foldStanding(address, yield* ledger.log(t));
+        const standing = foldStanding(address, yield* ledger.log(t, presenceCut));
         const scan = needsScan(standing)
           ? yield* ledger.direct(address, standing.anchor.t, t)
           : undefined;
@@ -1123,7 +1123,7 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
     const eligibleOf = <M extends WakeMessage>(
       subscriber: Subscriber,
       entries: ReadonlyArray<DeliveryEntry<M>>,
-      cut: number
+      cut: Pin
     ) =>
       Effect.gen(function* () {
         const { address } = subscriber;
@@ -1134,8 +1134,8 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
         if (direct.length === all.length) return all;
         const read =
           direct.length === 0
-            ? Option.some(yield* standingAt(address, cut))
-            : yield* Effect.option(standingAt(address, cut));
+            ? Option.some(yield* standingAt(address, cut.head, cut))
+            : yield* Effect.option(standingAt(address, cut.head, cut));
         if (Option.isNone(read)) return direct;
         const { standing, activity } = read.value;
         const concerns: Concerns = new Map();
@@ -1974,7 +1974,7 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
           );
         }
         const entries = yield* wholeRead(basis);
-        const messages = yield* eligibleOf(subscriber, entries, cut.head);
+        const messages = yield* eligibleOf(subscriber, entries, cut);
         const ready = messages.length > 0;
         let latestEligibleAt: { readonly millis: number; readonly tail: string } | undefined;
         for (const message of messages) {
@@ -2123,7 +2123,7 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
           const basis = yield* mailboxBasis(subscriber, cut);
           const entries = yield* read(basis);
           if (entries.length > 0) {
-            const eligible = yield* eligibleOf(subscriber, entries, cut.head);
+            const eligible = yield* eligibleOf(subscriber, entries, cut);
             yield* confirm(cut);
             if (eligible.length > 0) {
               return yield* nudge({
