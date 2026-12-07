@@ -24,6 +24,7 @@ import * as Selections from "../src/RankedSelections.ts";
 import * as Serve from "../src/serve.ts";
 import { READABLE_PREDICATES } from "../src/sparql.ts";
 import { boundary, chunked, padded, stallBeforeHeaders, stallMidBody } from "./fluree-boundary.ts";
+import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
@@ -942,7 +943,69 @@ describe("entries", () => {
     }
   });
 
-  test("search applies a participant filter as an outer union, not a correlated exists", async () => {
+  test("scoped search preserves string membership after the index passes the requested cut", async () => {
+    const fluree = await startFileFlureeServer();
+    disposers.push(fluree.stop);
+    const config = fluree.freshLedger("search-participant-terms");
+    const bus = await startBus(flureeStore(config));
+    const indexCut = async () => {
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const response = await fetch(
+          `${config.url}/v1/fluree/info/${encodeURIComponent(config.ledger)}`,
+          { headers: { authorization: `Bearer ${config.token}` } }
+        );
+        if (!response.ok) throw new Error(`Fixture info failed (HTTP ${response.status})`);
+        const { ledger } = (await response.json()) as {
+          ledger: { t: number; "index-t": number };
+        };
+        if (ledger["index-t"] === ledger.t) return ledger.t;
+        await Bun.sleep(50);
+      }
+      throw new Error("Fixture index did not reach its head");
+    };
+    const participant = "urn:qualification:participant";
+    const text = "participanttermcanary";
+    const fixtureMessage = () => message({ from: "claude/a", to: [participant], body: text });
+    const plain = fixtureMessage();
+    const iri = fixtureMessage();
+    const language = fixtureMessage();
+    const uri = fixtureMessage();
+    const variableLike = fixtureMessage();
+    await bus.append(plain);
+    for (const [record, recipient] of [
+      [iri, { "@id": participant }],
+      [language, { "@value": participant, "@language": "en" }],
+      [uri, { "@value": participant, "@type": "xsd:anyURI" }],
+      [variableLike, "?text"],
+    ] as const) {
+      await insertRaw(config, { ...toNode(record, encodeJson(record)), "bus:to": recipient });
+    }
+    const pin = { t: await indexCut() };
+    const unscoped = await bus.run("search", { text }, pin);
+    expect(ids(unscoped.rows).sort()).toEqual(
+      [plain, iri, language, uri, variableLike].map((record) => record.id).sort()
+    );
+    await insertRaw(config, {
+      "@context": toNode(uri, encodeJson(uri))["@context"],
+      "@id": `urn:agent-bus:message:${uri.id}`,
+      "bus:to": participant,
+    });
+    expect(await indexCut()).toBeGreaterThan(pin.t);
+    const historical = await bus.run("search", { text, participants: [participant] }, pin);
+    expect(historical).toMatchObject({ t: pin.t, complete: false, damaged: 0, exhausted: true });
+    expect(ids(historical.rows)).toEqual([plain.id]);
+    const current = await bus.run("search", { text, participants: [participant] });
+    expect(ids(current.rows).sort()).toEqual([plain.id, uri.id].sort());
+    const mixed = [
+      ...Array.from({ length: 48 }, (_, i) => `codex/absent-${i}`),
+      "?text",
+      participant,
+    ];
+    const wide = await bus.run("search", { text, participants: mixed }, pin);
+    expect(ids(wide.rows).sort()).toEqual([plain.id, variableLike.id].sort());
+  });
+
+  test("search binds the text and participant predicates as separate values", async () => {
     // A shape guard, not integration proof: a correlated exists after the scoring made Fluree
     // test every scored row, and on a ledger of a few thousand messages it failed with HTTP 507.
     const queries: Array<Json> = [];
@@ -970,11 +1033,28 @@ describe("entries", () => {
         )
     );
     const where = queries[0]?.where as Array<unknown>;
+    expect(queries[0]?.values).toEqual([["?q", "?p"], [["kiwi", "claude/a"]]]);
     expect(where).toContainEqual([
-      "union",
-      { "@id": "?m", "bus:from": "?p" },
-      { "@id": "?m", "bus:to": "?p" },
+      "values",
+      [
+        "?textProperty",
+        ["bus:body", "bus:subject"].map((property) => ({ "@value": property, "@type": "@id" })),
+      ],
     ]);
+    expect(where).toContainEqual({ "@id": "?m", "?textProperty": "?text" });
+    expect(where).not.toContainEqual([
+      "union",
+      { "@id": "?m", "bus:body": "?text" },
+      { "@id": "?m", "bus:subject": "?text" },
+    ]);
+    expect(where).toContainEqual([
+      "values",
+      [
+        "?participantProperty",
+        ["bus:from", "bus:to"].map((property) => ({ "@value": property, "@type": "@id" })),
+      ],
+    ]);
+    expect(where).toContainEqual({ "@id": "?m", "?participantProperty": "?p" });
     expect(JSON.stringify(where)).not.toContain('"exists"');
   });
 });

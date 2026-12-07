@@ -124,6 +124,19 @@ test("one grouped evaluation keeps every node of an entry, and hydration reads e
     "kiwi words and more words"
   );
   damaged.push(split);
+  for (const fields of [
+    message("vanilla body", { subject: "kiwi subject alone" }),
+    message("kiwi kiwi kiwi brief", { subject: "kiwi in longer subject text" }),
+  ]) {
+    await insert(toNode(fields, encodeJson(fields)));
+    stored(fields, canonical(fields), encodeJson(fields));
+    valid.push(fields);
+  }
+  const decoy = message("vanilla body", { subject: "vanilla subject" });
+  await insert({
+    ...toNode(decoy, encodeJson(decoy)),
+    "bus:otherText": { "@value": "kiwi", "@type": "https://ns.flur.ee/db#fullText" },
+  });
   const entries = valid.length + damaged.length;
 
   const select = (t: number, limit: number) =>
@@ -222,7 +235,10 @@ test("one grouped evaluation keeps every node of an entry, and hydration reads e
   const whole = await runtime.runPromise(
     search.run({ text: "kiwi", limit: 50 }, { t: head }, undefined)
   );
-  expect(whole.rows.map((row) => row.id).sort()).toEqual(valid.map((m) => m.id).sort());
+  const validIds = new Set(valid.map((m) => m.id));
+  expect(whole.rows.map(({ t, id, score }) => [t, id, score])).toEqual(
+    ranked.filter(([, id]) => validIds.has(id)).map(([t, id, score]) => [t, id, score])
+  );
   expect(whole).toMatchObject({ damaged: damaged.length, exhausted: true });
 
   // Pages of one are the same traversal, and writes after t neither leak into nor damage it:
