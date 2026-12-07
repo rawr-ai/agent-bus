@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Clock, Duration, Effect, Option, Schema, type Scope, Stream } from "effect";
-import { Bus, type Coverage, cover, type Pending } from "./Bus.ts";
+import { Bus, type Coverage, cover, type WakePending } from "./Bus.ts";
 import type { Subscriber } from "./domain.ts";
 import { RequestOrigin } from "./fluree-request-summary.ts";
 import { Ledger } from "./Ledger.ts";
@@ -660,7 +660,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(function* (
       });
     };
     const hold = (change: Partial<Hold>) => update({ failures: 0, until: 0, ...change });
-    const observeBacklog = ({ messages, cursor }: Pending) =>
+    const observeBacklog = ({ messages, cursor }: WakePending) =>
       Effect.gen(function* () {
         const first = messages[0];
         const previous = current()?.backlog;
@@ -677,7 +677,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(function* (
           );
         }
       });
-    const post = (found: Pending) =>
+    const post = (found: WakePending) =>
       Effect.gen(function* () {
         const { subscriber } = found;
         attempted = subscriber;
@@ -738,7 +738,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(function* (
         );
       });
     const waking = Effect.gen(function* () {
-      const posted = yield* bus.deliver(peer.address, post, {
+      const posted = yield* bus.deliverWake(peer.address, post, {
         accepts: hasCodexThread,
         idle: retract,
       });

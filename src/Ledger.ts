@@ -197,6 +197,8 @@ export class Ledger extends Context.Service<
     readonly ownershipEraAt: (cut: Pin) => Effect.Effect<number, LedgerError>;
     /** Native CID of this exact pinned commit, for comparison with the independent serving anchor. */
     readonly sourceCommitAt: (source: Pin) => Effect.Effect<string, LedgerError>;
+    /** The native identity observed with this exact current presence cut, when available. */
+    readonly nativeCommitFor?: (source: Pin) => string | undefined;
     /**
      * Appends an entry only if no presence for its sender was written after `basis`, the cut
      * its ownership decision read. One attempt with a fresh id, never resent: a resent id
