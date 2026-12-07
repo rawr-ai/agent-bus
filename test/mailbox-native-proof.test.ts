@@ -23,7 +23,14 @@ const open = async () => {
   const server = await startFileFlureeServer();
   const config = server.freshLedger("native-proof");
   const transport = {
-    fault: "none" as "none" | "presence_error" | "presence_large" | "command_damage",
+    fault: "none" as
+      | "none"
+      | "presence_error"
+      | "presence_large"
+      | "command_damage"
+      | "command_error",
+    presenceBytes: undefined as number | undefined,
+    commandBytes: undefined as number | undefined,
   };
   const queries: { path: string; presence: boolean; commands: boolean }[] = [];
   const observeFetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -38,16 +45,19 @@ const open = async () => {
           : undefined;
     const path = decodeURIComponent(url.pathname);
     let scopedPresence = false;
+    let commands = false;
     if (path.startsWith("/v1/fluree/query") && text !== undefined) {
       const { select } = JSON.parse(text) as { select?: string[] };
       const presence = select?.includes("?jt") === true && select.includes("?it");
-      const commands = select?.[0] === "?c" && select[1] === "?json";
+      commands = select?.[0] === "?c" && select[1] === "?json";
       queries.push({ path, presence, commands });
       scopedPresence = presence && path.includes("/query/");
       if (scopedPresence && path.includes("@commit:") && transport.fault === "presence_error")
         return new Response(null, { status: 503 });
       if (commands && transport.fault === "command_damage")
         return Response.json([["urn:agent-bus:command:fixture", null, null]]);
+      if (commands && path.includes("@commit:") && transport.fault === "command_error")
+        return new Response(null, { status: 503 });
     }
     const response = await fetch(input, init);
     if (fallbackProfile && path.startsWith("/v1/fluree/info/") && response.ok) {
@@ -55,10 +65,30 @@ const open = async () => {
       delete info.commitId;
       return Response.json(info);
     }
-    if (scopedPresence && transport.fault === "presence_large" && response.ok) {
-      const original = await response.text();
-      const bytes = Buffer.byteLength(original, "utf8");
-      return new Response(original + " ".repeat(32 * 1024 * 1024 + 1 - bytes));
+    const bytes = scopedPresence
+      ? transport.fault === "presence_large"
+        ? 32 * 1024 * 1024 + 1
+        : transport.presenceBytes
+      : commands
+        ? transport.commandBytes
+        : undefined;
+    if (bytes !== undefined && response.ok) {
+      const original = new Uint8Array(await response.arrayBuffer());
+      const padding = new Uint8Array(64 * 1024).fill(32);
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(original);
+            for (
+              let remaining = bytes - original.length;
+              remaining > 0;
+              remaining -= padding.length
+            )
+              controller.enqueue(padding.subarray(0, Math.min(remaining, padding.length)));
+            controller.close();
+          },
+        })
+      );
     }
     return response;
   };
@@ -404,7 +434,7 @@ test("native delivery reuses one CID-bound presence across peers and refreshes a
     f.queries.length = 0;
     await f.runtime.runPromise(initialCycle);
     expect(first.adds()).toBe(1);
-    expect(f.queries.filter(({ commands }) => commands)).toHaveLength(2);
+    expect(f.queries.filter(({ commands }) => commands)).toHaveLength(before.optimized ? 0 : 2);
     if (before.optimized) expect(f.queries.filter(({ presence }) => presence)).toEqual([]);
 
     await f.server.openCopy("before-branch");
@@ -460,6 +490,105 @@ test("native presence fallback keeps activity's original wire bound and command 
     f.transport.fault = "command_damage";
     expect(await cycle()).toBe(0);
     expect(f.queries.some(({ commands }) => commands)).toBe(true);
+    f.transport.fault = "command_error";
+    expect(await cycle()).toBe(cut.optimized ? 0 : 1);
+    if (cut.optimized)
+      expect(f.queries.filter(({ commands }) => commands).map(({ path }) => path)).toEqual([
+        expect.stringContaining(`@commit:${cut.native}`),
+      ]);
+    f.transport.fault = "none";
+    expect(await cycle()).toBe(1);
+    expect(f.queries.filter(({ commands }) => commands)).toHaveLength(1);
+    expect(await cycle()).toBe(1);
+    expect(f.queries.filter(({ commands }) => commands)).toHaveLength(cut.optimized ? 0 : 1);
+    expect(await f.cut()).toEqual(cut);
+  } finally {
+    await f.stop();
+  }
+}, 30_000);
+
+test("native wake refreshes activity after a same-height restore that changes only commands", async () => {
+  const f = await open();
+  try {
+    await f.join(a, ["proof"]);
+    await f.join(b, ["proof"]);
+    await f.join(sender);
+    const mail = await f.send(["#proof"], "fixed ambient mail");
+    await f.server.coldCopy("before-commands");
+    const branch = async (active: string) => {
+      for (const address of [a, b]) {
+        await f.bus((bus) =>
+          bus.activity({
+            address,
+            session: session(address),
+            operation: Bun.randomUUIDv7(),
+            activity: address === active ? "active" : "inactive",
+          })
+        );
+      }
+      return f.cut();
+    };
+    const verify = async (cut: Awaited<ReturnType<typeof branch>>, active: string) => {
+      const codex = fakeCodex();
+      const holds: Holds = new Map();
+      const cycle = deliverOnce(codex.openQueue, codex.daemon, holds);
+      f.queries.length = 0;
+      await f.runtime.runPromise(cycle);
+      expect(codex.waiting(session(active))).toHaveLength(1);
+      expect(codex.waiting(session(active === a ? b : a))).toHaveLength(0);
+      const commands = f.queries.filter(({ commands }) => commands);
+      if (cut.optimized)
+        expect(commands.map(({ path }) => path)).toEqual([
+          expect.stringContaining(`@commit:${cut.native}`),
+        ]);
+      else expect(commands).toHaveLength(2);
+      f.queries.length = 0;
+      await f.runtime.runPromise(cycle);
+      expect(codex.adds()).toBe(1);
+      expect(f.queries.filter(({ commands }) => commands)).toHaveLength(cut.optimized ? 0 : 2);
+      expect(await f.cut()).toEqual(cut);
+    };
+    const before = await branch(b);
+    await verify(before, b);
+    await f.server.openCopy("before-commands");
+    const after = await branch(a);
+    expect(after.head).toBe(before.head);
+    expect(after.incarnation).toBe(before.incarnation);
+    expect(after.native).not.toBe(before.native);
+    await verify(after, a);
+    expect((await f.read(a)).map(({ id }) => id)).toEqual([mail]);
+    expect((await f.read(b)).map(({ id }) => id)).toEqual([mail]);
+  } finally {
+    await f.stop();
+  }
+}, 30_000);
+
+test("native activity shares one retained wire budget and keeps the full command read allowance", async () => {
+  const f = await open();
+  try {
+    await f.join(a, ["proof"]);
+    await f.join(sender);
+    await f.send(["#proof"], "ambient mail within the cursor");
+    const cut = await f.cut();
+    const cycle = async () => {
+      const codex = fakeCodex();
+      f.queries.length = 0;
+      await f.runtime.runPromise(deliverOnce(codex.openQueue, codex.daemon, new Map()));
+      return { adds: codex.adds(), commands: f.queries.filter(({ commands }) => commands).length };
+    };
+    if (!cut.optimized) {
+      expect(await cycle()).toEqual({ adds: 1, commands: 1 });
+      return;
+    }
+    f.transport.presenceBytes = 16 * 1024 * 1024;
+    f.transport.commandBytes = 16 * 1024 * 1024 + 1;
+    expect(await cycle()).toEqual({ adds: 1, commands: 1 });
+    expect(await cycle()).toEqual({ adds: 1, commands: 1 });
+    f.transport.commandBytes = 32 * 1024 * 1024 + 1;
+    expect(await cycle()).toEqual({ adds: 0, commands: 1 });
+    f.transport.commandBytes = undefined;
+    expect(await cycle()).toEqual({ adds: 1, commands: 1 });
+    expect(await cycle()).toEqual({ adds: 1, commands: 0 });
     expect(await f.cut()).toEqual(cut);
   } finally {
     await f.stop();

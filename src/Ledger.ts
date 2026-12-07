@@ -3,7 +3,7 @@ import type { DirectScan, InvalidQuery, LedgerError, Logged, Message } from "./d
 import type { MailboxAck, MailboxFact, MailboxStart, MailboxState } from "./mailbox-model.ts";
 import type { Pin } from "./Query.ts";
 
-/** Only native Codex delivery shares a validated presence projection at its current cut. */
+/** Native Codex delivery can share presence and command proof at its current cut. */
 export const NativePresenceRead = Context.Reference<boolean>("agent-bus/NativePresenceRead", {
   defaultValue: () => false,
 });
