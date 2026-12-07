@@ -45,7 +45,7 @@ evidence. *Unverified as a complete installed sequence.*
 
 ## Find the page for your change
 
-**If a release changes an installed ChatGPT Business connection,** start with the [hosted tools baseline](deploy-hosted-peer.md#accept-hosted-tools-in-work). Its protocol and member checks govern whether an affected binding or catalogue can change. Use those checks and their documented exceptions in either activation lane.
+**If a release affects an installed ChatGPT Business connection,** start with the [hosted tools baseline](deploy-hosted-peer.md#accept-hosted-tools-in-work). Use the separate [guidance-only check](deploy-hosted-peer.md#accept-a-guidance-only-hosted-release) only when the exact release meets its eligibility conditions.
 
 The short sections after the table keep older links to this page working.
 
