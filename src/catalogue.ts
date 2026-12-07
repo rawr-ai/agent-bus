@@ -1256,6 +1256,10 @@ const SelectionRows = Schema.Array(
 const EncodingRows = Schema.Array(
   Schema.Tuple([Schema.String, Schema.Number, Schema.String, Schema.NullOr(Schema.String)])
 );
+const propertyValues = (properties: ReadonlyArray<string>) =>
+  properties.map((property) => ({ "@value": property, "@type": "@id" }));
+const rankedTextProperties = propertyValues(["bus:body", "bus:subject"]);
+const rankedParticipantProperties = propertyValues(["bus:from", "bus:to"]);
 
 /**
  * A search traversal's ranking, evaluated once: one row per entry (t, id), with its best score
@@ -1269,6 +1273,7 @@ const selectRanked = (
   Effect.gen(function* () {
     const gateway = yield* QueryGateway;
     const { policy } = yield* RankedSelections;
+    const scoped = args.participants !== undefined;
     const rows = yield* gateway
       .jsonld(t, {
         select: ["?t", "?id", "(as (max ?score) ?best)", "(as (collect-distinct ?m) ?subjects)"],
@@ -1277,15 +1282,18 @@ const selectRanked = (
           ["?p", args.participants ?? []],
         ]),
         where: [
+          // The separate predicate relations let Fluree plan the scans together.
+          // A correlated UNION can reopen historical scans for each candidate.
+          ["values", ["?textProperty", rankedTextProperties]],
+          ...(scoped ? [["values", ["?participantProperty", rankedParticipantProperties]]] : []),
           ...typed("?m", ["message"]),
           candidate("?m"),
-          ["union", { "@id": "?m", "bus:body": "?text" }, { "@id": "?m", "bus:subject": "?text" }],
+          { "@id": "?m", "?textProperty": "?text" },
           ["bind", "?score", "(fulltext ?text ?q)"],
           ["filter", "(> ?score 0)"],
-          // A positive match, not a correlated exists: Fluree then starts from the
-          // participants' messages instead of testing every scored row, whose cost grew with
-          // the square of the ledger. Grouping by entry folds each membership row into it.
-          ...(args.participants === undefined ? [] : [participantMatch("?m")]),
+          // A positive match lets Fluree plan membership with the other scans.
+          // Grouping by entry folds the multiple membership rows into it.
+          ...(scoped ? [{ "@id": "?m", "?participantProperty": "?p" }] : []),
         ],
         groupBy: ["?t", "?id"],
         orderBy: [["desc", "?best"], "?t", "?id"],
