@@ -19,6 +19,11 @@ import {
   vacantSuccessor,
 } from "./FlureePresence.ts";
 import {
+  type RequestOperation,
+  type RequestSummary,
+  withRequestOrigin,
+} from "./fluree-request-summary.ts";
+import {
   type Admission,
   type CommandRead,
   commandIri,
@@ -101,14 +106,12 @@ const withoutEventAuthorization = (base: HttpClient.HttpClient) =>
       })
     )
   );
+const requireSuccess = (response: HttpClientResponse.HttpClientResponse) =>
+  response.status >= 200 && response.status < 300
+    ? Effect.succeed(response)
+    : Effect.fail(httpFailure(response.status));
 const successful = (base: HttpClient.HttpClient) =>
-  HttpClient.transformResponse(base, (effect) =>
-    Effect.flatMap(effect, (response) =>
-      response.status >= 200 && response.status < 300
-        ? Effect.succeed(response)
-        : Effect.fail(httpFailure(response.status))
-    )
-  );
+  HttpClient.transformResponse(base, Effect.flatMap(requireSuccess));
 const authenticated = (base: HttpClient.HttpClient, config: FlureeConfig) =>
   config.token === undefined
     ? base
@@ -320,6 +323,7 @@ export const layerFluree = (
   config: FlureeConfig,
   options?: {
     readonly existingOnly?: boolean;
+    readonly requestSummary?: RequestSummary;
     /** Lower the mailbox carrier response limit for a constrained reader; never raises the ceiling. */
     readonly mailboxHistoryBytes?: number;
   }
@@ -327,15 +331,36 @@ export const layerFluree = (
   Layer.effectContext(
     Effect.gen(function* () {
       const base = noRedirects(yield* HttpClient.HttpClient);
-      const client = successful(authenticated(base, config));
-      const eventsClient = successful(withoutEventAuthorization(base));
+      const summary = options?.requestSummary;
+      const provider = authenticated(base, config);
+      const eventsProvider = withoutEventAuthorization(base);
+      const client = HttpClient.withScope(successful(provider));
+      const eventsClient = HttpClient.withScope(successful(eventsProvider));
+      const plainClient = HttpClient.withScope(provider);
+      const plainEventsClient = HttpClient.withScope(eventsProvider);
+      const execute = (
+        operation: RequestOperation,
+        request: HttpClientRequest.HttpClientRequest,
+        cut?: number
+      ) => {
+        const events = operation === "events_open";
+        if (summary === undefined) {
+          return (events ? eventsClient : client).execute(request);
+        }
+        const response = (events ? plainEventsClient : plainClient).execute(request);
+        return summary.observe(operation, cut, response).pipe(Effect.flatMap(requireSuccess));
+      };
       const api = apiFor(config);
       const ledger = encodeURIComponent(config.ledger);
 
       /** Upstream bodies and transport details are never safe tool error messages. */
-      const send = (request: HttpClientRequest.HttpClientRequest) =>
+      const send = (
+        operation: RequestOperation,
+        request: HttpClientRequest.HttpClientRequest,
+        cut?: number
+      ) =>
         Effect.gen(function* () {
-          const response = yield* HttpClient.withScope(client).execute(request);
+          const response = yield* execute(operation, request, cut);
           return yield* response.json;
         }).pipe(
           Effect.catchTag("HttpClientError", (error) =>
@@ -359,12 +384,14 @@ export const layerFluree = (
        * over-bound body or a timeout closes the connection instead of leaving the body flowing.
        */
       const sendBounded = (
+        operation: RequestOperation,
         request: HttpClientRequest.HttpClientRequest,
         maxBytes: number,
-        overflow?: LedgerError
+        overflow?: LedgerError,
+        cut?: number
       ) =>
         Effect.gen(function* () {
-          const response = yield* HttpClient.withScope(client).execute(request);
+          const response = yield* execute(operation, request, cut);
           const chunks = yield* response.stream.pipe(
             Stream.runFoldEffect(
               () => ({ parts: [] as Array<Uint8Array>, size: 0 }),
@@ -404,10 +431,19 @@ export const layerFluree = (
           Schema.decodeUnknownEffect(schema)(value).pipe(Effect.mapError(invalidResponse));
 
       const postJson = (path: string, body: unknown) =>
-        send(HttpClientRequest.post(`${api}${path}`).pipe(HttpClientRequest.bodyJsonUnsafe(body)));
+        send(
+          "write",
+          HttpClientRequest.post(`${api}${path}`).pipe(HttpClientRequest.bodyJsonUnsafe(body))
+        );
 
-      const query = (body: Record<string, unknown>) =>
-        postJson("/query", { "@context": context, from: config.ledger, ...body });
+      const query = (operation: RequestOperation, cut: number, body: Record<string, unknown>) =>
+        send(
+          operation,
+          HttpClientRequest.post(`${api}/query`).pipe(
+            HttpClientRequest.bodyJsonUnsafe({ "@context": context, from: config.ledger, ...body })
+          ),
+          cut
+        );
 
       const ensureLedger = Effect.gen(function* () {
         if (yield* flureeLedgerExists(config)) return;
@@ -424,9 +460,18 @@ export const layerFluree = (
 
       const writeConfig = postJson(`/update?ledger=${ledger}`, fullTextConfig(config.ledger));
 
-      const end = send(HttpClientRequest.get(`${api}/info/${ledger}`)).pipe(
-        Effect.flatMap(decode(Info)),
-        Effect.map((info) => info.ledger.t),
+      const observedHead = (value: unknown) =>
+        decode(Info)(value).pipe(
+          Effect.map((info) => {
+            if (summary !== undefined) {
+              const index = (value as { ledger: { "index-t"?: unknown } }).ledger["index-t"];
+              summary.hints(info.ledger.t, index);
+            }
+            return info.ledger.t;
+          })
+        );
+      const end = send("info", HttpClientRequest.get(`${api}/info/${ledger}`)).pipe(
+        Effect.flatMap(observedHead),
         Effect.withSpan("Ledger.end")
       );
 
@@ -437,6 +482,7 @@ export const layerFluree = (
       }
       // The first commit's id names this incarnation of the ledger.
       const incarnation = send(
+        "show",
         HttpClientRequest.get(`${api}/show/${ledger}?commit=${encodeURIComponent("t:1")}`)
       ).pipe(
         Effect.flatMap(decode(Commit)),
@@ -456,11 +502,13 @@ export const layerFluree = (
       // Unlike the general-purpose sender, every guarded request owns its transport until its
       // body is consumed or the enclosing scope is interrupted. Errors never expose upstream data.
       const guardedSend = (
+        operation: RequestOperation,
         request: HttpClientRequest.HttpClientRequest,
-        maxBytes = SPARQL_RESPONSE_BYTES
+        maxBytes = SPARQL_RESPONSE_BYTES,
+        cut?: number
       ) =>
         Effect.gen(function* () {
-          const response = yield* HttpClient.withScope(client).execute(request);
+          const response = yield* execute(operation, request, cut);
           const chunks = yield* response.stream.pipe(
             Stream.runFoldEffect(
               () => ({ parts: [] as Array<Uint8Array>, size: 0 }),
@@ -484,19 +532,22 @@ export const layerFluree = (
 
       const guardedQuery = (t: number, body: Record<string, unknown>) =>
         guardedSend(
+          "guarded_query",
           HttpClientRequest.post(pinned(t)).pipe(
             HttpClientRequest.bodyJsonUnsafe({ "@context": context, ...body })
-          )
+          ),
+          SPARQL_RESPONSE_BYTES,
+          t
         );
       const guardedIncarnation = guardedSend(
+        "show",
         HttpClientRequest.get(`${api}/show/${ledger}?commit=${encodeURIComponent("t:1")}`)
       ).pipe(
         Effect.flatMap(decode(Commit)),
         Effect.map((commit) => commit.id)
       );
-      const guardedHead = guardedSend(HttpClientRequest.get(`${api}/info/${ledger}`)).pipe(
-        Effect.flatMap(decode(Info)),
-        Effect.map((info) => info.ledger.t)
+      const guardedHead = guardedSend("info", HttpClientRequest.get(`${api}/info/${ledger}`)).pipe(
+        Effect.flatMap(observedHead)
       );
       const validOperation = (id: string) =>
         typeof id === "string" &&
@@ -748,6 +799,7 @@ export const layerFluree = (
           yield* storable(input.notification);
           const json = yield* encode(input.notification).pipe(Effect.mapError(invalidDesignation));
           const update = guardedSend(
+            "write",
             HttpClientRequest.post(`${api}/update?ledger=${ledger}`).pipe(
               HttpClientRequest.bodyJsonUnsafe(designationBody(input, json))
             )
@@ -809,7 +861,7 @@ export const layerFluree = (
         // Each message is its own commit, so a window of commits bounds each response.
         for (let start = from + 1; start <= head; start += READ_WINDOW) {
           const stop = Math.min(head, start + READ_WINDOW - 1);
-          const rows = yield* query({
+          const rows = yield* query("message_history", start, {
             from: `${config.ledger}@t:${start}`,
             to: `${config.ledger}@t:${stop}`,
             select: ["?json", "?t"],
@@ -849,6 +901,7 @@ export const layerFluree = (
         overflow?: LedgerError
       ) =>
         sendBounded(
+          "mailbox_history",
           HttpClientRequest.post(`${api}/query`).pipe(
             HttpClientRequest.bodyJsonUnsafe({
               "@context": context,
@@ -858,7 +911,8 @@ export const layerFluree = (
             })
           ),
           bytes,
-          overflow
+          overflow,
+          start
         );
 
       const witnesses = new WeakMap<Pin, ReadonlyArray<LocatedPresence>>();
@@ -885,7 +939,7 @@ export const layerFluree = (
                   if (warm !== undefined) return Effect.succeed(warm);
                   // A caller may supply an independently reconstructed pin. Use the same
                   // validated presence read at that cut, restricted to the known subjects.
-                  return query({
+                  return query("presence_witness", cut.head, {
                     from: `${config.ledger}@t:${cut.head}`,
                     ...PRESENCE_NODES,
                     values: [
@@ -983,7 +1037,7 @@ export const layerFluree = (
             const head = at ?? (yield* guardedHead);
             // The complete history through the ordinary query, uncapped as every presence read
             // has been, pinned at the cut: no application byte cap, so a complete result or a failure.
-            const read = yield* query({
+            const read = yield* query("presence", head, {
               from: `${config.ledger}@t:${head}`,
               ...PRESENCE_NODES,
             }).pipe(Effect.flatMap((response) => presencesOf(response, head)));
@@ -1038,6 +1092,7 @@ export const layerFluree = (
             before === basis.head ||
             Option.contains(yield* Effect.option(ownership.prepare(entry.from, current)), slot);
           const update = guardedSend(
+            "write",
             HttpClientRequest.post(`${api}/update?ledger=${ledger}`).pipe(
               HttpClientRequest.bodyJsonUnsafe({
                 "@context": context,
@@ -1102,8 +1157,8 @@ export const layerFluree = (
       // Each (re)connection wakes readers once, since commits may have landed while disconnected.
       const events = HttpClientResponse.stream(
         // The event stream needs no Authorization header; strip it even from ambient options.
-        HttpClient.withScope(eventsClient).execute(
-          HttpClientRequest.get(`${api}/events?ledger=${ledger}`)
+        execute("events_open", HttpClientRequest.get(`${api}/events?ledger=${ledger}`)).pipe(
+          withRequestOrigin("provider_events")
         )
       ).pipe(
         Stream.scoped,
@@ -1122,6 +1177,20 @@ export const layerFluree = (
         strategy: "sliding",
       });
 
+      const jsonldAt =
+        (operation: RequestOperation) => (t: number, body: Record<string, unknown>) =>
+          sendBounded(
+            operation,
+            HttpClientRequest.post(pinned(t)).pipe(
+              HttpClientRequest.bodyJsonUnsafe({
+                ...body,
+                "@context": { ...context, ...(body["@context"] as object | undefined) },
+              })
+            ),
+            JSONLD_RESPONSE_BYTES,
+            undefined,
+            t
+          ).pipe(Effect.withSpan("QueryGateway.jsonld"));
       const gateway = QueryGateway.of({
         // The incarnation first: a head read after it belongs to that incarnation or a later
         // one, and a later one is caught by the incarnation check that follows every read.
@@ -1132,18 +1201,10 @@ export const layerFluree = (
             return { head, incarnation: id };
           })
         ).pipe(Effect.withSpan("QueryGateway.pin")),
-        jsonld: (t, body) =>
-          sendBounded(
-            HttpClientRequest.post(pinned(t)).pipe(
-              HttpClientRequest.bodyJsonUnsafe({
-                ...body,
-                "@context": { ...context, ...(body["@context"] as object | undefined) },
-              })
-            ),
-            JSONLD_RESPONSE_BYTES
-          ).pipe(Effect.withSpan("QueryGateway.jsonld")),
+        jsonld: jsonldAt("gateway_jsonld"),
         sparql: (t, text) =>
           sendBounded(
+            "sparql",
             HttpClientRequest.post(pinned(t)).pipe(
               HttpClientRequest.setHeaders({
                 accept: AGENT_JSON,
@@ -1151,7 +1212,9 @@ export const layerFluree = (
               }),
               HttpClientRequest.bodyText(text, "application/sparql-query")
             ),
-            SPARQL_RESPONSE_BYTES
+            SPARQL_RESPONSE_BYTES,
+            undefined,
+            t
           ).pipe(
             Effect.flatMap(decode(AgentJson)),
             Effect.map((result) => ({
@@ -1221,10 +1284,13 @@ export const layerFluree = (
        */
       const entryQuery = (t: number, body: Record<string, unknown>) =>
         sendBounded(
+          "entry_query",
           HttpClientRequest.post(pinned(t)).pipe(
             HttpClientRequest.bodyJsonUnsafe({ "@context": context, ...body })
           ),
-          ENTRY_READ_BYTES
+          ENTRY_READ_BYTES,
+          undefined,
+          t
         );
       const entryAt = (id: string, cut: Pin) =>
         Effect.gen(function* () {
@@ -1273,6 +1339,7 @@ export const layerFluree = (
       const appendCommand = (operation: string, json: string) =>
         bounded(
           guardedSend(
+            "write",
             HttpClientRequest.post(`${api}/update?ledger=${ledger}`).pipe(
               HttpClientRequest.bodyJsonUnsafe({
                 "@context": context,
@@ -1292,10 +1359,13 @@ export const layerFluree = (
 
       const at = (head: number, body: Readonly<Record<string, unknown>>) =>
         sendBounded(
+          "mailbox_projection",
           HttpClientRequest.post(pinned(head)).pipe(
             HttpClientRequest.bodyJsonUnsafe({ "@context": context, ...body })
           ),
-          JSONLD_RESPONSE_BYTES
+          JSONLD_RESPONSE_BYTES,
+          undefined,
+          head
         );
       const ownership = makeOwnership(at, entryHistory, (address, basis) =>
         Effect.gen(function* () {
@@ -1312,6 +1382,7 @@ export const layerFluree = (
       const update = (body: Readonly<Record<string, unknown>>) =>
         bounded(
           guardedSend(
+            "write",
             HttpClientRequest.post(`${api}/update?ledger=${ledger}`).pipe(
               HttpClientRequest.bodyJsonUnsafe({ "@context": context, ...body })
             )
@@ -1333,8 +1404,10 @@ export const layerFluree = (
             return yield* unavailable();
           const native = yield* bounded(
             guardedSend(
+              "show",
               HttpClientRequest.get(`${api}/show/${ledger}?commit=t:${source.head}`),
-              JSONLD_RESPONSE_BYTES
+              JSONLD_RESPONSE_BYTES,
+              source.head
             )
           ).pipe(Effect.flatMap(decode(NativeCommit)));
           if (
@@ -1385,9 +1458,14 @@ export const layerFluree = (
           ...mailbox,
           appendCommand,
           readCommand,
-          log: (t) => logAt(gateway, t).pipe(Effect.withSpan("Ledger.log")),
+          log: (t) =>
+            logAt({ ...gateway, jsonld: jsonldAt("activity_log") }, t).pipe(
+              Effect.withSpan("Ledger.log")
+            ),
           direct: (address, after, upTo) =>
-            directAt(gateway, address, after, upTo).pipe(Effect.withSpan("Ledger.direct")),
+            directAt({ ...gateway, jsonld: jsonldAt("direct_scan") }, address, after, upTo).pipe(
+              Effect.withSpan("Ledger.direct")
+            ),
           readEntry,
         })
       ).pipe(Context.add(QueryGateway, gateway));

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { Clock, Duration, Effect, Option, Schema, type Scope, Stream } from "effect";
 import { Bus, type Coverage, cover, type Pending } from "./Bus.ts";
 import type { Subscriber } from "./domain.ts";
+import { RequestOrigin } from "./fluree-request-summary.ts";
 import { Ledger } from "./Ledger.ts";
 import { defaultCodex } from "./managed-codex.ts";
 import { readEligibility, type Stored } from "./rollout.ts";
@@ -827,6 +828,7 @@ export const runDeliverer = (codex: string | undefined) =>
     const holds: Holds = new Map();
     const daemon = daemonBorrower({ socket: defaultSocket, start: startDaemon(codex) });
     const attempt = deliverOnce(appServerQueue(codex), daemon, holds).pipe(
+      Effect.provideService(RequestOrigin, "codex_delivery"),
       Effect.catchCause((cause) => Effect.logWarning("Delivery cycle failed", cause))
     );
     yield* attempt;
