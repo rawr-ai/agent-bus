@@ -199,6 +199,17 @@ A job stopped with `bootout` should load again at your next login, since its pli
 
 4. If startup, authentication, delivery or history fails, restore the saved config and repeat the Fluree restart and checks. Use the current store with the restored config. See [Fluree recovery](recover.md#fluree-is-down-or-unreachable) if the provider stays unavailable.
 
+## Count Fluree requests for one window
+
+Use this when process CPU or network traffic persists between writes and you need to identify which Agent Bus operations are sending requests.
+
+1. Choose a UTC start time two or more minutes ahead so the installed `serve` can start before the window. Convert it to epoch milliseconds. For example, pass the chosen ISO 8601 value to `bun -e 'console.log(Date.parse(Bun.argv.at(-1)))' '2026-12-07T06:00:00Z'`. When comparing two installations, use the same future start on each.
+2. Retain a private copy of the existing `config.json` in the configured Agent Bus state directory. Add the top-level number `flureeRequestSummaryStart` with the calculated value. Check that it is the only change. In the maintenance window, use [Restart `serve`](#restart-serve-fluree-or-the-tunnel) for the existing Bus job. Wait for its health check. The Fluree job continues running.
+3. When two minutes have elapsed, use `rg '^fluree-request-summary ' "$bus_dir/agent-bus.log" | tail -n 1` with `bus_dir` set to the directory used by the job. Check that the record's PID and start match the same healthy process throughout the window. When comparing hosts, require aligned clocks and discard a window interrupted by sleep or a wall-clock step. Divide each row's `started` by the window duration in seconds. An empty `requests` array records zero dispatches. Check the service log and repeat with a fresh start only if the expected record is absent and the measurement is still needed. *Accounting and empty windows checked on a disposable loopback fixture.*
+4. Remove the diagnostic key while preserving any later config edits. It expires after the one window, so removal needs no restart.
+
+The counts describe client dispatches by operation and caller, and receipt of HTTP headers. Treat attempts without a header or error outcome at cutoff as in flight. The cut label compares against the last head and index this process saw in ordinary metadata replies. For history windows the cut is the lower end of the requested range. A timings sum describes elapsed time to headers and can overlap across requests. Use provider CPU and an isolated matched control to attribute resource cost. The log line contains fixed labels and numeric aggregates and includes no request or response content.
+
 ## Rerun the installer instead
 
 For a source installation, use the full installer when service provisioning must change: `fluree` has moved, a port or flag has changed, or `bootstrap` keeps failing. It rewrites the plists from the current `PATH`, restarts both LaunchAgents, and keeps `config.json`, the key, the token and the ledger. Run it from the approved primary checkout. A source/runtime-only rebinding or packaged-release change instead follows [deploy](deploy.md); do not accidentally replace a release launcher with source or restart Fluree to repair a release binding. Full Fluree/tunnel reprovisioning on a release installation needs a separately reviewed plan that preserves its release binding.

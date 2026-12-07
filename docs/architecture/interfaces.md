@@ -673,7 +673,7 @@ Files in the state directory that the code reads:
 
 | File | Read by | Meaning |
 | --- | --- | --- |
-| `config.json` | `serve` | `{ "fluree": { "url": "...", "ledger": "..." } }`. `serve` refuses to start without the `fluree` entry. The installer writes `http://127.0.0.1:8095` and `agent-bus:main` only if the file is absent |
+| `config.json` | `serve` | `{ "fluree": { "url": "...", "ledger": "..." } }`. `serve` refuses to start without the `fluree` entry. The installer writes `http://127.0.0.1:8095` and `agent-bus:main` only if the file is absent. The optional top-level `flureeRequestSummaryStart` is a future UTC epoch millisecond, at most 15 minutes from startup, for [one two-minute provider request summary](../runbooks/operate.md#count-fluree-requests-for-one-window) |
 | `installation-id` | `serve`, `initialize-installation` | Local native delivery identity. `serve` refuses missing or invalid state; it never creates or replaces it. See [deployment](../runbooks/deploy-transitions.md#switch-to-stable-native-delivery) and [recovery](../runbooks/recover.md#the-installation-identity-is-missing-or-invalid) |
 | `.mailbox-bootstrap-*-v1` | initialization, admission without an existing serving binding, explicit attachment | Private one-time setup and spend records. A spent or incomplete attempt with no binding requires [recovery](../runbooks/recover.md), not another create or attachment |
 | `fluree-token` | `serve` | The bearer token for the bus's Fluree server, trimmed. Absent means no `Authorization` header is sent. Never logged |

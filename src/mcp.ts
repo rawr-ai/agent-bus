@@ -10,6 +10,7 @@ import {
   search as searchQuery,
 } from "./catalogue.ts";
 import { InvalidQuery, LedgerError, QueryCapacity, type Runtime, validSession } from "./domain.ts";
+import { withRequestOrigin } from "./fluree-request-summary.ts";
 import { Ledger } from "./Ledger.ts";
 import * as Tools from "./mcp-tools.ts";
 import { conversationMessage, inboxResult } from "./message-carrier.ts";
@@ -217,21 +218,19 @@ const BusHandlers = BusToolkit.toLayer(
     };
     return {
       bus_join: ({ orient: requested, ...params }) =>
-        bus
-          .join({ ...params, session: params.session, orient: requested })
-          .pipe(
-            Effect.flatMap((joined) =>
-              requested !== true ? Effect.succeed(joined) : withOrientation(joined, params.cwd)
-            )
+        bus.join({ ...params, session: params.session, orient: requested }).pipe(
+          Effect.flatMap((joined) =>
+            requested !== true ? Effect.succeed(joined) : withOrientation(joined, params.cwd)
           ),
+          withRequestOrigin("bus_write")
+        ),
       bus_takeover: ({ holder, orient: requested, ...params }) =>
-        bus
-          .join({ ...params, session: params.session, takeover: holder, orient: requested })
-          .pipe(
-            Effect.flatMap((joined) =>
-              requested !== true ? Effect.succeed(joined) : withOrientation(joined, params.cwd)
-            )
+        bus.join({ ...params, session: params.session, takeover: holder, orient: requested }).pipe(
+          Effect.flatMap((joined) =>
+            requested !== true ? Effect.succeed(joined) : withOrientation(joined, params.cwd)
           ),
+          withRequestOrigin("bus_write")
+        ),
       bus_publish: (params) =>
         bus.publish({ ...params, session: params.session }).pipe(
           Effect.map((sent) =>
@@ -241,17 +240,26 @@ const BusHandlers = BusToolkit.toLayer(
                   id: sent.message.id,
                   ts: sent.message.ts,
                   ...(sent.wake === undefined ? {} : { wake: sent.wake }),
-                  ...(sent.replayed === true ? { replayed: true } : {}),
+                  ...(sent.replayed === true ? { replayed: true as const } : {}),
                 }
-          )
+          ),
+          withRequestOrigin("bus_write")
         ),
-      bus_activity: (params) => bus.activity({ ...params, session: params.session }),
-      bus_directory: (params) => updateDirectory(params).pipe(Effect.provide(environment)),
-      bus_bulletin: (params) => updateBulletin(params).pipe(Effect.provide(environment)),
-      bus_orient: (params) => timedOrient(params),
-      bus_attention: (params) => bus.attention({ ...params, session: params.session }),
+      bus_activity: (params) =>
+        bus.activity({ ...params, session: params.session }).pipe(withRequestOrigin("bus_write")),
+      bus_directory: (params) =>
+        updateDirectory(params).pipe(Effect.provide(environment), withRequestOrigin("bus_write")),
+      bus_bulletin: (params) =>
+        updateBulletin(params).pipe(Effect.provide(environment), withRequestOrigin("bus_write")),
+      bus_orient: (params) => timedOrient(params).pipe(withRequestOrigin("bus_orientation")),
+      bus_attention: (params) =>
+        bus
+          .attention({ ...params, session: params.session })
+          .pipe(withRequestOrigin("bus_attention")),
       bus_read: (params) =>
-        bus.read({ ...params, session: params.session }).pipe(Effect.map(readResult)),
+        bus
+          .read({ ...params, session: params.session })
+          .pipe(Effect.map(readResult), withRequestOrigin("bus_read")),
       bus_wait: ({ timeoutSeconds, ...params }) =>
         bus
           .wait({
@@ -259,16 +267,21 @@ const BusHandlers = BusToolkit.toLayer(
             session: params.session,
             timeoutSeconds: timeoutSeconds ?? MAX_WAIT_SECONDS,
           })
-          .pipe(Effect.map(readResult)),
-      bus_ack: (params) => bus.ack({ ...params, session: params.session }),
-      bus_wake: ({ session, fresh }) => bus.wake(session, MAX_WAIT_SECONDS, fresh),
-      bus_observe_wake: (params) => bus.observeWake(params),
+          .pipe(Effect.map(readResult), withRequestOrigin("bus_wait")),
+      bus_ack: (params) =>
+        bus.ack({ ...params, session: params.session }).pipe(withRequestOrigin("bus_write")),
+      bus_wake: ({ session, fresh }) =>
+        bus.wake(session, MAX_WAIT_SECONDS, fresh).pipe(withRequestOrigin("bus_wake")),
+      bus_observe_wake: (params) =>
+        bus.observeWake(params).pipe(withRequestOrigin("bus_observe_wake")),
       bus_check_wake_binding: (params) => bus.checkWakeBinding(params),
       bus_owned_addresses: ({ session, runtime }) =>
         ownedAddresses(session, runtime).pipe(Effect.provideService(Bus, bus)),
-      bus_peers: () => queries(peersPreset),
-      bus_history: (params) => queries(historyPreset(params)),
-      bus_query: ({ query, t }) => queries(runSparql(query, t)),
+      bus_peers: () => queries(peersPreset).pipe(withRequestOrigin("bus_peers")),
+      bus_history: (params) =>
+        queries(historyPreset(params)).pipe(withRequestOrigin("bus_history")),
+      bus_query: ({ query, t }) =>
+        queries(runSparql(query, t)).pipe(withRequestOrigin("bus_sparql")),
       bus_run_query: ({ name, args, ledger, t, cursor, maxPageBytes }) => {
         const query = queries(
           Effect.suspend(() => {
@@ -284,6 +297,7 @@ const BusHandlers = BusToolkit.toLayer(
           })
         );
         return query.pipe(
+          withRequestOrigin(name === "search" ? "bus_search" : "bus_saved_query"),
           Effect.timeoutOrElse({
             duration: `${SAVED_QUERY_DEADLINE_SECONDS} seconds`,
             orElse: () =>
@@ -302,7 +316,8 @@ const BusHandlers = BusToolkit.toLayer(
             listing
           )
         ),
-      bus_leave: ({ address, session }) => bus.leave(address, session).pipe(Effect.as({ address })),
+      bus_leave: ({ address, session }) =>
+        bus.leave(address, session).pipe(Effect.as({ address }), withRequestOrigin("bus_write")),
     };
   })
 );

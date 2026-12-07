@@ -11,6 +11,7 @@ import * as Client from "./client.ts";
 import { compactRecovery, readCompactInput } from "./compact.ts";
 import { Association, LedgerError, Runtime } from "./domain.ts";
 import * as Fluree from "./Fluree.ts";
+import { makeRequestSummary, type RequestSummary } from "./fluree-request-summary.ts";
 import { initializeInstallation, loadInstallation } from "./installation.ts";
 import * as Ledger from "./Ledger.ts";
 import {
@@ -42,6 +43,7 @@ const endpoint = `http://127.0.0.1:${port}/mcp`;
 const ConfigJson = Schema.fromJsonString(
   Schema.Struct({
     fluree: Schema.optionalKey(Schema.Struct({ url: Schema.String, ledger: Schema.String })),
+    flureeRequestSummaryStart: Schema.optionalKey(Schema.Unknown),
   })
 );
 
@@ -63,15 +65,16 @@ const loadToken = Effect.gen(function* () {
 /** `config.json` names no Fluree ledger, so the store can't open. */
 class NoStore extends Schema.TaggedError<NoStore>()("NoStore", { message: Schema.String }) {}
 
-const flureeConfig = Effect.gen(function* () {
-  const { fluree } = yield* loadConfig;
+const localFluree = Effect.gen(function* () {
+  const { fluree, flureeRequestSummaryStart } = yield* loadConfig;
   if (fluree === undefined) {
     return yield* new NoStore({
       message: `${join(busDir, "config.json")} has no Fluree ledger. Give it a "fluree" entry, as the installer writes: { "fluree": { "url": "http://127.0.0.1:8095", "ledger": "agent-bus:main" } }`,
     });
   }
-  return { ...fluree, token: yield* loadToken };
+  return { config: { ...fluree, token: yield* loadToken }, flureeRequestSummaryStart };
 });
+const flureeConfig = Effect.map(localFluree, (local) => local.config);
 
 /** Direct access to the store, for the machine's bus process. */
 interface Serving {
@@ -79,9 +82,14 @@ interface Serving {
   readonly binding: ServeBinding;
 }
 
-const BusLayer = (serving: Serving) => {
+const BusLayer = (serving: Serving, requestSummary?: RequestSummary) => {
   const verified = Layer.effectDiscard(verifyServingLedger(serving)).pipe(
-    Layer.provideMerge(Fluree.layerFluree(serving.config, { existingOnly: true }))
+    Layer.provideMerge(
+      Fluree.layerFluree(serving.config, {
+        existingOnly: true,
+        ...(requestSummary === undefined ? {} : { requestSummary }),
+      })
+    )
   );
   return Bus.layer(serving.binding.installation).pipe(Layer.provideMerge(verified));
 };
@@ -152,18 +160,20 @@ const serve = Command.make(
     ),
   },
   (input) =>
-    preServeAdmission.pipe(
-      Effect.flatMap((binding) =>
-        Layer.launch(
-          Serve.layer({
-            port,
-            version: BUILD,
-            codex: Option.getOrUndefined(input.codex),
-          })
-        ).pipe(Effect.provide(BusLayer(binding)))
-      ),
-      Effect.catchTag("LedgerError", fail)
-    )
+    Effect.gen(function* () {
+      const serving = yield* preServeAdmission;
+      const requestSummary = makeRequestSummary(serving.flureeRequestSummaryStart);
+      const server = Serve.layer({
+        port,
+        version: BUILD,
+        codex: Option.getOrUndefined(input.codex),
+      });
+      const service =
+        requestSummary === undefined
+          ? server
+          : Layer.mergeAll(server, Layer.effectDiscard(Effect.forkScoped(requestSummary.report)));
+      return yield* Layer.launch(service).pipe(Effect.provide(BusLayer(serving, requestSummary)));
+    }).pipe(Effect.catchTag("LedgerError", fail))
 ).pipe(
   Command.withDescription(
     `Run this machine's bus: MCP over HTTP at ${endpoint}, and native delivery to this installation's Codex and Claude peers (run one per machine)`
@@ -512,7 +522,7 @@ interface ServeInputs {
 }
 
 const serveInputs = Effect.gen(function* () {
-  return { config: yield* flureeConfig, installation: yield* loadInstallation(busDir) };
+  return { ...(yield* localFluree), installation: yield* loadInstallation(busDir) };
 });
 
 const noServingBinding = () =>
@@ -619,9 +629,10 @@ const attachExistingLedger = (expected: {
 /** The only creating dispatch follows an exclusive, durable one-shot grant spend. */
 const preServeAdmission = Effect.gen(function* () {
   const input = yield* serveInputs;
-  const { config, installation } = input;
+  const { config, installation, flureeRequestSummaryStart } = input;
+  const serving = (binding: ServeBinding) => ({ config, binding, flureeRequestSummaryStart });
   const persisted = yield* readServeBinding(busDir, installation, config);
-  if (persisted !== undefined) return { config, binding: persisted } satisfies Serving;
+  if (persisted !== undefined) return serving(persisted);
 
   const state = yield* inspectMailboxBootstrap(busDir, installation, config);
   const provider = Fluree.layerFluree(config, { existingOnly: true });
@@ -629,7 +640,7 @@ const preServeAdmission = Effect.gen(function* () {
     const binding = nativeServeBinding(input, state.incarnation);
     yield* verifyServingLedger({ config, binding }).pipe(Effect.provide(provider));
     yield* persistServeBinding(busDir, binding);
-    return { config, binding } satisfies Serving;
+    return serving(binding);
   }
   if (state.kind !== "unspent") return yield* noServingBinding();
   const exists = yield* Fluree.flureeLedgerExists(config);
@@ -655,7 +666,7 @@ const preServeAdmission = Effect.gen(function* () {
   yield* requireStoreBinding(config, installation);
   yield* completeMailboxBootstrap(busDir, installation, config, binding.incarnation);
   yield* persistServeBinding(busDir, binding);
-  return { config, binding } satisfies Serving;
+  return serving(binding);
 });
 
 const cli = Command.make("agent-bus").pipe(
