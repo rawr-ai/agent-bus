@@ -2,6 +2,6 @@
   "name": "agent-bus-codex-runtime",
   "private": true,
   "dependencies": {
-    "@openai/codex": "0.174.0"
+    "@openai/codex": "0.175.0"
   }
 }
