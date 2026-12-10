@@ -21,8 +21,8 @@ Use this when the bus misbehaves: each symptom, how to check it, the fix and how
 | A Claude session isn't woken for mail | Wake eligibility, plugin, and the original join result if available | [A Claude session isn't woken](#a-claude-session-isnt-woken) | A fresh direct test message starts a turn and the owner reads it |
 | A Codex wake needs diagnosis only | Existing, scoped queue and native observations for one thread | [Read-only Codex wake diagnosis](#record-a-codex-wake-diagnosis-without-acting), no recovery | A finding or explicit unknown for each observation |
 | A Codex thread doesn't act on its mail | The log lines for its address, its queue and its native turn history | [A Codex thread isn't woken](#a-codex-thread-isnt-woken) | The original owner reads the expected mail |
-| `Codex wake step failed … no answer within 15s` for several threads | The daemon's process and log | [The Codex daemon is wedged](#the-codex-daemon-is-wedged) | The daemon accepts a borrow again |
-| A Codex turn reports credits, quota, model access or a policy refusal | The exact turn and the account/workspace serving it, not just the UI login | [Attribute a Codex turn failure](#attribute-a-codex-turn-failure) | The failure is attributed or left unknown; a recovery is verified by the original owner reading the mail |
+| `Codex wake step failed … no answer within 15s` for several threads | The daemon's process and log | [Diagnose an unresponsive daemon](#the-codex-daemon-is-wedged), not a restart trigger | Record what answered and what is still unknown |
+| A Codex turn reports credits, quota, model access or a policy refusal | The exact turn and the account/workspace serving it, not just the UI login | [Attribute a Codex turn failure](#attribute-a-codex-turn-failure); a provider refusal has no writer repair | Record the diagnosis or leave it unknown |
 | A join is refused with "held by another session" | The refusal's facts about the holder | [Held by another session](#held-by-another-session) | `agent-bus peers` shows the address with the right owner |
 | A retained file-based release says "Cursor t=… is ahead of …" | The address's cursor file | [A cursor is ahead of the ledger](#a-cursor-is-ahead-of-the-ledger) | The read returns, and the warnings stop |
 | The offline `cursors` tool refuses a cursor format transition | The current installation, exact/legacy generation, and the refusal | [Cursor format transition refused](#cursor-format-transition-refused) | A reviewed conversion or export completes, or the installation stays held |
@@ -334,9 +334,9 @@ Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). `serv
    - **Waiting on approval or user input in the owning app.** Leave the decision to the owner or authorized human. This is a pending turn, not completion or evidence the requested operation ran. *Unverified: the active flags were read in code.*
    - **A running `codex exec` holds it.** An `exec` run holds the thread's writer lock, so a borrow reports an active writer. It is neither unloaded nor necessarily interrupted. Don't count on the run to handle the nudge, or assume it can't: one observed `codex exec resume` run took a queued item and was cut off ([platforms: Codex](../platforms/codex.md#codex-exec) records the version and limits). Wait for the run to finish, then look for what happened in the thread and at the next reconcile. Look for the run with `ps -axo pid,command | grep '[c]odex exec'`. If it exits mid-turn, the thread may be interrupted: the next case. *Unverified: no `exec` run was started. The case is read in `src/codex.ts` and the platform page.*
    - **Interrupted, confirmed by the owner.** Codex runs no queued input after an interrupted turn until new input starts a turn ([platforms: Codex](../platforms/codex.md#an-interrupted-thread-runs-no-queued-input)). The owner chooses whether to provide new input. An independent reader's projected `interrupted` is not confirmation. *Unverified: needs a real thread.*
-   - **Loaded nowhere, and not interrupted.** With the owner's authorization, open the thread in its original app: in the desktop for a Local thread, or `codex resume <thread id>` in a terminal. Inspect the turn; loading it is not proof that the queue ran. *Unverified: needs a real thread.*
+   - **Prior managed writer confirmed cleanly exited.** See [same-thread resume after clean exit](operate.md#resume-a-codex-thread-after-confirmed-clean-exit). An independent reader's `notLoaded` is not proof of release. Resume can execute queued input; it is not an inspection.
    - **Held by the desktop** (the thread shows "open in another app" in a second window). Open each thread from one place: the desktop and the daemon both read `~/.codex`, but only one can be a thread's writer.
-   - **Held by the daemon, and you want to see it.** Attach from a terminal, with no restart: `codex resume --remote unix:// <thread id>`. If the desktop shows the writer-lock dialog, use its Retry to reopen after release, not Fork. Reopening is not retrying a failed turn. *Unverified: `codex resume --help` accepts the flag, but it wasn't run on a real thread.*
+   - **Held by the daemon, and you want to see it.** Use the already connected owning app's evidence. Do not run `codex resume --remote` or use the desktop's Retry or Fork to probe the lock. Opening the same ID can act on queued input, and forking changes the thread.
 
 4. Inspect the exact original thread in the owning Codex app. Look for the matching nudge input and its turn status or error. Match by input id if available; otherwise use the input and incident timing, and leave the turn unconfirmed if they are ambiguous. A matching turn shows execution started, not that it completed or called `bus_read`. Confirm a read separately from its result or a linked reply. A missing queue item, either result of a cleanup delete, an accepted borrow or a writer conflict cannot prove execution. If history is unavailable or inconclusive, record execution as unknown rather than retrying on that evidence. Attribute only independently confirmed causes.
    - **Model access failed during remote compaction.** Look for the Bus nudge as an input item, a terminal HTTP 400 with `model_not_in_accessible_catalog`, and no tool-call item in that turn. The nudge reached the thread; Codex failed before it called `bus_read` ([platform finding](../platforms/codex.md#the-shared-queue)). Give the Codex runtime owner the failing stage and error code, not the transcript or mail. This error is distinct from a provider safety refusal. *Checked read-only 2026-11-27.*
@@ -400,18 +400,18 @@ Hand off an observed mismatch in the writer's cached selection to the runtime ow
 
 | Method and reason | Means | What to do |
 | --- | --- | --- |
-| `thread/resume: no answer within 15s`, `borrow: no answer within 25s`, or `borrow: not tried, since an earlier borrow this cycle got …` | The daemon accepted the connection and didn't answer, and the cycle skipped the rest | [The Codex daemon is wedged](#the-codex-daemon-is-wedged) |
-| `connect: the daemon refused the connection`, or `the control socket refused a connection (<code>)` | Something listens on the daemon's socket and refuses | Read the daemon's log, and restart it ([operate](operate.md#the-codex-daemon-file-limit-and-restarts)) |
-| `app-server daemon start: exited with <n>: …`, or `no answer within 10s` | `serve` found no daemon and couldn't start one | Run `codex app-server daemon start` yourself and read its error |
+| `thread/resume: no answer within 15s`, `borrow: no answer within 25s`, or `borrow: not tried, since an earlier borrow this cycle got …` | A reply was not observed by the deadline, or a later borrow was skipped. Neither proves that the writer exited or that the request had no effect | [Diagnose the daemon](#the-codex-daemon-is-wedged); do not retry or restart on this evidence |
+| `connect: the daemon refused the connection`, or `the control socket refused a connection (<code>)` | A connection failed; the writer's state and ownership can still be unknown | Read the existing daemon log and hand off to the runtime owner. Do not treat refusal as proof of release |
+| `app-server daemon start: exited with <n>: …`, or `no answer within 10s` | The start did not report success; another starter or an in-flight start is not ruled out | Preserve the error and check process identity. Do not run another start on an unknown outcome |
 | `app-server: …`, or `initialize: …` | The Codex CLI named by `serve --codex` (by default the one printed by `agent-bus codex-path`) won't start | Check that the file exists and runs ([install](install.md)) |
 | `thread/queue/list: …` or `thread/queue/add: …` with "no rollout found" or "session is archived" | The thread id is unknown on this machine, or the thread is archived | Check the id; a thread belongs to the machine whose `~/.codex` holds it |
 | `queue nudge: no answer within 6s`, or `the listing didn't end after … pages` | `serve`'s own app-server was slow, or the queue is unusually long | Watch whether it repeats |
 
 ## The Codex daemon is wedged
 
-A wedged daemon's socket still accepts a connection, but its requests get no answer. Every borrow waits for its deadline and backs off, and the other threads are skipped for that cycle. It is a known limit ([delivery](../architecture/delivery.md#for-codex-threads)), seen in operation with no recorded cause.
+An unresponsive daemon can still accept a connection. The timed-out borrow backs off and the cycle skips remaining borrows ([delivery](../architecture/delivery.md#for-codex-threads)). A lost reply does not show that the request failed, the writer exited, or its lock was released.
 
-1. Confirm it from the log: several addresses with `no answer within 15s` or `borrow: not tried`.
+1. Read the log for `no answer within 15s` and `borrow: not tried`; distinguish the request without a reply from the skipped ones.
 
    ```sh
    grep -E 'no answer within|not tried' ~/.agent-bus/agent-bus.log | tail -n 10
@@ -419,7 +419,7 @@ A wedged daemon's socket still accepts a connection, but its requests get no ans
 
    Expect none while the daemon is healthy. *Checked read-only 2026-10-28* for that; the wording during a wedge is *Unverified* (read in code).
 
-2. Check that the daemon process is alive and what it last logged.
+2. Check the process identity and existing daemon log. A process or socket listing is not proof of clean exit or released ownership.
 
    ```sh
    ps -axo pid,lstart,command | grep '[a]pp-server'
@@ -428,9 +428,7 @@ A wedged daemon's socket still accepts a connection, but its requests get no ans
 
    *Checked read-only 2026-10-28.*
 
-3. Restart it by hand, with the open-file limit raised ([operate](operate.md#the-codex-daemon-file-limit-and-restarts)). A wedged daemon may not exit on `SIGTERM`: operate's steps wait with a deadline and then escalate. A wedged daemon can't be drained, so the restart interrupts whatever it is running: turns that have started are lost, and pending nudges wait. Follow operate's last step to reopen the affected threads. *Unverified: there was no wedged daemon, and the running one is in use.*
-
-4. Verify: a later cycle logs `daemon accepted thread/resume` for the address and no `no answer`. That checks the daemon only. Verify execution and mail receipt separately as in [the missed wake steps](#a-codex-thread-isnt-woken). *Unverified, for the same reason.*
+3. Record the unresolved outcome and hand it to the runtime owner. Do not send another resume, start or stop, signal a process, or remove a lock based on a timeout. A later accepted borrow is still not turn or mail receipt. For an independently confirmed clean exit, see [same-thread resume](operate.md#resume-a-codex-thread-after-confirmed-clean-exit). Separately authorized [disruptive maintenance](operate.md#the-codex-daemon-file-limit-and-restarts) is not targeted recovery. *Unverified as an installed recovery procedure.*
 
 ### Attribute a Codex turn failure
 
@@ -440,14 +438,14 @@ Attribute the cause separately from confirming execution. Use the owning runtime
 | --- | --- |
 | The serving account or workspace is confirmed to differ from the intended one | Wrong route. Address that mismatch with the runtime owner. If the daemon is confirmed to be using an earlier login, see [the earlier login](#borrowed-turns-run-as-an-earlier-user) |
 | The serving route is confirmed correct and its quota exhaustion is confirmed | Genuine quota exhaustion on that route. Route the issue to the quota owner; it is not a reason to restart the daemon or change identity |
-| The native turn reports an authoritative policy refusal | Honor it. A policy refusal is not a retry trigger or a reason to change permissions or switch routes |
+| The native turn reports an authoritative policy refusal | Honor it. There is no eligible writer repair for the refused request. Do not repeat or redirect it, change permissions or routes to get it through, or ask a different executor to run it |
 | The serving route or the cause cannot be verified | Unknown cause. Record only what is confirmed, including any execution evidence; don't infer a wrong route or quota exhaustion from a credits error alone |
 
 *Unverified as a live procedure; the earlier-login example below is the platform observation.*
 
 ### Borrowed turns run as an earlier user
 
-The daemon was observed keeping its earlier login after a login change ([platforms: Codex](../platforms/codex.md#the-daemon)). The same turn failure said "Your workspace is out of credits"; the daemon's reported identity, not the error string, established the mismatch. Only after confirming that case and obtaining the runtime owner's authorization, [drain and restart the daemon](operate.md#the-codex-daemon-file-limit-and-restarts). Verify the intended route and confirm the original owner reads the pending mail. *Unverified as an installed recovery procedure.*
+The daemon was observed keeping its earlier login after a login change ([platforms: Codex](../platforms/codex.md#the-daemon)). Its reported identity, not the "out of credits" error, established the mismatch. Hand off a verified mismatch to the runtime owner. A login change or confirmed mismatch does not grant permission to restart a running or unknown writer. See [same-thread resume after confirmed clean exit](operate.md#resume-a-codex-thread-after-confirmed-clean-exit) for a qualifying stopped target. *Unverified as an installed recovery procedure.*
 
 ## Held by another session
 

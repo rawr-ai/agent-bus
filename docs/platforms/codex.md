@@ -259,7 +259,7 @@ A thread's writer lock is released when its app-server unloads it, and until som
 - **Stopping.** `codex app-server daemon stop` stops a daemon the managed lifecycle started. It left the SSH-started one running (verified live).
 - **The managed update loop restarts only a running daemon** (`app-server-daemon/src/update_loop.rs`, `try_restart_if_running`, read in 0.164.0-alpha.11.1). It survives `daemon stop`, and doesn't start the daemon again. On the other machine (0.165.0), with no SSH client starting one, a managed daemon was listening 2 s after a stop, once mail reached a thread there: `serve` started it (verified live 2026-10-28; who started it is inferred from these rules and its `--managed-daemon` command line).
 - **The daemon keeps the login it started with.** After `~/.codex/auth.json` changed to another user of the same workspace, the running daemon still reported the earlier user and that user's exhausted weekly limit, and the turns it ran failed with "Your workspace is out of credits", while a new process's turns succeeded. A restarted daemon used the current login (verified live 2026-10-28, bus host, 0.164.0-alpha.11.1).
-- **A daemon can wedge.** Its socket still accepts a connection, but requests get no answer within their deadline (observed in operation, with no cause or basis recorded; it needs restarting by hand, see [recover](../runbooks/recover.md)).
+- **A daemon can wedge.** Its socket can still accept a connection while requests get no answer within their deadline (observed in operation, with no cause or basis recorded). This does not establish writer exit; see [diagnose an unresponsive daemon](../runbooks/recover.md#the-codex-daemon-is-wedged).
 
 ## `codex exec`
 
