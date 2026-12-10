@@ -20,8 +20,8 @@ Use this when the bus misbehaves: each symptom, how to check it, the fix and how
 | On another machine, Fluree's port doesn't answer, but the bus host's does | The tunnel job and its log | [The tunnel is down](#the-tunnel-is-down) | The port answers; `serve`'s warnings stop |
 | A Claude session isn't woken for mail | Wake eligibility, plugin, and the original join result if available | [A Claude session isn't woken](#a-claude-session-isnt-woken) | A fresh direct test message starts a turn and the owner reads it |
 | A Codex thread doesn't act on its mail | The log lines for its address, its queue and its native turn history | [A Codex thread isn't woken](#a-codex-thread-isnt-woken) | The original owner reads the expected mail |
-| `Could not wake …: … no answer within 15s` for several threads | The daemon's process and log | [The Codex daemon is wedged](#the-codex-daemon-is-wedged) | The next cycle logs `Waking <address>` |
-| Borrowed turns fail with "out of credits", or run as the earlier user | Whether the Codex login changed since the daemon started | [Borrowed turns run as an earlier user](#borrowed-turns-run-as-an-earlier-user) | A borrowed turn succeeds |
+| `Codex wake step failed … no answer within 15s` for several threads | The daemon's process and log | [The Codex daemon is wedged](#the-codex-daemon-is-wedged) | The daemon accepts a borrow again |
+| A Codex turn reports credits, quota, model access or a policy refusal | The exact turn and the account/workspace serving it, not just the UI login | [Attribute a Codex turn failure](#attribute-a-codex-turn-failure) | The failure is attributed or left unknown; a recovery is verified by the original owner reading the mail |
 | A join is refused with "held by another session" | The refusal's facts about the holder | [Held by another session](#held-by-another-session) | `agent-bus peers` shows the address with the right owner |
 | A retained file-based release says "Cursor t=… is ahead of …" | The address's cursor file | [A cursor is ahead of the ledger](#a-cursor-is-ahead-of-the-ledger) | The read returns, and the warnings stop |
 | The offline `cursors` tool refuses a cursor format transition | The current installation, exact/legacy generation, and the refusal | [Cursor format transition refused](#cursor-format-transition-refused) | A reviewed conversion or export completes, or the installation stays held |
@@ -296,7 +296,7 @@ Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). The p
 
 ## A Codex thread isn't woken
 
-Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). `serve` wakes a Codex thread in two acts: it puts a nudge in the thread's queue, then asks the daemon to borrow the thread so that something runs it ([delivery](../architecture/delivery.md#codex-threads)). The log says which act stopped.
+Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). `serve` posts or finds a nudge, then asks the daemon to borrow eligible threads ([delivery](../architecture/delivery.md#codex-threads)). Its log describes those steps, not whether Codex ran the nudge or the owner read the mail. Older releases say `Waking` or `Still waking`; read those lines as attempts too.
 
 1. Read the log lines for the address, and pick the row.
 
@@ -307,13 +307,14 @@ Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). `serv
    | You see | Means | Do |
    | --- | --- | --- |
    | Nothing for the address, though mail arrived | Ambient mail may be held back by inactivity or mutes ([first checks](#before-diagnosing-a-missed-wake)). Or the join may lack its own `codexThreadId` or be from another installation. An old hostname-only join cannot wake after the upgrade | Check the [native join](launch-agents.md#start-a-codex-thread-the-bus-can-wake) and the [one-time upgrade](deploy-transitions.md#switch-to-stable-native-delivery). `agent-bus peers` shows the runtime and descriptive host, not the installation match |
-   | `Waking …: another Codex process holds its thread` | An app-server holds the thread and should run the nudge on its own poll (within about 10 s when idle, after the current turn when busy) | Wait, then step 3 |
-   | `Not borrowing …: <reason>` | The thread can't be borrowed, so its nudge waits until the thread is next loaded | The [reasons](#why-a-thread-isnt-borrowed) |
-   | `Could not wake …: <method>: <reason>. Next attempt in …` | A Codex step failed | The [failures](#why-a-wake-fails) |
+   | `Codex wake attempt …: …; daemon accepted thread/resume` | The daemon accepted the borrow; no turn was observed | Check the queue and owner history |
+   | `…; daemon reported an active writer` | The daemon reported a writer conflict; the log doesn't identify the writer or its turn | Step 3 |
+   | `Not borrowing …: <reason>` | The bus skipped the borrow; this doesn't say what another writer did | The [reasons](#why-a-thread-isnt-borrowed) |
+   | `Codex wake step failed …: <method>: <reason>. Next attempt in …` | A Codex step failed; a preceding queue observation still stands | The [failures](#why-a-wake-fails) |
    | `still has unread mail observed at least 80 minutes ago at the same read position` | The same eligible mail remains unread. This doesn't say whether a nudge ran or why the owner hasn't advanced | Step 2 for the queue, then step 3 or 4 for the owning thread |
    | `Not waking …: its Codex thread takes no direct input` | A subagent joined | [Launch agents](launch-agents.md#delegates-subagents-and-one-shot-runs) |
 
-   *Checked read-only 2026-10-28* for the first three kinds of line (older lines are worded differently); *Unverified* for the rest, which are read in code.
+   *Checked with queue and daemon fixtures* for the wake, reconcile and cleanup lines. *Unverified* on an installed service.
 
 2. See what waits in the thread's queue, without changing anything. This asks a short-lived Codex app-server of your own to list the queue, as `serve` does; it loads no thread.
 
@@ -322,29 +323,29 @@ Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). `serv
    ( printf '%s\n' \
      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"check","title":"check","version":"0"},"capabilities":{"experimentalApi":true}}}' \
      '{"jsonrpc":"2.0","method":"initialized"}' \
-     '{"jsonrpc":"2.0","id":2,"method":"thread/queue/list","params":{"threadId":"<thread id>","limit":100}}'
+     '{"jsonrpc":"2.0","id":2,"method":"thread/queue/list","params":{"threadId":"<thread id>","limit":100,"cursor":null}}'
      sleep 3 ) | "$codex_cli" app-server | grep '"id":2'
    ```
 
-   Expect each waiting item, whose text starts `[agent-bus] New messages for "<address>"` when it is a bus nudge; no items means nothing waits. An unknown thread answers "no rollout found". Reading `~/.codex/queue_1.sqlite` with `sqlite3 -readonly` also works, but its layout is Codex's own. *Checked read-only 2026-10-28* (the queue files were unchanged).
+   Each response is one page. Look for text starting `[agent-bus] New messages for "<address>"`. Repeat the request with the exact returned `result.nextCursor` as the JSON value of `params.cursor` until it is null or absent on a successful page. Do not infer absence from the first 100 rows. If a request fails, a cursor repeats, or you can't finish the listing, the queue observation is incomplete. Even after all pages, no match means only that none was seen during the listing: the queue can change while you look. Keep raw output local; it can contain the owner's input. *Checked read-only 2026-10-28* for the first-page read (queue files unchanged); continuation checked with protocol fixtures, not rehearsed against a live queue.
 
 3. If a nudge waits and nothing runs it, find who holds the thread, or whether it is interrupted.
-   - **A running `codex exec` holds it.** An `exec` run holds the thread's writer lock, so a borrow answers "held". It is neither unloaded nor necessarily interrupted. Don't count on the run to handle the nudge, or assume it can't: one observed `codex exec resume` run took a queued item and was cut off ([platforms: Codex](../platforms/codex.md#codex-exec) records the version and limits). Wait for the run to finish; the next borrow or reconcile after that handles it (5 minutes after the last attempt, then 15 and 60). Look for the run with `ps -axo pid,command | grep '[c]odex exec'`. If it exits mid-turn, the thread is left interrupted: the next case. *Unverified: no `exec` run was started. The case is read in `src/codex.ts` and the platform page.*
+   - **A running `codex exec` holds it.** An `exec` run holds the thread's writer lock, so a borrow reports an active writer. It is neither unloaded nor necessarily interrupted. Don't count on the run to handle the nudge, or assume it can't: one observed `codex exec resume` run took a queued item and was cut off ([platforms: Codex](../platforms/codex.md#codex-exec) records the version and limits). Wait for the run to finish, then look for what happened in the thread and at the next reconcile. Look for the run with `ps -axo pid,command | grep '[c]odex exec'`. If it exits mid-turn, the thread may be interrupted: the next case. *Unverified: no `exec` run was started. The case is read in `src/codex.ts` and the platform page.*
    - **Interrupted** (`its last turn was interrupted`). Codex runs no queued input after an interrupted turn until new input starts a turn ([platforms: Codex](../platforms/codex.md#an-interrupted-thread-runs-no-queued-input)). Type anything in the thread. *Unverified: needs a real thread.*
-   - **Loaded nowhere, and not interrupted.** A queued item runs within a second of the next load by any app-server. Open the thread: in the desktop for a Local thread, or `codex resume <thread id>` in a terminal. *Unverified: needs a real thread.*
+   - **Loaded nowhere, and not interrupted.** With the owner's authorization, open the thread in its original app: in the desktop for a Local thread, or `codex resume <thread id>` in a terminal. Inspect the turn; loading it is not proof that the queue ran. *Unverified: needs a real thread.*
    - **Held by the desktop** (the thread shows "open in another app" in a second window). Open each thread from one place: the desktop and the daemon both read `~/.codex`, but only one can be a thread's writer.
-   - **Held by the daemon, and you want to see it.** Attach from a terminal, with no restart: `codex resume --remote unix:// <thread id>`. In the desktop, use Retry once the run ends, not Fork, which splits the thread. *Unverified: `codex resume --help` accepts the flag, but it wasn't run on a real thread.*
+   - **Held by the daemon, and you want to see it.** Attach from a terminal, with no restart: `codex resume --remote unix:// <thread id>`. If the desktop shows the writer-lock dialog, use its Retry to reopen after release, not Fork. Reopening is not retrying a failed turn. *Unverified: `codex resume --help` accepts the flag, but it wasn't run on a real thread.*
 
-4. If the nudge no longer waits but the thread hasn't read, inspect that turn in the owning Codex app. Its terminal status and error are visible without reading the participant's inbox. An empty queue or an unloaded thread alone doesn't show that a turn ran or that a message was read.
+4. Inspect the exact original thread in the owning Codex app. Look for the matching nudge input and its turn status or error. Match by input id if available; otherwise use the input and incident timing, and leave the turn unconfirmed if they are ambiguous. A matching turn shows execution started, not that it completed or called `bus_read`. Confirm a read separately from its result or a linked reply. A missing queue item, either result of a cleanup delete, an accepted borrow or a writer conflict cannot prove execution. If history is unavailable or inconclusive, record execution as unknown rather than retrying on that evidence. Attribute only independently confirmed causes.
    - **Remote compaction failed.** Look for the Bus nudge as an input item, a terminal HTTP 400 with `model_not_in_accessible_catalog` during remote compaction, and no tool-call item in that turn. The nudge reached the thread; Codex failed before it called `bus_read` ([platform finding](../platforms/codex.md#the-shared-queue)). Give the Codex runtime owner the failing stage and error code, not the transcript or mail. *Checked read-only 2026-11-27.*
    - With the thread owner's authorization, select a model offered for **this thread on the current account route** in the owning app. Have the same owner read the pending mail. Don't retry the nudge, rejoin, take over the address or change global credentials. *Checked read-only 2026-11-27*: native history showed two successful `bus_read` turns after the authorized model change, not a linked reply or successful compaction on the rejected route.
-   - A turn that fails with "Your workspace is out of credits" is a different case: see [the earlier login](#borrowed-turns-run-as-an-earlier-user).
+   - For a credits, access or policy failure, [attribute the failure](#attribute-a-codex-turn-failure) before choosing a recovery.
 
 5. Verify that the original owner read the expected mail. For an independent wake check, let a disposable interactive owner go idle. Have another sender publish one fresh test message asking for a reply. Without prompting or rejoining the owner, confirm the new turn starts with the nudge, its consuming `bus_read` returns the exact message once, and the sender receives the reply linked by `replyTo`. **For the compaction case**, first confirm completed compaction in that owner's native history, before the send. Record the model route and whether compaction was manual or automatic. *Rehearsed 2026-11-27* on a disposable thread in the bundled Codex app-server after manual compaction on an alternate model. Automatic compaction on the originally rejected route remains *Unverified*.
 
 ### Why a thread isn't borrowed
 
-`Not borrowing …: <reason>` is logged once per run of joins, and again when the reason changes. [Delivery rule 9](../architecture/delivery.md#rules) says why each exists. An ineligible thread still gets its nudge and runs it when it is next loaded: this is a choice about waking an unloaded thread, not an error. *Unverified, this table: the reasons are read in `src/rollout.ts`.*
+`Not borrowing …: <reason>` is logged once per run of joins, and again when the reason changes. [Delivery rule 9](../architecture/delivery.md#rules) says why each exists. The bus still posts or finds the nudge before it checks eligibility. Borrow ineligibility doesn't tell you whether the nudge is still queued or has run in another writer. *Unverified, this table: the reasons are read in `src/rollout.ts`.*
 
 | Reason (start of the text) | What to do |
 | --- | --- |
@@ -360,7 +361,7 @@ Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). `serv
 
 ### Why a wake fails
 
-`Could not wake <address>: <method>: <reason>. Next attempt in <delay>.` The delay starts at 30 s and doubles to 5 minutes; mail stays unread meanwhile. *Unverified, this table: the reasons are read in `src/codex.ts`.*
+`Codex wake step failed for <address>: <method>: <reason>. Next attempt in <delay>.` If the queue add returned or a matching nudge was listed before the failure, the line says so. If the add timed out, its effect is unknown. The delay starts at 30 s and doubles to 5 minutes; the bus does not acknowledge mail here. The delay describes the existing wake loop, not a retry instruction for a failed native turn. *Unverified on an installed service; the reasons are read in `src/codex.ts`.*
 
 | Method and reason | Means | What to do |
 | --- | --- | --- |
@@ -394,11 +395,24 @@ A wedged daemon's socket still accepts a connection, but its requests get no ans
 
 3. Restart it by hand, with the open-file limit raised ([operate](operate.md#the-codex-daemon-file-limit-and-restarts)). A wedged daemon may not exit on `SIGTERM`: operate's steps wait with a deadline and then escalate. A wedged daemon can't be drained, so the restart interrupts whatever it is running: turns that have started are lost, and pending nudges wait. Follow operate's last step to reopen the affected threads. *Unverified: there was no wedged daemon, and the running one is in use.*
 
-4. Verify: the next cycle logs `Waking <address>` and no `no answer`. *Unverified, for the same reason.*
+4. Verify: a later cycle logs `daemon accepted thread/resume` for the address and no `no answer`. That checks the daemon only. Verify execution and mail receipt separately as in [the missed wake steps](#a-codex-thread-isnt-woken). *Unverified, for the same reason.*
+
+### Attribute a Codex turn failure
+
+Attribute the cause separately from confirming execution. Use the owning runtime's turn error and authoritative account/workspace evidence for the route that served that turn. Compare it with the owner-confirmed intended route. The desktop login, thread name, process age and the wording of a credits error are not that comparison. Keep credentials, raw responses and transcripts out of logs and reports.
+
+| Evidence | What to conclude and do |
+| --- | --- |
+| The serving account or workspace is confirmed to differ from the intended one | Wrong route. Address that mismatch with the runtime owner. If the daemon is confirmed to be using an earlier login, see [the earlier login](#borrowed-turns-run-as-an-earlier-user) |
+| The serving route is confirmed correct and its quota exhaustion is confirmed | Genuine quota exhaustion on that route. Route the issue to the quota owner; it is not a reason to restart the daemon or change identity |
+| The native turn reports an authoritative policy refusal | Honor it. A policy refusal is not a retry trigger or a reason to change permissions or switch routes |
+| The serving route or the cause cannot be verified | Unknown cause. Record only what is confirmed, including any execution evidence; don't infer a wrong route or quota exhaustion from a credits error alone |
+
+*Unverified as a live procedure; the earlier-login example below is the platform observation.*
 
 ### Borrowed turns run as an earlier user
 
-The daemon keeps the Codex login it started with ([platforms: Codex](../platforms/codex.md#the-daemon)). After the owner changes the login, borrowed turns run as the earlier user, and fail if that user's limit is used up: the turns saw "Your workspace is out of credits". Restart the daemon, draining it first ([operate](operate.md#the-codex-daemon-file-limit-and-restarts)); in the source's test every check then passed. *Unverified: needs a login change.*
+The daemon was observed keeping its earlier login after a login change ([platforms: Codex](../platforms/codex.md#the-daemon)). The same turn failure said "Your workspace is out of credits"; the daemon's reported identity, not the error string, established the mismatch. Only after confirming that case and obtaining the runtime owner's authorization, [drain and restart the daemon](operate.md#the-codex-daemon-file-limit-and-restarts). Verify the intended route and confirm the original owner reads the pending mail. *Unverified as an installed recovery procedure.*
 
 ## Held by another session
 
