@@ -54,6 +54,12 @@ A thread has one writer: the app-server holding its lock (verified live with two
 
 What a person sees (read in code): the TUI shows a read-only view, "This thread is open elsewhere". The desktop shows "This is open in another app", with **Retry** and **Fork chat**.
 
+**Live status belongs to the answering app-server.** On 2026-12-10, two official macOS Codex 0.174.0 stdio app-servers shared a disposable home with networking denied and no credentials or queued input. For the same synthetic rollout, the app-server that held the thread reported `idle`, the independent reader reported `notLoaded`, and the holder still reported `idle`. No turn ran. An independent reader's `notLoaded` does not mean the thread is unloaded everywhere; queue inspection is not proof that a writer is idle or can be restarted.
+
+**An `interrupted` response need not be a recorded interruption.** [`thread/read`](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server/src/request_processors/thread_processor.rs#L3275-L3319) combines persisted data with the answering process's runtime state. When that process sees no active thread, it [projects `inProgress` turns as `interrupted`](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server/src/request_processors/thread_lifecycle.rs#L1600-L1614). In a separate check on macOS Codex 0.174.0, 2026-12-10, `thread/read` with turns reported `notLoaded` in two network-denied disposable homes: `interrupted` for a synthetic rollout with only `task_started`, and `completed` when the same turn also had `task_complete`. No thread was resumed and neither rollout changed. This checks the stored-only view, not the behavior of a turn running on another app-server.
+
+**Read in code, Codex 0.174.0:** On the owner, `activeFlags` of [`waitingOnApproval` or `waitingOnUserInput`](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server/src/thread_status.rs#L432-L456) mean that runtime is waiting, not that the requested operation ran or completed. These flags were not exercised in the disposable checks.
+
 
 ## How long a thread stays loaded
 

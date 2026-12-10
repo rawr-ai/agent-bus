@@ -272,7 +272,7 @@ So for a routine restart, drain first (step 3). A wedged or failing daemon can't
 
    Each thread an app-server has loaded holds a lock file there; the lines with the daemon's pid are its threads. Expect lock files held by the desktop's app-server and the daemon. *Checked read-only 2026-10-28.*
 
-3. Drain it. For each of those threads, ask whoever works in it whether a turn is running, and wait until it has ended. List any pending queue items of the thread with the read-only listing in [recover](recover.md#a-codex-thread-isnt-woken), step 2, so you know what will wait. *Unverified: no way was found to read a turn's state from outside; the running daemon was not touched.*
+3. Drain it. For each of those threads, ask whoever works in it to check the owning app and wait for the turn to end, including any pending approval or user input. List pending queue items with the read-only listing in [recover](recover.md#a-codex-thread-isnt-woken), step 2, so you know what will wait. A queue listing or `thread/read` from another app-server does not establish that the thread is idle. If the owner's state is unknown, do not call the daemon drained. *Unverified: the running daemon was not touched; observer scope was checked in the [disposable Codex fixture](../platforms/codex.md#one-writer-per-thread).*
 
 4. Stop competing starters first. A desktop SSH project that reconnects starts an unmanaged daemon within about 5 s of a stop, with that connection's limit ([platforms: Codex](../platforms/codex.md#the-daemon)). List the proxies that reach this daemon, ask whoever owns each SSH project to close it, and wait for them to go.
 
