@@ -44,9 +44,9 @@ try {
       defaultCodex(),
       ...process.argv.slice(2),
     ],
-    { env: { HOME: queueHome, CODEX_HOME: queueHome }, stderr: "inherit" }
+    { env: { HOME: queueHome, CODEX_HOME: queueHome }, stdout: "inherit", stderr: "inherit" }
   );
-  if (!result.success) throw new Error("the queue round trip failed");
+  if (!result.success) throw new Error("Codex queue or owner-scope qualification failed");
   console.log(`Codex ${pin} exposes the Bus app-server methods`);
 } finally {
   rmSync(home, { recursive: true, force: true });
