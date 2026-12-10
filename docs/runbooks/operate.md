@@ -245,87 +245,39 @@ For a source installation, use the full installer when service provisioning must
 
 2. To change it, the owner edits that line: a top-level key (not in a profile), in whole seconds. It is the owner's setting, so it is described here and not run. Whether an edit applies without a daemon restart is read in code, not tested. *Unverified: not run.*
 
+## Resume a Codex thread after confirmed clean exit
+
+This is a manual procedure for one specifically authorized original thread on the managed daemon. A single host operator must be able to establish every condition below. If any is false or unknown, do not act. A running or unidentified writer, a lost reply, and a provider refusal are not eligible. Desktop-local and unmanaged SSH writers need their own evidence and procedure.
+
+1. Identify the host, prior managed writer, exact original thread and owner's intended account and workspace. Confirm the writer exited cleanly and its ownership was released. Keep the original thread, queue, address and cursor. Establish control over competing borrowers and reconnectors, including `serve` and SSH projects, and keep that control through resume. A missing process or socket, idle status, or a TUI Close action is not a substitute for those checks. *Unverified as a combined installed procedure.*
+2. Before a needed start, require a positively stopped, preprovisioned managed service with known launch configuration, no outstanding native recovery handoff, no saved overrides that start would discard, and no uncontrolled updater or replacement. If any check is false or unknown, leave it to the runtime owner; do not delete the handoff or edit the configuration to pass. Use the existing `codex app-server daemon start` on that host. Verify the actual managed writer and its selection before resuming. If startup reports an existing daemon, loses its reply, or the selection cannot be verified, stop without retrying. *Unverified as an installed procedure.*
+3. With the owner's authorization, resume that same ID once in its owning client, not a fork. Resume can execute pending input; authorize that effect before opening the thread. A lost reply leaves the outcome unknown; do not repeat the resume. Check the preserved queue, matched native execution, and original owner's read separately. *Rehearsed 2026-12-10* for same-thread continuity, one execution of preserved input and an owner read in a disposable Darwin fixture; the combined installed procedure remains *Unverified*.
+
 ## The Codex daemon: file limit and restarts
 
-The facts are in [platforms: Codex](../platforms/codex.md#the-daemon): the daemon inherits the open-file limit of whatever started it, so it can fail with `Too many open files` as threads load; `daemon restart` refuses a daemon Codex didn't start itself; and a desktop SSH project starts an unmanaged daemon of its own. Restart it when it hits the limit, after a Codex login change, or when it is [wedged](recover.md#the-codex-daemon-is-wedged).
+This section is for separately authorized host maintenance, not targeted recovery. The daemon inherits the open-file limit of whatever started it ([platforms: Codex](../platforms/codex.md#the-daemon)). A stop can unload every thread on that daemon and interrupt active turns. A file-limit failure, login change or [lost reply](recover.md#the-codex-daemon-is-wedged) never authorizes a restart. No provider refusal qualifies for this maintenance as a way to retry its request.
 
-**A restart can lose work.** `serve`, the desktop's SSH projects and the TUI all share the daemon, and a stop unloads every thread on it. What survives depends on where the work is:
-- **A pending queue item** (a nudge or the owner's own) is in `~/.codex/queue_1.sqlite`, so it survives. It runs when a thread is next loaded, unless the thread's last turn was interrupted: then it waits for new input ([platforms: Codex](../platforms/codex.md#an-interrupted-thread-runs-no-queued-input)).
-- **A turn that has started is lost.** Codex deletes a queue item when its turn starts, so nothing remains to run again; and a turn that has already read its mail leaves no unread mail, so `serve`'s reconciles don't retry it. A stop and start may not resume the turn at all (unverified).
-
-So for a routine restart, drain first (step 3). A wedged or failing daemon can't be drained: accept the interruption, and reopen its threads afterwards (step 7).
-
-1. See which daemon runs, and how it was started.
+1. Identify the exact host, process and affected threads before deciding scope.
 
    ```sh
    ps -axo pid,lstart,command | grep '[a]pp-server'
-   codex app-server daemon version
-   ```
-
-   A daemon started with `--managed-daemon` is managed. One started as `app-server --listen unix://` was started by a desktop SSH project. Expect the daemon beside the desktop's own app-server. *Checked read-only 2026-10-28.*
-
-2. See which threads the daemon holds, so you know what a restart drops.
-
-   ```sh
    lsof +D ~/.codex/thread-writer-locks
-   ```
-
-   Each thread an app-server has loaded holds a lock file there; the lines with the daemon's pid are its threads. Expect lock files held by the desktop's app-server and the daemon. *Checked read-only 2026-10-28.*
-
-3. Drain it. For each of those threads, ask whoever works in it to check the owning app and wait for the turn to end, including any pending approval or user input. List pending queue items with the read-only listing in [recover](recover.md#a-codex-thread-isnt-woken), step 2, so you know what will wait. A queue listing or `thread/read` from another app-server does not establish that the thread is idle. If the owner's state is unknown, do not call the daemon drained. *Unverified: the running daemon was not touched; observer scope was checked in the [disposable Codex fixture](../platforms/codex.md#one-writer-per-thread).*
-
-4. Stop competing starters first. A desktop SSH project that reconnects starts an unmanaged daemon within about 5 s of a stop, with that connection's limit ([platforms: Codex](../platforms/codex.md#the-daemon)). List the proxies that reach this daemon, ask whoever owns each SSH project to close it, and wait for them to go.
-
-   ```sh
    ps -axo pid,ppid,command | grep '[a]pp-server proxy'
    ```
 
-   Expect one line per SSH project or terminal client connected. *Checked read-only 2026-10-28* (the listing); *Unverified* that closing the projects prevents the restart.
-
-5. Stop the daemon, and wait, with a deadline, until the old process and its socket listener have gone. A daemon that is still answering makes the next `daemon start` report that one is already running, and the old process can then exit with no replacement (read in Codex's pinned source). If it is managed, stop it with `codex app-server daemon stop`; otherwise:
-
-   ```sh
-   old=<daemon pid>
-   sock=$(readlink ~/.codex/app-server-control/app-server-control.sock)
-   kill -TERM $old
-   for i in $(seq 1 30); do kill -0 $old 2>/dev/null || break; sleep 1; done
-   kill -0 $old 2>/dev/null && echo "still running"
-   lsof -nU 2>/dev/null | grep "$sock"
-   ```
-
-   Expect no "still running" and no output from `lsof`. `daemon stop` leaves an SSH-started daemon running, so use `kill`. If it is still running after 30 s, escalate with `kill -KILL $old`. That ends it without letting it finish: whatever it had not yet written is lost, such as the last events of running turns, and its socket file is left behind (a stale socket refuses connections, which `serve` reads as "no daemon"). *Unverified* for the stop: the running daemon is in use. The `readlink` and `lsof` forms ran read-only on it (*Checked read-only 2026-10-28*).
-
-6. Start it from a shell with the limit raised. The subshell keeps the raised limit to itself. If it reports a daemon already running, the old one has not gone: go back to step 5.
+   The process and lock listings help locate the writer; they do not prove the socket's owner or that its work can be interrupted. The native managed lifecycle does not control Desktop-local or unmanaged SSH writers. If those are affected, use their separately authorized owning-runtime procedure. *Listings checked read-only 2026-10-28.*
+2. Have each owner verify that its turns, approvals and input waits have settled. An independent queue listing or projected status cannot establish a drain. Control competing starts and reconnections, including `serve` and SSH projects, before continuing. Do not automate TUI Close as a detach. If drainage or control cannot be established, do not do a routine restart. Explicit incident authorization to interrupt identified work is a separate decision; a timeout cannot grant it. *Unverified as a combined installed procedure; observer scope was checked in a [disposable fixture](../platforms/codex.md#one-writer-per-thread).*
+3. In the authorized window, use `codex app-server daemon stop` only for the verified managed daemon. A managed stop can discard a native recovery handoff; if one may be pending, leave the decision to the runtime owner unless the incident authorization explicitly accepts that loss. Observe the stop outcome, prior process exit, listener and released ownership before another start. A lost reply or deadline leaves the outcome unknown; do not retry or escalate automatically. A disruptive incident escalation requires separate explicit authorization for the re-identified process and the work it may interrupt. Forced termination is not a clean exit. *Unverified as an installed stop or escalation.*
+4. After a confirmed stop, with competing starts controlled and the start checks in [step 2 above](#resume-a-codex-thread-after-confirmed-clean-exit) satisfied, start the intended managed daemon once. If this is file-limit maintenance, start it with the approved soft limit; for example:
 
    ```sh
    (ulimit -S -n 10240 && codex app-server daemon start)
    ```
 
-   Expect a child shell's soft limit to go from 2048 to 10240 (*Rehearsed 2026-10-28* for the limit). The daemon start is *Unverified*: the running daemon is in use.
+   If it reports an existing daemon or doesn't answer, verify the current writer independently; do not stop the winner or loop. *Rehearsed 2026-10-28* for the shell limit; the installed restart is *Unverified*.
+5. Verify the new managed process and its selection. An open-descriptor count measures use, not the limit. A later accepted borrow says only that the daemon answered, not that a turn or mail read ran. Leave each affected thread's reopening to its owner with explicit approval; opening may execute pending input. *Unverified as an installed maintenance procedure.*
 
-7. Verify that a new daemon is running, and that you started it. The pid must differ from `$old`. A daemon you started with `daemon start` has `--managed-daemon` in its command line; one without it is an SSH project's, with a low limit, which won the race: stop it and repeat from step 4. The daemon runs in a session of its own, so its parent is `launchd` and says nothing about who launched it; the command line does.
-
-   ```sh
-   ps -axo pid,lstart,command | grep '[a]pp-server'
-   codex app-server daemon version
-   ```
-
-   *Checked read-only 2026-10-28* for the listing and the parent being `launchd`; *Unverified* for the result of a restart.
-
-8. Check the limit. No unprivileged command shows another process's open-file limit on macOS: `launchctl procinfo <pid>` refuses without root (*Checked 2026-10-28*), and what it prints with root is *Unverified*. So the limit itself is *Unverified*. A count of the daemon's open descriptors is only utilisation, how close it is to the limit, and a low count proves nothing. Watch for the failure itself.
-
-   ```sh
-   lsof -p <daemon pid> | wc -l
-   grep -c 'Too many open files' ~/.codex/app-server-control/app-server.log
-   ```
-
-   *Unverified: the running daemon was not touched.*
-
-9. Verify and reopen. Send a message to a Codex test address, or wait for the next reconcile, and look for `daemon accepted thread/resume` in `serve`'s log. That verifies the daemon can borrow again; [check receipt separately](recover.md#a-codex-thread-isnt-woken). Then open each thread that was mid-turn: look at its last turn, and give it new input if it was cut off, since an interrupted thread runs no queued input. *Unverified: needs a Codex session.*
-
-What not to do:
-- **Don't add a launchd job for the daemon.** Keep Codex's own `start` and `stop`. `daemon bootstrap` installs no login item and hasn't been qualified for restarts after a reboot. Nothing starts the daemon at boot: the CLI, SSH proxies and `serve` start it on first use.
-- **Don't archive or delete a thread to release it.** To reach a thread the daemon holds, see [recover](recover.md#a-codex-thread-isnt-woken).
+Do not add a second supervisor or delete, archive or unlock a thread to recover it.
 
 ## Run an isolated bus for checks
 
