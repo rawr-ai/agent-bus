@@ -10,14 +10,14 @@ This folder holds the behaviour of Bun, Codex, Claude Code, Antigravity and Flur
 
 ## Installed versions
 
-What was installed on 2026-10-27, read on both machines with the read-only commands in the last column. Installed is not the same as qualified: a finding holds for the version it was observed on, which the [findings table](#version-sensitive-findings) names.
+The 2026-10-27 baseline was read on both machines with read-only commands. Rows with later checks give their own dates. Installed is not the same as qualified: a finding holds for the version it was observed on, which the [findings table](#version-sensitive-findings) names.
 
 | Component | Bus host | Other machine | How to check |
 | --- | --- | --- | --- |
 | macOS | 27.0.1 | 27.0 | `sw_vers` |
 | Bun bound by the launcher and running `serve`, release binding checked 2026-11-11 | 1.4.4+38afee6c8 | 1.4.4+38afee6c8 | The release's copied executable named in `~/.local/bin/agent-bus`, with `--revision`; waiting hooks may retain the previous binding |
 | Bun on `PATH`, intentionally unchanged by the agent-bus upgrade | 1.3.14 | 1.3.14 | `bun --version`; agent-bus doesn't use it |
-| Fluree | 4.2.4 | Not installed: reaches the bus host's server through the tunnel | `fluree --version` |
+| Fluree transaction server | 4.2.9, running service checked read-only 2026-12-10 UTC | Reaches the bus host's server through the tunnel | Check the running job's PID and program with `launchctl print gui/$(id -u)/ai.rawr.agent-bus.fluree`, then check that program with `--version`. Plain `fluree --version` checks only the CLI on `PATH` |
 | Codex CLI on `PATH` | 0.165.0-alpha.1.2 as of 2026-10-28 (0.164.0-alpha.11.1 on 2026-10-27) | 0.164.0 | `codex --version` |
 | Codex CLI bundled in the desktop app (what `serve` runs) | 0.166.0-alpha.6 as of 2026-11-05 | 0.166.0-alpha.6 as of 2026-11-05 | `<bundled path> --version` ([Codex](codex.md#the-bundled-cli-and-private-app-servers)) |
 | Codex app-server daemon | 0.164.0-alpha.11.1; since 2026-10-28 the desktop's bundled CLI, started under a desktop SSH project's connection, as of 2026-10-28 ([Codex](codex.md#the-daemon)) | 0.165.0, the managed package | `codex app-server daemon version`, and `ps` for which binary runs |
