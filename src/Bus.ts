@@ -35,6 +35,7 @@ import {
   MAX_ASSOCIATED_ADDRESS_BYTES,
   MAX_ASSOCIATION_BYTES,
   Message,
+  MessageReferences,
   type MuteScope,
   NotJoined,
   NotOwner,
@@ -187,6 +188,8 @@ export interface PublishInput {
   readonly body: string;
   readonly subject?: string | undefined;
   readonly replyTo?: string | undefined;
+  readonly issueRef?: Message["issueRef"];
+  readonly prRef?: Message["prRef"];
   /**
    * Audience members to wake despite inactivity or mutes, or "all" of those who would otherwise
    * be suppressed, which first returns NOT_SENT with that set and a digest to `confirm`.
@@ -640,7 +643,10 @@ const intentOf = (command: {
  * its id, time or origin. A NOT_SENT digest hashes exactly this.
  */
 const sendIntentOf = (
-  draft: Pick<Message, "from" | "to" | "subject" | "body" | "kind" | "replyTo">,
+  draft: Pick<
+    Message,
+    "from" | "to" | "subject" | "body" | "kind" | "replyTo" | "issueRef" | "prRef"
+  >,
   bypass: ReadonlyArray<string>
 ) =>
   canonicalJson({
@@ -650,6 +656,8 @@ const sendIntentOf = (
     body: draft.body,
     kind: draft.kind,
     replyTo: draft.replyTo,
+    issueRef: draft.issueRef,
+    prRef: draft.prRef,
     bypass,
   });
 
@@ -1197,6 +1205,16 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
         const read = yield* ledger.presenceAt();
         const all = latestPresences(read.entries);
         const sender = yield* owns(all);
+        const references = Schema.decodeUnknownOption(MessageReferences)({
+          ...optional("issueRef", input.issueRef),
+          ...optional("prRef", input.prRef),
+        });
+        if (Option.isNone(references)) {
+          return yield* new InvalidQuery({
+            message:
+              "An issue or pull request reference is invalid. Use a scoped namespace, exact id and, if needed, a canonical HTTPS URL. Nothing was written.",
+          });
+        }
         yield* touch(input.from);
         const lacking = lackingWake(all, input.from, input.to);
         const { listed, unlisted } = listWithin(lacking, WAKE_LISTED_BYTES);
@@ -1223,12 +1241,13 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
           body: input.body,
           ...optional("subject", input.subject),
           ...optional("replyTo", input.replyTo),
+          ...references.value,
           origin: yield* originFor(sender.cwd, hostOf),
         });
         const mismatch = (id: string) =>
           new InvalidQuery({
             code: "IDENTITY_MISMATCH",
-            message: `operation ${id} already names another entry than this send: another sender, audience, subject, body, replyTo or pierce. Nothing was written; use a new operation for a new message.`,
+            message: `operation ${id} already names another entry than this send: another sender, audience, subject, body, replyTo, work reference or pierce. Nothing was written; use a new operation for a new message.`,
           });
         const unconfirmed = (id: string) =>
           new LedgerError({
@@ -1236,7 +1255,8 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
           });
         /**
          * Whether a stored entry is this send: the same sender, `to` exactly as given (order and
-         * duplicates included, as the digest hashes it), subject, body, replyTo and pierce set.
+         * duplicates included, as the digest hashes it), subject, body, replyTo, work references
+         * and pierce set.
          * A named pierce compares as it is stored. A pierce of all is the stored set this call's
          * `confirm` names, so a retry is decided by what was sent, not by the set now; without
          * `confirm` it is not the confirmed send.

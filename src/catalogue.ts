@@ -13,7 +13,9 @@ import {
   MAX_ASSOCIATION_BYTES,
   type Message,
   MessageJson,
+  MessageReferences,
   MuteScope,
+  messageReferences,
   OrientationId,
   QueryCapacity,
   Runtime,
@@ -60,10 +62,10 @@ import { largestFitting, PREFIXES, READABLE_PREDICATES } from "./sparql.ts";
  */
 
 /**
- * Bumped by any change to an operation's rows, order, unit, defaults or arguments that applies
- * across the catalogue. A change confined to one operation's continuation is revised locally
- * instead, in that operation's cursor variant (SEARCH_REVISION), so other operations' cursors and
- * pinned first pages stay valid.
+ * Bumped by incompatible changes to rows, order, unit, defaults or arguments that apply across
+ * the catalogue. Additive row fields leave the cut and continuation keys intact. A change to one
+ * operation's continuation is revised locally in its cursor variant (SEARCH_REVISION), so other
+ * operations' cursors and pinned first pages stay valid.
  */
 export const CATALOGUE_VERSION = 1;
 /**
@@ -99,6 +101,7 @@ export const EntryRow = Schema.Struct({
   subject: Schema.optionalKey(Text),
   body: Text,
   replyTo: Schema.optionalKey(Text),
+  ...MessageReferences.fields,
   origin: Schema.optionalKey(
     Schema.Struct({
       host: Text,
@@ -128,6 +131,7 @@ const entryRow = (message: Message, t: number): EntryRow => ({
   body: message.body,
   ...(message.subject === undefined ? {} : { subject: message.subject }),
   ...(message.replyTo === undefined ? {} : { replyTo: message.replyTo }),
+  ...messageReferences(message),
   ...(message.origin === undefined
     ? {}
     : {

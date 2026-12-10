@@ -6,6 +6,7 @@
 // The oracle is the file itself, parsed here: how many lines hold an entry with the id, and
 // whether the file changed at all. It never goes through the Ledger reads under test.
 import { afterAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -200,6 +201,45 @@ const mismatch = (result: Outcome<unknown>) => {
 };
 
 describe("publish with an operation (jsonl)", () => {
+  test(
+    "pierce confirmation preserves the legacy digest and binds both work references",
+    async () => {
+      const { bus, text, stored } = await world();
+      await bus.activity(receiver, "inactive");
+      const call = {
+        operation: Bun.randomUUIDv7(),
+        body: "confirm",
+        to: ["*"],
+        pierce: "all" as const,
+      };
+      const issueRef = { namespace: "linear/acme", id: "API-42" };
+      const prRef = { namespace: "github/acme/api", id: "42" };
+      const before = text();
+      const bare = preview(await bus.publish(call));
+      const legacyIntent = JSON.stringify({
+        body: call.body,
+        bypass: [receiver],
+        from: sender,
+        kind: "message",
+        to: call.to,
+      });
+      expect(bare.digest).toBe(createHash("sha256").update(legacyIntent).digest("hex"));
+      const one = preview(await bus.publish({ ...call, issueRef, confirm: bare.digest }));
+      const both = preview(await bus.publish({ ...call, issueRef, prRef, confirm: one.digest }));
+      expect(both.bypass).toEqual([receiver]);
+      expect(new Set([bare.digest, one.digest, both.digest]).size).toBe(3);
+      expect(text()).toBe(before);
+      const first = sent(await bus.publish({ ...call, issueRef, prRef, confirm: both.digest }));
+      expect(first.message).toMatchObject({ issueRef, prRef, pierce: [receiver] });
+      const written = text();
+      mismatch(await bus.publish({ ...call, prRef, confirm: both.digest }));
+      mismatch(await bus.publish({ ...call, issueRef, confirm: both.digest }));
+      expect(text()).toBe(written);
+      expect(stored(call.operation)).toBe(1);
+    },
+    TIMEOUT
+  );
+
   test(
     "the same send twice is stored once and returns the original id and ts, replayed",
     async () => {
@@ -663,6 +703,14 @@ describe("publish with an operation (jsonl)", () => {
       const first = sent(await bus.publish({ ...call, operation }));
       expect(messageCarrierBytes([first.message])).toBe(bytes);
       expect(stored(operation)).toBe(1);
+      const issueRef = { namespace: "linear/acme", id: "API-42" };
+      const beforeReference = text();
+      mismatch(await bus.publish({ ...call, operation, issueRef }));
+      const freshWithReference = refused(
+        await bus.publish({ ...call, operation: Bun.randomUUIDv7(), issueRef })
+      );
+      expect(freshWithReference.message).toContain("This message is too large");
+      expect(text()).toBe(beforeReference);
 
       // The same holder's origin grows past what the bound left: the stored send still answers.
       host.name = `${host.name}-with-a-longer-name`;
@@ -744,6 +792,16 @@ describe("publish with an operation (jsonl)", () => {
           expect(ok.message.pierce).toEqual([receiver]);
           expect(storedReadBytes(ok.message)).toBe(size);
           expect(fits.stored(ok.message.id)).toBe(1);
+          const beforeReference = fits.text();
+          const tooLarge = refused(
+            await fits.bus.publish({
+              ...call,
+              ...(named ? { operation: Bun.randomUUIDv7() } : {}),
+              prRef: { namespace: "github/acme/api", id: "42" },
+            })
+          );
+          expect(tooLarge.message).toContain(`over the ${size}-byte limit`);
+          expect(fits.text()).toBe(beforeReference);
 
           const over = await world({}, host, size - 1);
           const before = over.text();

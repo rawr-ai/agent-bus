@@ -75,6 +75,48 @@ export class Presence extends Schema.Class<Presence>("Presence")({
   associations: Schema.optionalKey(Schema.Array(Association)),
 }) {}
 
+/** An external identity, not a snapshot of the issue or pull request. */
+const WorkReference = Schema.Struct({
+  namespace: Schema.String.check(
+    Schema.isMaxLength(256),
+    Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9._-]+)+$/)
+  ).annotate({
+    description:
+      "Case-sensitive provider and source scope, such as linear/acme or github/acme/api. Include the tenant, host or repository needed to make the id unambiguous.",
+  }),
+  id: Schema.String.check(Schema.isMaxLength(256), Schema.isPattern(/^[^\s\p{Cc}]+$/u)).annotate({
+    description: "The exact stable id in that namespace, as a nonempty string without whitespace.",
+  }),
+  url: Schema.optionalKey(
+    Schema.String.check(
+      Schema.isMaxLength(2048),
+      Schema.isPattern(/^https:\/\/[^/\s\p{Cc}@?#\\]+(?:\/[^\s\p{Cc}?#\\]*)?$/u),
+      Schema.makeFilter((value) => URL.canParse(value), {
+        expected: "an absolute HTTPS URL with no credentials, query or fragment",
+      })
+    ).annotate({
+      description:
+        "Optional canonical HTTPS link to the item, without credentials, query or fragment. The bus never fetches it.",
+    })
+  ),
+});
+
+export const MessageReferences = Schema.Struct({
+  issueRef: Schema.optionalKey(
+    WorkReference.annotate({
+      description: "An explicit reference to an external issue or work item, from any provider.",
+    })
+  ),
+  prRef: Schema.optionalKey(
+    WorkReference.annotate({ description: "An explicit reference to an external pull request." })
+  ),
+});
+
+export const messageReferences = ({ issueRef, prRef }: typeof MessageReferences.Type) => ({
+  ...(issueRef === undefined ? {} : { issueRef }),
+  ...(prRef === undefined ? {} : { prRef }),
+});
+
 /**
  * One ledger entry. Recipients in `to` are addresses, `#topic` for topic
  * subscribers, or `*` for every peer.
@@ -94,6 +136,7 @@ export class Message extends Schema.Class<Message>("Message")({
   replyTo: Schema.optionalKey(
     Schema.String.annotate({ description: "The id of the message it answers." })
   ),
+  ...MessageReferences.fields,
   origin: Schema.optionalKey(Origin),
   presence: Schema.optionalKey(Presence),
   /**
