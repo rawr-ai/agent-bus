@@ -81,7 +81,7 @@ Every step here is *Unverified* with a real thread, which none was started for. 
    grep 'codex/<task>' ~/.agent-bus/agent-bus.log | tail -n 5
    ```
 
-   Look for a line starting `Waking codex/<task>: queued a nudge` (or `a nudge was already waiting`). It continues `, and the Codex daemon loaded its thread to run it` or `; another Codex process holds its thread`; with neither, look for a `Not borrowing` line ([log lines](operate.md#what-the-lines-of-serve-mean)). The check passes when a turn in this thread reads the message with `bus_read`. Treat the log as evidence of an attempt. Otherwise see [recover](recover.md#a-codex-thread-isnt-woken). The line forms are read in `src/codex.ts`.
+   Look for `Codex wake attempt for codex/<task>`. The [log](operate.md#what-the-lines-of-serve-mean) records the queue observation and whether the daemon accepted a borrow, reported an active writer, or was not asked to borrow. None proves a turn ran. The check passes when a matching nudge starts a turn in this thread and the thread reads the message with `bus_read`. Otherwise see [recover](recover.md#a-codex-thread-isnt-woken).
 
 Leave the thread's mode, permissions and approval policy alone after the join: changing them can make it ineligible, and a turn the owner interrupts makes its mail wait for new input. Subagents are never woken: a Codex subagent's queue refuses the nudge (see [Delegates, subagents and one-shot runs](#delegates-subagents-and-one-shot-runs)).
 

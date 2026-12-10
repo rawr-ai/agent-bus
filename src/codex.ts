@@ -262,9 +262,8 @@ const connectDaemon = (socket: string, timeout: Duration.Duration) =>
   });
 
 /**
- * What a borrow found: the daemon has the thread loaded, freshly or already,
- * or another process holds it, which runs the queue itself unless it is a
- * running `codex exec`.
+ * The daemon accepted the resume or reported an active writer. Neither
+ * result observes whether a queued item started a turn.
  */
 export type Borrowed = "loaded" | "held";
 
@@ -320,12 +319,11 @@ export const startDaemon = (
   );
 
 /**
- * Borrows threads through the daemon: it asks the daemon to load the thread,
- * which runs whatever waits in its queue, to let it go a few seconds after it
- * goes idle, and then unsubscribes and disconnects. It starts or steers no
- * turn and waits for none. The writer lock decides the rest: a thread another
- * process holds is refused, and that process runs its queue. A daemon that
- * isn't listening is started once, within one deadline for the whole load.
+ * Asks the daemon to load a thread for its queue to run and release it a few
+ * seconds after it goes idle, then unsubscribes and disconnects. It starts or
+ * steers no turn and waits for none. The writer lock refuses a thread another
+ * process holds. A daemon that isn't listening is started once, within one
+ * deadline for the whole load.
  */
 export const daemonBorrower = (options: {
   readonly socket: string;
@@ -635,6 +633,8 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       // The bus hands over the subscriber as it is now, under the address's lock;
       // what happens belongs to that subscriber, which may have rejoined since `peer` was read.
       let attempted: Subscriber = peer;
+      // Keep the queue observation even if the later rollout lookup or borrow fails.
+      let queueObservation: string | undefined;
       const current = () => {
         const hold = holds.get(peer.address);
         return hold !== undefined && carries(hold, attempted) ? hold : undefined;
@@ -703,7 +703,9 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
                 text.startsWith(nudgeHead(subscriber.address))
               );
               if (!waiting) update({ posted: postedOf(yield* queue.add(threadId, ours)) });
-              return { added: !waiting, stored: yield* queue.rollout(threadId) };
+              const observation = waiting ? "matching nudge listed" : "queue add returned";
+              queueObservation = observation;
+              return { added: !waiting, observation, stored: yield* queue.rollout(threadId) };
             })
           ).pipe(timeLimit("queue nudge", NUDGE_TIMEOUT));
           return { threadId, coverage, reconciles: again ? covered.reconciles + 1 : 0, ...queued };
@@ -722,22 +724,22 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
             Effect.gen(function* () {
               const queue = yield* openQueue;
               const item = (yield* queue.list(threadId)).find(({ id }) => id === posted.id);
-              if (item === undefined) return "it had already run";
+              if (item === undefined) return "recorded nudge not listed";
               if (
                 item.clientUserMessageId !== posted.clientUserMessageId ||
                 item.text !== posted.text
               ) {
-                return "it was edited, so it was left";
+                return "listed item no longer matched; left unchanged";
               }
               return (yield* queue.remove(threadId, posted.id))
-                ? "removed it"
-                : "it had already run";
+                ? "Codex reported deletion"
+                : "Codex did not confirm deletion";
             })
           ).pipe(timeLimit("remove nudge", NUDGE_TIMEOUT), Effect.result);
-          yield* Effect.logDebug(
-            outcome._tag === "Success"
-              ? `${peer.address} read its mail while our nudge waited: ${outcome.success}`
-              : `Could not remove ${peer.address}'s nudge: ${outcome.failure.method}: ${outcome.failure.message.replaceAll(threadId, "<thread>")}`
+          const observation =
+            outcome._tag === "Success" ? outcome.success : `${outcome.failure.method} failed`;
+          yield* Effect.logInfo(
+            `Codex nudge cleanup for ${peer.address}: ${observation} (no unread mail at this check)`
           );
         });
       const waking = Effect.gen(function* () {
@@ -775,24 +777,25 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           covered: { coverage: woken.coverage, at, reconciles: woken.reconciles },
           warned: ineligible,
         });
-        const posted = woken.added ? "queued a nudge" : "a nudge was already waiting";
-        const doing = woken.reconciles > 0 ? "Still waking" : "Waking";
+        const doing = woken.reconciles > 0 ? "Codex wake reconcile" : "Codex wake attempt";
         if (ineligible !== undefined) {
           if (!warned) {
             yield* Effect.logWarning(
-              `Not borrowing ${peer.address}'s Codex thread: ${ineligible.replaceAll(woken.threadId, "<thread>")}. Its nudge stays queued.`
+              `Not borrowing ${peer.address}'s Codex thread: ${ineligible.replaceAll(woken.threadId, "<thread>")}.`
             );
           }
           if (woken.added) {
-            yield* Effect.logInfo(`${doing} ${peer.address}: queued a nudge`);
+            yield* Effect.logInfo(
+              `${doing} for ${peer.address}: ${woken.observation}; not borrowing`
+            );
           }
         } else if (woken.borrowed === "loaded") {
           yield* Effect.logInfo(
-            `${doing} ${peer.address}: ${posted}, and the Codex daemon loaded its thread to run it`
+            `${doing} for ${peer.address}: ${woken.observation}; daemon accepted thread/resume`
           );
         } else {
           yield* Effect.logInfo(
-            `${doing} ${peer.address}: ${posted}; another Codex process holds its thread`
+            `${doing} for ${peer.address}: ${woken.observation}; daemon reported an active writer`
           );
         }
         continue;
@@ -809,7 +812,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       if (noDirectInput(error)) {
         hold({ refused: true });
         yield* Effect.logWarning(
-          `Not waking ${peer.address}: its Codex thread takes no direct input (${reason}). Its messages stay unread for bus_read until it rejoins.`
+          `Not waking ${peer.address}: its Codex thread takes no direct input (${reason}). No more nudges for this join.`
         );
         continue;
       }
@@ -818,8 +821,9 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       // The delay runs from the failure, which may have taken a request timeout to arrive.
       const failedAt = yield* Clock.currentTimeMillis;
       hold({ failures, until: failedAt + Duration.toMillis(delay) });
+      const queued = queueObservation === undefined ? "" : `${queueObservation}; `;
       yield* Effect.logWarning(
-        `Could not wake ${peer.address}: ${error.method}: ${reason}. Next attempt in ${Duration.format(delay)}.`
+        `Codex wake step failed for ${peer.address}: ${queued}${error.method}: ${reason}. Next attempt in ${Duration.format(delay)}.`
       );
     }
   },

@@ -43,7 +43,7 @@ Dependabot checks the pinned stable `@openai/codex` dependency daily and opens a
 
    Expected: the default Bus helper; the CLI on `PATH`; the desktop’s bundled CLI; the desktop app's version; JSON whose `cliVersion`, `managedCodexVersion` and `appServerVersion` say which versions the CLI, the managed package and the running daemon are; and the daemon's process with its start time. Compare each with the installed-versions table. The daemon's version may lag the CLI's: a managed daemon updates itself ([platforms: Codex](../platforms/codex.md#the-daemon)), and an SSH-started one never does (inferred). *Checked read-only 2026-10-28*
 
-2. **List the findings to recheck** with the command in [Before you start](#before-you-start), pattern `Codex|daemon|desktop app is|bundled CLI`. Rerun each experiment its row names or links, on throwaway threads. The queue methods are experimental and the register says to retest them after every Codex upgrade, and CI qualifies the unloaded queue. The live retest is a nudge round trip to a throwaway Codex thread, watching `serve`'s log for `Waking <address>: …` and for the thread running the nudge ([delivery](../architecture/delivery.md#codex-threads)). *Unverified*
+2. **List the findings to recheck** with the command in [Before you start](#before-you-start), pattern `Codex|daemon|desktop app is|bundled CLI`. Rerun each experiment its row names or links, on throwaway threads. The queue methods are experimental and the register says to retest them after every Codex upgrade, and CI qualifies the unloaded queue. In the live retest, look for `Codex wake attempt for <address>` in `serve`'s log, a matching nudge turn in the throwaway thread, and the owner's read of the test mail ([delivery](../architecture/delivery.md#codex-threads)). *Unverified*
 
 3. **Verify delivery after activating the new Bus release.** Its next post and removal use the release’s pinned helper ([topology](../architecture/topology.md#processes)). Watch its log for new warnings:
 
@@ -51,7 +51,7 @@ Dependabot checks the pinned stable `@openai/codex` dependency daily and opens a
    tail -n 50 ~/.agent-bus/agent-bus.log
    ```
 
-   Expected: `Waking …` lines, no run of `Could not wake …` or `Could not nudge …`. Their meanings are in [operate](operate.md). *Unverified*
+   Expected: `Codex wake attempt …` lines, no run of `Codex wake step failed …` or `Could not nudge …`. Their meanings are in [operate](operate.md). *Unverified*
 
 4. **Restart the daemon when you must.** A managed daemon restarts itself on an update, and reloads its threads under the global unload delay, not a borrow's 5 s ([platforms: Codex](../platforms/codex.md#how-long-a-thread-stays-loaded)). Restart it yourself after the owner changes the Codex login, because a daemon keeps the login it started with, and when it has wedged ([recover](recover.md)). A stop and start can lose active work, not only unload threads whose nudges are waiting: Codex deletes a queue item when its turn starts, and an explicit stop and start discards saved thread recovery, so a turn that already read its mail gets no retry. Follow [operate](operate.md#the-codex-daemon-file-limit-and-restarts), which drains active work first, tells pending queue items from started turns, and verifies and reopens affected work afterwards. `codex app-server daemon update` also exists (`--help` says it may interrupt running work); it wasn't tried. *Unverified*
 
@@ -160,6 +160,6 @@ Expected: the start of the current instructions, `agent-bus lets Claude and Code
 | --- | --- |
 | A recheck no longer holds | Don't change this runbook. Update the platform page's claim and register row, then decide whether the architecture page that rests on it changes (the register's "Described in" column names it) |
 | `bun run qualify:fluree` prints a `FAIL` | The new Fluree breaks a claim the bus relies on. Don't rerun the installer on it; reinstall the previous binary, or stay on it and record the finding in [platforms: Fluree](../platforms/fluree.md) |
-| `Could not wake …` after a Codex or desktop update | [Operate](operate.md) for the log's meaning, [recover](recover.md) for a wedged daemon or a stuck thread |
+| `Codex wake step failed …` after a Codex or desktop update | [Operate](operate.md) for the log's meaning, [recover](recover.md) for a wedged daemon or a stuck thread |
 | Borrowed turns run as an earlier user | Restart the daemon: [recover](recover.md) |
 | Sessions aren't woken after a Claude Code upgrade | Restart them so the hook loads again, check `claude plugin list`, then [recover](recover.md) |

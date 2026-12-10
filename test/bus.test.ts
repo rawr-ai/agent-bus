@@ -885,7 +885,7 @@ describe("codex delivery", () => {
     const items = new Map<string, Array<Queued>>();
     const queueState = {
       queue: "accept" as "accept" | "fail" | "lands, then fails" | "subagent" | "hangs",
-      /** Removal alone fails, or finds the writer took the item first. */
+      /** Removal alone fails, or reports no deletion. */
       remove: "accept" as "accept" | "fail" | "not deleted",
       opened: 0,
       listing: false,
@@ -953,7 +953,7 @@ describe("codex delivery", () => {
           threadId,
           before.filter((item) => item.id !== id)
         );
-        // Not deleted: the writer took the item first.
+        // An item can disappear before the delete is applied.
         if (queueState.remove === "not deleted") return Effect.succeed(false);
         queueState.removed.push(id);
         return Effect.succeed(before.some((item) => item.id === id));
@@ -965,9 +965,26 @@ describe("codex delivery", () => {
       queueState.opened += 1;
       return queue;
     });
+    const started: Array<Queued> = [];
+    const dropNext = (threadId: string) => items.set(threadId, queued(threadId).slice(1));
     /** Whichever app-server has the thread loaded runs its next waiting item. */
-    const runNext = (threadId: string) => items.set(threadId, queued(threadId).slice(1));
-    return { openQueue, waiting, queued, put, edit, replace, runNext, queueState };
+    const runNext = (threadId: string) => {
+      const item = queued(threadId)[0];
+      if (item !== undefined) started.push(item);
+      dropNext(threadId);
+    };
+    return {
+      openQueue,
+      waiting,
+      queued,
+      put,
+      edit,
+      replace,
+      runNext,
+      dropNext,
+      started,
+      queueState,
+    };
   };
 
   /**
@@ -1040,6 +1057,8 @@ describe("codex delivery", () => {
   /** What the deliverer logged in the latest `run`, as "Level: message". */
   let logs: Array<string> = [];
   const backlogWarnings = () => logs.filter((line) => line.includes("still has unread mail"));
+  const cleanupLogs = () =>
+    logs.filter((line) => line.startsWith("Info: Codex nudge cleanup for codex/a:"));
   const capture = Logger.make(({ logLevel, message }) => {
     logs.push(`${logLevel}: ${Array.isArray(message) ? message.join(" ") : String(message)}`);
   });
@@ -1234,6 +1253,9 @@ describe("codex delivery", () => {
         yield* bus.take("codex/a", "t-1");
         yield* deliver;
         expect(queueState.removed).toEqual(["q1"]);
+        expect(cleanupLogs()).toEqual([
+          "Info: Codex nudge cleanup for codex/a: Codex reported deletion (no unread mail at this check)",
+        ]);
         expect(waiting("t-1")).toEqual([
           "my own input",
           `${formatNudge("codex/a").split(".")[0]}. please`,
@@ -1295,27 +1317,44 @@ describe("codex delivery", () => {
       })
     ));
 
-  test("a nudge that has run, or was edited, is left, and the record is cleared", () =>
+  test.each(["owner deleted", "writer started"] as const)(
+    "queue absence after %s does not show whether the nudge ran",
+    (event) =>
+      run(
+        Effect.gen(function* () {
+          const { bus, waiting, runNext, dropNext, started, queueState, holds, deliver } =
+            yield* setup;
+          yield* deliver;
+          if (event === "owner deleted") dropNext("t-1");
+          else runNext("t-1");
+          expect(started.map(({ id }) => id)).toEqual(event === "writer started" ? ["q1"] : []);
+          yield* bus.take("codex/a", "t-1");
+          yield* deliver;
+          expect(waiting("t-1")).toEqual([]);
+          expect(queueState.removed).toEqual([]);
+          expect(holds.get("codex/a")?.posted).toBeUndefined();
+          expect(cleanupLogs()).toEqual([
+            "Info: Codex nudge cleanup for codex/a: recorded nudge not listed (no unread mail at this check)",
+          ]);
+        })
+      )
+  );
+
+  test("an edited nudge is left, and the record is cleared", () =>
     run(
       Effect.gen(function* () {
-        const { bus, waiting, edit, queued, runNext, queueState, holds, deliver, send } =
-          yield* setup;
+        const { bus, waiting, edit, queued, queueState, holds, deliver } = yield* setup;
         yield* deliver;
-        runNext("t-1");
-        yield* bus.take("codex/a", "t-1");
-        yield* deliver;
-        expect(queueState.removed).toEqual([]);
-        expect(holds.get("codex/a")?.posted).toBeUndefined();
-
         // The owner edits our nudge, which keeps its ids: it is theirs now.
-        yield* send("two");
-        yield* deliver;
         edit("t-1", queued("t-1")[0]?.id, "my edit");
         yield* bus.take("codex/a", "t-1");
         yield* deliver;
         expect(queueState.removed).toEqual([]);
         expect(waiting("t-1")).toEqual(["my edit"]);
         expect(holds.get("codex/a")?.posted).toBeUndefined();
+        expect(cleanupLogs()).toEqual([
+          "Info: Codex nudge cleanup for codex/a: listed item no longer matched; left unchanged (no unread mail at this check)",
+        ]);
       })
     ));
 
@@ -1338,6 +1377,11 @@ describe("codex delivery", () => {
           if (waiting("t-1").length > 0) runNext("t-1");
           yield* send(failure);
         }
+        expect(cleanupLogs()).toEqual([
+          "Info: Codex nudge cleanup for codex/a: Codex did not confirm deletion (no unread mail at this check)",
+          "Info: Codex nudge cleanup for codex/a: thread/queue/delete failed (no unread mail at this check)",
+          "Info: Codex nudge cleanup for codex/a: thread/queue/list failed (no unread mail at this check)",
+        ]);
       })
     ));
 
@@ -1459,12 +1503,18 @@ describe("codex delivery", () => {
         yield* deliver;
         expect(waiting("t-1").length).toBe(1);
         expect(holds.get("codex/a")?.failures).toBe(1);
+        expect(logs).toContain(
+          "Warn: Codex wake step failed for codex/a: thread/queue/add: no answer within 2 seconds. Next attempt in 30s."
+        );
 
         queueState.queue = "accept";
         yield* TestClock.adjust("30 seconds");
         yield* deliver;
         expect(waiting("t-1").length).toBe(1);
         expect(holds.get("codex/a")?.failures).toBe(0);
+        expect(logs).toContain(
+          "Info: Codex wake attempt for codex/a: matching nudge listed; daemon accepted thread/resume"
+        );
         expect(bodies(yield* bus.take("codex/a", "t-1"))).toEqual(["hi"]);
       })
     ));
@@ -1656,6 +1706,10 @@ describe("codex delivery", () => {
         expect(daemonState.borrows).toEqual([]);
         expect(holds.get("codex/a")?.warned).toContain("on-request");
         expect(warnings()).toEqual([expect.stringContaining('approval policy is "on-request"')]);
+        expect(warnings()[0]).not.toContain("stays queued");
+        expect(logs).toContain(
+          "Info: Codex wake attempt for codex/a: queue add returned; not borrowing"
+        );
         yield* TestClock.adjust("80 minutes");
         yield* deliver;
         expect(backlogWarnings()).toHaveLength(1);
@@ -1751,6 +1805,9 @@ describe("codex delivery", () => {
         expect(waiting("t-1").length).toBe(1);
         expect(holds.get("codex/a")?.failures).toBe(1);
         expect(holds.get("codex/a")?.covered).toBeUndefined();
+        expect(logs).toContain(
+          "Warn: Codex wake step failed for codex/a: queue add returned; thread/resume: no rollout found for thread id <thread>. Next attempt in 30s."
+        );
 
         daemonState.answer = "loaded";
         yield* TestClock.adjust("29 seconds");
@@ -1768,9 +1825,15 @@ describe("codex delivery", () => {
     run(
       Effect.gen(function* () {
         const { bus, waiting, runNext, daemonState, holds, deliver } = yield* setup;
+        const peek = bus.read({ address: "codex/a", session: "t-1", peek: true });
+        const unread = (yield* peek).messages;
         // Another process holds the thread, as a running codex exec might, and never runs the nudge.
         daemonState.answer = "held";
         yield* deliver;
+        expect(logs).toContain(
+          "Info: Codex wake attempt for codex/a: queue add returned; daemon reported an active writer"
+        );
+        expect((yield* peek).messages).toEqual(unread);
         const borrowsAfter = (wait: Duration.Input) =>
           Effect.gen(function* () {
             yield* TestClock.adjust(wait);
@@ -1782,6 +1845,10 @@ describe("codex delivery", () => {
         daemonState.answer = "loaded";
         expect(yield* borrowsAfter("1 second")).toBe(2);
         expect(waiting("t-1").length).toBe(1);
+        expect(logs).toContain(
+          "Info: Codex wake reconcile for codex/a: matching nudge listed; daemon accepted thread/resume"
+        );
+        expect((yield* peek).messages).toEqual(unread);
 
         // The nudge ran but the turn didn't read: the next reconcile posts it again.
         runNext("t-1");
