@@ -114,6 +114,7 @@ Every entry (`src/domain.ts`) has:
 - `from`, `to` and `kind` (message or presence);
 - an optional `subject`, and a `body`;
 - an optional `replyTo`;
+- on ordinary messages, optional `issueRef` and `prRef`;
 - an `origin`: the machine, and the session's joined directory with its Git repo and branch, worked out when the entry is written;
 - for a presence entry, the presence described above.
 
@@ -127,6 +128,8 @@ In Fluree, each entry is a node `urn:agent-bus:message:<id>`, typed `bus:Message
 - `bus:host`, `bus:cwd`, `bus:repo` and `bus:branch`;
 - for presence, `bus:runtime` and `bus:status`;
 - `bus:json`, the exact encoded entry, which is what the bus reads back. The rest of a presence (its owning session, topics, `takeover`, `rejoinOf`, `codexThreadId` and note) is only there.
+
+Work references also live only in the encoded entry. They are available to a reader as part of the message, not as full-text fields or raw graph predicates.
 
 The ledger's config graph enables inline full-text scoring on `bus:body` and `bus:subject`. `bus_history` ranks stemmed matches (`deploy adapters` finds "Deploying the adapter"). A new ledger's text search finds nothing at first ([platforms: Fluree](../platforms/fluree.md#full-text-search)). Saved queries decode entries into rows of their own, so this stored representation is not their contract; raw `bus_query` reads its projected predicates but not `bus:json`, so stored session claims stay off every query surface ([interfaces](interfaces.md#bus_query)).
 
@@ -147,6 +150,8 @@ The ledger's config graph enables inline full-text scoring on `bus:body` and `bu
 13. **Associations are explicit and separate from subscriptions.** On a same-runtime, same-session rejoin while the latest presence is joined, omission preserves them, including with replay; `[]` clears them. Leave retains them only as history. A join after leave or a takeover starts unassociated unless it supplies associations. A new association-bearing join checks its size before the cursor or presence changes; [orientation](orientation.md#rules) owns the bounds and unresolved-reference rules.
 14. **Activity and mutes belong to the holder's run.** Only the owning session may set them, and a command applies at its own commit only while that session's run holds the address. A leave, a join while absent or left, a takeover, or another session's join resets the address to active with no mutes; an ordinary rejoin and a replay keep them. Every accepted command writes, so repeating one moves its anchor rather than doing nothing. A retry with the same operation and intent returns the original verdict without writing; a different intent under it is `IDENTITY_MISMATCH`.
 15. **Every new message fits one reader's carrier, alone in its commit.** Publish and the directory and bulletin notices check a new message's single-message public read carrier, text and structured copies with their JSON escaping, against 1,048,576 UTF-8 bytes before their one write (publish on any store; the notices need Fluree's designations); a larger one is refused with nothing written. A join's `cwd`, which every later entry from the address records, is at most 4,096 UTF-8 bytes. Each commit holds at most one message, so a reader whose result budget is at least the bound plus 376 bytes (the most a read receipt and `nextReadId` add) can always take its oldest unread commit. Every full-text-indexed value is at most 32,768 UTF-8 bytes, the limit for searchable text: publish and the notices refuse a body or subject over it, and a join, renewal or takeover refuses an address whose presence body, `<address> joined` or `<address> left`, would be over it, each before it stages a cursor or writes. The Fluree ledger checks the same limit again before it sends any entry, a definite refusal with nothing sent. One exception keeps every holder able to let go: a holding joined before the limit whose `<address> left` is over it leaves under the fixed body `An address too long to index left`, while `from` and the stored JSON keep the address; no other body or subject is rewritten or truncated. Entries stored before the limit stay readable unchanged ([interfaces](interfaces.md#bus_publish)).
+
+16. **Work references are independent links, not tracking records.** The sender may supply either reference, both or neither; a reference names its kind, source namespace and exact id, with an optional link. A PR-only message remains PR-only: use the provider's existing issue–PR linkage for correlation where available. The bus does not extract references from text, resolve them, mirror relationships or use them to route or wake. The references are immutable parts of the send intent: adding, removing or changing one is a different send, and invalidates an earlier pierce-all confirmation. Omitting both keeps the same send intent as before.
 
 ## Why
 

@@ -8,6 +8,7 @@ import {
   InvalidTopics,
   LedgerError,
   Message,
+  MessageReferences,
   MuteScope,
   NotJoined,
   NotOwner,
@@ -73,6 +74,7 @@ const ConversationMessage = Schema.Struct({
   subject: Message.fields.subject,
   body: Message.fields.body,
   replyTo: Message.fields.replyTo,
+  ...MessageReferences.fields,
 });
 export const Messages = Schema.Struct({ messages: Schema.Array(ConversationMessage) });
 
@@ -431,7 +433,7 @@ export const Takeover = Tool.make("bus_takeover", {
   .annotate(Tool.Destructive, true);
 
 export const Publish = Tool.make("bus_publish", {
-  description: `Send from an address you own. To mention one quiet subscriber for this post, use to: ["#topic"] and pierce: ["address"]. This bypasses inactivity or mutes for that subscriber without reactivating them; others receive the topic normally. Naming an inactive peer directly in to reactivates them. For safe retries, supply a lowercase UUIDv7 operation before sending; retry an unconfirmed result with the identical call and operation. The operation becomes the message id; a matching retry returns its id and ts, with replayed when the retry certainly wrote nothing. A different send under that operation is refused, as is a send whose sender presence changes between ownership check and commit. The audience in to can be peer addresses, #topics or * for everyone. The full public carrier, counting recorded origin in both its text and structured copies, must fit ${MAX_ENTRY_CARRIER_BYTES / (1024 * 1024)} MiB, including recipients and escaping. Set replyTo to the id being answered; it links messages, not recipients. Name in the body who, if anyone, is asked to respond. A result with wake names addressed recipients whose observed registration was not joined or lacked a native wake's prerequisites; the message is still stored. No wake never means a recipient was woken.`,
+  description: `Send from an address you own. To mention one quiet subscriber for this post, use to: ["#topic"] and pierce: ["address"]. This bypasses inactivity or mutes for that subscriber without reactivating them; others receive the topic normally. Naming an inactive peer directly in to reactivates them. For safe retries, supply a lowercase UUIDv7 operation before sending; retry an unconfirmed result with the identical call and operation. The operation becomes the message id; a matching retry returns its id and ts, with replayed when the retry certainly wrote nothing. A different send under that operation is refused, as is a send whose sender presence changes between ownership check and commit. The audience in to can be peer addresses, #topics or * for everyone. The full public carrier, counting recorded origin in both its text and structured copies, must fit ${MAX_ENTRY_CARRIER_BYTES / (1024 * 1024)} MiB, including recipients, any work references and escaping. Supply issueRef, prRef, both or neither; each links to known external work without routing the message or inferring another reference. Set replyTo to the id being answered; it links messages, not recipients. Name in the body who, if anyone, is asked to respond. A result with wake names addressed recipients whose observed registration was not joined or lacked a native wake's prerequisites; the message is still stored. No wake never means a recipient was woken.`,
   parameters: Schema.Struct({
     from: Address,
     session: Session,
@@ -453,6 +455,7 @@ export const Publish = Tool.make("bus_publish", {
           "The id of the message this answers. Links the conversation; only to routes it.",
       })
     ),
+    ...MessageReferences.fields,
     pierce: Schema.optionalKey(
       Schema.Union([Schema.Array(Schema.String), Schema.Literal("all")]).annotate({
         description:
