@@ -542,7 +542,7 @@ const ReadAllowance = ReadResultBytes.annotate({
 });
 
 const READ_RECOVERY =
-  "Pass readId (your last result's nextReadId): after a lost result, repeat the call with the same readId to get the same batch back, writing nothing. Without readId, a lost result may already have consumed mail; inspect bus_history before reading again. A result with messages but no receipt, or with no nextReadId, came from a server that ignored readId and peek and consumed the mail: it is neither a replay nor a peek. An empty result has no receipt.";
+  "Pass your last nextReadId as readId. After a lost or uncertain read, retry with the same readId, including one supplied in the error, if the server advertises readId. A recorded batch replays without advancing. Otherwise the retry reads afresh. For newer mail use the replay's nextReadId on a fresh bus_read. Without an ID or that support, inspect bus_history before reading again. A result with messages but no receipt, or with no nextReadId, came from a server that ignored readId and peek and consumed the mail: it is neither a replay nor a peek. An empty result has no receipt.";
 
 const readFields = {
   address: Address,
@@ -556,7 +556,7 @@ const readFields = {
 };
 
 export const Attention = Tool.make("bus_attention", {
-  description: `On an ordinary wake, use bus_read. Use this check only to keep other mail unread. It marks nothing read, so the same message can return or wake you again. Returns up to ${ATTENTION_ITEMS} whole unread messages routed directly to your address (direct) or with your address in the stored bypass set (pierce), newest commit first, descending id on ties. Pierce does not distinguish a named target from an all-target override; neither reason proves an actual wake. Reply using the item's message.id as replyTo and choose the audience. Each check is fresh, not a pinned traversal: nextBefore means older matches remain at this check; pass it as before to look behind that still-unread match. If it no longer matches, start again without before. Absence of nextBefore means no older matches at this check, not an empty ordinary inbox. Both text and structured copies together fit ${ATTENTION_BYTES} UTF-8 JSON bytes, excluding transport framing; a single oversized item is refused, never clipped.`,
+  description: `Use only when your task requires keeping mail unread. For ordinary wakes and read recovery use bus_read. This check can miss the mail that woke you. Even after a reply, all mail stays unread and can wake you again. Returns up to ${ATTENTION_ITEMS} whole unread messages routed directly to your address (direct) or with your address in the stored bypass set (pierce), newest commit first, descending id on ties. Pierce does not distinguish a named target from an all-target override; neither reason proves an actual wake. Reply using the item's message.id as replyTo and choose the audience. Each check is fresh, not a pinned traversal: nextBefore means older matches remain at this check; pass it as before to look behind that still-unread match. If it no longer matches, start again without before. Absence of nextBefore means no older matches at this check, not an empty ordinary inbox. Both text and structured copies together fit ${ATTENTION_BYTES} UTF-8 JSON bytes, excluding transport framing; a single oversized item is refused, never clipped.`,
   parameters: Schema.Struct({
     address: Address,
     session: Session,
@@ -580,7 +580,7 @@ export const Attention = Tool.make("bus_attention", {
 }).annotateMerge(Lookup);
 
 export const Read = Tool.make("bus_read", {
-  description: `Read unread mail now, oldest first; a normal read marks the returned messages read. Reply with bus_publish, setting replyTo to the message id and choosing the audience. For origin or linked replies use bus_run_query: messages with args {ids:[id]} or thread with args {id}. ${READ_RECOVERY} Use peek: true only when the current tool list declares peek and bus_ack; it leaves mail unread until you pass its receipt to bus_ack.`,
+  description: `Use on ordinary wakes. A normal read marks the returned messages read, oldest first. For a large backlog, set limit to a batch you can handle. Reply with bus_publish, setting replyTo to the message id and choosing the audience. For origin or linked replies use bus_run_query: messages with args {ids:[id]} or thread with args {id}. ${READ_RECOVERY} Use peek: true only when the current tool list declares peek and bus_ack. A fresh peek leaves mail unread until you pass its receipt to bus_ack. A recorded readId replays even on a peek. Never acknowledge a replay.`,
   parameters: Schema.Struct({
     ...readFields,
     peek: Schema.optionalKey(

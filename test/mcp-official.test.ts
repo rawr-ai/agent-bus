@@ -844,7 +844,17 @@ test("one release's native catalogue is identical across ordinary mail and a fre
     const first = await connect();
     const before = await discovered(first);
     expect(before.tools.length).toBeGreaterThan(10);
-    expect(before.instructions?.length ?? 0).toBeGreaterThan(0);
+    expect(before.instructions).toContain("On a wake, call bus_read");
+    expect(before.instructions).toContain("Follow bus_read recovery after errors");
+    const description = (name: string) =>
+      before.tools.find((tool) => tool.name === name)?.description;
+    expect(description("bus_read")).toContain("including one supplied in the error");
+    expect(description("bus_read")).toContain("Otherwise the retry reads afresh");
+    expect(description("bus_read")).toContain("nextReadId on a fresh bus_read");
+    expect(description("bus_attention")).toContain(
+      "only when your task requires keeping mail unread"
+    );
+    expect(description("bus_attention")).toContain("can miss the mail that woke you");
     expect(before.resources.map(({ resource }) => resource.uri)).toContain(
       "skill://agent-bus/SKILL.md"
     );

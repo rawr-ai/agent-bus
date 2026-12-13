@@ -1749,6 +1749,10 @@ describe("codex delivery", () => {
       `[agent-bus] New messages for "codex/a". Read with bus_read as this address, using session from $CODEX_THREAD_ID in your shell. Don't use bus_join to recover the read; deliberate updates to an address you hold may use it. No mail, not joined, or another owner: end this turn quietly. If the read was definitely not sent, retry once. Pass your last result's nextReadId as readId when you have it: after a lost or uncertain result, repeat the read with that same readId. Without one, a lost or uncertain result may have consumed mail: inspect bus_history before another read. Messages without a receipt, or a result without nextReadId, came from a bus that ignored readId and consumed the mail. If unresolved, report and end this turn.`,
     ],
     [
+      "ordinary read with optional attention",
+      `[agent-bus] New messages for "codex/a". Use bus_read. bus_attention (if listed) only to keep other mail unread. session=$CODEX_THREAD_ID (shell). Empty or not yours: end this turn quietly.`,
+    ],
+    [
       "quiet backlog",
       `[agent-bus] New messages for "codex/a". Use bus_read; quiet backlog: bus_attention if listed. Pass your shell's $CODEX_THREAD_ID as session. Empty or not yours: end this turn quietly.`,
     ],
@@ -4523,11 +4527,10 @@ describe("claude wake hook", () => {
         { text: formatNudge(address), session: "$CODEX_THREAD_ID", end: "end this turn" },
       ]) {
         expect(text).toStartWith(
-          `[agent-bus] New messages for ${JSON.stringify(address)}. Use bus_read.`
+          `[agent-bus] New messages for ${JSON.stringify(address)}. Use bus_read unless your task requires keeping mail unread.`
         );
         expect(text).not.toContain("\n");
-        expect(text.match(/\bbus_\w+/g)).toEqual(["bus_read", "bus_attention"]);
-        expect(text).toContain("bus_attention (if listed) only to keep other mail unread");
+        expect(text.match(/\bbus_\w+/g)).toEqual(["bus_read"]);
         expect(text).toContain(`session=${session} (shell)`);
         expect(text).toEndWith(`Empty or not yours: ${end} quietly.`);
         const prior = `[agent-bus] New messages for ${JSON.stringify(address)}. Read with bus_read as this address, using session from ${session} in your shell. No mail, not joined, or another owner: ${end} quietly.`;
