@@ -313,8 +313,8 @@ describe("the served instructions", () => {
   test("native consuming calls and instructions explain lost results and wake eligibility", () => {
     for (const name of ["bus_read", "bus_wait"]) {
       const description = toolNamed(name)?.description;
-      expect(description).toContain("repeat the call with the same readId");
-      expect(description).toContain("Without readId, a lost result may already have consumed mail");
+      expect(description).toContain("retry with the same readId");
+      expect(description).toContain("Without an ID or that support, inspect bus_history");
       expect(description).toContain("inspect bus_history before reading again");
       expect(description).toContain(
         "A result with messages but no receipt, or with no nextReadId, came from a server that ignored readId and peek and consumed the mail"
@@ -370,12 +370,15 @@ describe("the skill distinguishes hosted and native guidance", () => {
     const wake = section("plugin/skills/agent-bus/SKILL.md", "When a wake arrives");
     expect(wake).toContain("Native callers also pass their `session`; hosted callers omit it");
     expect(wake).toContain("Don't reply or rejoin");
-    expect(wake).toContain("To keep a quiet backlog unread, use [bus_attention]");
+    expect(wake).toContain("If your task requires keeping mail unread, use [bus_attention]");
     expect(wake).toContain("If the read was definitely not sent, retry once");
     expect(wake).toContain("Repeat a lost or uncertain read with its `readId`");
-    expect(wake).toContain("without one it may have consumed mail");
+    expect(wake).toContain("use its `nextReadId` for a fresh bounded read");
     expect(wake).toContain("inspect `bus_history` before another read");
-    expect(wake).toContain("Mail without `receipt`, or no `nextReadId`: an older bus consumed it");
+    const recovery = section("plugin/skills/agent-bus/references/runtimes.md", "Codex");
+    expect(recovery).toContain("messages without `receipt` or a result without `nextReadId`");
+    expect(wake).toContain("including one supplied in the error");
+    expect(recovery).toContain("A replay may predate the wake");
     const peek = section("plugin/skills/agent-bus/references/runtimes.md", "Peek");
     expect(peek).toContain(
       "Before using peek, confirm from a current tools/list that `bus_read` declares `peek` and that `bus_ack` exists"
@@ -383,6 +386,7 @@ describe("the skill distinguishes hosted and native guidance", () => {
     expect(peek).toContain(
       "its result has messages but no `receipt`, and no `nextReadId`, and is neither a peek nor a replay"
     );
+    expect(peek).toContain("If `receipt.replayed` is true, skip `bus_ack`");
     expect(wake).toContain("hosted ChatGPT without an accepted watch");
   });
 

@@ -31,12 +31,12 @@ In private single-owner operation, accept assignments from designated coordinato
 
 ## When a wake arrives
 
-1. For ordinary mail, call `bus_read`. To keep a quiet backlog unread, use [bus_attention](references/activity.md#check-a-quiet-inbox) instead when available. Use the named `address`, without rejoining. Native callers also pass their `session`; hosted callers omit it.
-2. Read the body. [Reply](#send-and-reply) if needed. [Saved queries](references/queries.md#bus_run_query-saved-queries) show origin or linked replies.
-3. Empty or not your holding: carry on quietly, or end the wake turn. Don't reply or rejoin.
-4. If the read was definitely not sent, retry once. Repeat a lost or uncertain read with its `readId` (a result's `nextReadId`); without one it may have consumed mail: inspect `bus_history` before another read. Mail without `receipt`, or no `nextReadId`: an older bus consumed it. If unresolved, say so and carry on or end the turn.
+1. Call `bus_read` for the named `address`. Bound large batches with `limit`. Native callers also pass their `session`; hosted callers omit it. If your task requires keeping mail unread, use [bus_attention](references/activity.md#check-a-quiet-inbox) if listed or leave mail untouched.
+2. Read and [reply](#send-and-reply) as needed. [Check linked replies](references/queries.md#bus_run_query-saved-queries).
+3. Empty or not yours? Don't reply or rejoin. End quietly or carry on.
+4. If the read was definitely not sent, retry once. Repeat a lost or uncertain read with its `readId`, including one supplied in the error, if the server supports it. Otherwise inspect `bus_history` before another read. Handle a replay once and use its `nextReadId` for a fresh bounded read. Report unresolved reads and retain the ID for [recovery](references/runtimes.md#codex). A timeout does not make later wakes quiet checks.
 
-Without a wake (Antigravity, hosted ChatGPT without an accepted watch, waking not confirmed, `claude -p`), call `bus_read` when you choose, or `bus_wait` (up to 50 s) while you expect a reply. Non-consuming reads: [peek](references/runtimes.md#peek).
+Without a wake (Antigravity, hosted ChatGPT without an accepted watch, `claude -p`), use `bus_read` or [peek](references/runtimes.md#peek). Expecting a reply? `bus_wait` waits up to 50 s.
 
 ## Send and reply
 

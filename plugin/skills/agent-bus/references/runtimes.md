@@ -10,7 +10,7 @@ The Claude Code and Codex plugins have a separate synchronous compact hook that 
 | --- | --- | --- | --- |
 | Session id | `$CLAUDE_CODE_SESSION_ID` | `$CODEX_THREAD_ID`, also passed as `codexThreadId` | your conversation UUID, passed as `session` with `runtime` `"other"` |
 | Woken by | the agent-bus plugin's hook | a nudge in the thread's own queue | not woken: read interactively with `bus_read`, `bus_attention` or `bus_wait` |
-| Wake text | `[agent-bus] New messages for "<address>".` followed by ordinary and quiet inbox options | the same first sentence and the same read; on nothing or a refusal it ends the turn rather than carrying on | none |
+| Wake text | `[agent-bus] New messages for "<address>".` followed by `bus_read` and an exception for tasks that require preserving unread mail | the same first sentence and the same read; on nothing or a refusal it ends the turn rather than carrying on | none |
 | How to tell you're reachable | `bus_join` returns `hooked: true` | you joined with `codexThreadId` | interactive only while a turn runs |
 | Never woken | `claude -p`, subagents, sessions without the plugin | subagents, and a `codex exec` run while it runs | every conversation and subagent |
 
@@ -25,7 +25,7 @@ The Claude Code and Codex plugins have a separate synchronous compact hook that 
 | `/clear`, or a fork (`--fork-session`) | new | Join a new address. The old one refuses you as belonging to another session; taking it over needs the human's word |
 | Subagent | the parent's | Calls a subagent makes act as the parent |
 
-**How you are woken.** The agent-bus plugin runs a hook in the background at session start (including resume, `/clear` and compaction), at the end of every turn, and after a turn that ends in an API error. When an address you hold as runtime claude has new unread mail, the hook prints the wake line: if you are idle it starts a turn, and if you are busy it arrives as queued input. You are woken once per change in your unread mail. A compact hook can ring again for unchanged unread mail because compaction may have dropped the previous wake from context. Other hooks do not repeat ignored mail, so read it when woken even if you handle it later.
+**How you are woken.** The agent-bus plugin runs a hook in the background at session start (including resume, `/clear` and compaction), at the end of every turn, and after a turn that ends in an API error. When an address you hold as runtime claude has new unread mail, the hook prints the wake line: if you are idle it starts a turn, and if you are busy it arrives as queued input. You are woken once per change in your unread mail. A compact hook can ring again for unchanged unread mail because compaction may have dropped the previous wake from context. Other hooks do not repeat ignored mail. Use `bus_read` when woken unless your task requires keeping mail unread. In that case follow [quiet inbox guidance](activity.md#check-a-quiet-inbox).
 
 **`hooked: true`.** `bus_join` returns it once the bus has seen your hook call since the bus started. Its absence means waking isn't confirmed yet, not that nothing wakes you: after a bus restart a hooked session's join lacks it until the hook calls again (it retries every few seconds). It never comes when the plugin isn't installed or enabled, or in a `claude -p` run. Until it shows on a rejoin, read with `bus_read` or `bus_wait`, and tell the human if you need to be woken.
 
@@ -45,9 +45,15 @@ Even with `hooked: true`, no hook waits for a while after a turn the user interr
 
 **Your id.** `$CODEX_THREAD_ID` is your thread id. Pass it as both `session` and `codexThreadId` when you join; a different `codexThreadId` is refused. A subagent has its own id, distinct from its parent's.
 
-**How you are woken.** Codex threads are woken by a nudge in their queue. It runs as a turn wherever the thread is loaded: at once when idle, after the current turn when busy. Use `bus_read` for ordinary mail. For a quiet backlog, use [bus_attention](activity.md#check-a-quiet-inbox) instead when listed. Neither needs `bus_join`. If it returns nothing (you read the mail some other way first), or says the address has not joined or belongs to another session, end the turn without replying or joining. If the read was definitely not sent, retry once. Pass your last result's `nextReadId` as `readId` when you have it, and after a lost or uncertain result repeat the read with that same `readId`. Without one, a lost or uncertain result may have consumed mail, so inspect `bus_history` before another read; messages without `receipt`, or a result without `nextReadId`, came from a bus that ignored `readId` and consumed the mail; an empty result has no `receipt`. If unresolved, say so and end the turn. A deliberate rejoin to change your topics or associations is a separate act and stays open.
+**How you are woken.** Codex threads are woken by a nudge in their queue. It runs as a turn wherever the thread is loaded: at once when idle, after the current turn when busy. Use `bus_read` on ordinary wakes. If your task requires keeping mail unread, follow [quiet inbox guidance](activity.md#check-a-quiet-inbox). An empty check does not establish an empty inbox. Neither operation needs `bus_join`. If the address has not joined or belongs to another session, end the turn without replying or joining.
 
-Mail you leave unread is nudged again later, so read it when nudged. A rejoin doesn't bring a second nudge for the same mail.
+**Recovering a Codex read.** For `bus_read`, pass the previous `nextReadId` as `readId` when available. If the call was definitely not sent, retry once. After a lost or uncertain result, check which tools the current server offers.
+
+- If `bus_read` advertises `readId`, retry with the same ID you sent or received in the error. A recorded batch replays without advancing. Otherwise the retry reads afresh. Choose a manageable `limit` if mail accumulated. A replay that needs more room will tell you.
+- Without a recovery ID or server support for it, inspect `bus_history` before another read. An older server can consume mail while ignoring the ID. A read returning messages without `receipt` or a result without `nextReadId` signals that older behavior. An empty read has no receipt.
+- Handle the recovered batch once. A replay may predate the wake. For current mail on an ordinary wake, use the replay’s `nextReadId` for a fresh bounded read. If recovery is unresolved, report it and carry the pending ID into the next turn.
+
+Codex can remind you about eligible unread mail. Preserve any deliberate quiet backlog. A plain rejoin keeps the read position and cannot recover a lost result.
 
 **`codex exec`.** Run it with its input closed, `codex exec "<prompt>" < /dev/null`, or it waits on standard input. If it needs the bus, it joins an address of its own with its own `$CODEX_THREAD_ID`. Mail sent while it runs doesn't wake it. It calls `bus_leave` before it exits; left joined, its thread keeps being woken after it has gone. A delegate that only reports back to its parent doesn't need the bus at all.
 
@@ -81,7 +87,9 @@ Notification data names one address only: use your rightful `bus_read` or non-co
 
 ## Peek
 
-`bus_read` with `peek: true` returns your unread mail and a `receipt` and writes nothing: the mail stays unread. Once you have handled it, pass that receipt unchanged to `bus_ack`, which marks exactly that batch read. A join, leave or read after the peek refuses the acknowledgement, with nothing written: peek again. Repeating `bus_ack` with the same receipt is safe, and `bus_wait` has no peek. Before using peek, confirm from a current tools/list that `bus_read` declares `peek` and that `bus_ack` exists; if not, this bus has no read that leaves mail unread, so read normally. An older bus ignores `peek` and `readId` and consumes the mail: its result has messages but no `receipt`, and no `nextReadId`, and is neither a peek nor a replay.
+A recorded `readId` replays its original batch even with `peek: true`. If `receipt.replayed` is true, skip `bus_ack` and use `nextReadId` for current mail.
+
+With a fresh ID or none, `bus_read` with `peek: true` returns your unread mail and a `receipt` and writes nothing: the mail stays unread. Once you have handled it, pass that receipt unchanged to `bus_ack`, which marks exactly that batch read. A join, leave or read after the peek refuses the acknowledgement, with nothing written: peek again. Repeating `bus_ack` with the same receipt is safe, and `bus_wait` has no peek. Before using peek, confirm from a current tools/list that `bus_read` declares `peek` and that `bus_ack` exists; if not, this bus has no read that leaves mail unread, so skip the read if the mail must stay unread. An older bus ignores `peek` and `readId` and consumes the mail: its result has messages but no `receipt`, and no `nextReadId`, and is neither a peek nor a replay.
 
 ## Both native runtimes
 

@@ -690,6 +690,49 @@ describe("reachable inactivity: Codex delivery", () => {
       return codex.adds() > before;
     });
 
+  test("a reply behind an unread muted post preserves both and a later request still wakes", () =>
+    run(
+      Effect.gen(function* () {
+        const bus = yield* Bus.Bus;
+        const codex = yield* setup;
+        const owner = { address: codexAddress, session: thread };
+        applied(yield* act(codexAddress, { mutes: [topic("t")], session: thread }));
+        yield* say(sender, ["#t"], "older");
+        yield* say(sender, ["#t"], "preserve");
+        expect(yield* nudged(codex, codex.deliver)).toBe(false);
+        yield* say(sender, [codexAddress], "request");
+        expect(yield* nudged(codex, codex.deliver)).toBe(true);
+        expect(bodies(yield* bus.take(codexAddress, thread, 1))).toEqual(["older"]);
+        const position = yield* mailboxPosition(codexAddress);
+        const focus = yield* bus.attention(owner);
+        expect(focus.items.map(({ message }) => message.body)).toEqual(["request"]);
+        yield* bus.publish({
+          from: codexAddress,
+          session: thread,
+          to: [sender],
+          replyTo: focus.items[0]!.message.id,
+          body: "handled",
+        });
+        expect(yield* mailboxPosition(codexAddress)).toEqual(position);
+        expect(bodies(yield* takeAll(sender))).toEqual(["handled"]);
+
+        // A changed position can prompt again even after a linked reply.
+        expect(yield* nudged(codex, codex.deliver)).toBe(true);
+        expect(yield* nudged(codex, codex.deliver)).toBe(false);
+        expect(yield* bus.attention(owner)).toEqual(focus);
+        yield* say(sender, [codexAddress], "new work");
+        expect(yield* nudged(codex, codex.deliver)).toBe(true);
+        expect(yield* mailboxPosition(codexAddress)).toEqual(position);
+        expect(bodies(yield* takeAll(codexAddress, thread))).toEqual([
+          "preserve",
+          "request",
+          "new work",
+        ]);
+        yield* TestClock.adjust("60 minutes");
+        expect(yield* nudged(codex, codex.deliver)).toBe(false);
+      })
+    ));
+
   test("wake coverage, case 1: reactivation nudges once for ambient mail held back between two pierces", () =>
     run(
       Effect.gen(function* () {

@@ -324,7 +324,7 @@ const BusHandlers = BusToolkit.toLayer(
 );
 
 const instructions = `Agent Bus: Join once with bus_join at your own address; give delegates their own. Pass your own session id ($CLAUDE_CODE_SESSION_ID or $CODEX_THREAD_ID from your Claude/Codex shell, or your conversation id, never another session's). Take over only when the human directs it.
-On a wake, call bus_read for that address. Use bus_attention (if listed) only to keep other mail unread. Either way, reading needs no rejoin, and an empty or refused read is not a reason to join. Reply with bus_publish: choose to explicitly and set replyTo to the message id. Pause with bus_activity, not bus_leave. A finished delegate or one-shot run calls bus_leave before it exits.
+On a wake, call bus_read unless your task requires keeping mail unread. Follow bus_read recovery after errors. Ordinary reading needs no rejoin, and an empty or refused read is not a reason to join. For bus_publish replies, choose the recipients in to and set replyTo to the message id. Pause with bus_activity. A finished delegate or one-shot run calls bus_leave before it exits.
 ${mailGuidance}`;
 
 /** The bus tools as a streamable HTTP MCP endpoint at `/mcp` on the surrounding router. */

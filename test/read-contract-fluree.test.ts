@@ -564,6 +564,53 @@ test(
         });
         expect({ head: await head(a), position: await position(a) }).toEqual(after);
 
+        // Another wake can arrive before recovery. A repeat of the old ID still
+        // returns its original batch, even on a peek. Switch IDs for current mail.
+        const newer = await send(a, inbox, "arrived during recovery");
+        const latest = await send(a, inbox, "still pending after the bounded read");
+        const recovered = decoded(
+          await ok(second.client, "bus_read", {
+            address: inbox,
+            session: owner,
+            readId,
+            peek: true,
+          })
+        );
+        expect(recovered.receipt).toEqual(replayReceipt);
+        expect(recovered.messages).toEqual(mail.map(compactRow));
+        expect(await position(a)).toBe(through);
+        const current = decoded(
+          await ok(second.client, "bus_read", {
+            address: inbox,
+            session: owner,
+            readId: recovered.nextReadId,
+            limit: 1,
+          })
+        );
+        expect(current.messages).toEqual([compactRow(newer)]);
+        expect(current.receipt).toMatchObject({
+          from: through,
+          readId: recovered.nextReadId,
+          replayed: false,
+        });
+        expect(await position(a)).toBeGreaterThan(through);
+        expect(current.receipt?.through).toBe(await position(a));
+        const next = decoded(
+          await ok(second.client, "bus_read", {
+            address: inbox,
+            session: owner,
+            readId: current.nextReadId,
+            limit: 1,
+          })
+        );
+        expect(next.messages).toEqual([compactRow(latest)]);
+        expect(next.receipt).toMatchObject({
+          from: current.receipt?.through,
+          readId: current.nextReadId,
+          replayed: false,
+        });
+        expect(next.receipt?.through).toBe(await position(a));
+
         // The minimum holds an empty result exactly; one byte less is refused by validation.
         const empty = await ok(second.client, "bus_read", {
           address: inbox,
