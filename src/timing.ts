@@ -37,6 +37,9 @@ export const WAKE_RETRY = Duration.seconds(5);
 /** How long failing calls are retried before the hook gives up until the session's next arming point. */
 export const WAKE_FAILING_FOR = Duration.minutes(10);
 
+/** Extra work allowed for direct-recipient hints between slow peer checks. */
+export const RECIPIENT_HINT_TIMEOUT = Duration.seconds(2);
+
 // Posting and removing a Codex nudge (`codex.ts`).
 
 /** Each request to `serve`'s own app-server. */

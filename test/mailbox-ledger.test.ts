@@ -55,6 +55,7 @@ const handle = async (layer: LedgerLayer) => {
     receipt: (operation: string, cut: Pin, sender = address) =>
       use((ledger) => ledger.mailboxReceiptAt(sender, operation, cut)),
     read: (from: number) => use((ledger) => ledger.read(from)),
+    hints: () => use((ledger) => ledger.recentRecipients ?? Effect.die("missing hints")),
     readAt: (from: number, cut: Pin) => use((ledger) => ledger.readAt(from, cut)),
     candidates: (from: number, cut: Pin) => use((ledger) => ledger.mailboxCandidatesAt(from, cut)),
     checked: (from: number, cut: Pin) =>
@@ -733,6 +734,18 @@ for (const backend of backends) {
 }
 
 describe("mailbox Fluree boundaries", () => {
+  test("native scheduling discovers fresh recipients once without fetching message bodies", async () => {
+    const { one, two } = await backends[0].make();
+    await one.hints();
+    for (let i = 0; i < 3; i++)
+      await two.append(new Message({ ...message("codex/one"), body: "x".repeat(26000) }));
+    await two.append(message("codex/two"));
+    expect([...new Set(await one.hints())]).toEqual(["codex/two", "codex/one"]);
+    expect(await one.hints()).toEqual([]);
+    await two.append(message("codex/one"));
+    expect(await one.hints()).toEqual(["codex/one"]);
+  });
+
   test("the ownership era read rejects incorrect pins and an actual replacement under the same alias", async () => {
     const config = await freshLedger("ownership-era-replacement");
     const open = () => handle(layerFluree(config).pipe(Layer.provide(platform)) as LedgerLayer);

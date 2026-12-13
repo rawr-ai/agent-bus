@@ -937,6 +937,30 @@ export const layerFluree = (
           start
         );
 
+      // The single Codex sweep can skip old hints. Losing this watermark only repeats a check.
+      let hintedThrough = 0;
+      const recentRecipients = Effect.gen(function* () {
+        const head = yield* guardedHead;
+        if (head <= hintedThrough) {
+          hintedThrough = head;
+          return [];
+        }
+        const start = Math.max(hintedThrough + 1, head - 63);
+        const rows = yield* entryHistory(
+          start,
+          head,
+          {
+            select: ["?to", "?t"],
+            where: [{ "@id": "?m", "bus:to": { "@value": "?to", "@t": "?t", "@op": true } }],
+            orderBy: [["desc", "?t"]],
+            limit: 512,
+          },
+          65536
+        ).pipe(Effect.flatMap(decode(Schema.Array(Schema.Tuple([Schema.String, Schema.Int])))));
+        hintedThrough = head;
+        return rows.filter(([, t]) => t >= start && t <= head).map(([to]) => to);
+      });
+
       const witnesses = new WeakMap<Pin, ReadonlyArray<LocatedPresence>>();
       const budget = options?.mailboxHistoryBytes;
       const carrierBytes =
@@ -1551,6 +1575,7 @@ export const layerFluree = (
           designate,
           read,
           readAt,
+          recentRecipients,
           mailboxCandidatesAt,
           end,
           changes,

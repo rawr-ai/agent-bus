@@ -380,6 +380,36 @@ test("native wake proofs share one byte budget across inboxes", async () => {
   }
 }, 30_000);
 
+test("Claude shares verified discovery only and still checks ownership for every wake", async () => {
+  const f = await open();
+  try {
+    await f.join(sender);
+    await f.join(a);
+    const post = () =>
+      f.bus((bus) => bus.publish({ from: a, session: session(a), to: [sender], body: "direct" }));
+    await post();
+    const wake = () => f.bus((bus) => bus.wake(session(sender), 3, true));
+    f.queries.length = 0;
+    expect((await wake()).addresses).toEqual([sender]);
+    expect((await wake()).addresses).toEqual([sender]);
+    const presence = f.queries.filter((q) => q.presence);
+    expect(presence.filter((q) => q.path.includes("@commit:"))).toHaveLength(
+      fallbackProfile ? 0 : 1
+    );
+    expect(presence.filter((q) => !q.path.includes("@commit:"))).toHaveLength(
+      fallbackProfile ? 4 : 2
+    );
+    await post();
+    expect((await wake()).addresses).toEqual([sender]);
+    expect(f.queries.filter((q) => q.presence && q.path.includes("@commit:"))).toHaveLength(
+      fallbackProfile ? 0 : 2
+    );
+    expect(await f.read(sender)).toHaveLength(2);
+  } finally {
+    await f.stop();
+  }
+});
+
 test("native delivery reuses one CID-bound presence across peers and refreshes an alternate same-height holder", async () => {
   const f = await open();
   try {
