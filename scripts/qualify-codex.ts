@@ -29,6 +29,7 @@ try {
     "thread/queue/add",
     "thread/queue/delete",
     "thread/read",
+    "thread/loaded/list",
     "thread/resume",
     "thread/unsubscribe",
   ])

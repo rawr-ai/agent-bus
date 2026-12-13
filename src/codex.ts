@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { Clock, Duration, Effect, Option, Schema, type Scope, Stream } from "effect";
+import { Clock, Duration, Effect, Fiber, Option, Schema, type Scope, Stream } from "effect";
 import { Bus, type Coverage, cover, type WakePending } from "./Bus.ts";
 import type { Subscriber } from "./domain.ts";
 import { RequestOrigin } from "./fluree-request-summary.ts";
@@ -13,12 +13,14 @@ import {
   CLOSING_RETRY,
   FIRST_RETRY,
   LAST_RETRY,
+  MAX_BORROWS,
   MAX_PAGES,
   NUDGE_TIMEOUT,
   QUEUE_PAGE_SIZE,
   QUEUE_TIMEOUT,
   RECONCILE,
   RELEASE_SECONDS,
+  RESIDENT_RECHECK,
   START_TIMEOUT,
   UNREAD_WARNING_AGE,
   UNSUBSCRIBE_TIMEOUT,
@@ -83,7 +85,7 @@ const rpc = (write: (text: string) => void, timeout: Duration.Duration) => {
     pending.clear();
   };
 
-  const request = (method: string, params: unknown) =>
+  const request = (method: string, params: unknown, limit = timeout) =>
     Effect.callback<unknown, CodexError>((resume) => {
       if (ended) {
         resume(Effect.fail(new CodexError({ method, message: "connection closed" })));
@@ -104,7 +106,7 @@ const rpc = (write: (text: string) => void, timeout: Duration.Duration) => {
         resume(Effect.fail(new CodexError({ method, message: String(cause) })));
       }
       return Effect.sync(() => pending.delete(id));
-    }).pipe(timeLimit(method, timeout));
+    }).pipe(timeLimit(method, limit));
 
   /** Opens the session, with the experimental methods (`thread/queue/*`) unlocked when asked. */
   const initialize = (experimentalApi: boolean) =>
@@ -262,10 +264,10 @@ const connectDaemon = (socket: string, timeout: Duration.Duration) =>
   });
 
 /**
- * The daemon accepted the resume or reported an active writer. Neither
- * result observes whether a queued item started a turn.
+ * The daemon accepted the resume, reported an active writer or listed the thread.
+ * None of these results establishes that a queued item started a turn.
  */
-export type Borrowed = "loaded" | "held";
+export type Borrowed = "loaded" | "held" | "resident" | "pending" | "full";
 
 /** The machine's Codex daemon, asked to load threads so their queued nudges run. */
 export interface Daemon {
@@ -318,51 +320,107 @@ export const startDaemon = (
     })
   );
 
+const decodeLoaded = Schema.decodeUnknownOption(
+  Schema.Struct({
+    data: Schema.Array(Schema.String),
+    nextCursor: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  })
+);
+
+/** A resident thread may be unloading. Never race its shutdown with another resume. */
+const resident = Effect.fn("Codex.resident")(function* (
+  client: Effect.Success<ReturnType<typeof connectDaemon>>,
+  threadId: string
+) {
+  const method = "thread/loaded/list";
+  let cursor: string | null = null;
+  const seen = new Set<string>();
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const decoded = decodeLoaded(yield* client.request(method, { cursor, limit: QUEUE_PAGE_SIZE }));
+    if (Option.isNone(decoded))
+      return yield* new CodexError({ method, message: "invalid listing" });
+    if (decoded.value.data.includes(threadId)) return true;
+    cursor = decoded.value.nextCursor ?? null;
+    if (cursor === null) return false;
+    if (seen.has(cursor)) break;
+    seen.add(cursor);
+  }
+  return yield* new CodexError({ method, message: "incomplete listing" });
+});
+
 /**
- * Asks the daemon to load a thread for its queue to run and release it a few
- * seconds after it goes idle, then unsubscribes and disconnects. It starts or
- * steers no turn and waits for none. The writer lock refuses a thread another
- * process holds. A daemon that isn't listening is started once, within one
- * deadline for the whole load.
+ * The delivery deadline limits waiting for a resume. It cannot cancel daemon
+ * work. Keep its socket until a reply, disconnect or deliverer shutdown. Only
+ * the caller can retry, so a late refusal never starts another load.
  */
 export const daemonBorrower = (options: {
   readonly socket: string;
   readonly start: Effect.Effect<void, CodexError>;
   readonly timeout?: Duration.Duration;
   readonly startTimeout?: Duration.Duration;
+  readonly scope: Scope.Scope;
 }): Daemon => {
   const timeout = options.timeout ?? BORROW_TIMEOUT;
   const deadline = Duration.sum(timeout, options.startTimeout ?? START_TIMEOUT);
+  const pending = new Set<string>();
+  const resume = Effect.fn("Codex.resume")(function* (threadId: string, accepted: () => void) {
+    if (pending.has(threadId)) return "pending" as const;
+    if (pending.size >= MAX_BORROWS) return "full" as const;
+    let sent = false;
+    const load = Effect.scoped(
+      Effect.gen(function* () {
+        const daemon = yield* connectDaemon(options.socket, timeout);
+        if (yield* resident(daemon, threadId)) return "resident" as const;
+        sent = true;
+        yield* daemon.request(
+          "thread/resume",
+          {
+            threadId,
+            excludeTurns: true,
+            config: { thread_unload_delay_secs: RELEASE_SECONDS },
+          },
+          Duration.infinity
+        );
+        accepted();
+        yield* Effect.ignore(
+          daemon
+            .request("thread/unsubscribe", { threadId })
+            .pipe(timeLimit("thread/unsubscribe", UNSUBSCRIBE_TIMEOUT))
+        );
+        return "loaded" as const;
+      })
+    );
+    pending.add(threadId);
+    const fiber = yield* load.pipe(
+      Effect.ensuring(Effect.sync(() => pending.delete(threadId))),
+      Effect.forkIn(options.scope, { startImmediately: true })
+    );
+    return yield* Fiber.join(fiber).pipe(
+      Effect.onInterrupt(() => (sent ? Effect.void : Fiber.interrupt(fiber)))
+    );
+  });
   return {
     borrow: (threadId) =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const resume = Effect.gen(function* () {
-            const daemon = yield* connectDaemon(options.socket, timeout);
-            yield* daemon.request("thread/resume", {
-              threadId,
-              excludeTurns: true,
-              config: { thread_unload_delay_secs: RELEASE_SECONDS },
-            });
-            return daemon;
-          });
-          const attempt = resume.pipe(
-            Effect.catchIf(closing, () => Effect.andThen(Effect.sleep(CLOSING_RETRY), resume)),
-            timeLimit("thread/resume", timeout)
-          );
-          const daemon = yield* attempt.pipe(
-            Effect.catchIf(notListening, () => Effect.andThen(options.start, attempt)),
-            timeLimit("borrow", deadline)
-          );
-          // Disconnecting would drop the subscription too; this starts the release at once.
-          yield* Effect.ignore(
-            daemon
-              .request("thread/unsubscribe", { threadId })
-              .pipe(timeLimit("thread/unsubscribe", UNSUBSCRIBE_TIMEOUT))
-          );
-          return "loaded" as Borrowed;
-        })
-      ).pipe(Effect.catchIf(activeWriter, () => Effect.succeed("held" as Borrowed))),
+      Effect.suspend(() => {
+        let loaded = false;
+        const load = resume(threadId, () => {
+          loaded = true;
+        });
+        const attempt = load.pipe(
+          Effect.catchIf(closing, () => Effect.andThen(Effect.sleep(CLOSING_RETRY), load)),
+          timeLimit("thread/resume", timeout)
+        );
+        return attempt.pipe(
+          Effect.catchIf(notListening, () => Effect.andThen(options.start, attempt)),
+          timeLimit("borrow", deadline),
+          // A slow unsubscribe cannot turn a confirmed load into a failed one.
+          Effect.catchIf(
+            (error) => loaded && timedOut(error),
+            () => Effect.succeed("loaded" as const)
+          ),
+          Effect.catchIf(activeWriter, () => Effect.succeed("held" as const))
+        );
+      }),
   };
 };
 
@@ -376,7 +434,7 @@ const nudgeHead = (address: string) => `[agent-bus] New messages for ${JSON.stri
  * The read tool, not each queued turn, describes retry and recovery.
  */
 export const formatNudge = (address: string) =>
-  `${nudgeHead(address)} Use bus_read; quiet backlog: bus_attention if listed. Pass your shell's $CODEX_THREAD_ID as session. Empty or not yours: end this turn quietly.`;
+  `${nudgeHead(address)} Use bus_read. bus_attention (if listed) only to keep other mail unread. session=$CODEX_THREAD_ID (shell). Empty or not yours: end this turn quietly.`;
 
 /** An item waiting in a thread's queue: Codex's ids for it, which an edit keeps, and its text. */
 export interface Queued {
@@ -545,6 +603,10 @@ interface Hold {
    * only on the reconcile schedule, until the owner reads or newer mail arrives.
    */
   readonly covered?: Covered | undefined;
+  /** A known queued hint awaiting a borrow check. Its disappearance does not warrant an early repost. */
+  readonly queued?:
+    | (Covered & { readonly recheckAt: number | undefined; readonly deferred: boolean })
+    | undefined;
   /** One eligible message witnessed at this read position; new tail mail only resets the wake schedule. */
   readonly backlog?:
     | {
@@ -583,8 +645,8 @@ const noDirectInput = (error: CodexError) =>
  * Then, if the rollout says the thread may be borrowed, it asks the daemon to
  * load the thread, so that whichever process has it runs the nudge as a turn.
  * The messages stay unread until the thread reads them. One waiting nudge also
- * covers newer mail. Once a borrow times out, the cycle's other borrows fail
- * at once, so a wedged daemon costs one deadline, not one per peer.
+ * covers newer mail. Once a borrow times out, defer later borrows
+ * to the next cycle without increasing their failure counts.
  *
  * Mail that stays unread is attempted again on the reconcile schedule, which
  * re-posts a nudge that has gone and borrows again. Failures are retried after
@@ -629,6 +691,9 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       );
     });
 
+    // Let peers skipped on a previous pass go before another attempt at the blocker.
+    const priority = (peer: Subscriber) => (holds.get(peer.address)?.queued?.deferred ? 0 : 1);
+    ready.sort((a, b) => priority(a) - priority(b));
     for (const peer of ready) {
       // The bus hands over the subscriber as it is now, under the address's lock;
       // what happens belongs to that subscriber, which may have rejoined since `peer` was read.
@@ -654,6 +719,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           failures: joined()?.failures ?? 0,
           until: joined()?.until ?? 0,
           covered: known?.covered,
+          queued: known?.queued,
           backlog: known?.backlog,
           warned: known?.warned,
           posted: known?.posted,
@@ -686,12 +752,14 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           if (threadId === undefined) return undefined;
           yield* observeBacklog(found);
           if ((joined()?.until ?? 0) > now) return undefined;
-          const covered = current()?.covered;
+          const retry = current()?.queued;
+          const covered = retry ?? current()?.covered;
           const { news, coverage } = cover(covered?.coverage, found);
           const again = covered !== undefined && !news;
-          if (again && now < covered.at + Duration.toMillis(reconcileDelay(covered.reconciles))) {
-            return undefined;
-          }
+          const early =
+            again && now < covered.at + Duration.toMillis(reconcileDelay(covered.reconciles));
+          if (early && (retry === undefined || (retry.recheckAt ?? 0) > now)) return undefined;
+          const reconciles = again ? covered.reconciles + (early ? 0 : 1) : 0;
           // The app-server is ended before the lock is released, so an add can't land later.
           const queued = yield* Effect.scoped(
             Effect.gen(function* () {
@@ -702,20 +770,37 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
               const waiting = (yield* queue.list(threadId)).some(({ text }) =>
                 text.startsWith(nudgeHead(subscriber.address))
               );
+              if (!waiting && early) {
+                // A client may have taken it during a failed or deferred borrow.
+                // Reconcile at the original deadline. This isn't evidence of a read.
+                hold({ covered, queued: undefined });
+                return undefined;
+              }
               if (!waiting) update({ posted: postedOf(yield* queue.add(threadId, ours)) });
+              update({
+                queued: {
+                  coverage,
+                  at: early ? covered.at : yield* Clock.currentTimeMillis,
+                  recheckAt: early ? retry?.recheckAt : undefined,
+                  deferred: false,
+                  reconciles,
+                },
+              });
               const observation = waiting ? "matching nudge listed" : "queue add returned";
               queueObservation = observation;
               return { added: !waiting, observation, stored: yield* queue.rollout(threadId) };
             })
           ).pipe(timeLimit("queue nudge", NUDGE_TIMEOUT));
-          return { threadId, coverage, reconciles: again ? covered.reconciles + 1 : 0, ...queued };
+          if (queued === undefined) return undefined;
+          return { threadId, coverage, reconciles, ...queued };
         });
       // Reading the rollout and the borrow run outside the lock: the owner's read needn't wait on them.
       // With the mail read, our nudge would run as an empty turn: remove it if it still waits unchanged.
       const retract = (subscriber: Subscriber) =>
         Effect.gen(function* () {
           attempted = subscriber;
-          if (current()?.backlog !== undefined) update({ backlog: undefined });
+          if (current()?.backlog !== undefined || current()?.queued !== undefined)
+            update({ backlog: undefined, queued: undefined });
           const posted = current()?.posted;
           const threadId = subscriber.presence.codexThreadId;
           if (posted === undefined || threadId === undefined) return;
@@ -750,19 +835,30 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         if (posted === undefined) return undefined;
         const eligibility = yield* readEligibility(posted.threadId, posted.stored);
         if (!eligibility.eligible) return { ...posted, eligibility, borrowed: undefined };
-        if (stalled !== undefined) {
-          return yield* new CodexError({
-            method: "borrow",
-            message: `not tried, since an earlier borrow this cycle got ${stalled.message}`,
-          });
+        const borrowed =
+          stalled !== undefined
+            ? "skipped"
+            : yield* daemon.borrow(posted.threadId).pipe(
+                Effect.tapError((error) =>
+                  Effect.sync(() => {
+                    if (timedOut(error)) stalled = error;
+                  })
+                )
+              );
+        if (borrowed === "skipped" || borrowed === "full" || borrowed === "pending") {
+          const queued = current()?.queued;
+          if (queued) update({ queued: { ...queued, deferred: borrowed !== "pending" } });
+          const why =
+            borrowed === "skipped"
+              ? "a timeout this cycle"
+              : borrowed === "full"
+                ? "unanswered resume limit reached"
+                : "previous resume still pending";
+          yield* Effect.logWarning(
+            `Codex borrow deferred for ${peer.address}: ${posted.observation}; not tried (${why}).`
+          );
+          return undefined;
         }
-        const borrowed = yield* daemon.borrow(posted.threadId).pipe(
-          Effect.tapError((error) =>
-            Effect.sync(() => {
-              if (timedOut(error)) stalled = error;
-            })
-          )
-        );
         return { ...posted, eligibility, borrowed };
       });
       const outcome = yield* Effect.result(waking);
@@ -773,7 +869,13 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         const at = yield* Clock.currentTimeMillis;
         const ineligible = woken.eligibility.eligible ? undefined : woken.eligibility.reason;
         const warned = ineligible !== undefined && current()?.warned === ineligible;
+        // A previous pass may already have posted before a deferred borrow.
+        const queued = current()?.queued;
         hold({
+          queued:
+            woken.borrowed === "resident" && queued && queued.recheckAt === undefined
+              ? { ...queued, recheckAt: at + Duration.toMillis(RESIDENT_RECHECK) }
+              : undefined,
           covered: { coverage: woken.coverage, at, reconciles: woken.reconciles },
           warned: ineligible,
         });
@@ -789,6 +891,10 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
               `${doing} for ${peer.address}: ${woken.observation}; not borrowing`
             );
           }
+        } else if (woken.borrowed === "resident") {
+          yield* Effect.logInfo(
+            `${doing} for ${peer.address}: ${woken.observation}; daemon listed thread, resume deferred`
+          );
         } else if (woken.borrowed === "loaded") {
           yield* Effect.logInfo(
             `${doing} for ${peer.address}: ${woken.observation}; daemon accepted thread/resume`
@@ -835,7 +941,11 @@ export const runDeliverer = (codex: string | undefined) =>
   Effect.gen(function* () {
     const ledger = yield* Ledger;
     const holds: Holds = new Map();
-    const daemon = daemonBorrower({ socket: defaultSocket, start: startDaemon(codex) });
+    const daemon = daemonBorrower({
+      socket: defaultSocket,
+      start: startDaemon(codex),
+      scope: yield* Effect.scope,
+    });
     const attempt = deliverOnce(appServerQueue(codex), daemon, holds).pipe(
       Effect.provideService(RequestOrigin, "codex_delivery"),
       Effect.catchCause((cause) => Effect.logWarning("Delivery cycle failed", cause))
