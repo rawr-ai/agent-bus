@@ -1596,6 +1596,10 @@ describe("codex delivery", () => {
       "prior release",
       `[agent-bus] New messages for "codex/a". Read with bus_read as this address, using session from $CODEX_THREAD_ID in your shell. Don't use bus_join to recover the read; deliberate updates to an address you hold may use it. No mail, not joined, or another owner: end this turn quietly. If the read was definitely not sent, retry once. Pass your last result's nextReadId as readId when you have it: after a lost or uncertain result, repeat the read with that same readId. Without one, a lost or uncertain result may have consumed mail: inspect bus_history before another read. Messages without a receipt, or a result without nextReadId, came from a bus that ignored readId and consumed the mail. If unresolved, report and end this turn.`,
     ],
+    [
+      "quiet backlog",
+      `[agent-bus] New messages for "codex/a". Use bus_read; quiet backlog: bus_attention if listed. Pass your shell's $CODEX_THREAD_ID as session. Empty or not yours: end this turn quietly.`,
+    ],
   ])("a waiting %s nudge is skipped across a deploy and never removed", (_version, earlier) =>
     run(
       Effect.gen(function* () {
@@ -1764,7 +1768,7 @@ describe("codex delivery", () => {
       })
     ));
 
-  test("once a borrow times out, the cycle's other borrows fail at once and back off", () =>
+  test("a timed-out borrow defers later peers for one pass without charging them a failure", () =>
     run(
       Effect.gen(function* () {
         const { bus, daemonState, holds, deliver } = yield* setup;
@@ -1785,16 +1789,102 @@ describe("codex delivery", () => {
         yield* deliver;
         expect(daemonState.borrows.length).toBe(1);
         expect(holds.get("codex/a")?.failures).toBe(1);
-        expect(holds.get("codex/c")?.failures).toBe(1);
+        expect(holds.get("codex/c")?.failures).toBe(0);
         expect(logs.filter((line) => line.includes("not tried")).length).toBe(1);
 
-        // The next cycle tries again.
+        // Even when the first peer is due again, the deferred peer goes first.
         daemonState.answer = "loaded";
         yield* TestClock.adjust("30 seconds");
         yield* deliver;
-        expect(daemonState.borrows.length).toBe(3);
+        expect(daemonState.borrows).toEqual(["t-1", "t-2", "t-1"]);
       })
     ));
+
+  test.each(["times out", "resident"] as const)(
+    "a taken hint is not reposted early after a borrow that returns %s",
+    (answer) =>
+      run(
+        Effect.gen(function* () {
+          const { daemonState, deliver, runNext, waiting, bus, send } = yield* setup;
+          daemonState.answer = answer;
+          yield* deliver;
+          runNext("t-1");
+          yield* TestClock.adjust("30 seconds");
+          yield* deliver;
+          expect(waiting("t-1")).toEqual([]);
+          expect(daemonState.borrows).toEqual(["t-1"]);
+          expect(
+            (yield* bus.read({ address: "codex/a", session: "t-1", peek: true })).messages
+          ).toHaveLength(1);
+          yield* send("new");
+          daemonState.answer = "loaded";
+          yield* deliver;
+          expect(waiting("t-1")).toHaveLength(1);
+        })
+      )
+  );
+
+  test("a taken hint during backoff keeps the original reconcile clock", () =>
+    run(
+      Effect.gen(function* () {
+        const { daemonState, deliver, runNext, waiting } = yield* setup;
+        daemonState.answer = "times out";
+        yield* deliver;
+        runNext("t-1");
+        daemonState.answer = "loaded";
+        yield* TestClock.adjust("30 seconds");
+        yield* deliver;
+        yield* TestClock.adjust("269 seconds");
+        yield* deliver;
+        expect(waiting("t-1")).toEqual([]);
+        yield* TestClock.adjust("1 second");
+        yield* deliver;
+        expect(waiting("t-1")).toHaveLength(1);
+        runNext("t-1");
+        yield* TestClock.adjust("899 seconds");
+        yield* deliver;
+        expect(waiting("t-1")).toEqual([]);
+        yield* TestClock.adjust("1 second");
+        yield* deliver;
+        expect(waiting("t-1")).toHaveLength(1);
+      })
+    ));
+
+  test("a resident thread that unloads before dispatch is borrowed next pass without a new hint", () =>
+    run(
+      Effect.gen(function* () {
+        const { daemonState, deliver, waiting, put } = yield* setup;
+        put("t-1", formatNudge("codex/a"));
+        daemonState.answer = "resident";
+        yield* deliver;
+        yield* TestClock.adjust("5 seconds");
+        yield* deliver;
+        expect(daemonState.borrows).toEqual(["t-1"]);
+        yield* TestClock.adjust("1 second");
+        daemonState.answer = "loaded";
+        yield* deliver;
+        expect(daemonState.borrows).toEqual(["t-1", "t-1"]);
+        expect(waiting("t-1")).toHaveLength(1);
+      })
+    ));
+
+  test.each(["pending", "full"] as const)(
+    "a %s deferral does not charge a peer a failed borrow",
+    (answer) =>
+      run(
+        Effect.gen(function* () {
+          const { daemonState, holds, deliver, waiting } = yield* setup;
+          daemonState.answer = answer;
+          yield* deliver;
+          expect(holds.get("codex/a")?.failures).toBe(0);
+          expect(holds.get("codex/a")?.covered).toBeUndefined();
+          daemonState.answer = "loaded";
+          yield* deliver;
+          expect(daemonState.borrows).toEqual(["t-1", "t-1"]);
+          expect(waiting("t-1")).toHaveLength(1);
+        })
+      )
+  );
 
   test("a failed borrow leaves the mail uncovered, and the retry borrows without a second nudge", () =>
     run(
@@ -2501,8 +2591,10 @@ describe("codex daemon borrow", () => {
       method: string,
       count: number
     ) => { result: unknown } | { error: { message: string } } | "silent",
-    socket = socketPath()
+    socket = socketPath(),
+    listing: (count: number) => unknown = () => ({ data: [], nextCursor: null })
   ) => {
+    const late: Array<() => void> = [];
     const requests: Array<{ method: string; params?: unknown }> = [];
     const counts = new Map<string, number>();
     const state = { open: 0 };
@@ -2530,13 +2622,21 @@ describe("codex daemon borrow", () => {
           const count = (counts.get(message.method) ?? 0) + 1;
           counts.set(message.method, count);
           const reply =
-            message.method === "initialize" ? { result: {} } : answer(message.method, count);
+            message.method === "initialize"
+              ? { result: {} }
+              : message.method === "thread/loaded/list"
+                ? { result: listing(count) }
+                : answer(message.method, count);
+          if (reply === "silent")
+            late.push(() =>
+              ws.send(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {} }))
+            );
           if (reply !== "silent")
             ws.send(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...reply }));
         },
       },
     });
-    return { socket, requests, state, stop: () => server.stop(true) };
+    return { socket, requests, state, late, stop: () => server.stop(true) };
   };
   const ok = (method: string) => ({
     result: method === "thread/unsubscribe" ? { status: "unsubscribed" } : { thread: {} },
@@ -2553,21 +2653,29 @@ describe("codex daemon borrow", () => {
     startTimeout = Duration.seconds(2)
   ) =>
     Effect.runPromise(
-      Effect.result(daemonBorrower({ socket, start, timeout, startTimeout }).borrow("t-1"))
+      Effect.scoped(
+        Effect.gen(function* () {
+          const scope = yield* Effect.scope;
+          return yield* Effect.result(
+            daemonBorrower({ socket, start, timeout, startTimeout, scope }).borrow("t-1")
+          );
+        })
+      )
     );
 
-  test("a borrow resumes with a 5 s release, unsubscribes and disconnects, asking nothing else", async () => {
+  test("a borrow checks residency, resumes with a 5 s release, unsubscribes and disconnects", async () => {
     const daemon = standIn(ok);
     const result = await borrow(daemon.socket);
     expect(result._tag === "Success" && result.success).toBe("loaded");
     expect(daemon.requests.map((r) => r.method)).toEqual([
       "initialize",
       "initialized",
+      "thread/loaded/list",
       "thread/resume",
       "thread/unsubscribe",
     ]);
     expect(daemon.requests[0]?.params).toMatchObject({ capabilities: null });
-    expect(daemon.requests[2]?.params).toEqual({
+    expect(daemon.requests[3]?.params).toEqual({
       threadId: "t-1",
       excludeTurns: true,
       config: { thread_unload_delay_secs: 5 },
@@ -2577,12 +2685,98 @@ describe("codex daemon borrow", () => {
     daemon.stop();
   });
 
+  test("a resident thread on a later page is left alone even if it may be unloading", async () => {
+    const server = standIn(ok, socketPath(), (n) =>
+      n === 1 ? { data: ["other"], nextCursor: "more" } : { data: ["t-1"] }
+    );
+    try {
+      const result = await borrow(server.socket);
+      expect(result._tag === "Success" && result.success).toBe("resident");
+      expect(server.requests.at(-1)?.params).toMatchObject({ cursor: "more" });
+      expect(server.requests.some((r) => r.method === "thread/resume")).toBe(false);
+    } finally {
+      server.stop();
+    }
+  });
+
+  test.each([{ data: 42 }, { data: [], nextCursor: "loop" }])(
+    "a damaged or unfinished residency listing blocks resume %p",
+    async (page) => {
+      const server = standIn(ok, socketPath(), () => page);
+      try {
+        expect((await borrow(server.socket))._tag).toBe("Failure");
+        expect(server.requests.some((r) => r.method === "thread/resume")).toBe(false);
+      } finally {
+        server.stop();
+      }
+    }
+  );
+
+  test("silent loads stay bounded across cycles until a late answer frees a slot", async () => {
+    const server = standIn((method, n) =>
+      method === "thread/resume" && n <= 4 ? "silent" : ok(method)
+    );
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const daemon = daemonBorrower({
+              socket: server.socket,
+              start: notStarted,
+              scope: yield* Effect.scope,
+              timeout: Duration.millis(100),
+            });
+            for (let n = 0; n < 4; n++) {
+              const result = yield* Effect.result(daemon.borrow("blocked-" + n));
+              expect(result._tag === "Failure" && result.failure.message).toContain("no answer");
+              expect(yield* daemon.borrow("blocked-" + n)).toBe("pending");
+              expect(server.requests.filter((r) => r.method === "thread/resume")).toHaveLength(
+                n + 1
+              );
+            }
+            for (let n = 0; n < 30; n++) {
+              expect(yield* daemon.borrow("blocked-0")).toBe("pending");
+              expect(yield* daemon.borrow("new-" + n)).toBe("full");
+            }
+            expect(server.requests.filter((r) => r.method === "thread/resume")).toHaveLength(4);
+            server.late[0]?.();
+            for (let i = 0; server.state.open === 4 && i < 100; i++)
+              yield* Effect.sleep("10 millis");
+            expect(server.state.open).toBe(3);
+            expect(yield* daemon.borrow("new")).toBe("loaded");
+          })
+        )
+      );
+      for (let i = 0; server.state.open > 0 && i < 100; i++) await Bun.sleep(10);
+      expect(server.state.open).toBe(0);
+    } finally {
+      server.stop();
+    }
+  });
+
   test("a thread another process holds is left to it", async () => {
     const daemon = standIn(() => refuse("thread t-1 already has an active writer"));
     const result = await borrow(daemon.socket);
     expect(result._tag === "Success" && result.success).toBe("held");
     expect(daemon.requests.map((r) => r.method)).not.toContain("thread/unsubscribe");
     daemon.stop();
+  });
+
+  test("a closing refusal followed by residency skips the second resume", async () => {
+    const server = standIn(
+      () => refuse("thread t-1 is closing"),
+      socketPath(),
+      (n) => ({ data: n === 1 ? [] : ["t-1"] })
+    );
+    try {
+      const result = await borrow(server.socket);
+      expect(result._tag === "Success" && result.success).toBe("resident");
+      expect(
+        server.requests.filter((r) => r.method.startsWith("thread/")).map((r) => r.method)
+      ).toEqual(["thread/loaded/list", "thread/resume", "thread/loaded/list"]);
+    } finally {
+      server.stop();
+    }
   });
 
   test("a thread being released is asked for once more, a second later", async () => {
@@ -4176,12 +4370,14 @@ describe("claude wake hook", () => {
         { text: formatWake(address), session: "$CLAUDE_CODE_SESSION_ID", end: "carry on" },
         { text: formatNudge(address), session: "$CODEX_THREAD_ID", end: "end this turn" },
       ]) {
-        expect(text).toStartWith(`[agent-bus] New messages for ${JSON.stringify(address)}.`);
+        expect(text).toStartWith(
+          `[agent-bus] New messages for ${JSON.stringify(address)}. Use bus_read.`
+        );
         expect(text).not.toContain("\n");
         expect(text.match(/\bbus_\w+/g)).toEqual(["bus_read", "bus_attention"]);
-        expect(text).toContain("quiet backlog: bus_attention if listed");
-        expect(text).toContain(session);
-        expect(text).toContain(`Empty or not yours: ${end} quietly.`);
+        expect(text).toContain("bus_attention (if listed) only to keep other mail unread");
+        expect(text).toContain(`session=${session} (shell)`);
+        expect(text).toEndWith(`Empty or not yours: ${end} quietly.`);
         const prior = `[agent-bus] New messages for ${JSON.stringify(address)}. Read with bus_read as this address, using session from ${session} in your shell. No mail, not joined, or another owner: ${end} quietly.`;
         expect(Buffer.byteLength(text)).toBeLessThanOrEqual(Buffer.byteLength(prior));
         expect(text).not.toMatch(/retry|rejoin|receipt|readId|peek/i);

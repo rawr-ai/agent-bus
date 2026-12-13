@@ -400,7 +400,7 @@ Hand off an observed mismatch in the writer's cached selection to the runtime ow
 
 | Method and reason | Means | What to do |
 | --- | --- | --- |
-| `thread/resume: no answer within 15s`, `borrow: no answer within 25s`, or `borrow: not tried, since an earlier borrow this cycle got …` | A reply was not observed by the deadline, or a later borrow was skipped. Neither proves that the writer exited or that the request had no effect | [Diagnose the daemon](#the-codex-daemon-is-wedged); do not retry or restart on this evidence |
+| `thread/resume: no answer within 15s`, `borrow: no answer within 25s`, or `Codex borrow deferred … not tried (…)` | A reply was not observed by the deadline, or a borrow was deferred. Check for an earlier timeout, a pending resume for the same thread or the outstanding request limit. Neither proves that the writer exited or that the request had no effect | [Diagnose the daemon](#the-codex-daemon-is-wedged); do not retry or restart on this evidence |
 | `connect: the daemon refused the connection`, or `the control socket refused a connection (<code>)` | A connection failed; the writer's state and ownership can still be unknown | Read the existing daemon log and hand off to the runtime owner. Do not treat refusal as proof of release |
 | `app-server daemon start: exited with <n>: …`, or `no answer within 10s` | The start did not report success; another starter or an in-flight start is not ruled out | Preserve the error and check process identity. Do not run another start on an unknown outcome |
 | `app-server: …`, or `initialize: …` | The Codex CLI named by `serve --codex` (by default the one printed by `agent-bus codex-path`) won't start | Check that the file exists and runs ([install](install.md)) |
@@ -411,10 +411,10 @@ Hand off an observed mismatch in the writer's cached selection to the runtime ow
 
 An unresponsive daemon can still accept a connection. The timed-out borrow backs off and the cycle skips remaining borrows ([delivery](../architecture/delivery.md#for-codex-threads)). A lost reply does not show that the request failed, the writer exited, or its lock was released.
 
-1. Read the log for `no answer within 15s` and `borrow: not tried`; distinguish the request without a reply from the skipped ones.
+1. Read the log for `no answer within 15s` and `Codex borrow deferred`; distinguish the request without a reply from the skipped ones.
 
    ```sh
-   grep -E 'no answer within|not tried' ~/.agent-bus/agent-bus.log | tail -n 10
+   grep -E 'no answer within|not tried|daemon listed thread' ~/.agent-bus/agent-bus.log | tail -n 10
    ```
 
    Expect none while the daemon is healthy. *Checked read-only 2026-10-28* for that; the wording during a wedge is *Unverified* (read in code).

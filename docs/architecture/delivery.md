@@ -139,13 +139,17 @@ sequenceDiagram
   Serve->>Own: end and reap it, then release the lock
   Serve->>Serve: read the rollout's latest settings:<br/>eligible to borrow?
   alt eligible
-    Serve->>Daemon: thread/resume with a 5 s release, then thread/unsubscribe
-    alt another process holds the thread
-      Daemon-->>Serve: refused: "already has an active writer"
-      Writer->>Queue: storage: poll, finds the nudge
-    else loaded nowhere, or already in the daemon
-      Daemon->>Queue: loads the thread, finds the nudge
-      Note over Daemon,Writer: the daemon is now the thread's app-server
+    Serve->>Daemon: thread/loaded/list
+    alt already listed
+      Serve->>Serve: defer resume and recheck the waiting nudge
+    else absent from the complete list
+      Serve->>Daemon: thread/resume with a 5 s release, then thread/unsubscribe
+      alt another process holds the thread
+        Daemon-->>Serve: refused (already has an active writer)
+        Writer->>Queue: storage: poll, finds the nudge
+      else daemon loads the thread
+        Daemon->>Queue: finds the nudge
+      end
     end
   else not eligible
     Writer->>Queue: storage: finds the nudge only once the thread is loaded somewhere
@@ -156,7 +160,8 @@ sequenceDiagram
 
 - **The post.** `serve` lists every page of the thread's queue, and adds the nudge only if no item starts with the nudge's first sentence for that address (rule 6). From its own add it records the ids Codex gave the item (`id` and `clientUserMessageId`) and its exact text, which removal needs (rule 7). The app-server is the Bus release’s pinned Codex CLI by default (`serve --codex` names another; [interfaces](interfaces.md)). For posts and removals, `serve` starts this helper with `--disable plugins` so it does not start marketplace lookups. The flag applies only to this process, not to the desktop or the daemon that runs the queued turn. The helper itself is ended, killed if need be, and reaped before the lock is released.
 - **Reading eligibility.** No Codex call reports a thread's stored settings without loading it, so `serve` reads them from the thread's rollout, its session file, where a resume reads them: the registered tools and any fork from its first record, the approval policy from the latest settings record, the status from the latest status event, and the permissions and collaboration mode from the latest snapshot the thread wrote itself. It reads the first line, then backwards from the end a chunk at a time. Anything it can't read in time or doesn't recognise is not eligible. An ineligible thread keeps its nudge, and `serve` logs why it isn't borrowed, once per run of joins, and again when the reason changes or after an eligible attempt.
-- **The borrow.** `serve` checks that something listens on the daemon's control socket, connects, sends `thread/resume` with `excludeTurns` and `config: {thread_unload_delay_secs: 5}`, then `thread/unsubscribe`, and disconnects (rule 8). The daemon runs whatever waits in the queue, and lets the thread go 5 s after it is idle and unsubscribed; a run of mail keeps it until the run ends. A thread that "is closing" is asked again once, a second later. If nothing listens, `serve` runs `codex app-server daemon start` with the same CLI, then tries once more. A daemon that listens but refuses the connection is left alone, and the attempt backs off. Once a borrow times out, the cycle's other borrows fail at once and back off, so a wedged daemon delays the other peers by one deadline, not one each.
+- **The borrow.** If nothing listens on the control socket, `serve` runs `codex app-server daemon start` once with the same CLI. A listener that refuses a connection is left alone. On the connection, `serve` checks `thread/loaded/list` before each resume. A listed thread may be unloading. Leave its nudge in place and check again on the first pass at least 6 s later. If it is still listed, return to normal reconciliation. If it is absent from a complete listing, ask for `thread/resume` with `excludeTurns` and `config: {thread_unload_delay_secs: 5}`, then `thread/unsubscribe` and disconnect. A thread that “is closing” gets one more check a second later. The daemon releases an idle, unsubscribed borrowed thread after 5 s.
+- **Late answers.** After a deadline, later peers can still receive queue posts. They get priority on the next pass without a failure charge. A sent resume keeps its connection for a late reply. The deliverer tracks one such request per thread and up to four in all. While full it defers new borrows. A reply, disconnect or service shutdown releases the reservation. A late success still gets an unsubscribe. It never marks mail read.
 - **Removal.** On a cycle that finds no unread mail and a recorded nudge, `serve` lists the queue through a short-lived app-server, under the address's lock, and deletes the item only if it still has the recorded ids and exactly the recorded text (rule 7). It forgets the record whatever happened, and logs the outcome at debug level.
 - **Reusing a mailbox scan.** Codex delivery can reuse validated message ids, times and routes when the native commit, mailbox position, run and subscription still match. The pass reads ownership and the current position under the address lock, then applies the wake law and coverage again. The proof holds no message bodies. A new native commit requires its own proof.
 - **Sharing presence and commands at one cut.** Each Codex presence check reads the tip and verifies the native commit. At that full commit identity it can reuse a validated presence response. The activity fold can use that witness and one complete, validated command response at the same native commit. It performs any required direct-mail scan on each pass. A presence read without a confirmed native witness uses the ordinary transaction-scoped activity path.
@@ -218,16 +223,18 @@ Every timeout, retry, delay, schedule and limit of the deliverer, the Claude wak
 | `QUEUE_TIMEOUT` | 2 s | `src/codex.ts` | Each request to `serve`'s own app-server: `initialize`, each list page, `add`, `delete` and `thread/read` |
 | `NUDGE_TIMEOUT` | 6 s | `src/codex.ts` | A whole post (start, list, add, `thread/read`) or a whole removal, under the address's lock |
 | `APP_SERVER_EXIT_GRACE` | 500 ms | `src/codex.ts` | How long `serve`'s app-server has to exit after its input ends, before it is killed |
-| `MAX_PAGES` | 20 | `src/codex.ts` | The most pages one queue listing reads, so at most 20 requests; a listing that hasn't ended by then, or repeats a cursor, fails |
-| `QUEUE_PAGE_SIZE` | 100 | `src/codex.ts` | The items each queue page asks for |
+| `MAX_PAGES` | 20 | `src/codex.ts` | The most pages one queue or loaded-thread listing reads, so at most 20 requests; a listing that hasn't ended by then, or repeats a cursor, fails |
+| `QUEUE_PAGE_SIZE` | 100 | `src/codex.ts` | Items requested per queue or loaded-thread page |
 | `READ_TIMEOUT` | 5 s | `src/rollout.ts` | Reading a rollout for eligibility, outside the lock. A slower read is not eligible |
 | `MAX_FIRST_LINE` | 8 MiB | `src/rollout.ts` | The longest first record read; a longer one is not eligible |
 | `ROLLOUT_CHUNK` | 64 KiB | `src/rollout.ts` | The bytes read at a time, backwards from a rollout's end |
-| `BORROW_TIMEOUT` | 15 s | `src/codex.ts` | Connecting to the daemon, each request on that connection, and the resume with its one retry |
+| `BORROW_TIMEOUT` | 15 s | `src/codex.ts` | Time the pass waits for connection, listing and resume including one closing retry |
 | `START_TIMEOUT` | 10 s | `src/codex.ts` | `codex app-server daemon start`. Added to `BORROW_TIMEOUT`, it is also the whole borrow's deadline: 25 s |
 | `CLOSING_RETRY` | 1 s | `src/codex.ts` | The pause before asking again, once, for a thread that "is closing" |
 | `UNSUBSCRIBE_TIMEOUT` | 2 s | `src/codex.ts` | `thread/unsubscribe` after the resume. Its failure doesn't fail the borrow |
 | `RELEASE_SECONDS` | 5 s | `src/codex.ts` | The borrow's `thread_unload_delay_secs`: how long the daemon keeps the thread once it is idle and unsubscribed |
+| `RESIDENT_RECHECK` | 6 s | `src/codex.ts` | Minimum wait before checking a resident thread again for the same nudge |
+| `MAX_BORROWS` | 4 | `src/codex.ts` | Loads one deliverer can track at once |
 | `FIRST_RETRY`, `LAST_RETRY` | 30 s, 5 min | `src/codex.ts` | The back-off after a failed attempt: 30 s, doubling with each consecutive failure up to 5 min, counted from the failure |
 | `RECONCILE` | 5, 15, 60 min | `src/codex.ts` | The pause after each attempt at the same covered mail. The last value repeats, so it is hourly after the third |
 | `UNREAD_WARNING_AGE` | 80 min | `src/codex.ts` | Minimum elapsed time between observations of the same eligible unread message at an unchanged read position before warning |
@@ -274,7 +281,7 @@ The optional private hosted [Events program](interfaces.md#hosted-events) consum
    - a last turn that wasn't interrupted: a last status event that isn't a `turn_aborted` for `interrupted` or `budget_limited`. A fork by reference with no turn of its own takes its status from its lineage, which its file doesn't hold, so it isn't borrowed.
 
    Anything unreadable, unrecognised or slower than 5 s to read is not eligible. An ineligible thread still gets its nudge.
-10. **Covered mail is reconciled until it is read.** An attempt covers the unread mail that may wake the thread once a nudge waits and the daemon has answered the borrow, or the thread is ineligible. While no other such mail arrives and nothing is read, `serve` attempts it again 5 minutes after the attempt that covered it, then 15 and 60 minutes after each following attempt, then hourly: it re-posts a nudge that has gone and borrows again. New mail, a partial read, a new run of joins or a `serve` restart starts the wake schedule over.
+10. **Covered mail is reconciled until it is read.** A nudge covers eligible mail when the daemon lists the thread or answers the borrow, or when the thread is ineligible. If a confirmed queue item disappears during a deferred or failed borrow, keep the original reconcile deadline. Its absence alone cannot justify an early repost. While no other such mail arrives and nothing is read, `serve` attempts it again 5 minutes after the attempt that covered it, then 15 and 60 minutes after each following attempt, then hourly: it re-posts a nudge that has gone and borrows again. New mail, a partial read, a new run of joins or a `serve` restart starts the wake schedule over.
 
     Separately, `serve` tracks one eligible unread message, starting with the oldest, at the observed read position. On a later check at least 80 minutes on, if the same message is still eligible and the position hasn't advanced, it warns once. Fresh arrivals, a peek or an ordinary rejoin don't postpone or repeat the warning. If a check finds only different eligible mail, timing starts anew, but it won't warn twice at that position. A read that advances, an observed empty inbox, a new run or a `serve` restart clears the watch. The warning describes the mailbox, not what happened to a queued nudge; a `Not borrowing` line separately explains a borrow refusal.
 11. **Wake state belongs to a run of joins.** A run is a join and the ordinary rejoins that renew it, which the ledger records as `rejoinOf`, naming the run's first join ([messaging](messaging.md)). The covered mail, the recorded nudge and the logged reason (logged again when it changes or after an eligible attempt) carry over an ordinary rejoin, so a woken thread that calls `bus_join` before reading isn't nudged again for the same mail. A `replay`, a join after a leave, and a takeover start a new run, which is woken afresh. A borrow's result applies only to the run it was for. A subagent refusal and the back-off belong to the join itself, and an ordinary rejoin clears them.
@@ -336,6 +343,8 @@ Rejected and retired Codex routes:
 | Supervising borrowed turns, or a hard time limit on them | Both mean interrupting turns, the steering the bus gave up. Eligibility makes the blocking cases ineligible instead, and eligible turns end on their own |
 
 ## Limits
+
+A loaded listing describes one daemon at one instant. A thread can change state before a resume, and a listed thread can have a stopped agent loop. A deadline, disconnect or `serve` restart cannot prove remote cancellation. The four-request bound applies to tracked connections in one deliverer. Four permanently silent loads can block further borrows while existing clients still process queued mail. [Diagnose the writer](../runbooks/recover.md#the-codex-daemon-is-wedged) before considering recovery.
 
 ### Shared by both
 

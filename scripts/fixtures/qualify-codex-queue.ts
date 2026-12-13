@@ -150,8 +150,17 @@ if (process.platform === "darwin") {
         throw new Error("qualification reply did not identify the synthetic rollout");
       return thread.status?.type;
     };
+    const listed = async (server: typeof owner) => {
+      const page = await server.request("thread/loaded/list", { cursor: null, limit: 100 });
+      if (!Array.isArray(page.data) || page.nextCursor != null)
+        throw new Error("expected a complete loaded-thread page");
+      return page.data.includes(threadId);
+    };
     await queueIsEmpty();
+    if (await listed(owner)) throw new Error("a queued-only observer loaded the thread");
     await owner.request("thread/resume", { threadId });
+    if (!(await listed(owner)) || (await listed(observer)))
+      throw new Error("loaded-thread listing did not distinguish the owner from an observer");
     if (
       (await status(owner)) !== "idle" ||
       (await status(observer)) !== "notLoaded" ||

@@ -74,6 +74,10 @@ export const CLOSING_RETRY = Duration.seconds(1);
 export const UNSUBSCRIBE_TIMEOUT = Duration.seconds(2);
 /** How long the daemon keeps a borrowed thread loaded once it is idle and unsubscribed. */
 export const RELEASE_SECONDS = 5;
+/** Give a resident thread its release window before rechecking a waiting nudge. */
+export const RESIDENT_RECHECK = Duration.seconds(RELEASE_SECONDS + 1);
+/** Concurrent loads retained by one deliverer, including late replies. */
+export const MAX_BORROWS = 4;
 
 // The deliverer's schedules (`codex.ts`).
 
