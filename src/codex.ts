@@ -16,8 +16,10 @@ import {
   MAX_BORROWS,
   MAX_PAGES,
   NUDGE_TIMEOUT,
+  POLL_INTERVAL,
   QUEUE_PAGE_SIZE,
   QUEUE_TIMEOUT,
+  RECIPIENT_HINT_TIMEOUT,
   RECONCILE,
   RELEASE_SECONDS,
   RESIDENT_RECHECK,
@@ -662,10 +664,11 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
   function* (
     openQueue: Effect.Effect<Queue, CodexError, Scope.Scope>,
     daemon: Daemon,
-    holds: Holds
+    holds: Holds,
+    recentRecipients?: Ledger["Service"]["recentRecipients"]
   ) {
     const bus = yield* Bus;
-    const now = yield* Clock.currentTimeMillis;
+    let sampled = yield* Clock.monotonicTimeNanos;
     let stalled: CodexError | undefined;
     const targets = (yield* bus.localPeers).filter(hasCodexThread);
     // An ordinary rejoin keeps what was learned, but a subagent refusal and failures belong to the join.
@@ -681,20 +684,49 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         });
       }
     }
-    // Back-off holds off posting, not removing a nudge whose mail has been read.
-    const ready = targets.filter((peer) => {
-      const hold = holds.get(peer.address);
-      return (
-        hold === undefined ||
-        hold.joinId !== peer.joinId ||
-        (!hold.refused && (hold.until <= now || hold.posted !== undefined))
-      );
-    });
-
-    // Let peers skipped on a previous pass go before another attempt at the blocker.
+    // An earlier daemon timeout gives deferred peers first place in the ordinary sweep.
     const priority = (peer: Subscriber) => (holds.get(peer.address)?.queued?.deferred ? 0 : 1);
-    ready.sort((a, b) => priority(a) - priority(b));
-    for (const peer of ready) {
+    targets.sort((a, b) => priority(a) - priority(b));
+    const local = new Map(targets.map((peer) => [peer.address, peer]));
+    const remaining = new Set(targets);
+    const urgent = new Set<Subscriber>();
+    let promoted = false;
+    while (remaining.size > 0) {
+      // A direct message can arrive just after its peer was visited. At most one extra visit
+      // between ordinary visits, even with continuous traffic. Never restart the sweep.
+      if (!promoted && recentRecipients !== undefined) {
+        const tick = yield* Clock.monotonicTimeNanos;
+        if (tick - sampled >= Duration.toNanosUnsafe(POLL_INTERVAL)) {
+          sampled = tick;
+          const hints = yield* recentRecipients.pipe(
+            Effect.timeout(RECIPIENT_HINT_TIMEOUT),
+            Effect.orElseSucceed(() => [])
+          );
+          for (const address of hints) {
+            const target = local.get(address);
+            if (target !== undefined) urgent.add(target);
+          }
+        }
+      }
+      const next: Subscriber | undefined = !promoted ? urgent.values().next().value : undefined;
+      promoted = next !== undefined;
+      const peer = next ?? remaining.values().next().value;
+      if (peer === undefined) break;
+      remaining.delete(peer);
+      urgent.delete(peer);
+      const now = yield* Clock.currentTimeMillis;
+      // A hint can revisit a stale discovery after a rejoin. Respect the actual holder's
+      // refusal and back-off, allowing removal of an unchanged nudge during back-off.
+      const accepts = (candidate: Subscriber) => {
+        const prior = holds.get(candidate.address);
+        return (
+          hasCodexThread(candidate) &&
+          (prior === undefined ||
+            prior.joinId !== candidate.joinId ||
+            (!prior.refused && (prior.until <= now || prior.posted !== undefined)))
+        );
+      };
+      if (!promoted && !accepts(peer)) continue;
       // The bus hands over the subscriber as it is now, under the address's lock;
       // what happens belongs to that subscriber, which may have rejoined since `peer` was read.
       let attempted: Subscriber = peer;
@@ -829,7 +861,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         });
       const waking = Effect.gen(function* () {
         const posted = yield* bus.deliverWake(peer.address, post, {
-          accepts: hasCodexThread,
+          accepts,
           idle: retract,
         });
         if (posted === undefined) return undefined;
@@ -946,7 +978,7 @@ export const runDeliverer = (codex: string | undefined) =>
       start: startDaemon(codex),
       scope: yield* Effect.scope,
     });
-    const attempt = deliverOnce(appServerQueue(codex), daemon, holds).pipe(
+    const attempt = deliverOnce(appServerQueue(codex), daemon, holds, ledger.recentRecipients).pipe(
       Effect.provideService(RequestOrigin, "codex_delivery"),
       Effect.catchCause((cause) => Effect.logWarning("Delivery cycle failed", cause))
     );

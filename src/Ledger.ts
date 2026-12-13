@@ -3,7 +3,7 @@ import type { DirectScan, InvalidQuery, LedgerError, Logged, Message } from "./d
 import type { MailboxAck, MailboxFact, MailboxStart, MailboxState } from "./mailbox-model.ts";
 import type { Pin } from "./Query.ts";
 
-/** Native Codex delivery can share presence and command proof at its current cut. */
+/** Native delivery can reuse verified presence for discovery. Codex also shares command proof. */
 export const NativePresenceRead = Context.Reference<boolean>("agent-bus/NativePresenceRead", {
   defaultValue: () => false,
 });
@@ -191,6 +191,8 @@ export class Ledger extends Context.Service<
       from: number,
       cut: Pin
     ) => Effect.Effect<ReadonlyArray<MailboxCandidate>, LedgerError>;
+    /** Lossy address hints for scheduling a slow native sweep. Never a delivery or read proof. */
+    readonly recentRecipients?: Effect.Effect<ReadonlyArray<string>, LedgerError>;
     readonly end: Effect.Effect<number, LedgerError>;
     readonly changes: Stream.Stream<void>;
     /**

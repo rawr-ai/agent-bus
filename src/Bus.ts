@@ -51,7 +51,13 @@ import {
   topicName,
   validSession,
 } from "./domain.ts";
-import { type CommandRead, type Entry, Ledger, validEntryId } from "./Ledger.ts";
+import {
+  type CommandRead,
+  type Entry,
+  Ledger,
+  NativePresenceRead,
+  validEntryId,
+} from "./Ledger.ts";
 import { type AttentionWindow, attentionWindow } from "./mailbox-attention.ts";
 import {
   canStartVacancy,
@@ -2435,7 +2441,10 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
       Effect.gen(function* () {
         const eligible = (peer: Subscriber) =>
           peer.presence.runtime === "claude" && peer.presence.session === session;
-        const owned = (yield* localPeers).filter(eligible);
+        // Share only discovery. Each holder and its unread mail are checked anew under lock.
+        const owned = (yield* localPeers.pipe(
+          Effect.provideService(NativePresenceRead, true)
+        )).filter(eligible);
         const found: Array<Moved> = [];
         for (const peer of owned) {
           yield* touch(peer.address);

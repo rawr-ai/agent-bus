@@ -1072,6 +1072,158 @@ describe("codex delivery", () => {
     );
   };
 
+  const slowSweep = Effect.gen(function* () {
+    const { bus, openQueue, waiting, send, holds, join, queueState } = yield* setup;
+    const control = { slow: false, rejoin: false };
+    const { daemon, daemonState } = fakeDaemon();
+    yield* bus.take("codex/a", "t-1");
+    for (const name of ["b", "c", "d"])
+      yield* bus.join({
+        address: "codex/" + name,
+        runtime: "codex",
+        session: name,
+        cwd: process.cwd(),
+        codexThreadId: name,
+      });
+    const visits: string[] = [];
+    const gate = yield* Deferred.make<void>();
+    const blocked = yield* Deferred.make<void>();
+    const observed: typeof bus = {
+      ...bus,
+      deliverWake: (address, post, options) =>
+        Effect.gen(function* () {
+          visits.push(address);
+          if (control.slow) yield* TestClock.adjust("16 seconds");
+          if (control.rejoin && visits.length === 1) yield* join.pipe(Effect.orDie);
+          if (address === "codex/b") {
+            yield* Deferred.succeed(blocked, undefined);
+            yield* Deferred.await(gate);
+            return yield* new LedgerError({ message: "history read failed" });
+          }
+          return yield* bus.deliverWake(address, post, options);
+        }),
+    };
+    const sweep = (hints: NonNullable<Ledger.Ledger["Service"]["recentRecipients"]>) =>
+      deliverOnce(openQueue, daemon, holds, hints).pipe(Effect.provideService(Bus.Bus, observed));
+    return { bus, send, visits, gate, blocked, sweep, waiting, daemonState, control, queueState };
+  });
+
+  test("slow delivery revisits an earlier peer for a burst and still finishes the ordinary sweep", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, send, visits, gate, blocked, sweep, waiting, daemonState } = yield* slowSweep;
+        let samples = 0;
+        const attempt = sweep(
+          Effect.sync(() => {
+            samples++;
+            return ["codex/a", "codex/a", "codex/a", "codex/remote"];
+          })
+        );
+        const fiber = yield* Effect.forkChild(attempt);
+        yield* Deferred.await(blocked);
+        for (const body of ["one", "two", "three"]) yield* send(body);
+        yield* TestClock.adjust("15 seconds");
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(fiber);
+        expect(visits).toEqual(["codex/a", "codex/b", "codex/a", "codex/c", "codex/d"]);
+        expect(waiting("t-1")).toHaveLength(1);
+        expect(daemonState.borrows).toEqual(["t-1"]);
+        yield* attempt;
+        expect(samples).toBe(1);
+        expect((yield* bus.take("codex/a", "t-1")).map((x) => x.body)).toEqual([
+          "one",
+          "two",
+          "three",
+        ]);
+      })
+    ));
+
+  test("a stale address hint cannot post after the owner reads", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, send, visits, gate, blocked, sweep, waiting, daemonState } = yield* slowSweep;
+        let samples = 0;
+        const attempt = sweep(
+          Effect.gen(function* () {
+            samples++;
+            if (samples === 1) yield* bus.take("codex/a", "t-1").pipe(Effect.orDie);
+            yield* TestClock.adjust("1 second");
+            return ["codex/a", "codex/d"];
+          })
+        );
+        const fiber = yield* Effect.forkChild(attempt);
+        yield* Deferred.await(blocked);
+        yield* send("already handled");
+        yield* TestClock.adjust("15 seconds");
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(fiber);
+        expect(visits).toEqual(["codex/a", "codex/b", "codex/a", "codex/c", "codex/d"]);
+        expect(samples).toBe(1);
+        expect(waiting("t-1")).toEqual([]);
+        expect(daemonState.borrows).toEqual([]);
+      })
+    ));
+
+  test("repeated hints for unchanged mail do not starve ordinary visits or duplicate a waiting nudge", () =>
+    run(
+      Effect.gen(function* () {
+        const { control, visits, gate, sweep, send, waiting, daemonState } = yield* slowSweep;
+        control.slow = true;
+        yield* send("mail");
+        yield* Deferred.succeed(gate, undefined);
+        yield* sweep(Effect.succeed(["codex/a"]));
+        expect(visits).toEqual([
+          "codex/a",
+          "codex/a",
+          "codex/b",
+          "codex/a",
+          "codex/c",
+          "codex/a",
+          "codex/d",
+        ]);
+        expect(waiting("t-1")).toHaveLength(1);
+        expect(daemonState.borrows).toEqual(["t-1"]);
+      })
+    ));
+
+  test("a same-pass revisit honors a refusal for the join that replaced discovery", () =>
+    run(
+      Effect.gen(function* () {
+        const { control, visits, gate, sweep, send, queueState } = yield* slowSweep;
+        control.slow = true;
+        control.rejoin = true;
+        queueState.queue = "subagent";
+        yield* send("mail");
+        yield* Deferred.succeed(gate, undefined);
+        yield* sweep(Effect.succeed(["codex/a"]));
+        expect(visits.filter((address) => address === "codex/a").length).toBeGreaterThan(1);
+        expect(queueState.opened).toBe(1);
+      })
+    ));
+
+  test("a stalled recipient hint costs one bounded attempt and does not skip peers", () =>
+    run(
+      Effect.gen(function* () {
+        const { visits, gate, blocked, sweep } = yield* slowSweep;
+        let samples = 0;
+        const fiber = yield* Effect.forkChild(
+          sweep(
+            Effect.suspend(() => {
+              samples++;
+              return Effect.never;
+            })
+          )
+        );
+        yield* Deferred.await(blocked);
+        yield* TestClock.adjust("15 seconds");
+        yield* Deferred.succeed(gate, undefined);
+        yield* TestClock.adjust("2 seconds");
+        yield* Fiber.join(fiber);
+        expect(visits).toEqual(["codex/a", "codex/b", "codex/c", "codex/d"]);
+        expect(samples).toBe(1);
+      })
+    ));
+
   test("a Codex thread is nudged with none of its mail, and its messages stay unread", () =>
     run(
       Effect.gen(function* () {
