@@ -127,11 +127,16 @@ const fixture = () => {
           return Response.json(selected.map(([json, t]) => [messageRow(json, t).subject, t, true]));
         }
         if (fields === '["?m","?p","?value","?t","?op","?datatype"]') {
+          const subjectBindings =
+            typeof query === "object" && query !== null && "values" in query
+              ? JSON.stringify(query.values)
+              : undefined;
           return Response.json(
             selected.flatMap(([json, t]) => {
               const { subject, id, from, to } = messageRow(json, t);
               if (
-                !body.includes(subject) ||
+                (subjectBindings !== undefined &&
+                  !subjectBindings.includes(JSON.stringify(subject))) ||
                 id === undefined ||
                 from === undefined ||
                 to === undefined

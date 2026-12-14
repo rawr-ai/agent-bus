@@ -54,7 +54,7 @@ const routeOf = (end: number, rows: ReadonlyArray<RouteRow>) => {
 };
 
 /** Every type candidate needs its routing history from the start of its window through the
- * final cut. Sparse histories need fewer requests by subject; dense ones by commit window. */
+ * final cut. For longer histories, sparse scans can use fewer requests by subject. */
 export const scanMailboxCandidates = (
   from: number,
   head: number,
@@ -81,7 +81,8 @@ export const scanMailboxCandidates = (
       batches += Math.ceil(new Set(typed.map(([subject]) => subject)).size / SUBJECT_BATCH);
       windows.set(start, typed);
     }
-    const sweep = head - from > windowSize && batches >= Math.ceil((head - first + 1) / windowSize);
+    const oneWindow = head - from <= windowSize;
+    const sweep = !oneWindow && batches >= Math.ceil((head - first + 1) / windowSize);
     const candidates: Array<Candidate> = [];
     const watching = new Map<string, Array<Candidate>>();
     for (let start = first; start <= head; start += windowSize) {
@@ -113,11 +114,14 @@ export const scanMailboxCandidates = (
           );
         }
       });
-      if (!sweep || watching.size + current.size <= SUBJECT_BATCH) {
-        yield* selective;
-      } else {
-        // Dense, long histories need one bounded routing response per window. Unrelated subjects
-        // cannot become candidates; if they exhaust this response, use bounded subject batches.
+      // A single window can scan the three predicates once for several subjects. Keep the
+      // smaller response for a lone subject, and retain the sweep strategy for longer scans.
+      const wholeWindow = oneWindow
+        ? current.size >= 2
+        : sweep && watching.size + current.size > SUBJECT_BATCH;
+      if (wholeWindow) {
+        // Unrelated subjects cannot become candidates. If they exhaust the response budget,
+        // retry the same range with bounded subject batches.
         yield* routes(start, stop).pipe(
           Effect.flatMap(collect),
           Effect.catchIf(
@@ -125,6 +129,8 @@ export const scanMailboxCandidates = (
             () => selective
           )
         );
+      } else {
+        yield* selective;
       }
       for (const [subject, end, asserted] of typed) {
         const candidate: Candidate = { subject, end };
