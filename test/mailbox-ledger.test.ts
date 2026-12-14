@@ -2182,7 +2182,8 @@ describe("mailbox Fluree boundaries", () => {
       config,
       group.map((m) => toNode(m, JSON.stringify(m)))
     );
-    const groupT = (await store.cut()).head;
+    const groupCut = await store.cut();
+    const groupT = groupCut.head;
     // No type candidates in these transactions; their unrelated routes are not mailbox groups.
     for (let i = 0; i < 499; i++) {
       await insertRaw(config, {
@@ -2216,6 +2217,7 @@ describe("mailbox Fluree boundaries", () => {
     const restored = await store.cut();
     const first = { message: prefix, end: prefixT };
     const both = [first, { message: direct, end: groupT }];
+    expect(await store.checked(from, groupCut)).toEqual({ entries: both, damage: undefined });
     expect(await store.checked(from, good)).toEqual({ entries: both, damage: undefined });
     expect(await store.checked(from, typeCut)).toEqual({ entries: both, damage: typeCut.head });
     expect(await store.checked(from, restored)).toEqual({ entries: [first], damage: groupT });
