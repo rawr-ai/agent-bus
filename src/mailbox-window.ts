@@ -19,7 +19,7 @@ export const mailboxWindow = (
   stop: number,
   history: (body: Body) => IO<unknown>,
   overflow: LedgerError,
-  presences: (subjects: ReadonlyArray<string>) => IO<ReadonlyArray<LocatedPresence>>,
+  presences: ((subjects: ReadonlyArray<string>) => IO<ReadonlyArray<LocatedPresence>>) | undefined,
   decodeMessage: (text: string, t: number) => IO<Message>
 ) => {
   const rows = (body: Body) =>
@@ -33,8 +33,10 @@ export const mailboxWindow = (
         ? Effect.fail(invalid())
         : Effect.map(decodeMessage(json, end), (message) => ({ subject, end, message }))
     );
-  return rows({ select, where }).pipe(
-    Effect.flatMap(decoded),
+  const all = rows({ select, where }).pipe(Effect.flatMap(decoded));
+  // The inventory proof belongs to a single logical window, never a speculative batch.
+  if (presences === undefined) return all;
+  return all.pipe(
     Effect.catchIf(
       (error) => error === overflow,
       () =>

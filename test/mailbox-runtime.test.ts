@@ -3,8 +3,8 @@ import { appendFileSync, mkdtempSync, rmSync, truncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
-import { Deferred, Effect, Layer, ManagedRuntime, Schema } from "effect";
-import { FetchHttpClient } from "effect/http";
+import { Deferred, Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
+import { FetchHttpClient, HttpClient } from "effect/http";
 import * as Bus from "../src/Bus.ts";
 import { Message, MessageJson, Origin, Presence, runOf } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
@@ -192,6 +192,105 @@ test(
       await send(a, inbox, "beyond unproved registration");
       await expect(take(a)).rejects.toThrow("exceeded 8192 bytes");
       expect(await mailbox(a)).toEqual(acknowledged);
+    } finally {
+      await a.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  TIMEOUT
+);
+
+test(
+  "a wide carrier response falls back to mailbox-relative windows and replays the exact receipt",
+  async () => {
+    const config = await freshLedger("registration-wide-window");
+    const root = mkdtempSync(join(tmpdir(), "agent-bus-registration-wide-window-"));
+    const carrierRanges: Array<readonly [string, string]> = [];
+    const historyRequest = Schema.decodeUnknownOption(
+      Schema.Struct({
+        from: Schema.String,
+        to: Schema.String,
+        select: Schema.Tuple([Schema.Literal("?m"), Schema.Literal("?json"), Schema.Literal("?t")]),
+        values: Schema.optionalKey(Schema.Unknown),
+      })
+    );
+    const observeHistory = Layer.effect(
+      HttpClient.HttpClient,
+      Effect.map(HttpClient.HttpClient, (client) =>
+        HttpClient.mapRequest(client, (request) => {
+          if (request.url.endsWith("/query") && request.body._tag === "Uint8Array") {
+            const query = historyRequest(JSON.parse(new TextDecoder().decode(request.body.body)));
+            if (Option.isSome(query) && query.value.values === undefined)
+              carrierRanges.push([query.value.from, query.value.to]);
+          }
+          return request;
+        })
+      )
+    ).pipe(Layer.provideMerge(platform));
+    const store = layerFluree(config, { unfilteredHistory: true, mailboxHistoryBytes: 8192 }).pipe(
+      Layer.provide(observeHistory)
+    );
+    const a = machine(store, root, "installation-a");
+    try {
+      await joinSender(a);
+      await joinInbox(a);
+      const { position } = await mailbox(a);
+      // Each mail fits its window. Together they exceed the budget even after borrowing the presence.
+      const before = "before registration ".repeat(230);
+      const after = "after registration ".repeat(240);
+      await send(a, inbox, before);
+      for (let t = (await head(a)) + 1; t < position + 500; t++) {
+        await insertRaw(config, { "@id": `urn:fixture:gap:${t}`, "urn:fixture:step": t });
+      }
+      await a.runPromise(
+        Effect.flatMap(Bus.Bus, (bus) =>
+          bus.join({
+            address: "fixture/large",
+            session: "large-owner",
+            runtime: "other",
+            cwd,
+            topics: ["x".repeat(12_000)],
+          })
+        )
+      );
+      expect(await head(a)).toBe(position + 500);
+      await send(a, inbox, after);
+      const through = position + 501;
+      expect(await head(a)).toBe(through);
+
+      carrierRanges.length = 0;
+      const readId = Bun.randomUUIDv7();
+      const operation = Effect.flatMap(Bus.Bus, (bus) =>
+        bus.read({ address: inbox, session: owner, readId })
+      );
+      const first = await a.runPromise(operation);
+      const at = (t: number) => `${config.ledger}@t:${t}`;
+      expect(carrierRanges).toEqual([
+        [at(position + 1), at(through)],
+        [at(position + 1), at(position + 500)],
+        [at(through), at(through)],
+      ]);
+      expect(first.messages.map(({ body }) => body)).toEqual([before, after]);
+      expect(first.receipt).toEqual({ readId, from: position, through, replayed: false });
+      const acknowledged = await mailbox(a);
+      expect(acknowledged.position).toBe(through);
+
+      // A fresh process can replay the same receipt from a successful wider response.
+      const restarted = machine(
+        layerFluree(config, { unfilteredHistory: true }).pipe(Layer.provide(observeHistory)),
+        root,
+        "installation-a"
+      );
+      try {
+        carrierRanges.length = 0;
+        const replay = await restarted.runPromise(operation);
+        expect(carrierRanges).toEqual([[at(position + 1), at(through)]]);
+        expect(replay.messages).toEqual(first.messages);
+        expect(replay.receipt).toEqual({ readId, from: position, through, replayed: true });
+        expect(await mailbox(restarted)).toEqual(acknowledged);
+      } finally {
+        await restarted.dispose();
+      }
     } finally {
       await a.dispose();
       rmSync(root, { recursive: true, force: true });

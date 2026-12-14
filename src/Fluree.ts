@@ -23,6 +23,7 @@ import {
   type RequestSummary,
   withRequestOrigin,
 } from "./fluree-request-summary.ts";
+import { historyWindows } from "./history-windows.ts";
 import {
   type Admission,
   type CommandRead,
@@ -58,7 +59,7 @@ export interface FlureeConfig {
 
 const BUS = "https://rawr.ai/ns/agent-bus#";
 const context = { bus: BUS, xsd: "http://www.w3.org/2001/XMLSchema#" };
-/** Commits read per query, so no response is large enough to be cut short. */
+/** Logical mailbox window, measured from the reader's cursor. */
 const READ_WINDOW = 500;
 /** Agent JSON: a self-describing result envelope that Fluree trims to a byte budget. */
 const AGENT_JSON = "application/vnd.fluree.agent+json";
@@ -331,6 +332,8 @@ export const layerFluree = (
     readonly requestSummary?: RequestSummary;
     /** Lower the mailbox carrier response limit for a constrained reader; never raises the ceiling. */
     readonly mailboxHistoryBytes?: number;
+    /** Only on a ledger where every historical endpoint grants the same unrestricted access. */
+    readonly unfilteredHistory?: boolean;
   }
 ) =>
   Layer.effectContext(
@@ -968,34 +971,46 @@ export const layerFluree = (
           ? Math.min(budget, JSONLD_RESPONSE_BYTES)
           : JSONLD_RESPONSE_BYTES;
       const carrierOverflow = capacity(carrierBytes);
+      const unfiltered = options?.unfilteredHistory === true;
       const readAt = (from: number, cut: Pin) =>
         bounded(
           Effect.gen(function* () {
             yield* checkEntryCut(from, cut);
             const entries: Array<LocatedSlice["entries"][number]> = [];
+            const carriers = historyWindows(
+              cut.head,
+              READ_WINDOW,
+              unfiltered,
+              (start, stop, wide) =>
+                mailboxWindow(
+                  start,
+                  stop,
+                  (body) => entryHistory(start, stop, body, carrierBytes, carrierOverflow),
+                  carrierOverflow,
+                  wide
+                    ? undefined
+                    : (subjects) => {
+                        const warm = witnesses.get(cut);
+                        if (warm !== undefined) return Effect.succeed(warm);
+                        // A caller may supply an independently reconstructed pin. Use the same
+                        // validated presence read at that cut, restricted to the known subjects.
+                        return query("presence_witness", cut.head, {
+                          from: `${config.ledger}@t:${cut.head}`,
+                          ...PRESENCE_NODES,
+                          values: [
+                            ["?m"],
+                            subjects.map((subject) => [{ "@value": subject, "@type": "@id" }]),
+                          ],
+                        }).pipe(Effect.flatMap((response) => presencesOf(response, cut.head)));
+                      },
+                  decodeMessage
+                ),
+              (row) => row.end,
+              carrierOverflow,
+              invalidResponse
+            );
             for (let start = from + 1; start <= cut.head; start += READ_WINDOW) {
-              const stop = Math.min(cut.head, start + READ_WINDOW - 1);
-              const window = yield* mailboxWindow(
-                start,
-                stop,
-                (body) => entryHistory(start, stop, body, carrierBytes, carrierOverflow),
-                carrierOverflow,
-                (subjects) => {
-                  const warm = witnesses.get(cut);
-                  if (warm !== undefined) return Effect.succeed(warm);
-                  // A caller may supply an independently reconstructed pin. Use the same
-                  // validated presence read at that cut, restricted to the known subjects.
-                  return query("presence_witness", cut.head, {
-                    from: `${config.ledger}@t:${cut.head}`,
-                    ...PRESENCE_NODES,
-                    values: [
-                      ["?m"],
-                      subjects.map((subject) => [{ "@value": subject, "@type": "@id" }]),
-                    ],
-                  }).pipe(Effect.flatMap((response) => presencesOf(response, cut.head)));
-                },
-                decodeMessage
-              );
+              const window = yield* carriers(start, Math.min(cut.head, start + READ_WINDOW - 1));
               for (const entry of window) entries.push(entry);
             }
             yield* checkEntryCut(from, cut);
@@ -1014,45 +1029,71 @@ export const layerFluree = (
           Effect.gen(function* () {
             yield* checkEntryCut(from, cut);
             const iri = (value: string) => ({ "@type": "@id", "@value": value });
-            const candidates = yield* scanMailboxCandidates(
-              from,
+            const types = historyWindows(
               cut.head,
               READ_WINDOW,
+              unfiltered,
               (start, stop) =>
-                entryHistory(start, stop, {
-                  select: ["?m", "?t", "?op"],
-                  // Filtering the matched type preserves @t and @op; prebinding ?type does not.
-                  where: [
-                    {
-                      "@id": "?m",
-                      "http://www.w3.org/1999/02/22-rdf-syntax-ns#type": {
-                        "@type": "@id",
-                        "@value": "?type",
-                        "@t": "?t",
-                        "@op": "?op",
-                      },
-                    },
-                    ["filter", `(= ?type <${BUS}Message>)`],
-                  ],
-                }).pipe(Effect.flatMap(decode(CandidateRows))),
-              (start, stop, subjects) =>
                 entryHistory(
                   start,
                   stop,
                   {
-                    select: ["?m", "?p", "?value", "?t", "?op", "?datatype"],
-                    ...(subjects === undefined
-                      ? {}
-                      : { values: [["?m"], subjects.map((subject) => [iri(subject)])] }),
+                    select: ["?m", "?t", "?op"],
+                    // Filtering the matched type preserves @t and @op; prebinding ?type does not.
                     where: [
-                      ["values", ["?p", ["id", "from", "to"].map((p) => iri(`bus:${p}`))]],
-                      { "@id": "?m", "?p": { "@value": "?value", "@t": "?t", "@op": "?op" } },
-                      ["bind", "?datatype", "(datatype ?value)"],
+                      {
+                        "@id": "?m",
+                        "http://www.w3.org/1999/02/22-rdf-syntax-ns#type": {
+                          "@type": "@id",
+                          "@value": "?type",
+                          "@t": "?t",
+                          "@op": "?op",
+                        },
+                      },
+                      ["filter", `(= ?type <${BUS}Message>)`],
                     ],
                   },
                   JSONLD_RESPONSE_BYTES,
                   routeOverflow
-                ).pipe(Effect.flatMap(decode(RoutingRows))),
+                ).pipe(Effect.flatMap(decode(CandidateRows))),
+              (row) => row[1],
+              routeOverflow,
+              invalidResponse
+            );
+            const routes = (start: number, stop: number, subjects?: ReadonlyArray<string>) =>
+              entryHistory(
+                start,
+                stop,
+                {
+                  select: ["?m", "?p", "?value", "?t", "?op", "?datatype"],
+                  ...(subjects === undefined
+                    ? {}
+                    : { values: [["?m"], subjects.map((subject) => [iri(subject)])] }),
+                  where: [
+                    ["values", ["?p", ["id", "from", "to"].map((p) => iri(`bus:${p}`))]],
+                    { "@id": "?m", "?p": { "@value": "?value", "@t": "?t", "@op": "?op" } },
+                    ["bind", "?datatype", "(datatype ?value)"],
+                  ],
+                },
+                JSONLD_RESPONSE_BYTES,
+                routeOverflow
+              ).pipe(Effect.flatMap(decode(RoutingRows)));
+            const broad = historyWindows(
+              cut.head,
+              READ_WINDOW,
+              unfiltered,
+              (start, stop) => routes(start, stop),
+              (row) => row[3],
+              routeOverflow,
+              invalidResponse
+            );
+            const candidates = yield* scanMailboxCandidates(
+              from,
+              cut.head,
+              READ_WINDOW,
+              types,
+              (start, stop, subjects) =>
+                subjects === undefined ? broad(start, stop) : routes(start, stop, subjects),
               routeOverflow,
               invalidResponse
             );
