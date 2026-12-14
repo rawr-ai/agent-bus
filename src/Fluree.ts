@@ -49,6 +49,7 @@ import {
 import { scanMailboxCandidates } from "./mailbox-candidate-scan.ts";
 import { mailboxWindow } from "./mailbox-window.ts";
 import { ENTRY_READ_BYTES, storable } from "./message-carrier.ts";
+import { datedPresences, orderedActivity, unchangedActivity } from "./native-activity.ts";
 import { type Pin, QueryGateway } from "./Query.ts";
 import { POLL_INTERVAL, RECONNECT_INTERVAL } from "./timing.ts";
 
@@ -336,6 +337,8 @@ export const layerFluree = (
     readonly mailboxHistoryBytes?: number;
     /** Only on a ledger where every historical endpoint grants the same unrestricted access. */
     readonly unfilteredHistory?: boolean;
+    /** Only on a dedicated default graph with stable, unfiltered commits and no inference. */
+    readonly reuseUnchangedNativeActivity?: boolean;
   }
 ) =>
   Layer.effectContext(
@@ -1144,9 +1147,17 @@ export const layerFluree = (
       const transitions = new WeakMap<Pin, Map<string, Transition>>();
       const nativeCommits = new WeakMap<Pin, string>();
       const activityWitnesses = new WeakMap<Pin, ReadonlyArray<LocatedPresence>>();
-      let previousPresence:
-        | { readonly commit: string; readonly bytes: ArrayBuffer; commands?: Uint8Array }
-        | undefined;
+      interface NativeActivity {
+        readonly commit: string;
+        readonly head: number;
+        readonly bytes: ArrayBuffer;
+        transferable: boolean;
+        commands?: Uint8Array;
+      }
+      let previousPresence: NativeActivity | undefined;
+      // A cold read can finish after another address has already admitted the next pair.
+      // Use a separate ticket so keeping it never retains a pin's decoded witnesses.
+      let latestPresenceRead: symbol | undefined;
       const atNativeCommit = (commit: string, body: Record<string, unknown>) =>
         HttpClientRequest.post(
           `${api}/query/${encodeURIComponent(`${config.ledger}@commit:${commit}`)}`
@@ -1158,12 +1169,39 @@ export const layerFluree = (
         );
       const nativePresence = (cut: Pin, commit: string) =>
         Effect.gen(function* () {
+          const ticket = Symbol();
+          latestPresenceRead = ticket;
           const cached = previousPresence;
           if (cached?.commit === commit && (yield* confirmedPresenceCut(cut, commit))) {
             const response = yield* decodeJsonBody(cached.bytes);
-            return Option.some({ response, bytes: cached.bytes, alreadyConfirmed: true });
+            return Option.some({ response, bytes: cached.bytes, alreadyConfirmed: true, ticket });
           }
-          previousPresence = undefined;
+          if (
+            cached?.transferable &&
+            cached.commands !== undefined &&
+            cut.head === cached.head + 1
+          ) {
+            const shown = yield* Effect.option(checkedCommitAt(cut));
+            if (Option.isSome(shown) && shown.value.id === commit && previousPresence === cached) {
+              const response = yield* decodeJsonBody(cached.bytes);
+              if (
+                latestPresenceRead === ticket &&
+                previousPresence === cached &&
+                unchangedActivity(shown.value.raw, cached.commit, response)
+              ) {
+                // A late command response may populate H only while its original slot owns H.
+                previousPresence = { ...cached, head: cut.head, commit };
+                return Option.some({
+                  response,
+                  bytes: cached.bytes,
+                  alreadyConfirmed: true,
+                  ticket,
+                });
+              }
+            }
+          }
+          if (latestPresenceRead === ticket && previousPresence === cached)
+            previousPresence = undefined;
           const request = atNativeCommit(commit, PRESENCE_NODES);
           // A borrowed witness must fit the activity path's cap in actual response bytes.
           // Effect's JSON decoder uses the same cached buffer, so it does not read the body again.
@@ -1173,6 +1211,7 @@ export const layerFluree = (
               response: yield* response.json,
               bytes: yield* response.arrayBuffer,
               alreadyConfirmed: false,
+              ticket,
             };
           }).pipe(Effect.scoped, Effect.option);
         });
@@ -1218,10 +1257,18 @@ export const layerFluree = (
             ) {
               activityWitnesses.set(cut, read);
               if (
-                previousPresence?.bytes !== native.value.bytes &&
+                !native.value.alreadyConfirmed &&
+                latestPresenceRead === native.value.ticket &&
                 read.every(({ message }) => message.kind === "presence")
               ) {
-                previousPresence = { commit: nativeCommit, bytes: native.value.bytes };
+                previousPresence = {
+                  commit: nativeCommit,
+                  head,
+                  bytes: native.value.bytes,
+                  transferable:
+                    options?.reuseUnchangedNativeActivity === true &&
+                    datedPresences(response, head),
+                };
               }
             }
             return { entries, cut } satisfies PresenceRead;
@@ -1560,7 +1607,7 @@ export const layerFluree = (
             Effect.map((response) => response.t)
           )
         );
-      const sourceCommitAt = (source: Pin) =>
+      const checkedCommitAt = (source: Pin) =>
         Effect.gen(function* () {
           const unavailable = () =>
             new LedgerError({ message: "Cannot establish the native commit at this pin." });
@@ -1571,14 +1618,15 @@ export const layerFluree = (
             (yield* bounded(guardedIncarnation)) !== instance
           )
             return yield* unavailable();
-          const native = yield* bounded(
+          const raw = yield* bounded(
             guardedSend(
               "show",
               HttpClientRequest.get(`${api}/show/${ledger}?commit=t:${source.head}`),
               JSONLD_RESPONSE_BYTES,
               source.head
             )
-          ).pipe(Effect.flatMap(decode(NativeCommit)));
+          );
+          const native = yield* decode(NativeCommit)(raw);
           if (
             native.t !== source.head ||
             !/^b[a-z2-7]+$/.test(native.id) ||
@@ -1586,8 +1634,10 @@ export const layerFluree = (
             (yield* bounded(guardedIncarnation)) !== instance
           )
             return yield* unavailable();
-          return native.id;
+          return { id: native.id, raw };
         }).pipe(Effect.withSpan("Ledger.sourceCommitAt"));
+      const sourceCommitAt = (source: Pin) =>
+        checkedCommitAt(source).pipe(Effect.map(({ id }) => id));
       const mailbox = makeFlureeMailbox({
         ownership,
         instance,
@@ -1629,7 +1679,10 @@ export const layerFluree = (
         };
         const log = yield* logAt(nativeGateway, t, witness);
         // Admit only after the whole command relation validated and its presence still owns the slot.
-        if (candidate !== undefined && previousPresence === memo) memo.commands = candidate;
+        if (candidate !== undefined && previousPresence === memo) {
+          memo.commands = candidate;
+          memo.transferable = memo.transferable && orderedActivity(log, t);
+        }
         return log;
       });
 
