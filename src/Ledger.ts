@@ -150,6 +150,8 @@ export interface MailboxCandidate {
 
 export interface LocatedSlice extends Slice {
   readonly entries: ReadonlyArray<Entry & { readonly subject: string }>;
+  /** The proof used presence state at this cut. A different cut needs a fresh read. */
+  readonly borrowedPresence?: true;
 }
 
 /**
@@ -191,6 +193,12 @@ export class Ledger extends Context.Service<
       from: number,
       cut: Pin
     ) => Effect.Effect<ReadonlyArray<MailboxCandidate>, LedgerError>;
+    /** Only for unrestricted history. All subjects of id/from/to assertions and retractions
+     * in (from, cut.head], even without a type. Undefined declines the optimization. */
+    readonly mailboxRouteSubjectsAt?: (
+      from: number,
+      cut: Pin
+    ) => Effect.Effect<ReadonlyArray<string> | undefined, LedgerError>;
     /** Lossy address hints for scheduling a slow native sweep. Never a delivery or read proof. */
     readonly recentRecipients?: Effect.Effect<ReadonlyArray<string>, LedgerError>;
     readonly end: Effect.Effect<number, LedgerError>;

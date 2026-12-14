@@ -23,7 +23,11 @@ import {
   type RequestSummary,
   withRequestOrigin,
 } from "./fluree-request-summary.ts";
-import { historyWindows } from "./history-windows.ts";
+import {
+  HISTORY_DEADLINE,
+  historyWindows,
+  MAILBOX_WINDOW as READ_WINDOW,
+} from "./history-windows.ts";
 import {
   type Admission,
   type CommandRead,
@@ -59,8 +63,6 @@ export interface FlureeConfig {
 
 const BUS = "https://rawr.ai/ns/agent-bus#";
 const context = { bus: BUS, xsd: "http://www.w3.org/2001/XMLSchema#" };
-/** Logical mailbox window, measured from the reader's cursor. */
-const READ_WINDOW = 500;
 /** Agent JSON: a self-describing result envelope that Fluree trims to a byte budget. */
 const AGENT_JSON = "application/vnd.fluree.agent+json";
 /** Fluree's row budget for raw SPARQL; the bus's own envelope cap applies on top. */
@@ -74,7 +76,7 @@ const JSONLD_RESPONSE_BYTES = 32 * 1024 * 1024;
  * limit would not help: in Fluree 4.2.4 it switches on fuel tracking, which
  * replaces Agent JSON with an unbudgeted result.
  */
-const QUERY_TIMEOUT = "10 seconds";
+const QUERY_TIMEOUT = HISTORY_DEADLINE;
 
 const invalidResponse = () => new LedgerError({ message: "Fluree returned an invalid response." });
 const httpFailure = (status: number) =>
@@ -977,6 +979,7 @@ export const layerFluree = (
           Effect.gen(function* () {
             yield* checkEntryCut(from, cut);
             const entries: Array<LocatedSlice["entries"][number]> = [];
+            let borrowed = false;
             const carriers = historyWindows(
               cut.head,
               READ_WINDOW,
@@ -990,6 +993,7 @@ export const layerFluree = (
                   wide
                     ? undefined
                     : (subjects) => {
+                        borrowed = true;
                         const warm = witnesses.get(cut);
                         if (warm !== undefined) return Effect.succeed(warm);
                         // A caller may supply an independently reconstructed pin. Use the same
@@ -1019,16 +1023,56 @@ export const layerFluree = (
                 a.end - b.end ||
                 (a.message.id < b.message.id ? -1 : a.message.id > b.message.id ? 1 : 0)
             );
-            return { entries, next: cut.head } satisfies LocatedSlice;
+            return {
+              entries,
+              next: cut.head,
+              ...(borrowed ? { borrowedPresence: true as const } : {}),
+            } satisfies LocatedSlice;
           })
         ).pipe(Effect.withSpan("Ledger.readAt"));
 
       const routeOverflow = capacity(JSONLD_RESPONSE_BYTES);
+      const iri = (value: string) => ({ "@type": "@id", "@value": value });
+      const routes = (start: number, stop: number, subjects?: ReadonlyArray<string>) =>
+        entryHistory(
+          start,
+          stop,
+          {
+            select: ["?m", "?p", "?value", "?t", "?op", "?datatype"],
+            ...(subjects === undefined
+              ? {}
+              : { values: [["?m"], subjects.map((subject) => [iri(subject)])] }),
+            where: [
+              ["values", ["?p", ["id", "from", "to"].map((p) => iri(`bus:${p}`))]],
+              { "@id": "?m", "?p": { "@value": "?value", "@t": "?t", "@op": "?op" } },
+              ["bind", "?datatype", "(datatype ?value)"],
+            ],
+          },
+          JSONLD_RESPONSE_BYTES,
+          routeOverflow
+        ).pipe(Effect.flatMap(decode(RoutingRows)));
+      const mailboxRouteSubjectsAt = (from: number, cut: Pin) =>
+        bounded(
+          Effect.gen(function* () {
+            if (cut.head <= from || cut.head - from > READ_WINDOW) return undefined;
+            yield* checkEntryCut(from, cut);
+            const changed = yield* routes(from + 1, cut.head).pipe(
+              Effect.catchIf(
+                (error) => error === routeOverflow,
+                () => Effect.succeed(undefined)
+              )
+            );
+            if (changed === undefined) return undefined;
+            if (changed.some(([, , , t]) => t <= from || t > cut.head))
+              return yield* invalidResponse();
+            yield* checkEntryCut(from, cut);
+            return [...new Set(changed.map(([subject]) => subject))];
+          })
+        ).pipe(Effect.withSpan("Ledger.mailboxRouteSubjectsAt"));
       const mailboxCandidatesAt = (from: number, cut: Pin) =>
         bounded(
           Effect.gen(function* () {
             yield* checkEntryCut(from, cut);
-            const iri = (value: string) => ({ "@type": "@id", "@value": value });
             const types = historyWindows(
               cut.head,
               READ_WINDOW,
@@ -1060,24 +1104,6 @@ export const layerFluree = (
               routeOverflow,
               invalidResponse
             );
-            const routes = (start: number, stop: number, subjects?: ReadonlyArray<string>) =>
-              entryHistory(
-                start,
-                stop,
-                {
-                  select: ["?m", "?p", "?value", "?t", "?op", "?datatype"],
-                  ...(subjects === undefined
-                    ? {}
-                    : { values: [["?m"], subjects.map((subject) => [iri(subject)])] }),
-                  where: [
-                    ["values", ["?p", ["id", "from", "to"].map((p) => iri(`bus:${p}`))]],
-                    { "@id": "?m", "?p": { "@value": "?value", "@t": "?t", "@op": "?op" } },
-                    ["bind", "?datatype", "(datatype ?value)"],
-                  ],
-                },
-                JSONLD_RESPONSE_BYTES,
-                routeOverflow
-              ).pipe(Effect.flatMap(decode(RoutingRows)));
             const broad = historyWindows(
               cut.head,
               READ_WINDOW,
@@ -1618,6 +1644,7 @@ export const layerFluree = (
           readAt,
           recentRecipients,
           mailboxCandidatesAt,
+          ...(unfiltered ? { mailboxRouteSubjectsAt } : {}),
           end,
           changes,
           presenceAt,

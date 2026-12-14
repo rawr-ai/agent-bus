@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { type LedgerError, Message, Presence } from "../src/domain.ts";
+import { Message, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import { readMailboxSlice, servedPrefix } from "../src/mailbox-read.ts";
+import { advancingWakeReader } from "../src/native-wake.ts";
 
 const from = 3;
 const incarnation = "history-fixture";
@@ -138,8 +139,8 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override }: Provide
       )
     )
   );
-  const run = <A>(
-    program: (service: Ledger["Service"]) => Effect.Effect<A, LedgerError>,
+  const run = <A, E>(
+    program: (service: Ledger["Service"]) => Effect.Effect<A, E>,
     options?: Parameters<typeof layerFluree>[1]
   ) =>
     Effect.runPromise(
@@ -322,4 +323,223 @@ test("a fresh scan sees a malformed later batch and refuses without retrying its
     [4, 4003],
     [4004, 4504],
   ]);
+});
+
+const uid = (n: number) => "00000000-0000-7000-8000-" + n.toString().padStart(12, "0");
+const wake = (service: Ledger["Service"], budget = 512 * 1024) => {
+  const guard = service.mailboxRouteSubjectsAt;
+  if (guard === undefined) throw new Error("Missing route guard");
+  const control = { fork: 0, refuse: 0, noCid: 0, borrowed: 0 };
+  const cid = (head: number) => (head === control.fork ? "fork-" : "base-") + head;
+  const reader = advancingWakeReader(
+    Ledger.of({
+      ...service,
+      nativeCommitFor: ({ head }) => (head === control.noCid ? undefined : cid(head)),
+      readAt: (start, cut) =>
+        service
+          .readAt(start, cut)
+          .pipe(
+            Effect.map((s) =>
+              cut.head === control.borrowed ? { ...s, borrowedPresence: true as const } : s
+            )
+          ),
+    }),
+    guard,
+    ({ head }, id) => Effect.succeed(head !== control.refuse && cid(head) === id),
+    budget
+  );
+  return {
+    control,
+    check: (head: number, target = address, key = "standing") =>
+      reader(
+        {
+          subscriber: { ...subscriber, address: target },
+          position: from,
+          cut: { incarnation, head },
+        },
+        key
+      ),
+  };
+};
+
+test("an equal route on the highest sibling breaks the proof after two advances, even from an empty inbox", async () => {
+  for (const withMail of [false, true]) {
+    const f = fixture({
+      cutAt: 1006,
+      entries: [mail(8, uid(80), "other/recipient"), ...(withMail ? [mail(9, uid(10))] : [])],
+      routeEdits: [
+        route(uid(80), "other/recipient", 1005, false),
+        route(uid(80), "other/recipient", 1006),
+      ],
+    });
+    await f.run(
+      (service) =>
+        Effect.gen(function* () {
+          const { check } = wake(service);
+          for (const at of [502, 504, 1004])
+            expect((yield* check(at)).length).toBe(Number(withMail));
+          expect(f.ranges("carrier")).toEqual([
+            [4, 502],
+            [4, 504],
+            [504, 1004],
+          ]);
+          f.requests.length = 0;
+          const error = yield* Effect.flip(check(1006));
+          expect(error.message).toContain("t=8 ");
+          expect(f.ranges("carrier")).toEqual([[4, 1006]]);
+          expect(f.ranges("routes")[0]).toEqual([1005, 1006]);
+          const oracle = yield* readMailboxSlice(service, from, f.cut, subscriber);
+          expect(oracle.damage).toBe(8);
+        }),
+      unfiltered
+    );
+  }
+});
+
+test("a window replay includes early stray routes and excludes closed windows from a new type's proof", async () => {
+  for (const stray of [503, 1000]) {
+    const f = fixture({
+      cutAt: 1002,
+      entries: [mail(8, uid(1)), mail(1002, uid(2))],
+      routeEdits: [route(uid(2), "other/stray", stray)],
+    });
+    await f.run(
+      (service) =>
+        Effect.gen(function* () {
+          const { check } = wake(service);
+          yield* check(1001);
+          f.requests.length = 0;
+          if (stray === 1000)
+            expect((yield* Effect.flip(check(1002))).message).toContain("t=1002 ");
+          else expect((yield* check(1002)).map((entry) => entry.end)).toEqual([8, 1002]);
+          expect(f.ranges("carrier")).toEqual([[504, 1002]]);
+          expect((yield* readMailboxSlice(service, from, f.cut, subscriber)).damage).toBe(
+            stray === 1000 ? 1002 : undefined
+          );
+        }),
+      unfiltered
+    );
+  }
+});
+
+test("a changed ancestry, missing CID, substituted carrier or large gap starts at the original receipt", async () => {
+  const f = fixture({ cutAt: 2000, entries: [mail(8, uid(1))] });
+  await f.run(
+    (service) =>
+      Effect.gen(function* () {
+        const { check, control } = wake(service);
+        yield* check(504);
+        control.fork = 504;
+        yield* check(505);
+        control.borrowed = 506;
+        yield* check(506);
+        yield* check(507);
+        control.noCid = 508;
+        yield* check(508);
+        yield* check(509);
+        yield* check(1010);
+        yield* check(1011, address, "new subscription");
+        expect(f.ranges("carrier")).toEqual([
+          [4, 504],
+          [4, 505],
+          [504, 506],
+          [4, 507],
+          [4, 508],
+          [4, 509],
+          [4, 1010],
+          [4, 1011],
+        ]);
+      }),
+    unfiltered
+  );
+});
+
+test("a failed final confirmation cannot install progress and eviction is bounded across inboxes", async () => {
+  const second = "claude/other";
+  const f = fixture({ cutAt: 506, entries: [mail(8, uid(1)), mail(9, uid(2), second)] });
+  await f.run(
+    (service) =>
+      Effect.gen(function* () {
+        const { check, control } = wake(service, 400);
+        yield* check(504);
+        yield* check(504);
+        control.refuse = 505;
+        yield* Effect.flip(check(505));
+        control.refuse = 0;
+        yield* check(505);
+        yield* check(505, second);
+        yield* check(505, second);
+        yield* check(505);
+        expect(f.ranges("carrier")).toEqual([
+          [4, 504],
+          [504, 505],
+          [504, 505],
+          [4, 505],
+          [4, 505],
+        ]);
+      }),
+    unfiltered
+  );
+});
+
+test("a type after the boundary cannot take routing from its subject in a closed window", async () => {
+  const late = mail(504, uid(2));
+  const subject = messageIri(late.message.id);
+  const f = fixture({
+    cutAt: 504,
+    entries: [mail(8, uid(1)), late],
+    override: ({ kind, start }) => {
+      if (kind !== "routes") return;
+      // No new routing. The three old assertions cannot witness this later commit.
+      if (start === 504) return Response.json([]);
+      return;
+    },
+    routeEdits: [
+      [subject, "bus:id", late.message.id, 503, true, "xsd:string"],
+      [subject, "bus:from", late.message.from, 503, true, "xsd:string"],
+      route(late.message.id, address, 503),
+    ],
+  });
+  await f.run(
+    (service) =>
+      Effect.gen(function* () {
+        const { check } = wake(service);
+        yield* check(503);
+        f.requests.length = 0;
+        expect((yield* Effect.flip(check(504))).message).toContain("t=504 ");
+        expect(f.ranges("carrier")).toEqual([[504, 504]]);
+        expect((yield* readMailboxSlice(service, from, f.cut, subscriber)).damage).toBe(504);
+      }),
+    unfiltered
+  );
+});
+
+test("a partial guard is a refusal and a retry checks the same old proof again", async () => {
+  let interrupted = true;
+  const f = fixture({
+    cutAt: 505,
+    entries: [mail(8, uid(1))],
+    override: ({ kind, start }) =>
+      kind === "routes" && start === 505 && interrupted ? new Response("[[") : undefined,
+  });
+  await f.run(
+    (service) =>
+      Effect.gen(function* () {
+        const { check } = wake(service);
+        yield* check(504);
+        f.requests.length = 0;
+        expect((yield* Effect.flip(check(505))).message).toBe(
+          "Fluree returned an invalid response."
+        );
+        expect(f.ranges("carrier")).toEqual([]);
+        interrupted = false;
+        expect((yield* check(505)).map((x) => x.end)).toEqual([8]);
+        expect(f.ranges("routes")).toEqual([
+          [505, 505],
+          [505, 505],
+        ]);
+        expect(f.ranges("carrier")).toEqual([[504, 505]]);
+      }),
+    unfiltered
+  );
 });
