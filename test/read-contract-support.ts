@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
-import { Deferred, Effect, Layer, ManagedRuntime } from "effect";
+import { Deferred, Effect, Layer, ManagedRuntime, type Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
 import * as Bus from "../src/Bus.ts";
 import { Ledger, type MailboxReceiptRead, type PresenceRead } from "../src/Ledger.ts";
@@ -39,6 +39,8 @@ export const release = (held: Hold) => Effect.runPromise(Deferred.succeed(held.r
 
 /** Faults and observations injected around the production Ledger, for the fixture inbox only. */
 export interface Probe {
+  /** A controlled replacement for the ledger's change notifications. */
+  changes?: Stream.Stream<void>;
   /** Held once, after the read's receipt lookup and before its acknowledgement is written. */
   holdAck?: Hold;
   /** The next acknowledgement answers UNKNOWN: after writing it, or without sending it. */
@@ -71,6 +73,7 @@ export const busLayer = (store: Store, _root: string, installation: string, prob
       let settlementView: Probe["settlementView"];
       return Ledger.of({
         ...ledger,
+        changes: probe.changes ?? ledger.changes,
         presenceAt: (at) =>
           ledger.presenceAt(at).pipe(
             Effect.map((view) => {

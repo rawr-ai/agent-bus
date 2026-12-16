@@ -602,7 +602,7 @@ export const Read = Tool.make("bus_read", {
 }).annotateMerge(Local);
 
 export const Wait = Tool.make("bus_wait", {
-  description: `Wait for unread mail while expecting a reply, up to timeoutSeconds (default and maximum ${MAX_WAIT_SECONDS}). Returns the same full messages as bus_read, marks them read, and returns an empty list on timeout. ${READ_RECOVERY}`,
+  description: `Read unread mail immediately, then wait up to timeoutSeconds (default and maximum ${MAX_WAIT_SECONDS}) if the first read was empty. Returns the same full messages as bus_read and marks them read. A timeout before an acknowledgement is attempted returns an empty list. If the timeout cuts off an acknowledgement, the error gives its readId. ${READ_RECOVERY}`,
   parameters: Schema.Struct({
     ...readFields,
     peek: Schema.optionalKey(

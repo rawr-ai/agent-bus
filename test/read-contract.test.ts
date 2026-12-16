@@ -5,8 +5,9 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, truncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Deferred, Effect, Layer } from "effect";
-import type * as Bus from "../src/Bus.ts";
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Result, Stream } from "effect";
+import { TestClock } from "effect/testing";
+import * as Bus from "../src/Bus.ts";
 import { Message, Presence, runOf } from "../src/domain.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { type MailboxAck, mailboxServedDigest, mailboxTopicsDigest } from "../src/mailbox-model.ts";
@@ -19,6 +20,7 @@ import {
   bus,
   cwd,
   failure,
+  type Hold,
   head,
   hold,
   holdingOf,
@@ -560,6 +562,162 @@ test(
       expect(ids(returned)).toEqual([mail.id]);
       expect(returned.receipt).toEqual(replayedReceipt(served.receipt));
       expect((await acks(a)).filter(({ operation }) => operation === readId)).toHaveLength(1);
+    }),
+  TIMEOUT
+);
+
+/** Wait for the subscriber, then let the test decide when the ledger announces a change. */
+const changeFrom = (notification: Hold) =>
+  Stream.fromEffect(
+    Deferred.succeed(notification.reached, undefined).pipe(
+      Effect.andThen(Deferred.await(notification.release))
+    )
+  );
+
+test.each([
+  ["keyed timeout", true, "timeout"],
+  ["un-keyed timeout", false, "timeout"],
+  ["caller cancellation", true, "cancel"],
+  ["confirmed arrival", true, "confirm"],
+] as const)(
+  "a wait which has acknowledged arriving mail handles %s",
+  (_, keyed, settlement) =>
+    fixture(async ({ a, another }) => {
+      const { nextReadId, cursor } = await joinInbox(a);
+      await joinSender(a);
+      const readId = keyed ? nextReadId : undefined;
+      const notification = hold();
+      const written = hold();
+      const waiter = another({
+        holdAfterAck: written,
+        changes: changeFrom(notification),
+      });
+      const { messageId, operation } = await waiter.runPromise(
+        Effect.gen(function* () {
+          const service = yield* Bus.Bus;
+          const waiting = yield* service
+            .wait({ address: inbox, session: owner, readId, timeoutSeconds: 1 })
+            .pipe(Effect.result, Effect.forkChild);
+          yield* Deferred.await(notification.reached);
+          const message = yield* Effect.promise(() => send(a, inbox, "mail before timeout"));
+          yield* Deferred.succeed(notification.release, undefined);
+          yield* Deferred.await(written.reached);
+          const [record] = yield* Effect.promise(() => acks(a));
+          if (record === undefined) throw new Error("The wait wrote no acknowledgement.");
+          expect(record).toMatchObject({
+            ...(readId === undefined ? {} : { operation: readId }),
+            from: cursor,
+            servedCount: 1,
+          });
+          expect(yield* Effect.promise(() => position(a))).toBe(record.through);
+          if (settlement === "cancel") {
+            yield* Fiber.interrupt(waiting);
+            const exit = yield* Fiber.await(waiting);
+            expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+          } else if (settlement === "confirm") {
+            yield* Deferred.succeed(written.release, undefined);
+            const outcome = yield* Fiber.join(waiting);
+            expect(outcome._tag).toBe("Success");
+            if (Result.isSuccess(outcome)) {
+              expect(ids(outcome.success)).toEqual([message.id]);
+              expect(outcome.success.receipt).toMatchObject({
+                readId: record.operation,
+                replayed: false,
+              });
+            }
+          } else {
+            yield* TestClock.adjust("1 second");
+            const outcome = yield* Fiber.join(waiting);
+            expect(outcome._tag).toBe("Failure");
+            if (Result.isFailure(outcome)) {
+              expect(outcome.failure._tag).toBe("LedgerError");
+              expect(outcome.failure.message).toContain("may have committed");
+              expect(outcome.failure.message).toContain(`readId "${record.operation}"`);
+            }
+          }
+          return { messageId: message.id, operation: record.operation };
+        }).pipe(Effect.provide(TestClock.layer()))
+      );
+
+      expect(operation).toMatch(READ_ID);
+      const recovered = await wait(a, { readId: operation, timeoutSeconds: 0 });
+      expect(ids(recovered)).toEqual([messageId]);
+      expect(recovered.receipt).toMatchObject({ readId: operation, replayed: true });
+      expect((await acks(a)).map(({ operation }) => operation)).toEqual([operation]);
+      expect((await read(a)).messages).toEqual([]);
+    }),
+  TIMEOUT
+);
+
+test.each(["while idle", "during a read before acknowledgement"] as const)(
+  "a wait that expires %s returns empty and makes no acknowledgement",
+  (phase) =>
+    fixture(async ({ a, another }) => {
+      const { nextReadId: readId } = await joinInbox(a);
+      await joinSender(a);
+      const before = await position(a);
+      const notification = hold();
+      const lookup = hold();
+      const probe: Probe = { changes: changeFrom(notification) };
+      const waiter = another(probe);
+      await waiter.runPromise(
+        Effect.gen(function* () {
+          const service = yield* Bus.Bus;
+          const waiting = yield* service
+            .wait({ address: inbox, session: owner, readId, timeoutSeconds: 1 })
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(notification.reached);
+          if (phase === "during a read before acknowledgement") {
+            probe.holdLookup = lookup;
+            yield* Effect.promise(() => send(a, inbox, "still unread at timeout"));
+            yield* Deferred.succeed(notification.release, undefined);
+            yield* Deferred.await(lookup.reached);
+          }
+          yield* TestClock.adjust("999 millis");
+          expect(waiting.pollUnsafe()).toBeUndefined();
+          yield* TestClock.adjust("1 millis");
+          expect(yield* Fiber.join(waiting)).toEqual({
+            messages: [],
+            nextReadId: expect.stringMatching(READ_ID),
+          });
+        }).pipe(Effect.provide(TestClock.layer()))
+      );
+      expect(await position(a)).toBe(before);
+      expect(await acks(a)).toEqual([]);
+      expect((await receiptOf(a, readId)).status).toBe("ABSENT");
+      const ready = await wait(a, { readId, timeoutSeconds: 0 });
+      expect(ready.messages.map(({ body }) => body)).toEqual(
+        phase === "while idle" ? [] : ["still unread at timeout"]
+      );
+    }),
+  TIMEOUT
+);
+
+test.each([0, 1])(
+  "a wait with timeoutSeconds %i completes its first read before waiting for arrivals",
+  (timeoutSeconds) =>
+    fixture(async ({ a, another }) => {
+      const { nextReadId: readId } = await joinInbox(a);
+      await joinSender(a);
+      const mail = await send(a, inbox, "unread when the call began");
+      const lookup = hold();
+      const waiter = another({ holdLookup: lookup });
+      const returned = await waiter.runPromise(
+        Effect.gen(function* () {
+          const service = yield* Bus.Bus;
+          const waiting = yield* service
+            .wait({ address: inbox, session: owner, readId, timeoutSeconds })
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(lookup.reached);
+          yield* TestClock.adjust("2 seconds");
+          expect(waiting.pollUnsafe()).toBeUndefined();
+          yield* Deferred.succeed(lookup.release, undefined);
+          return yield* Fiber.join(waiting);
+        }).pipe(Effect.provide(TestClock.layer()))
+      );
+      expect(ids(returned)).toEqual([mail.id]);
+      expect(returned.receipt).toMatchObject({ readId, replayed: false });
+      expect((await acks(a)).map(({ operation }) => operation)).toEqual([readId]);
     }),
   TIMEOUT
 );
