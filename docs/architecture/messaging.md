@@ -124,7 +124,7 @@ The reader checks every predicate on the receipt. It requires exactly one record
 
 This check establishes the receipt in force now. It cannot certify that every intermediate state was valid. Even a [reused wake scan](delivery.md#reusing-a-native-mailbox-scan) checks the receipt again.
 
-A write checks the current mailbox while looking for an existing operation. If the operation is absent, that check supplies the current reference for this attempt. A decision made at an earlier transaction still requires a separate read there. The marker and reference must match across both positions. The conditional update also checks ownership and the predecessor as it writes.
+A write checks the current mailbox while looking for an existing operation. An exact retry still needs the original receipt and its reference. If the operation is absent, a current reference asserted after the caller's decision proves that a new write would conflict. The bus refuses it at the current cut. Otherwise, an earlier decision still requires a separate read at that transaction. The marker and reference must match across both positions. The conditional update also checks ownership and the predecessor as it writes.
 
 After dispatch, the writer checks the result afresh. When a receipt was written at the very transaction being read, the reference check can use the receipt just validated at that transaction. A later lookup reads the receipt at both positions. No attempt shares these results with a retry.
 
@@ -164,6 +164,19 @@ In Fluree, each entry is a node `urn:agent-bus:message:<id>`, typed `bus:Message
 - `bus:json`, the exact encoded entry, which is what the bus reads back. The rest of a presence (its owning session, topics, `takeover`, `rejoinOf`, `codexThreadId` and note) is only there.
 
 The ledger's config graph enables inline full-text scoring on `bus:body` and `bus:subject`. `bus_history` ranks stemmed matches (`deploy adapters` finds "Deploying the adapter"). A new ledger's text search finds nothing at first ([platforms: Fluree](../platforms/fluree.md#full-text-search)). Saved queries decode entries into rows of their own, so this stored representation is not their contract; raw `bus_query` reads its projected predicates but not `bus:json`, so stored session claims stay off every query surface ([interfaces](interfaces.md#bus_query)).
+
+### Looking up a write
+
+To settle a retried send, activity command or [orientation write](orientation.md#rules), the reader asks one [pinned query](../platforms/fluree.md#looking-up-one-subject) whether the subject has any visible facts and whether those facts supply the required fields. A witness must also lead to its revision and notification. The query reads all matching rows so duplicate values remain visible.
+
+| Result | Meaning |
+| --- | --- |
+| No visible facts for this subject | `ABSENT` at the selected commit |
+| Subject present with an incomplete, ambiguous or invalid result | `MALFORMED` |
+| One complete result | `FOUND`. The caller still checks that the intent matches. |
+| Request failure, unreadable response, assertion past the pin, size limit, timeout or changed ledger incarnation | `UNAVAILABLE`. The operation may already have committed. |
+
+Independent lookups check the ledger incarnation before and after reading. A designation with a transaction response checks the witness at that transaction. An absent witness permits a conflict check only against a valid designation or a genuinely empty scope. A partial scope cannot establish a conflict.
 
 ## Rules
 

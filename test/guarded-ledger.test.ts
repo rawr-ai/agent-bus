@@ -3,7 +3,15 @@ import { Cause, Effect, Exit, Fiber, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { Message, Origin } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
-import { type Designation, type DesignationScope, Ledger } from "../src/Ledger.ts";
+import {
+  commandIri,
+  type Designation,
+  type DesignationScope,
+  Ledger,
+  messageIri,
+  witnessIri,
+} from "../src/Ledger.ts";
+import { boundary } from "./fluree-boundary.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 
 interface Config {
@@ -137,7 +145,7 @@ const updateBoundary = (upstream: string) => {
       const body = request.method === "GET" ? undefined : await request.arrayBuffer();
       if (url.pathname.startsWith("/v1/fluree/query/") && body !== undefined) {
         const text = new TextDecoder().decode(body);
-        if (text.includes("urn:agent-bus:witness:") && text.includes("?predicate")) witnesses++;
+        if (text.includes("urn:agent-bus:witness:")) witnesses++;
       }
       const forward = () =>
         fetch(`${upstream}${url.pathname}${url.search}`, {
@@ -210,7 +218,7 @@ const updateBoundary = (upstream: string) => {
 
 const withBoundary = async <A>(
   config: Config,
-  relay: ReturnType<typeof updateBoundary>,
+  relay: { readonly url: string; readonly stop: () => void | Promise<void> },
   run: (store: Awaited<ReturnType<typeof open>>) => Promise<A>
 ): Promise<A> => {
   let store: Awaited<ReturnType<typeof open>> | undefined;
@@ -221,7 +229,7 @@ const withBoundary = async <A>(
     try {
       await store?.runtime.dispose();
     } finally {
-      relay.stop();
+      await relay.stop();
     }
   }
 };
@@ -414,6 +422,14 @@ test("global operation reuse with changed intent is a mismatch and does not move
 test("multi-valued pointers and pre-existing immutable subjects never admit a guarded write", async () => {
   const store = await setup();
   try {
+    const absent = request({ kind: "directory", directory: "partial-pointer" }, id());
+    expect(await store.designate(absent)).toMatchObject({ status: "CONFLICT", current: null });
+    await insertRaw(store.config, {
+      "@context": context,
+      "@id": "urn:agent-bus:orientation:directory:partial-pointer",
+      "bus:unexpected": "partial",
+    });
+    expect((await store.designate(absent)).status).toBe("UNKNOWN");
     const scope = { kind: "directory", directory: "damaged" } as const;
     const initial = request(scope, null);
     expect((await store.designate(initial)).status).toBe("APPLIED");
@@ -565,6 +581,93 @@ test("noncanonical IDs and invalid scopes fail before a write", async () => {
   } finally {
     await store.runtime.dispose();
   }
+});
+
+test("one pinned query distinguishes missing, partial and complete subjects", async () => {
+  const config = await freshLedger("point-subjects");
+  const relay = boundary(config.url);
+  await withBoundary(config, relay, async (store) => {
+    const input = request({ kind: "programme" }, null);
+    const command = id();
+    const reads = [
+      () => store.witness(input.operation),
+      () => store.runtime.runPromise(Effect.flatMap(Ledger, (l) => l.readCommand(command))),
+      () =>
+        store.runtime.runPromise(Effect.flatMap(Ledger, (l) => l.readEntry(input.notification.id))),
+    ];
+    const check = async (status: "ABSENT" | "MALFORMED" | "FOUND") => {
+      for (const read of reads) {
+        const before = relay.queries();
+        expect((await read()).status).toBe(status);
+        expect(relay.queries() - before).toBe(1);
+      }
+    };
+    await check("ABSENT");
+    const subjects = [
+      witnessIri(input.operation),
+      commandIri(command),
+      messageIri(input.notification.id),
+    ];
+    const insert = (nodes: unknown[]) =>
+      insertRaw(config, { "@context": context, "@graph": nodes });
+    await insert(subjects.map((subject) => ({ "@id": subject, "bus:other": "extra" })));
+    await check("MALFORMED");
+
+    // The witness alone cannot prove the revision or its notification.
+    const witness = {
+      "@id": witnessIri(input.operation),
+      "@type": "bus:OrientationWitness",
+      "bus:intent": input.intent,
+      "bus:revision": input.operation,
+      "bus:notification": { "@id": messageIri(input.notification.id) },
+    };
+    await insert([witness, { "@id": commandIri(command), "bus:command": "original" }]);
+    await check("MALFORMED");
+    const commandT = (await store.read(0)).next;
+    await insert([
+      { "@id": commandIri(command), "@type": "bus:AddressCommand" },
+      {
+        "@id": messageIri(input.notification.id),
+        "@type": "bus:Message",
+        "bus:json": JSON.stringify(input.notification),
+      },
+      {
+        "@id": `urn:agent-bus:revision:${input.operation}`,
+        "@type": "bus:OrientationRevision",
+        "bus:scope": "programme",
+        "bus:record": input.record,
+        "bus:notification": witness["bus:notification"],
+      },
+    ]);
+    const entryT = (await store.read(0)).next;
+    // The old list of unrelated predicate names alone exceeded the 256 KiB command limit.
+    await insert([
+      {
+        "@id": commandIri(command),
+        [`urn:test:${"x".repeat(1024)}`]: Array.from({ length: 256 }, (_, i) => `extra-${i}`),
+      },
+    ]);
+    const oldProjection = await query(config, {
+      select: "?predicate",
+      where: { "@id": commandIri(command), "?predicate": "?object" },
+    });
+    expect(Buffer.byteLength(JSON.stringify(oldProjection))).toBeGreaterThan(256 * 1024);
+    await check("FOUND");
+    expect(
+      await store.runtime.runPromise(Effect.flatMap(Ledger, (l) => l.readCommand(command)))
+    ).toMatchObject({ t: commandT, json: "original" });
+    expect(
+      await store.runtime.runPromise(
+        Effect.flatMap(Ledger, (l) => l.readEntry(input.notification.id))
+      )
+    ).toMatchObject({ t: entryT, message: input.notification });
+    await insert([
+      { "@id": witness["@id"], "bus:intent": "duplicate" },
+      { "@id": commandIri(command), "bus:command": "duplicate" },
+      { "@id": messageIri(input.notification.id), "bus:json": "duplicate" },
+    ]);
+    await check("MALFORMED");
+  });
 });
 
 test("an existing partial witness blocks a write and is malformed, not absent", async () => {

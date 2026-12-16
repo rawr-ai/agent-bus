@@ -17,11 +17,9 @@ const transport = (): MailboxTransport => ({
   incarnation: Effect.succeed(cut.incarnation),
   at: (_head, body) =>
     Effect.succeed(
-      Array.isArray(body.select) && body.select.includes("?marker")
-        ? [[null, null, null, null, false, null, false, null]]
-        : Array.isArray(body.select) && body.select.includes("?predicate")
-          ? [[null, null, null, null, null, false, null, null, false]]
-          : []
+      Array.isArray(body.select) && body.select.includes("?predicate")
+        ? [[null, null, null, null, null, false, null, null, false]]
+        : []
     ),
   history: () => Effect.succeed([]),
   update: () => Effect.succeed(cut.head),
@@ -53,6 +51,41 @@ const recordJson = encodeMailboxFact(record);
 const original = [receiptType, recordT, true];
 const historyFailure = new LedgerError({ message: "Receipt type history unavailable." });
 
+const markerRow = ["bus:mailboxMarker", "v1", recordT, true, "xsd:string"];
+const pointerRow = ["bus:mailboxHead", receipt, recordT, true, "xsd:string"];
+
+test.each([
+  { name: "missing pointer", rows: [markerRow] },
+  { name: "two pointers", rows: [pointerRow, pointerRow] },
+  { name: "two markers", rows: [markerRow, markerRow, pointerRow] },
+  {
+    name: "future reference",
+    rows: [markerRow, ["bus:mailboxHead", receipt, 8, true, "xsd:string"]],
+  },
+  {
+    name: "zero marker time",
+    rows: [["bus:mailboxMarker", "v1", 0, true, "xsd:string"], pointerRow],
+  },
+  { name: "IRI pointer", rows: [markerRow, ["bus:mailboxHead", receipt, recordT, false, "@id"]] },
+])("a $name cannot establish a mailbox, even with a plausible receipt", async ({ rows }) => {
+  let requests = 0;
+  const store = makeFlureeMailbox({
+    ...transport(),
+    head: Effect.succeed(receiptCut.head + 1),
+    at: (t, body) => {
+      requests++;
+      expect(t).toBe(receiptCut.head);
+      expect(body.where).toBeArray();
+      if (Array.isArray(body.where)) expect(body.where[0]).toMatchObject({ "@id": record.mailbox });
+      return Effect.succeed(rows);
+    },
+  });
+  await expect(Effect.runPromise(store.mailboxAt(address, receiptCut))).rejects.toThrow(
+    "Invalid or incomplete mailbox data"
+  );
+  expect(requests).toBe(1);
+});
+
 test.each([
   { name: "missing type time", typeT: null, rows: [original], valid: true },
   { name: "zero type time", typeT: 0, rows: [original], valid: true },
@@ -83,10 +116,7 @@ test.each([
     head: Effect.succeed(receiptCut.head),
     at: (head, body) => {
       if (head === receiptCut.head && Array.isArray(body.select)) {
-        if (body.select.includes("?marker"))
-          return Effect.succeed([
-            ["v1", recordT, receipt, recordT, true, "xsd:string", true, "xsd:string"],
-          ]);
+        if (body.select.includes("?headField")) return Effect.succeed([pointerRow, markerRow]);
         if (body.select.includes("?typeT")) {
           const projected = [receiptType, recordJson, recordT, true, "xsd:string", typeT, true];
           return Effect.succeed([

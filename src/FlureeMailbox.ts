@@ -50,16 +50,7 @@ const maybeString = Schema.NullOr(Schema.String);
 const maybeInt = Schema.NullOr(Schema.Int);
 const maybeBoolean = Schema.NullOr(Schema.Boolean);
 const HeadRows = Schema.Array(
-  Schema.Tuple([
-    maybeString,
-    maybeInt,
-    maybeString,
-    maybeInt,
-    maybeBoolean,
-    maybeString,
-    maybeBoolean,
-    maybeString,
-  ])
+  Schema.Tuple([Schema.String, Schema.String, Schema.Int, Schema.Boolean, Schema.String])
 );
 const ReceiptRows = Schema.Array(
   Schema.Tuple([
@@ -199,17 +190,12 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
         )
       );
 
-  /** Complete point read of an unknown entry, used only to classify a differing intent. */
-  const entryAttempt = (operation: string, cut: Pin) =>
+  /** Only a complete different entry can establish a conflicting intent. */
+  const differentEntryTime = (operation: string, cut: Pin) =>
     bounded(
       Effect.gen(function* () {
         yield* present(cut);
         const subject = `urn:agent-bus:message:${operation}`;
-        const predicates = yield* predicatesAt(subject, cut);
-        if (predicates.length === 0) {
-          yield* present(cut);
-          return { status: "ABSENT" } as const;
-        }
         const rows = yield* transport
           .at(cut.head, {
             select: [
@@ -266,13 +252,9 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
           (message.value.kind === "presence" && message.value.presence === undefined) ||
           !messageType(row[0], message.value.kind)
         )
-          return { status: "MALFORMED" } as const;
+          return undefined;
         yield* present(cut);
-        return {
-          status: "FOUND",
-          json: Schema.encodeSync(MessageJson)(message.value),
-          t: row[4],
-        } as const;
+        return row[4];
       })
     );
 
@@ -382,8 +364,8 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
           yield* present(cut);
           return { status: "SAME", t: row[3] } as const;
         }
-        const other = yield* Effect.option(entryAttempt(message.id, cut));
-        if (Option.isNone(other) || other.value.status !== "FOUND" || other.value.t !== row[3]) {
+        const other = yield* Effect.option(differentEntryTime(message.id, cut));
+        if (Option.isNone(other) || other.value !== row[3]) {
           return { status: "MALFORMED" } as const;
         }
         yield* present(cut);
@@ -475,57 +457,43 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
         operation: null,
       };
       if (cut.head === 0) return absent;
+      // At an earlier cut the two OPTIONAL joins can lose a replaced pointer.
+      // Scan the concrete subject once. Keep each value with its own assertion.
       const rows = yield* transport
         .at(cut.head, {
-          select: [
-            "?marker",
-            "?markerT",
-            "?head",
-            "?headT",
-            "?markerLiteral",
-            "?markerDatatype",
-            "?headLiteral",
-            "?headDatatype",
-          ],
-          values: [["?mailbox"], [[iri(key)]]],
+          select: ["?headField", "?value", "?assertionT", "?literal", "?datatype"],
           where: [
+            { "@id": key, "?headField": { "@value": "?value", "@t": "?assertionT" } },
             [
-              "optional",
-              { "@id": "?mailbox", "bus:mailboxMarker": { "@value": "?marker", "@t": "?markerT" } },
+              "filter",
+              `(or (= ?headField <${BUS}mailboxMarker>) (= ?headField <${BUS}mailboxHead>))`,
             ],
-            [
-              "optional",
-              { "@id": "?mailbox", "bus:mailboxHead": { "@value": "?head", "@t": "?headT" } },
-            ],
-            ["bind", "?markerLiteral", "(isLiteral ?marker)"],
-            ["bind", "?markerDatatype", "(datatype ?marker)"],
-            ["bind", "?headLiteral", "(isLiteral ?head)"],
-            ["bind", "?headDatatype", "(datatype ?head)"],
+            ["bind", "?literal", "(isLiteral ?value)"],
+            ["bind", "?datatype", "(datatype ?value)"],
           ],
         })
         .pipe(Effect.flatMap(decode(HeadRows)));
-      const row = rows.length === 1 ? rows[0] : undefined;
-      if (row === undefined) return yield* invalid();
-      if (row[0] === null && row[2] === null) {
+      if (rows.length === 0) {
         if ((yield* predicatesAt(key, cut)).length !== 0) return yield* invalid();
         return absent;
       }
+      const initial = rows.find(([p]) => p === "bus:mailboxMarker" || p === `${BUS}mailboxMarker`);
+      const pointer = rows.find(([p]) => p === "bus:mailboxHead" || p === `${BUS}mailboxHead`);
       if (
-        row[0] !== marker ||
-        row[1] === null ||
-        row[1] < 1 ||
-        row[2] === null ||
-        row[3] === null ||
-        row[3] < row[1] ||
-        row[3] > cut.head ||
-        row[4] !== true ||
-        !stringType(row[5]) ||
-        row[6] !== true ||
-        !stringType(row[7])
+        rows.length !== 2 ||
+        !initial ||
+        !pointer ||
+        initial[1] !== marker ||
+        initial[2] < 1 ||
+        pointer[2] < initial[2] ||
+        pointer[2] > cut.head ||
+        rows.some(([, , , literal, datatype]) => !literal || !stringType(datatype))
       )
         return yield* invalid();
+      const [, , markerT] = initial;
+      const [, reference, pointerT] = pointer;
       const prefix = "urn:agent-bus:mailbox-receipt:";
-      const operation = row[2].startsWith(prefix) ? row[2].slice(prefix.length) : "";
+      const operation = reference.startsWith(prefix) ? reference.slice(prefix.length) : "";
       if (!validOperation(operation)) return yield* invalid();
       const receipt =
         checked?.record.operation === operation && checked.t === cut.head
@@ -533,9 +501,9 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
           : yield* receiptNode(operation, cut);
       if (
         receipt.status !== "FOUND" ||
-        receipt.t !== row[3] ||
+        receipt.t !== pointerT ||
         receipt.record.mailbox !== key ||
-        (receipt.record.previous === null) !== (row[1] === row[3])
+        (receipt.record.previous === null) !== (markerT === pointerT)
       )
         return yield* invalid();
       const current = { record: receipt.record, t: receipt.t };
@@ -544,12 +512,12 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
           ? { status: "UNRESOLVED", reason: receipt.record.reason, current }
           : {
               status: "FOUND",
-              initialT: row[1],
+              initialT: markerT,
               position:
                 receipt.record.kind === "start" ? receipt.record.position : receipt.record.through,
               current,
             };
-      return { state, markerT: row[1], pointerT: row[3], operation } satisfies Head;
+      return { state, markerT, pointerT, operation } satisfies Head;
     });
 
   const mailboxAt = (address: string, cut: Pin) =>
@@ -715,6 +683,10 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
   });
   const sameHead = (a: Head, b: Head) =>
     a.operation === b.operation && a.markerT === b.markerT && a.pointerT === b.pointerT;
+  // An earlier snapshot cannot contain a pointer first asserted after it.
+  // This proves refusal only. Equality still needs the original mailbox checks.
+  const changedSince = (head: Head, basis: Pin) =>
+    head.pointerT !== null && head.pointerT > basis.head;
 
   const inspectWrite = (record: MailboxAck | MailboxStart, basis: Pin) =>
     Effect.gen(function* () {
@@ -740,6 +712,8 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
       if (existing.status === "ADDRESS_MISMATCH")
         return { status: "IDENTITY_MISMATCH", cut: current } satisfies MailboxWrite;
       if (existing.status !== "ABSENT") return { status: "UNKNOWN" } satisfies MailboxWrite;
+      if (changedSince(existing.head, basis))
+        return { status: "CONFLICT", cut: current } satisfies MailboxWrite;
       const prior =
         current.head === basis.head
           ? existing.head
@@ -839,6 +813,8 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
       if (attempt.status !== "ABSENT")
         return { status: "REFUSED", cut: current } satisfies Admission;
       if (start.position > basis.head) return yield* invalid();
+      if (changedSince(existing.head, basis))
+        return { status: "REFUSED", cut: current } satisfies Admission;
       const prior =
         current.head === basis.head
           ? existing.head

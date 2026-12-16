@@ -24,6 +24,8 @@ flowchart LR
 
 The displayed cut names a ledger incarnation and commit, while evaluation time says when expiry was assessed. The catalogue version names the query code, not ledger time. A withdrawn bulletin retains a tombstone revision; an expired bulletin remains designated but is labelled expired.
 
+The ledger [checks the witness and related records](messaging.md#looking-up-a-write) together when settling a write.
+
 ## Rules
 
 1. **Relationships are declared, not inferred.** Aliases discover candidates and association identifies an address's declared context; neither creates a subscription, assigns authority or proves availability. Each directory id and concern id is explicit. [Messaging rule 13](messaging.md#rules) defines association lifecycle.
