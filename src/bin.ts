@@ -43,6 +43,8 @@ const endpoint = `http://127.0.0.1:${port}/mcp`;
 const ConfigJson = Schema.fromJsonString(
   Schema.Struct({
     fluree: Schema.optionalKey(Schema.Struct({ url: Schema.String, ledger: Schema.String })),
+    batchUnfilteredMailboxHistory: Schema.optionalKey(Schema.Boolean),
+    reuseUnchangedNativeActivity: Schema.optionalKey(Schema.Boolean),
     flureeRequestSummaryStart: Schema.optionalKey(Schema.Unknown),
   })
 );
@@ -66,13 +68,23 @@ const loadToken = Effect.gen(function* () {
 class NoStore extends Schema.TaggedError<NoStore>()("NoStore", { message: Schema.String }) {}
 
 const localFluree = Effect.gen(function* () {
-  const { fluree, flureeRequestSummaryStart } = yield* loadConfig;
+  const {
+    fluree,
+    flureeRequestSummaryStart,
+    batchUnfilteredMailboxHistory,
+    reuseUnchangedNativeActivity,
+  } = yield* loadConfig;
   if (fluree === undefined) {
     return yield* new NoStore({
       message: `${join(busDir, "config.json")} has no Fluree ledger. Give it a "fluree" entry, as the installer writes: { "fluree": { "url": "http://127.0.0.1:8095", "ledger": "agent-bus:main" } }`,
     });
   }
-  return { config: { ...fluree, token: yield* loadToken }, flureeRequestSummaryStart };
+  return {
+    config: { ...fluree, token: yield* loadToken },
+    flureeRequestSummaryStart,
+    batchUnfilteredMailboxHistory,
+    reuseUnchangedNativeActivity,
+  };
 });
 const flureeConfig = Effect.map(localFluree, (local) => local.config);
 
@@ -80,6 +92,8 @@ const flureeConfig = Effect.map(localFluree, (local) => local.config);
 interface Serving {
   readonly config: Fluree.FlureeConfig;
   readonly binding: ServeBinding;
+  readonly batchUnfilteredMailboxHistory?: boolean | undefined;
+  readonly reuseUnchangedNativeActivity?: boolean | undefined;
 }
 
 const BusLayer = (serving: Serving, requestSummary?: RequestSummary) => {
@@ -87,6 +101,8 @@ const BusLayer = (serving: Serving, requestSummary?: RequestSummary) => {
     Layer.provideMerge(
       Fluree.layerFluree(serving.config, {
         existingOnly: true,
+        unfilteredHistory: serving.batchUnfilteredMailboxHistory === true,
+        reuseUnchangedNativeActivity: serving.reuseUnchangedNativeActivity === true,
         ...(requestSummary === undefined ? {} : { requestSummary }),
       })
     )
@@ -629,8 +645,20 @@ const attachExistingLedger = (expected: {
 /** The only creating dispatch follows an exclusive, durable one-shot grant spend. */
 const preServeAdmission = Effect.gen(function* () {
   const input = yield* serveInputs;
-  const { config, installation, flureeRequestSummaryStart } = input;
-  const serving = (binding: ServeBinding) => ({ config, binding, flureeRequestSummaryStart });
+  const {
+    config,
+    installation,
+    flureeRequestSummaryStart,
+    batchUnfilteredMailboxHistory,
+    reuseUnchangedNativeActivity,
+  } = input;
+  const serving = (binding: ServeBinding) => ({
+    config,
+    binding,
+    flureeRequestSummaryStart,
+    batchUnfilteredMailboxHistory,
+    reuseUnchangedNativeActivity,
+  });
   const persisted = yield* readServeBinding(busDir, installation, config);
   if (persisted !== undefined) return serving(persisted);
 

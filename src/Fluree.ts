@@ -24,6 +24,11 @@ import {
   withRequestOrigin,
 } from "./fluree-request-summary.ts";
 import {
+  HISTORY_DEADLINE,
+  historyWindows,
+  MAILBOX_WINDOW as READ_WINDOW,
+} from "./history-windows.ts";
+import {
   type Admission,
   type CommandRead,
   commandIri,
@@ -44,6 +49,7 @@ import {
 import { scanMailboxCandidates } from "./mailbox-candidate-scan.ts";
 import { mailboxWindow } from "./mailbox-window.ts";
 import { ENTRY_READ_BYTES, storable } from "./message-carrier.ts";
+import { datedPresences, orderedActivity, unchangedActivity } from "./native-activity.ts";
 import { type Pin, QueryGateway } from "./Query.ts";
 import { POLL_INTERVAL, RECONNECT_INTERVAL } from "./timing.ts";
 
@@ -58,8 +64,6 @@ export interface FlureeConfig {
 
 const BUS = "https://rawr.ai/ns/agent-bus#";
 const context = { bus: BUS, xsd: "http://www.w3.org/2001/XMLSchema#" };
-/** Commits read per query, so no response is large enough to be cut short. */
-const READ_WINDOW = 500;
 /** Agent JSON: a self-describing result envelope that Fluree trims to a byte budget. */
 const AGENT_JSON = "application/vnd.fluree.agent+json";
 /** Fluree's row budget for raw SPARQL; the bus's own envelope cap applies on top. */
@@ -73,7 +77,7 @@ const JSONLD_RESPONSE_BYTES = 32 * 1024 * 1024;
  * limit would not help: in Fluree 4.2.4 it switches on fuel tracking, which
  * replaces Agent JSON with an unbudgeted result.
  */
-const QUERY_TIMEOUT = "10 seconds";
+const QUERY_TIMEOUT = HISTORY_DEADLINE;
 
 const invalidResponse = () => new LedgerError({ message: "Fluree returned an invalid response." });
 const httpFailure = (status: number) =>
@@ -331,6 +335,10 @@ export const layerFluree = (
     readonly requestSummary?: RequestSummary;
     /** Lower the mailbox carrier response limit for a constrained reader; never raises the ceiling. */
     readonly mailboxHistoryBytes?: number;
+    /** Only on a ledger where every historical endpoint grants the same unrestricted access. */
+    readonly unfilteredHistory?: boolean;
+    /** Only on a dedicated default graph with stable, unfiltered commits and no inference. */
+    readonly reuseUnchangedNativeActivity?: boolean;
   }
 ) =>
   Layer.effectContext(
@@ -968,34 +976,48 @@ export const layerFluree = (
           ? Math.min(budget, JSONLD_RESPONSE_BYTES)
           : JSONLD_RESPONSE_BYTES;
       const carrierOverflow = capacity(carrierBytes);
+      const unfiltered = options?.unfilteredHistory === true;
       const readAt = (from: number, cut: Pin) =>
         bounded(
           Effect.gen(function* () {
             yield* checkEntryCut(from, cut);
             const entries: Array<LocatedSlice["entries"][number]> = [];
+            let borrowed = false;
+            const carriers = historyWindows(
+              cut.head,
+              READ_WINDOW,
+              unfiltered,
+              (start, stop, wide) =>
+                mailboxWindow(
+                  start,
+                  stop,
+                  (body) => entryHistory(start, stop, body, carrierBytes, carrierOverflow),
+                  carrierOverflow,
+                  wide
+                    ? undefined
+                    : (subjects) => {
+                        borrowed = true;
+                        const warm = witnesses.get(cut);
+                        if (warm !== undefined) return Effect.succeed(warm);
+                        // A caller may supply an independently reconstructed pin. Use the same
+                        // validated presence read at that cut, restricted to the known subjects.
+                        return query("presence_witness", cut.head, {
+                          from: `${config.ledger}@t:${cut.head}`,
+                          ...PRESENCE_NODES,
+                          values: [
+                            ["?m"],
+                            subjects.map((subject) => [{ "@value": subject, "@type": "@id" }]),
+                          ],
+                        }).pipe(Effect.flatMap((response) => presencesOf(response, cut.head)));
+                      },
+                  decodeMessage
+                ),
+              (row) => row.end,
+              carrierOverflow,
+              invalidResponse
+            );
             for (let start = from + 1; start <= cut.head; start += READ_WINDOW) {
-              const stop = Math.min(cut.head, start + READ_WINDOW - 1);
-              const window = yield* mailboxWindow(
-                start,
-                stop,
-                (body) => entryHistory(start, stop, body, carrierBytes, carrierOverflow),
-                carrierOverflow,
-                (subjects) => {
-                  const warm = witnesses.get(cut);
-                  if (warm !== undefined) return Effect.succeed(warm);
-                  // A caller may supply an independently reconstructed pin. Use the same
-                  // validated presence read at that cut, restricted to the known subjects.
-                  return query("presence_witness", cut.head, {
-                    from: `${config.ledger}@t:${cut.head}`,
-                    ...PRESENCE_NODES,
-                    values: [
-                      ["?m"],
-                      subjects.map((subject) => [{ "@value": subject, "@type": "@id" }]),
-                    ],
-                  }).pipe(Effect.flatMap((response) => presencesOf(response, cut.head)));
-                },
-                decodeMessage
-              );
+              const window = yield* carriers(start, Math.min(cut.head, start + READ_WINDOW - 1));
               for (const entry of window) entries.push(entry);
             }
             yield* checkEntryCut(from, cut);
@@ -1004,55 +1026,103 @@ export const layerFluree = (
                 a.end - b.end ||
                 (a.message.id < b.message.id ? -1 : a.message.id > b.message.id ? 1 : 0)
             );
-            return { entries, next: cut.head } satisfies LocatedSlice;
+            return {
+              entries,
+              next: cut.head,
+              ...(borrowed ? { borrowedPresence: true as const } : {}),
+            } satisfies LocatedSlice;
           })
         ).pipe(Effect.withSpan("Ledger.readAt"));
 
       const routeOverflow = capacity(JSONLD_RESPONSE_BYTES);
+      const iri = (value: string) => ({ "@type": "@id", "@value": value });
+      const routes = (start: number, stop: number, subjects?: ReadonlyArray<string>) =>
+        entryHistory(
+          start,
+          stop,
+          {
+            select: ["?m", "?p", "?value", "?t", "?op", "?datatype"],
+            ...(subjects === undefined
+              ? {}
+              : { values: [["?m"], subjects.map((subject) => [iri(subject)])] }),
+            where: [
+              ["values", ["?p", ["id", "from", "to"].map((p) => iri(`bus:${p}`))]],
+              { "@id": "?m", "?p": { "@value": "?value", "@t": "?t", "@op": "?op" } },
+              ["bind", "?datatype", "(datatype ?value)"],
+            ],
+          },
+          JSONLD_RESPONSE_BYTES,
+          routeOverflow
+        ).pipe(Effect.flatMap(decode(RoutingRows)));
+      const mailboxRouteSubjectsAt = (from: number, cut: Pin) =>
+        bounded(
+          Effect.gen(function* () {
+            if (cut.head <= from || cut.head - from > READ_WINDOW) return undefined;
+            yield* checkEntryCut(from, cut);
+            const changed = yield* routes(from + 1, cut.head).pipe(
+              Effect.catchIf(
+                (error) => error === routeOverflow,
+                () => Effect.succeed(undefined)
+              )
+            );
+            if (changed === undefined) return undefined;
+            if (changed.some(([, , , t]) => t <= from || t > cut.head))
+              return yield* invalidResponse();
+            yield* checkEntryCut(from, cut);
+            return [...new Set(changed.map(([subject]) => subject))];
+          })
+        ).pipe(Effect.withSpan("Ledger.mailboxRouteSubjectsAt"));
       const mailboxCandidatesAt = (from: number, cut: Pin) =>
         bounded(
           Effect.gen(function* () {
             yield* checkEntryCut(from, cut);
-            const iri = (value: string) => ({ "@type": "@id", "@value": value });
-            const candidates = yield* scanMailboxCandidates(
-              from,
+            const types = historyWindows(
               cut.head,
               READ_WINDOW,
+              unfiltered,
               (start, stop) =>
-                entryHistory(start, stop, {
-                  select: ["?m", "?t", "?op"],
-                  // Filtering the matched type preserves @t and @op; prebinding ?type does not.
-                  where: [
-                    {
-                      "@id": "?m",
-                      "http://www.w3.org/1999/02/22-rdf-syntax-ns#type": {
-                        "@type": "@id",
-                        "@value": "?type",
-                        "@t": "?t",
-                        "@op": "?op",
-                      },
-                    },
-                    ["filter", `(= ?type <${BUS}Message>)`],
-                  ],
-                }).pipe(Effect.flatMap(decode(CandidateRows))),
-              (start, stop, subjects) =>
                 entryHistory(
                   start,
                   stop,
                   {
-                    select: ["?m", "?p", "?value", "?t", "?op", "?datatype"],
-                    ...(subjects === undefined
-                      ? {}
-                      : { values: [["?m"], subjects.map((subject) => [iri(subject)])] }),
+                    select: ["?m", "?t", "?op"],
+                    // Filtering the matched type preserves @t and @op; prebinding ?type does not.
                     where: [
-                      ["values", ["?p", ["id", "from", "to"].map((p) => iri(`bus:${p}`))]],
-                      { "@id": "?m", "?p": { "@value": "?value", "@t": "?t", "@op": "?op" } },
-                      ["bind", "?datatype", "(datatype ?value)"],
+                      {
+                        "@id": "?m",
+                        "http://www.w3.org/1999/02/22-rdf-syntax-ns#type": {
+                          "@type": "@id",
+                          "@value": "?type",
+                          "@t": "?t",
+                          "@op": "?op",
+                        },
+                      },
+                      ["filter", `(= ?type <${BUS}Message>)`],
                     ],
                   },
                   JSONLD_RESPONSE_BYTES,
                   routeOverflow
-                ).pipe(Effect.flatMap(decode(RoutingRows))),
+                ).pipe(Effect.flatMap(decode(CandidateRows))),
+              (row) => row[1],
+              routeOverflow,
+              invalidResponse
+            );
+            const broad = historyWindows(
+              cut.head,
+              READ_WINDOW,
+              unfiltered,
+              (start, stop) => routes(start, stop),
+              (row) => row[3],
+              routeOverflow,
+              invalidResponse
+            );
+            const candidates = yield* scanMailboxCandidates(
+              from,
+              cut.head,
+              READ_WINDOW,
+              types,
+              (start, stop, subjects) =>
+                subjects === undefined ? broad(start, stop) : routes(start, stop, subjects),
               routeOverflow,
               invalidResponse
             );
@@ -1077,9 +1147,17 @@ export const layerFluree = (
       const transitions = new WeakMap<Pin, Map<string, Transition>>();
       const nativeCommits = new WeakMap<Pin, string>();
       const activityWitnesses = new WeakMap<Pin, ReadonlyArray<LocatedPresence>>();
-      let previousPresence:
-        | { readonly commit: string; readonly bytes: ArrayBuffer; commands?: Uint8Array }
-        | undefined;
+      interface NativeActivity {
+        readonly commit: string;
+        readonly head: number;
+        readonly bytes: ArrayBuffer;
+        transferable: boolean;
+        commands?: Uint8Array;
+      }
+      let previousPresence: NativeActivity | undefined;
+      // A cold read can finish after another address has already admitted the next pair.
+      // Use a separate ticket so keeping it never retains a pin's decoded witnesses.
+      let latestPresenceRead: symbol | undefined;
       const atNativeCommit = (commit: string, body: Record<string, unknown>) =>
         HttpClientRequest.post(
           `${api}/query/${encodeURIComponent(`${config.ledger}@commit:${commit}`)}`
@@ -1091,12 +1169,39 @@ export const layerFluree = (
         );
       const nativePresence = (cut: Pin, commit: string) =>
         Effect.gen(function* () {
+          const ticket = Symbol();
+          latestPresenceRead = ticket;
           const cached = previousPresence;
           if (cached?.commit === commit && (yield* confirmedPresenceCut(cut, commit))) {
             const response = yield* decodeJsonBody(cached.bytes);
-            return Option.some({ response, bytes: cached.bytes, alreadyConfirmed: true });
+            return Option.some({ response, bytes: cached.bytes, alreadyConfirmed: true, ticket });
           }
-          previousPresence = undefined;
+          if (
+            cached?.transferable &&
+            cached.commands !== undefined &&
+            cut.head === cached.head + 1
+          ) {
+            const shown = yield* Effect.option(checkedCommitAt(cut));
+            if (Option.isSome(shown) && shown.value.id === commit && previousPresence === cached) {
+              const response = yield* decodeJsonBody(cached.bytes);
+              if (
+                latestPresenceRead === ticket &&
+                previousPresence === cached &&
+                unchangedActivity(shown.value.raw, cached.commit, response)
+              ) {
+                // A late command response may populate H only while its original slot owns H.
+                previousPresence = { ...cached, head: cut.head, commit };
+                return Option.some({
+                  response,
+                  bytes: cached.bytes,
+                  alreadyConfirmed: true,
+                  ticket,
+                });
+              }
+            }
+          }
+          if (latestPresenceRead === ticket && previousPresence === cached)
+            previousPresence = undefined;
           const request = atNativeCommit(commit, PRESENCE_NODES);
           // A borrowed witness must fit the activity path's cap in actual response bytes.
           // Effect's JSON decoder uses the same cached buffer, so it does not read the body again.
@@ -1106,6 +1211,7 @@ export const layerFluree = (
               response: yield* response.json,
               bytes: yield* response.arrayBuffer,
               alreadyConfirmed: false,
+              ticket,
             };
           }).pipe(Effect.scoped, Effect.option);
         });
@@ -1151,10 +1257,18 @@ export const layerFluree = (
             ) {
               activityWitnesses.set(cut, read);
               if (
-                previousPresence?.bytes !== native.value.bytes &&
+                !native.value.alreadyConfirmed &&
+                latestPresenceRead === native.value.ticket &&
                 read.every(({ message }) => message.kind === "presence")
               ) {
-                previousPresence = { commit: nativeCommit, bytes: native.value.bytes };
+                previousPresence = {
+                  commit: nativeCommit,
+                  head,
+                  bytes: native.value.bytes,
+                  transferable:
+                    options?.reuseUnchangedNativeActivity === true &&
+                    datedPresences(response, head),
+                };
               }
             }
             return { entries, cut } satisfies PresenceRead;
@@ -1493,7 +1607,7 @@ export const layerFluree = (
             Effect.map((response) => response.t)
           )
         );
-      const sourceCommitAt = (source: Pin) =>
+      const checkedCommitAt = (source: Pin) =>
         Effect.gen(function* () {
           const unavailable = () =>
             new LedgerError({ message: "Cannot establish the native commit at this pin." });
@@ -1504,14 +1618,15 @@ export const layerFluree = (
             (yield* bounded(guardedIncarnation)) !== instance
           )
             return yield* unavailable();
-          const native = yield* bounded(
+          const raw = yield* bounded(
             guardedSend(
               "show",
               HttpClientRequest.get(`${api}/show/${ledger}?commit=t:${source.head}`),
               JSONLD_RESPONSE_BYTES,
               source.head
             )
-          ).pipe(Effect.flatMap(decode(NativeCommit)));
+          );
+          const native = yield* decode(NativeCommit)(raw);
           if (
             native.t !== source.head ||
             !/^b[a-z2-7]+$/.test(native.id) ||
@@ -1519,8 +1634,10 @@ export const layerFluree = (
             (yield* bounded(guardedIncarnation)) !== instance
           )
             return yield* unavailable();
-          return native.id;
+          return { id: native.id, raw };
         }).pipe(Effect.withSpan("Ledger.sourceCommitAt"));
+      const sourceCommitAt = (source: Pin) =>
+        checkedCommitAt(source).pipe(Effect.map(({ id }) => id));
       const mailbox = makeFlureeMailbox({
         ownership,
         instance,
@@ -1562,7 +1679,10 @@ export const layerFluree = (
         };
         const log = yield* logAt(nativeGateway, t, witness);
         // Admit only after the whole command relation validated and its presence still owns the slot.
-        if (candidate !== undefined && previousPresence === memo) memo.commands = candidate;
+        if (candidate !== undefined && previousPresence === memo) {
+          memo.commands = candidate;
+          memo.transferable = memo.transferable && orderedActivity(log, t);
+        }
         return log;
       });
 
@@ -1577,6 +1697,7 @@ export const layerFluree = (
           readAt,
           recentRecipients,
           mailboxCandidatesAt,
+          ...(unfiltered ? { mailboxRouteSubjectsAt } : {}),
           end,
           changes,
           presenceAt,

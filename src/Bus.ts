@@ -96,6 +96,7 @@ import {
   unjoinable,
   WAKE_LISTED_BYTES,
 } from "./message-carrier.ts";
+import { advancingWakeReader, encodeProof } from "./native-wake.ts";
 import { canonicalJson } from "./orientation-model.ts";
 import { directoryAt } from "./orientation-read.ts";
 import { type Pin, QueryGateway } from "./Query.ts";
@@ -114,7 +115,7 @@ import {
 
 export const ORIENTATION_JOIN_TOO_LARGE = "Orientation cannot fit alongside this committed join.";
 
-/** Process-wide retained routing bytes and keys for native Codex wake at one exact commit. */
+/** Process-wide retained routing bytes and keys for native Codex wake. */
 const MAX_NATIVE_WAKE_PROOF_BYTES = 512 * 1024;
 
 /** An owner's read of its unread mail; every field after the session is optional. */
@@ -1580,6 +1581,10 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
         const { subscriber, cut, position } = basis;
         const hint = hints.get(subscriber.address);
         if (hint === undefined) return position;
+        // An empty hint has no proof about edits to older candidates. The guarded
+        // provider can use it for ordinary reads only at its original native cut.
+        if (ledger.mailboxRouteSubjectsAt !== undefined && hint.through !== cut.head)
+          return position;
         if (
           hint.basis === hintBasis(basis) &&
           hint.through >= position &&
@@ -1657,19 +1662,18 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
     const wakeProofs = new Map<string, Uint8Array>();
     let proofCut: string | undefined;
     let proofBytes = 0;
-    const encodeProof = (routing: ReadonlyArray<DeliveryEntry<WakeMessage>>, budget: number) => {
-      const parts: string[] = [];
-      let bytes = 2;
-      for (const entry of routing) {
-        const part = JSON.stringify(entry);
-        bytes += Buffer.byteLength(part, "utf8") + (parts.length === 0 ? 0 : 1);
-        if (bytes > budget) return undefined;
-        parts.push(part);
-      }
-      return new TextEncoder().encode(`[${parts.join(",")}]`);
-    };
+    const advancing =
+      ledger.mailboxRouteSubjectsAt === undefined
+        ? undefined
+        : advancingWakeReader(
+            ledger,
+            ledger.mailboxRouteSubjectsAt,
+            nativeCommitMatches,
+            MAX_NATIVE_WAKE_PROOF_BYTES
+          );
     const wakeEntries = (basis: MailboxBasis) =>
       Effect.gen(function* () {
+        if (advancing !== undefined) return yield* advancing(basis, hintBasis(basis));
         const { cut, subscriber } = basis;
         const start = yield* pendingStart(basis);
         const native = ledger.nativeCommitFor?.(cut);
@@ -2115,7 +2119,8 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
     const deliverWith =
       <M extends WakeMessage>(
         read: (basis: MailboxBasis) => Effect.Effect<ReadonlyArray<DeliveryEntry<M>>, LedgerError>,
-        confirm: (cut: Pin) => Effect.Effect<void, LedgerError> = () => Effect.void
+        confirm: (cut: Pin) => Effect.Effect<void, LedgerError> = () => Effect.void,
+        shareEmpty = true
       ) =>
       <A, E, E2 = never>(
         address: string,
@@ -2150,12 +2155,12 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
             return undefined;
           }
           yield* confirm(cut);
-          yield* rememberEmpty(basis);
+          if (shareEmpty) yield* rememberEmpty(basis);
           if (idle !== undefined) yield* idle(subscriber);
           return undefined;
         }).pipe(exclusive(address), Effect.withSpan("Bus.deliver"));
     const deliver = deliverWith(wholeRead);
-    const deliverWake = deliverWith(wakeEntries, confirmNativeCut);
+    const deliverWake = deliverWith(wakeEntries, confirmNativeCut, advancing === undefined);
 
     const attention: Bus["Service"]["attention"] = ({ address, session, before }) =>
       Effect.gen(function* () {

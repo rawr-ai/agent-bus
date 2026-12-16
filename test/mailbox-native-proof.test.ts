@@ -7,7 +7,7 @@ import { deliverOnce, type Holds } from "../src/codex.ts";
 import { LedgerError } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { makeRequestSummary } from "../src/fluree-request-summary.ts";
-import { Ledger } from "../src/Ledger.ts";
+import { Ledger, NativePresenceRead } from "../src/Ledger.ts";
 import { fakeCodex } from "./activity-support.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 
@@ -19,7 +19,7 @@ const fallbackProfile = /^fluree 4\.2\.4\s*$/.test(
   Bun.spawnSync(["fluree", "--version"]).stdout.toString()
 );
 
-const open = async () => {
+const open = async (options: { readonly reuseUnchangedNativeActivity?: boolean } = {}) => {
   const server = await startFileFlureeServer();
   const config = server.freshLedger("native-proof");
   const transport = {
@@ -32,7 +32,7 @@ const open = async () => {
     presenceBytes: undefined as number | undefined,
     commandBytes: undefined as number | undefined,
   };
-  const queries: { path: string; presence: boolean; commands: boolean }[] = [];
+  const queries: { path: string; presence: boolean; commands: boolean; direct: boolean }[] = [];
   const observeFetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.origin !== config.url) throw new Error("The fixture refused a non-disposable request.");
@@ -47,10 +47,14 @@ const open = async () => {
     let scopedPresence = false;
     let commands = false;
     if (path.startsWith("/v1/fluree/query") && text !== undefined) {
-      const { select } = JSON.parse(text) as { select?: string[] };
+      const { select, selectDistinct } = JSON.parse(text) as {
+        select?: string[];
+        selectDistinct?: string[];
+      };
       const presence = select?.includes("?jt") === true && select.includes("?it");
       commands = select?.[0] === "?c" && select[1] === "?json";
-      queries.push({ path, presence, commands });
+      const direct = selectDistinct?.join(" ") === "?t ?id ?json";
+      queries.push({ path, presence, commands, direct });
       scopedPresence = presence && path.includes("/query/");
       if (scopedPresence && path.includes("@commit:") && transport.fault === "presence_error")
         return new Response(null, { status: 503 });
@@ -107,7 +111,7 @@ const open = async () => {
   const time = 1_900_000_000_000;
   const requestSummary = makeRequestSummary(time, () => time);
   if (requestSummary === undefined) throw new Error("The history-count fixture failed to start.");
-  const store = layerFluree(config, { requestSummary });
+  const store = layerFluree(config, { requestSummary, ...options });
   const faults = { log: false, position: false, seenCommit: undefined as string | undefined };
   const controlled = Layer.effect(
     Ledger,
@@ -624,3 +628,118 @@ test("native activity shares one retained wire budget and keeps the full command
     await f.stop();
   }
 }, 30_000);
+
+test("native wake reuses activity after sends and an acknowledgement, then refreshes it after a command", async () => {
+  const f = await open({ reuseUnchangedNativeActivity: true });
+  try {
+    const { cursor } = await f.join(a, ["proof"]);
+    await f.join(sender);
+    const inactivate = async () => {
+      const result = await f.bus((bus) =>
+        bus.activity({
+          address: a,
+          session: session(a),
+          operation: Bun.randomUUIDv7(),
+          activity: "inactive",
+        })
+      );
+      expect(result.status).toBe("APPLIED");
+    };
+    const wake = async (
+      at: Awaited<ReturnType<typeof f.cut>>,
+      fresh: boolean,
+      expected: { eligible: string[]; unread: string[]; cursor: number } | undefined
+    ) => {
+      f.queries.length = 0;
+      const effect = f.delivery(a).pipe(Effect.provideService(NativePresenceRead, true));
+      expect(await f.runtime.runPromise(effect)).toEqual(expected);
+      const presence = f.queries.filter((query) => query.presence).map(({ path }) => path);
+      const commands = f.queries.filter((query) => query.commands).map(({ path }) => path);
+      const direct = f.queries.filter((query) => query.direct).map(({ path }) => path);
+      if (!at.optimized) {
+        expect(presence).toHaveLength(2);
+        expect(commands).toEqual([expect.stringContaining(`@t:${at.head}`)]);
+      } else {
+        const reads = fresh ? [expect.stringContaining(`@commit:${at.native}`)] : [];
+        expect(presence).toEqual(reads);
+        expect(commands).toEqual(reads);
+      }
+      expect(direct).toEqual([expect.stringContaining(`@t:${at.head}`)]);
+    };
+
+    await inactivate();
+    const first = await f.send(["#proof"], "first unread ambient");
+    const firstCut = await f.cut();
+    const second = await f.send(["#proof"], "second unread ambient");
+    const before = await f.cut();
+    await wake(before, true, undefined);
+
+    await f.send([b], "direct to another address");
+    const unrelated = await f.cut();
+    expect(unrelated.head).toBe(before.head + 1);
+    await wake(unrelated, false, undefined);
+
+    const direct = await f.send([a], "direct to the subscriber");
+    const reactivated = await f.cut();
+    expect(reactivated.head).toBe(unrelated.head + 1);
+    const all = [first, second, direct];
+    await wake(reactivated, false, { eligible: all, unread: all, cursor });
+
+    const read = await f.bus((bus) => bus.read({ address: a, session: session(a), limit: 1 }));
+    expect(read.messages.map(({ id }) => id)).toEqual([first]);
+    expect(read.receipt?.through).toBe(firstCut.head);
+    const acknowledged = await f.cut();
+    expect(acknowledged.head).toBe(reactivated.head + 1);
+    const unread = [second, direct];
+    await wake(acknowledged, false, { eligible: unread, unread, cursor: firstCut.head });
+
+    await inactivate();
+    const inactive = await f.cut();
+    expect(inactive.head).toBe(acknowledged.head + 1);
+    await wake(inactive, true, { eligible: [direct], unread, cursor: firstCut.head });
+  } finally {
+    await f.stop();
+  }
+}, 30_000);
+
+test("Claude discovery can reuse an unchanged pair and still checks the current holder", async () => {
+  const f = await open({ reuseUnchangedNativeActivity: true });
+  try {
+    await f.join(a, ["proof"]);
+    await f.join(sender);
+    const prior = await f.bus((bus) =>
+      Effect.map(bus.peers, (peers) => peers.find((peer) => peer.address === sender))
+    );
+    if (prior === undefined) throw new Error("The Claude holder was not established.");
+    await f.send(["#proof"], "ambient");
+    const at = await f.cut();
+    f.queries.length = 0;
+    await f.runtime.runPromise(f.delivery(a).pipe(Effect.provideService(NativePresenceRead, true)));
+    expect(f.queries.some((q) => q.commands)).toBe(true);
+    await f.bus((bus) =>
+      bus.publish({ from: a, session: session(a), to: [sender], body: "direct" })
+    );
+    expect((await f.cut()).head).toBe(at.head + 1);
+    const wake = () => f.bus((bus) => bus.wake(session(sender), 3, true));
+    for (let pass = 0; pass < 2; pass++) {
+      f.queries.length = 0;
+      expect((await wake()).addresses).toEqual([sender]);
+      const reads = f.queries.filter((q) => q.presence);
+      expect(reads.some((q) => q.path.includes("@commit:"))).toBe(false);
+      expect(reads).toHaveLength(at.optimized ? 1 : 2);
+    }
+    await f.bus((bus) =>
+      bus.join({
+        address: sender,
+        session: "replacement",
+        runtime: "claude",
+        cwd: process.cwd(),
+        takeover: prior.joinId,
+        topics: [],
+      })
+    );
+    expect((await wake()).addresses).toEqual([]);
+  } finally {
+    await f.stop();
+  }
+}, 30000);

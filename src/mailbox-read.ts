@@ -79,7 +79,7 @@ const reconcile = (
 };
 
 /** An ordered, fully witnessed prefix at the same snapshot as authorization and membership. */
-export const readMailboxSlice = (
+export const readMailboxEvidence = (
   ledger: Ledger["Service"],
   from: number,
   cut: Pin,
@@ -96,8 +96,22 @@ export const readMailboxSlice = (
       typed.some(({ end }) => !Number.isSafeInteger(end) || end <= from || end > cut.head)
     )
       return yield* incompleteMailbox(cut.head);
-    return reconcile(raw, typed, subscriber);
+    return {
+      ...reconcile(raw, typed, subscriber),
+      typed,
+      borrowed: raw.borrowedPresence === true,
+    };
   });
+
+export const readMailboxSlice = (
+  ledger: Ledger["Service"],
+  from: number,
+  cut: Pin,
+  subscriber: Subscriber
+) =>
+  readMailboxEvidence(ledger, from, cut, subscriber).pipe(
+    Effect.map(({ entries, damage }) => ({ entries, damage }))
+  );
 
 /** The lengths of every whole-commit prefix of an ordered slice, shortest first. */
 const groupEnds = (entries: ReadonlyArray<Entry>) => {
