@@ -16,7 +16,7 @@ export const RECONNECT_INTERVAL = Duration.seconds(5);
 
 // The MCP layer and the CLI (`mcp.ts`, `serve.ts`, `client.ts`, `claude.ts`).
 
-/** The longest a single wait holds its HTTP request open: one `bus_wake` call, and the longest `bus_wait`. */
+/** Maximum wait for news in `bus_wake` and for arrivals after the first read in `bus_wait`. */
 export const MAX_WAIT_SECONDS = 50;
 /** `bus_history`'s default number of messages. */
 export const DEFAULT_HISTORY_LIMIT = 50;

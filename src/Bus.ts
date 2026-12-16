@@ -2185,8 +2185,13 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
         return yield* attentionWindow(entries, address, before);
       }).pipe(exclusive(address), Effect.withSpan("Bus.attention"));
 
+    const unconfirmedRead = (operation: string) =>
+      new LedgerError({
+        message: `The bus could not confirm this acknowledgement; it may have committed. Repeat the read with readId "${operation}": it returns this batch if it was recorded, or reads afresh if not.`,
+      });
+
     /** The owner's read: ownership, the read id and the position are decided under the lock. */
-    const readOnce = (input: ReadInput) =>
+    const readOnce = (input: ReadInput, onAcknowledge?: (operation: string) => void) =>
       Effect.gen(function* () {
         const { address, session, readId, limit, maxResultBytes } = input;
         if (!validSession(session)) return yield* noSession(address);
@@ -2245,6 +2250,7 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
         const messages = messagesOf(chosen);
         const receipt = receiptOf(chosen);
         if (input.peek === true) return { messages, receipt, nextReadId } satisfies ReadOutcome;
+        onAcknowledge?.(operation);
         const status = yield* acknowledge(basis, { through: chosen.through, messages }, operation);
         if (status === "APPLIED") return { messages, receipt, nextReadId } satisfies ReadOutcome;
         // The stored receipt decides: this read's own uncertain commit, or a racing call's.
@@ -2270,39 +2276,38 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
               message: "This mailbox operation names a different recorded acknowledgement.",
             });
           case "UNKNOWN":
-            return yield* new LedgerError({
-              message: `The bus could not confirm this acknowledgement; it may have committed. Repeat the read with readId "${operation}": it returns this batch if it was recorded, or reads afresh if not.`,
-            });
+            return yield* unconfirmedRead(operation);
         }
       });
 
-    const read = (input: ReadInput) =>
-      readOnce(input).pipe(exclusive(input.address), Effect.withSpan("Bus.read"));
+    const read = (input: ReadInput, onAcknowledge?: (operation: string) => void) =>
+      readOnce(input, onAcknowledge).pipe(exclusive(input.address), Effect.withSpan("Bus.read"));
 
     const take = (address: string, session: string | undefined, limit?: number) =>
       Effect.map(read({ address, session, limit }), ({ messages }) => messages);
 
     const waitFor = Effect.fn("Bus.wait")(function* (input: WaitInput) {
       // Each pass is a whole read, so a read id recorded meanwhile is replayed, not reused.
-      const once = read({
-        address: input.address,
-        session: input.session,
-        readId: input.readId,
-        limit: input.limit,
-        maxResultBytes: input.maxResultBytes,
+      const { address, session, readId, limit, maxResultBytes, timeoutSeconds } = input;
+      const request = { address, session, readId, limit, maxResultBytes };
+      const ready = yield* read(request);
+      if (ready.messages.length > 0 || timeoutSeconds === 0) return ready;
+      let acknowledging: string | undefined;
+      const once = read(request, (operation) => {
+        acknowledging = operation;
       });
-      const ready = yield* once;
-      if (ready.messages.length > 0) return ready;
       const arrival = ledger.changes.pipe(
         Stream.mapEffect(() => once),
         Stream.filter((outcome) => outcome.messages.length > 0),
         Stream.runHead
       );
-      const arrived =
-        input.timeoutSeconds === undefined
-          ? yield* arrival
-          : Option.flatten(yield* Effect.timeoutOption(arrival, `${input.timeoutSeconds} seconds`));
-      return Option.getOrElse(arrived, () => ready);
+      if (timeoutSeconds === undefined) return Option.getOrElse(yield* arrival, () => ready);
+      const arrived = yield* Effect.timeoutOption(arrival, `${timeoutSeconds} seconds`);
+      // Expiry interrupts the read. Once its write was attempted, an empty result would hide
+      // a possible commit. Return the same recovery id as an unconfirmed acknowledgement.
+      if (Option.isNone(arrived) && acknowledging !== undefined)
+        return yield* unconfirmedRead(acknowledging);
+      return Option.getOrElse(Option.flatten(arrived), () => ready);
     });
     // Open waits are counted so a refused join can say whether the holder is listening.
     const wait = (input: WaitInput) =>
