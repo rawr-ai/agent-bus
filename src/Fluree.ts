@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option, Schedule, Schema, Stream } from "effect";
+import { Context, Effect, Latch, Layer, Option, Schedule, Schema, Stream } from "effect";
 import { Sse } from "effect/encoding";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import {
@@ -1157,7 +1157,7 @@ export const layerFluree = (
       let previousPresence: NativeActivity | undefined;
       // A cold read can finish after another address has already admitted the next pair.
       // Use a separate ticket so keeping it never retains a pin's decoded witnesses.
-      let latestPresenceRead: symbol | undefined;
+      let latestPresenceRead: { commit: string; ready: Latch.Latch } | undefined;
       const atNativeCommit = (commit: string, body: Record<string, unknown>) =>
         HttpClientRequest.post(
           `${api}/query/${encodeURIComponent(`${config.ledger}@commit:${commit}`)}`
@@ -1169,8 +1169,16 @@ export const layerFluree = (
         );
       const nativePresence = (cut: Pin, commit: string) =>
         Effect.gen(function* () {
-          const ticket = Symbol();
+          // A cold miss waits only for the first overlapping attempt at this commit.
+          // Its scope opens the latch even on failure. Everyone rechecks their own cut.
+          const ready = yield* Effect.acquireRelease(Latch.make(), (latch) => latch.open);
+          const ticket =
+            latestPresenceRead?.commit === commit && !latestPresenceRead.ready.isOpen()
+              ? latestPresenceRead
+              : { commit, ready };
           latestPresenceRead = ticket;
+          if (ticket.ready !== ready && previousPresence?.commit !== commit)
+            yield* ticket.ready.await;
           const cached = previousPresence;
           if (cached?.commit === commit && (yield* confirmedPresenceCut(cut, commit))) {
             const response = yield* decodeJsonBody(cached.bytes);
@@ -1259,6 +1267,7 @@ export const layerFluree = (
               if (
                 !native.value.alreadyConfirmed &&
                 latestPresenceRead === native.value.ticket &&
+                previousPresence === undefined &&
                 read.every(({ message }) => message.kind === "presence")
               ) {
                 previousPresence = {
@@ -1272,7 +1281,7 @@ export const layerFluree = (
               }
             }
             return { entries, cut } satisfies PresenceRead;
-          })
+          }).pipe(Effect.scoped)
         ).pipe(Effect.withSpan("Ledger.presenceAt"));
 
       /** The commit of the attempted entry at `head`, if it is there. */

@@ -18,6 +18,7 @@ type Proof = {
   readonly basis: string;
   readonly head: number;
   readonly commit: string;
+  /** Greatest typed subject in the complete windows we can skip. */
   readonly upper: string | undefined;
   readonly routes: Uint8Array;
   readonly bytes: number;
@@ -40,6 +41,8 @@ const canonical = (subject: string) => {
   return validEntryId(id) && subject === messageIri(id);
 };
 const decode = (proof: Proof) => JSON.parse(new TextDecoder().decode(proof.routes)) as Array<Route>;
+const closedThrough = (position: number, head: number) =>
+  position + Math.floor((head - position) / MAILBOX_WINDOW) * MAILBOX_WINDOW;
 
 /** One serving process, one explicitly unrestricted provider. The address lock serializes
  * updates for each inbox. Everything retained here is lost on restart. */
@@ -89,7 +92,7 @@ export const advancingWakeReader = (
         const subjects = yield* changes(prior.head, cut);
         const high = prior.upper;
         if (subjects !== undefined && subjects.every((s) => canonical(s) && s > high)) {
-          from = position + Math.floor((prior.head - position) / MAILBOX_WINDOW) * MAILBOX_WINDOW;
+          from = closedThrough(position, prior.head);
           prefix = decode(prior).filter((entry) => entry.end <= from);
           upper = high;
         }
@@ -101,12 +104,15 @@ export const advancingWakeReader = (
         subscriber
       );
       if (damage !== undefined) return yield* incompleteMailbox(damage);
-      for (const { subject } of typed) {
+      // A late ID below an open window's maximum is safe to replay. Once the
+      // window closes, include all its typed siblings in the next guard.
+      const closed = closedThrough(position, cut.head);
+      for (const { subject, end } of typed) {
         if (!canonical(subject)) {
           upper = undefined;
           break;
         }
-        if (subject > upper) upper = subject;
+        if (end <= closed && subject > upper) upper = subject;
       }
       if (borrowed) upper = undefined;
       for (const {

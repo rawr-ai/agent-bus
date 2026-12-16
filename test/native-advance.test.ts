@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
-import { Effect, Layer, ManagedRuntime, Schema } from "effect";
+import { Effect, Layer, ManagedRuntime, Schema, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
 import * as Bus from "../src/Bus.ts";
 import { Message, MessageJson } from "../src/domain.ts";
@@ -12,6 +12,8 @@ import { freshLedger, insertRaw } from "./fluree-server.ts";
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 const inbox = "codex/advance";
 const session = "advance-thread";
+const claudeInbox = "claude/advance";
+const claudeSession = "advance-claude-session";
 const topic = "advance";
 const siblingRecipient = "codex/other";
 
@@ -33,7 +35,7 @@ const node = (id: string, to: ReadonlyArray<string>, pierce?: ReadonlyArray<stri
 
 type Range = readonly [from: number, through: number];
 
-test("native delivery extends a complete proof, then scans from the receipt when old routes may have changed", async () => {
+test("native Codex delivery and Claude wake extend complete proofs and refuse changed evidence", async () => {
   const config = await freshLedger("native-advance");
   const store = layerFluree(config, { unfilteredHistory: true }).pipe(Layer.provide(platform));
   const scans: Record<"carriers" | "candidates" | "routes", Array<Range>> = {
@@ -41,6 +43,9 @@ test("native delivery extends a complete proof, then scans from the receipt when
     candidates: [],
     routes: [],
   };
+  const presenceHeads: number[] = [];
+  let wrongCommitAt: number | undefined;
+  let refuseConfirmation = false;
   const controlled = Layer.effect(
     Ledger,
     Effect.map(Ledger, (base) => {
@@ -50,15 +55,21 @@ test("native delivery extends a complete proof, then scans from the receipt when
       const cids = new WeakMap<Pin, string>();
       return Ledger.of({
         ...base,
+        // Each wake visits once, even when no address is ready.
+        changes: Stream.empty,
         presenceAt: (at) =>
           base.presenceAt(at).pipe(
             Effect.tap(({ cut }) =>
               Effect.map(base.sourceCommitAt(cut), (cid) => {
+                presenceHeads.push(cut.head);
                 cids.set(cut, cid);
               })
             )
           ),
-        nativeCommitFor: (cut) => cids.get(cut),
+        nativeCommitFor: (cut) =>
+          cut.head === wrongCommitAt ? "fixture:wrong-cid" : cids.get(cut),
+        sourceCommitAt: (cut) =>
+          refuseConfirmation ? Effect.succeed("fixture:unconfirmed") : base.sourceCommitAt(cut),
         readAt: (from, cut) =>
           Effect.sync(() => scans.carriers.push([from, cut.head])).pipe(
             Effect.andThen(base.readAt(from, cut))
@@ -80,12 +91,12 @@ test("native delivery extends a complete proof, then scans from the receipt when
   const bus = <A, E>(fn: (service: Bus.Bus["Service"]) => Effect.Effect<A, E>) =>
     runtime.runPromise(Effect.flatMap(Bus.Bus, fn));
   const head = () => runtime.runPromise(Effect.flatMap(Ledger, (ledger) => ledger.end));
-  const mailbox = () =>
+  const mailbox = (address = inbox) =>
     runtime.runPromise(
       Effect.gen(function* () {
         const ledger = yield* Ledger;
         const { cut } = yield* ledger.presenceAt();
-        return yield* ledger.mailboxAt(inbox, cut);
+        return yield* ledger.mailboxAt(address, cut);
       })
     );
   let nudges = 0;
@@ -112,7 +123,26 @@ test("native delivery extends a complete proof, then scans from the receipt when
     expect(scans.candidates.splice(0)).toEqual(ranges);
     expect(scans.routes.splice(0)).toEqual(routes);
   };
+  const expectClaudeWake = async (at: number, addresses: string[] = [], fresh = false) => {
+    presenceHeads.length = 0;
+    expect(await bus((service) => service.wake(claudeSession, 5, fresh))).toEqual({
+      addresses,
+      owns: true,
+      superseded: false,
+    });
+    // A new presence read under the address lock follows discovery, even with a warm proof.
+    expect(presenceHeads).toEqual([at, at]);
+  };
   try {
+    await bus((service) =>
+      service.join({
+        address: claudeInbox,
+        session: claudeSession,
+        runtime: "claude",
+        cwd: process.cwd(),
+        topics: [],
+      })
+    );
     await bus((service) =>
       service.join({
         address: inbox,
@@ -134,6 +164,9 @@ test("native delivery extends a complete proof, then scans from the receipt when
     const start = await mailbox();
     if (start.status !== "FOUND") throw new Error("The inbox has no receipt.");
     const position = start.position;
+    const claudeStart = await mailbox(claudeInbox);
+    if (claudeStart.status !== "FOUND") throw new Error("The Claude inbox has no receipt.");
+    const claudeBoundary = claudeStart.position + 500;
 
     const ambient = fixtureId(10);
     const sibling = node(fixtureId(20), [siblingRecipient]);
@@ -148,11 +181,19 @@ test("native delivery extends a complete proof, then scans from the receipt when
       await insertRaw(config, { "@id": `urn:fixture:gap:${t}`, "urn:fixture:step": t });
     }
     const tail = fixtureId(25);
-    await insertRaw(config, node(tail, [`#${topic}`]));
+    await insertRaw(config, {
+      "@context": sibling["@context"],
+      "@graph": [node(tail, [`#${topic}`]), node(fixtureId(26), [siblingRecipient])],
+    });
     expect(await head()).toBe(seed);
     expect(await deliver()).toBeUndefined();
     expect({ nudges, idle }).toEqual({ nudges: 0, idle: 0 });
     expectScans([[position, seed]]);
+    expect(seed).toBeGreaterThan(claudeBoundary);
+    await expectClaudeWake(seed);
+    expectScans([[claudeStart.position, seed]]);
+    await expectClaudeWake(seed);
+    expectScans([]);
 
     const pierced = fixtureId(30);
     await insertRaw(config, node(pierced, [`#${topic}`], [inbox]));
@@ -163,9 +204,11 @@ test("native delivery extends a complete proof, then scans from the receipt when
       cursor: position,
     });
     expectScans([[boundary, next]], [[seed, next]]);
+    await expectClaudeWake(next);
+    expectScans([[claudeBoundary, next]], [[seed, next]]);
 
     const second = fixtureId(40);
-    await insertRaw(config, node(second, [`#${topic}`], [inbox]));
+    await insertRaw(config, node(second, [`#${topic}`, claudeInbox], [inbox]));
     const advanced = next + 1;
     const pending = {
       eligible: [pierced, second],
@@ -176,6 +219,27 @@ test("native delivery extends a complete proof, then scans from the receipt when
     expectScans([[boundary, advanced]], [[next, advanced]]);
     expect(await deliver()).toEqual(pending);
     expectScans([]);
+
+    // Direct mail at this later cut cannot ring until its observed commit is confirmed.
+    wrongCommitAt = advanced;
+    await expectClaudeWake(advanced);
+    expectScans([[claudeBoundary, advanced]], [[next, advanced]]);
+    wrongCommitAt = undefined;
+    await expectClaudeWake(advanced, [claudeInbox]);
+    expectScans([[claudeBoundary, advanced]], [[next, advanced]]);
+    await expectClaudeWake(advanced);
+    expectScans([]);
+    // A warm routing proof still needs the final cut check before a fresh wake.
+    refuseConfirmation = true;
+    await expectClaudeWake(advanced, [], true);
+    expectScans([]);
+    refuseConfirmation = false;
+    await expectClaudeWake(advanced, [claudeInbox], true);
+    expectScans([]);
+    await expectClaudeWake(advanced);
+    expectScans([]);
+    expect(await mailbox(claudeInbox)).toEqual(claudeStart);
+    expect(await head()).toBe(advanced);
 
     // An untyped subject also counts. This one sorts below every proved subject.
     await insertRaw(config, {

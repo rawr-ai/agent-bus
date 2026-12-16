@@ -2161,6 +2161,13 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
         }).pipe(exclusive(address), Effect.withSpan("Bus.deliver"));
     const deliver = deliverWith(wholeRead);
     const deliverWake = deliverWith(wakeEntries, confirmNativeCut, advancing === undefined);
+    const deliverClaude: typeof deliverWake =
+      advancing === undefined
+        ? deliver
+        : (address, nudge, options) =>
+            deliverWake(address, nudge, options).pipe(
+              Effect.provideService(NativePresenceRead, true)
+            );
 
     const attention: Bus["Service"]["attention"] = ({ address, session, before }) =>
       Effect.gen(function* () {
@@ -2457,7 +2464,7 @@ const make = (installation: string, hostOf: () => string, storedEntryBytes: numb
             counted.add(peer.address);
             seenOf(peer.address).waits += 1;
           }
-          const unread = yield* deliver(
+          const unread = yield* deliverClaude(
             peer.address,
             (found) => {
               const { subscriber } = found;

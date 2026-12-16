@@ -3,7 +3,7 @@ import type { DirectScan, InvalidQuery, LedgerError, Logged, Message } from "./d
 import type { MailboxAck, MailboxFact, MailboxStart, MailboxState } from "./mailbox-model.ts";
 import type { Pin } from "./Query.ts";
 
-/** Native delivery can reuse verified presence for discovery. Codex also shares command proof. */
+/** Native delivery can reuse verified presence and command responses at a confirmed commit. */
 export const NativePresenceRead = Context.Reference<boolean>("agent-bus/NativePresenceRead", {
   defaultValue: () => false,
 });
