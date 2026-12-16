@@ -371,6 +371,14 @@ for (const backend of backends) {
       expect(state.position).toBe(marker.head);
       expect(state.current.record.operation).toBe(entry.id);
       expect(state.current.record.previous).toBe(unresolvedImport.operation);
+      // A new request at the unresolved basis cannot match the restart.
+      // Its refusal must name the newer, independently verified decision.
+      const late = presence();
+      expect(await one.start(late, starting(late, marker), marker)).toEqual({
+        status: "REFUSED",
+        cut: result.cut,
+      });
+      expect(await one.cut()).toEqual(result.cut);
     });
 
     test("a later presence alone fences a stale acknowledgement", async () => {
@@ -471,6 +479,14 @@ for (const backend of backends) {
       expect((await one.ack(a, basis)).status).toBe("APPLIED");
       expect((await two.ack(b, basis)).status).toBe("CONFLICT");
       const final = await two.cut();
+      // A stale write can be refused from the winner's assertion time.
+      // Reading an old position still has to reconstruct its exact pointer.
+      const prior = await two.mailbox(address, basis);
+      expect(prior).toMatchObject({
+        status: "FOUND",
+        position: initial.head,
+        current: { record: { operation: owner.id } },
+      });
       const state = await two.mailbox(address, final);
       expect(state.status).toBe("FOUND");
       if (state.status === "FOUND") expect(state.position).toBe(earlier.head);
@@ -1112,7 +1128,7 @@ describe("mailbox Fluree boundaries", () => {
             : ArrayBuffer.isView(body)
               ? new TextDecoder().decode(body)
               : "";
-        if (text.includes('"?markerT"')) trace.push(Number(pin[1]));
+        if (text.includes('"?headField"')) trace.push(Number(pin[1]));
       }
       return fetch(input, init);
     };
@@ -1149,11 +1165,16 @@ describe("mailbox Fluree boundaries", () => {
     if (saved.status !== "APPLIED") throw new Error("Missing acknowledgement");
     expect(trace.splice(0)).toEqual([basis.head, "write", saved.cut.head]);
 
+    const stale = acknowledgement(owner.id, initial.head, basis.head, basis);
+    expect(await store.ack(stale, basis)).toEqual({ status: "CONFLICT", cut: saved.cut });
+    expect(trace.splice(0)).toEqual([saved.cut.head]);
+
     // The owner is unchanged and both positions allow replay. Only the predecessor moved.
     const entry = presence();
     const replay = { ...starting(entry, basis, "replay"), position: 0 };
     expect(await store.start(entry, replay, basis)).toEqual({ status: "REFUSED", cut: saved.cut });
-    expect(trace.splice(0)).toEqual([saved.cut.head, basis.head]);
+    expect(trace.splice(0)).toEqual([saved.cut.head]);
+    expect(await store.cut()).toEqual(saved.cut);
     expect(await store.receipt(replay.operation, saved.cut)).toEqual({
       status: "ABSENT",
       cut: saved.cut,

@@ -64,6 +64,21 @@ export interface FlureeConfig {
 
 const BUS = "https://rawr.ai/ns/agent-bus#";
 const context = { bus: BUS, xsd: "http://www.w3.org/2001/XMLSchema#" };
+const iri = (value: string) => ({ "@type": "@id", "@value": value });
+
+// A concrete subject in EXISTS avoids projecting every predicate. Keep the typed
+// IRI binding for @t. A partial subject survives as one unbound OPTIONAL row.
+const point = (
+  subject: string,
+  fields: Record<string, unknown>,
+  ...links: Record<string, unknown>[]
+) => ({
+  values: [["?node"], [[iri(subject)]]],
+  where: [
+    ["exists", { "@id": subject, "?predicate": "?object" }],
+    ["optional", { "@id": "?node", ...fields }, ...links],
+  ],
+});
 /** Agent JSON: a self-describing result envelope that Fluree trims to a byte budget. */
 const AGENT_JSON = "application/vnd.fluree.agent+json";
 /** Fluree's row budget for raw SPARQL; the bus's own envelope cap applies on top. */
@@ -165,8 +180,7 @@ const RoutingRows = Schema.Array(
     Schema.Unknown,
   ])
 );
-const JsonRows = Schema.Array(Schema.Tuple([Schema.String]));
-const Strings = Schema.Array(Schema.String);
+const PointerRows = Schema.Array(Schema.Tuple([Schema.String]));
 const WitnessRows = Schema.Array(
   Schema.Tuple([
     Schema.String,
@@ -597,15 +611,9 @@ export const layerFluree = (
       const invalidDesignation = () =>
         new LedgerError({ message: "Invalid guarded designation input." });
 
-      /** Read all facts for the subject first: a partial witness is never an absent witness. */
+      /** A witness needs both its revision and its notification at the same cut. */
       const witnessAt = (operation: string, cut: Pin) =>
         Effect.gen(function* () {
-          const subject = witnessIri(operation);
-          const predicates = yield* guardedQuery(cut.head, {
-            select: "?predicate",
-            where: { "@id": subject, "?predicate": "?object" },
-          }).pipe(Effect.flatMap(decode(Strings)));
-          if (predicates.length === 0) return { status: "ABSENT", cut } satisfies WitnessRead;
           const rawRows = yield* guardedQuery(cut.head, {
             select: [
               "?intent",
@@ -616,9 +624,9 @@ export const layerFluree = (
               "?record",
               "?revisionEntry",
             ],
-            where: [
+            ...point(
+              witnessIri(operation),
               {
-                "@id": subject,
                 "@type": "bus:OrientationWitness",
                 "bus:intent": "?intent",
                 "bus:revision": "?revision",
@@ -631,16 +639,14 @@ export const layerFluree = (
                 "bus:record": "?record",
                 "bus:notification": "?revisionEntry",
               },
-              { "@id": "?entry", "@type": "bus:Message", "bus:json": "?json" },
-            ],
+              { "@id": "?entry", "@type": "bus:Message", "bus:json": "?json" }
+            ),
           });
-          const decodedRows = yield* Effect.option(decode(WitnessRows)(rawRows));
-          if (Option.isNone(decodedRows)) return { status: "MALFORMED", cut } satisfies WitnessRead;
-          const rows = decodedRows.value;
-          const row = rows[0];
-          if (rows.length !== 1 || row === undefined) {
-            return { status: "MALFORMED", cut } satisfies WitnessRead;
-          }
+          if (!Array.isArray(rawRows)) return yield* invalidResponse();
+          if (rawRows.length === 0) return { status: "ABSENT", cut } satisfies WitnessRead;
+          const rows = Schema.decodeUnknownOption(WitnessRows)(rawRows);
+          const row = Option.isSome(rows) && rows.value.length === 1 ? rows.value[0] : undefined;
+          if (row === undefined) return { status: "MALFORMED", cut } satisfies WitnessRead;
           const [intent, revision, entry, json, , , revisionEntry] = row;
           const decoded = yield* Effect.option(Schema.decodeUnknownEffect(MessageJson)(json));
           if (
@@ -671,38 +677,32 @@ export const layerFluree = (
           })
         );
 
-      const readWitness = (operation: string) => {
-        if (!validOperation(operation)) return Effect.fail(invalidDesignation());
-        return bounded(
+      const latestPoint = <A>(read: (cut: Pin) => Effect.Effect<A, LedgerError>) =>
+        bounded(
           Effect.gen(function* () {
             const id = yield* guardedIncarnation;
-            if (id !== instance) return { status: "UNAVAILABLE" } satisfies WitnessRead;
+            if (id !== instance) return { status: "UNAVAILABLE" } as const;
             const head = yield* guardedHead;
-            const cut = { head, incarnation: id };
-            const result = yield* witnessAt(operation, cut);
-            if ((yield* guardedIncarnation) !== id) {
-              return { status: "UNAVAILABLE" } satisfies WitnessRead;
-            }
+            const result = yield* read({ head, incarnation: id });
+            if ((yield* guardedIncarnation) !== id) return { status: "UNAVAILABLE" } as const;
             return result;
           })
-        ).pipe(Effect.catch(() => Effect.succeed({ status: "UNAVAILABLE" } satisfies WitnessRead)));
-      };
+        ).pipe(Effect.catch(() => Effect.succeed({ status: "UNAVAILABLE" } as const)));
+
+      const readWitness = (operation: string) =>
+        validOperation(operation)
+          ? latestPoint((cut) => witnessAt(operation, cut))
+          : Effect.fail(invalidDesignation());
 
       /** A damaged or multi-valued pointer cannot establish a conflict. */
       const currentAt = (scope: Designation["scope"], cut: Pin) =>
         Effect.gen(function* () {
-          const subject = scopeIri(scope);
-          const predicates = yield* guardedQuery(cut.head, {
-            select: "?predicate",
-            where: { "@id": subject, "?predicate": "?object" },
-          }).pipe(Effect.flatMap(decode(Strings)));
           const rows = yield* guardedQuery(cut.head, {
-            select: "?current",
-            where: { "@id": subject, "bus:currentRevision": "?current" },
-          }).pipe(Effect.flatMap(decode(Strings)));
-          if (rows.length === 0 && predicates.length === 0)
-            return { valid: true, current: null } as const;
-          const current = rows[0];
+            select: ["?current"],
+            ...point(scopeIri(scope), { "bus:currentRevision": "?current" }),
+          }).pipe(Effect.flatMap(decode(PointerRows)));
+          if (rows.length === 0) return { valid: true, current: null } as const;
+          const current = rows[0]?.[0];
           if (rows.length !== 1 || current === undefined || !validOperation(current)) {
             return { valid: false } as const;
           }
@@ -1035,7 +1035,6 @@ export const layerFluree = (
         ).pipe(Effect.withSpan("Ledger.readAt"));
 
       const routeOverflow = capacity(JSONLD_RESPONSE_BYTES);
-      const iri = (value: string) => ({ "@type": "@id", "@value": value });
       const routes = (start: number, stop: number, subjects?: ReadonlyArray<string>) =>
         entryHistory(
           start,
@@ -1453,61 +1452,39 @@ export const layerFluree = (
           ),
       });
 
-      /** The command at one cut; a partial node is never an absent one. */
-      const commandAt = (operation: string, cut: Pin) =>
+      // Only a complete response can establish absence or damage. Transport, JSON
+      // and size failures reach latestPoint before we interpret any stored rows.
+      const encodingAt = (
+        cut: Pin,
+        query: typeof guardedQuery,
+        subject: string,
+        property: "bus:command" | "bus:json"
+      ) =>
         Effect.gen(function* () {
-          const subject = commandIri(operation);
-          const predicates = yield* guardedQuery(cut.head, {
-            select: "?predicate",
-            where: { "@id": subject, "?predicate": "?object" },
-          }).pipe(Effect.flatMap(decode(Strings)));
-          if (predicates.length === 0) return { status: "ABSENT", cut } satisfies CommandRead;
-          // A literal subject binds a zero `@t`: bind the IRI through a typed `values` instead.
-          const rows = yield* guardedQuery(cut.head, {
+          const raw = yield* query(cut.head, {
             select: ["?json", "?t"],
-            values: [["?c"], [[{ "@type": "@id", "@value": subject }]]],
-            where: {
-              "@id": "?c",
-              "@type": "bus:AddressCommand",
-              "bus:command": { "@value": "?json", "@t": "?t" },
-            },
-          }).pipe(Effect.flatMap(decode(Rows)), Effect.option);
+            ...point(subject, {
+              ...(property === "bus:command" ? { "@type": "bus:AddressCommand" } : {}),
+              [property]: { "@value": "?json", "@t": "?t" },
+            }),
+          });
+          if (!Array.isArray(raw)) return yield* invalidResponse();
+          if (raw.length === 0) return { status: "ABSENT", cut } as const;
+          const rows = Schema.decodeUnknownOption(Rows)(raw);
           const row = Option.isSome(rows) && rows.value.length === 1 ? rows.value[0] : undefined;
-          if (row === undefined) return { status: "MALFORMED", cut } satisfies CommandRead;
+          if (row === undefined) return { status: "MALFORMED", cut } as const;
           const [json, t] = row;
-          return { status: "FOUND", json, t, cut } satisfies CommandRead;
+          if (t > cut.head) return yield* invalidResponse();
+          return { status: "FOUND", json, t, cut } as const;
         });
 
-      const readCommand = (operation: string) =>
-        bounded(
-          Effect.gen(function* () {
-            const id = yield* guardedIncarnation;
-            if (id !== instance) return { status: "UNAVAILABLE" } satisfies CommandRead;
-            const head = yield* guardedHead;
-            const result = yield* commandAt(operation, { head, incarnation: id });
-            if ((yield* guardedIncarnation) !== id) {
-              return { status: "UNAVAILABLE" } satisfies CommandRead;
-            }
-            return result;
-          })
-        ).pipe(
-          Effect.catch(() => Effect.succeed({ status: "UNAVAILABLE" } satisfies CommandRead)),
-          Effect.withSpan("Ledger.readCommand")
-        );
+      const readCommand = (operation: string): Effect.Effect<CommandRead> =>
+        latestPoint((cut) =>
+          encodingAt(cut, guardedQuery, commandIri(operation), "bus:command")
+        ).pipe(Effect.withSpan("Ledger.readCommand"));
 
-      /**
-       * The entry at one cut, by its id: whether its node has any fact first, so a partial node
-       * is never an absent one, then its one stored encoding, which must decode to that id.
-       *
-       * Both queries read whole stored entries, bounded by ENTRY_READ_BYTES (32 MiB, the bound of
-       * whole-entry JSON-LD reads), not the guarded writes' 256 KiB. Every new send is sized
-       * against the same constant before its write (`readableEntry` in message-carrier.ts): its
-       * stored encoding, pierce set included and escaped as a response escapes it, fits this
-       * read. An older entry that doesn't reads as UNAVAILABLE.
-       *
-       * A transport failure, an over-bound response or a timeout fails the read (UNAVAILABLE).
-       * Only a node read completely that is not one decodable entry of the id is MALFORMED.
-       */
+      // Whole entries need ENTRY_READ_BYTES (32 MiB), the same response budget
+      // readableEntry checks before a send. An over-budget legacy entry is unavailable.
       const entryQuery = (t: number, body: Record<string, unknown>) =>
         sendBounded(
           "entry_query",
@@ -1518,48 +1495,17 @@ export const layerFluree = (
           undefined,
           t
         );
-      const entryAt = (id: string, cut: Pin) =>
-        Effect.gen(function* () {
-          const subject = messageIri(id);
-          const facts = yield* entryQuery(cut.head, {
-            select: "?predicate",
-            where: { "@id": subject, "?predicate": "?object" },
-            limit: 1,
-          }).pipe(Effect.flatMap(decode(Strings)));
-          if (facts.length === 0) return { status: "ABSENT", cut } satisfies EntryRead;
-          // As in commandAt: bind the IRI through a typed `values`, so `@t` is the real commit.
-          const response = yield* entryQuery(cut.head, {
-            select: ["?json", "?t"],
-            values: [["?m"], [[{ "@type": "@id", "@value": subject }]]],
-            where: { "@id": "?m", "bus:json": { "@value": "?json", "@t": "?t" } },
-          });
-          const rows = Schema.decodeUnknownOption(Rows)(response);
-          const row = Option.isSome(rows) && rows.value.length === 1 ? rows.value[0] : undefined;
-          if (row === undefined) return { status: "MALFORMED", cut } satisfies EntryRead;
-          const [json, t] = row;
-          const message = Schema.decodeUnknownOption(MessageJson)(json);
-          if (Option.isNone(message) || message.value.id !== id) {
-            return { status: "MALFORMED", cut } satisfies EntryRead;
-          }
-          return { status: "FOUND", message: message.value, t, cut } satisfies EntryRead;
-        });
-
-      const readEntry = (id: string) =>
-        bounded(
+      const readEntry = (id: string): Effect.Effect<EntryRead> =>
+        latestPoint((cut) =>
           Effect.gen(function* () {
-            const incarnationId = yield* guardedIncarnation;
-            if (incarnationId !== instance) return { status: "UNAVAILABLE" } satisfies EntryRead;
-            const head = yield* guardedHead;
-            const result = yield* entryAt(id, { head, incarnation: incarnationId });
-            if ((yield* guardedIncarnation) !== incarnationId) {
-              return { status: "UNAVAILABLE" } satisfies EntryRead;
-            }
-            return result;
+            const value = yield* encodingAt(cut, entryQuery, messageIri(id), "bus:json");
+            if (value.status !== "FOUND") return value;
+            const message = Schema.decodeUnknownOption(MessageJson)(value.json);
+            if (Option.isNone(message) || message.value.id !== id)
+              return { status: "MALFORMED", cut } satisfies EntryRead;
+            return { status: "FOUND", message: message.value, t: value.t, cut } satisfies EntryRead;
           })
-        ).pipe(
-          Effect.catch(() => Effect.succeed({ status: "UNAVAILABLE" } satisfies EntryRead)),
-          Effect.withSpan("Ledger.readEntry")
-        );
+        ).pipe(Effect.withSpan("Ledger.readEntry"));
 
       /** One update that inserts the command only while its node holds none. */
       const appendCommand = (operation: string, json: string) =>
