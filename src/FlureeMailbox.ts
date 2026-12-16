@@ -466,7 +466,7 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
     });
 
   /** The marker, single pointer and named receipt, at one immutable cut. */
-  const headAt = (key: string, cut: Pin) =>
+  const headAt = (key: string, cut: Pin, checked?: Extract<ReceiptNode, { status: "FOUND" }>) =>
     Effect.gen(function* () {
       const absent: Head = {
         state: { status: "ABSENT" },
@@ -527,7 +527,10 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
       const prefix = "urn:agent-bus:mailbox-receipt:";
       const operation = row[2].startsWith(prefix) ? row[2].slice(prefix.length) : "";
       if (!validOperation(operation)) return yield* invalid();
-      const receipt = yield* receiptNode(operation, cut);
+      const receipt =
+        checked?.record.operation === operation && checked.t === cut.head
+          ? checked
+          : yield* receiptNode(operation, cut);
       if (
         receipt.status !== "FOUND" ||
         receipt.t !== row[3] ||
@@ -559,25 +562,30 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
       })
     );
 
-  const mailboxReceiptAt = (address: string, operation: string, cut: Pin) =>
+  // To report absence we must still validate the current mailbox. A writer can use
+  // that head within this attempt, after the final check that the cut is present.
+  const inspectReceipt = (address: string, operation: string, cut: Pin) =>
     bounded(
       Effect.gen(function* () {
         if (!validOperation(operation))
           return { status: "UNAVAILABLE" } satisfies MailboxReceiptRead;
         yield* present(cut);
-        if (cut.head === 0) return { status: "ABSENT", cut } satisfies MailboxReceiptRead;
-        const receipt = yield* receiptNode(operation, cut);
+        const receipt =
+          cut.head === 0 ? ({ status: "ABSENT" } as const) : yield* receiptNode(operation, cut);
         if (receipt.status === "MALFORMED")
           return { status: "MALFORMED", cut } satisfies MailboxReceiptRead;
         if (receipt.status === "ABSENT") {
-          yield* headAt(mailboxIri(address), cut);
-          yield* present(cut);
-          return { status: "ABSENT", cut } satisfies MailboxReceiptRead;
+          const head = yield* headAt(mailboxIri(address), cut);
+          if (cut.head !== 0) yield* present(cut);
+          return { status: "ABSENT", cut, head } as const;
         }
-        const original = yield* headAt(receipt.record.mailbox, {
-          head: receipt.t,
-          incarnation: cut.incarnation,
-        });
+        // Always verify the original reference. A later snapshot cannot stand in
+        // for the receipt as it was stored at that earlier transaction.
+        const original = yield* headAt(
+          receipt.record.mailbox,
+          { head: receipt.t, incarnation: cut.incarnation },
+          receipt.t === cut.head ? receipt : undefined
+        );
         if (original.operation !== operation || original.pointerT !== receipt.t) {
           return { status: "MALFORMED", cut } satisfies MailboxReceiptRead;
         }
@@ -594,6 +602,13 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
       })
     ).pipe(
       Effect.catch(() => Effect.succeed({ status: "UNAVAILABLE" } satisfies MailboxReceiptRead))
+    );
+
+  const mailboxReceiptAt = (address: string, operation: string, cut: Pin) =>
+    inspectReceipt(address, operation, cut).pipe(
+      Effect.map(
+        (read): MailboxReceiptRead => (read.status === "ABSENT" ? { status: "ABSENT", cut } : read)
+      )
     );
 
   const absence = (subject: string, suffix: string) => [
@@ -701,14 +716,20 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
   const sameHead = (a: Head, b: Head) =>
     a.operation === b.operation && a.markerT === b.markerT && a.pointerT === b.pointerT;
 
+  const inspectWrite = (record: MailboxAck | MailboxStart, basis: Pin) =>
+    Effect.gen(function* () {
+      yield* present(basis);
+      const current = yield* latest;
+      if (current.incarnation !== basis.incarnation) return yield* replaced();
+      const existing = yield* inspectReceipt(record.address, record.operation, current);
+      return { current, existing };
+    });
+
   const appendMailboxAck = (input: MailboxAck, basis: Pin) =>
     Effect.gen(function* () {
       const record = yield* checkInput(input, basis);
       if (record.kind !== "ack") return yield* invalid();
-      yield* present(basis);
-      const current = yield* latest;
-      if (current.incarnation !== basis.incarnation) return yield* replaced();
-      const existing = yield* mailboxReceiptAt(record.address, record.operation, current);
+      const { current, existing } = yield* inspectWrite(record, basis);
       if (existing.status === "FOUND")
         return mailboxIntentMatches(record, existing.record)
           ? ({
@@ -719,10 +740,12 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
       if (existing.status === "ADDRESS_MISMATCH")
         return { status: "IDENTITY_MISMATCH", cut: current } satisfies MailboxWrite;
       if (existing.status !== "ABSENT") return { status: "UNKNOWN" } satisfies MailboxWrite;
-      const key = mailboxIri(record.address);
-      const prior = yield* headAt(key, basis);
-      const now = yield* headAt(key, current);
-      if (!sameHead(prior, now)) return { status: "CONFLICT", cut: current } satisfies MailboxWrite;
+      const prior =
+        current.head === basis.head
+          ? existing.head
+          : yield* headAt(mailboxIri(record.address), basis);
+      if (!sameHead(prior, existing.head))
+        return { status: "CONFLICT", cut: current } satisfies MailboxWrite;
       if (
         prior.state.status !== "FOUND" ||
         record.from !== prior.state.position ||
@@ -786,10 +809,7 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
       const messageJson = yield* Schema.encodeEffect(MessageJson)(message).pipe(
         Effect.mapError(invalid)
       );
-      yield* present(basis);
-      const current = yield* latest;
-      if (current.incarnation !== basis.incarnation) return yield* replaced();
-      const existing = yield* mailboxReceiptAt(start.address, start.operation, current);
+      const { current, existing } = yield* inspectWrite(start, basis);
       if (existing.status === "ADDRESS_MISMATCH")
         return { status: "REFUSED", cut: current } satisfies Admission;
       if (existing.status === "MALFORMED" || existing.status === "UNAVAILABLE")
@@ -819,12 +839,14 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
       if (attempt.status !== "ABSENT")
         return { status: "REFUSED", cut: current } satisfies Admission;
       if (start.position > basis.head) return yield* invalid();
-      const key = mailboxIri(start.address);
-      const prior = yield* headAt(key, basis);
+      const prior =
+        current.head === basis.head
+          ? existing.head
+          : yield* headAt(mailboxIri(start.address), basis);
       if (!admitsMailboxStart(prior.state, start, basis.head, message.presence))
         return { status: "REFUSED", cut: basis } satisfies Admission;
-      const now = yield* headAt(key, current);
-      if (!sameHead(prior, now)) return { status: "REFUSED", cut: current } satisfies Admission;
+      if (!sameHead(prior, existing.head))
+        return { status: "REFUSED", cut: current } satisfies Admission;
       const fact = mailboxFactOf(start, prior.operation);
       if (!validMailboxFactAt(fact, basis.head + 1, basis.incarnation)) return yield* invalid();
       yield* present(basis);

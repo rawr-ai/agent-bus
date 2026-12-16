@@ -124,6 +124,10 @@ The reader checks every predicate on the receipt. It requires exactly one record
 
 This check establishes the receipt in force now. It cannot certify that every intermediate state was valid. Even a [reused wake scan](delivery.md#reusing-a-native-mailbox-scan) checks the receipt again.
 
+A write checks the current mailbox while looking for an existing operation. If the operation is absent, that check supplies the current reference for this attempt. A decision made at an earlier transaction still requires a separate read there. The marker and reference must match across both positions. The conditional update also checks ownership and the predecessor as it writes.
+
+After dispatch, the writer checks the result afresh. When a receipt was written at the very transaction being read, the reference check can use the receipt just validated at that transaction. A later lookup reads the receipt at both positions. No attempt shares these results with a retry.
+
 ### Reading message history
 
 The position, membership and mail come from one pinned cut. History reads encoded entries in windows of 500 commits and separately discovers every message-typed subject in each window, without requiring a projected id, recipient or carrier. A scan that fits in one window and finds at least two distinct typed subjects reads the three routing predicates across the window and keeps rows for those subjects. A single subject uses a restricted query. Longer sparse scans check their subjects' routing through the pinned head in batches. Longer dense scans read routing in nonoverlapping windows and track earlier subjects. Any later edit to a candidate's routing invalidates its original group, even if the value is restored. If a window-wide routing read exceeds the response budget, the reader retries that range in batches restricted to the subjects still needing proof.

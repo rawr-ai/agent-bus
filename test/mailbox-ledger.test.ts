@@ -1091,6 +1091,81 @@ describe("mailbox Fluree boundaries", () => {
     ).toEqual([freshSend.id]);
   }, 30_000);
 
+  test("a write checks each distinct mailbox pin once and settles at the answered commit", async () => {
+    const config = await freshLedger("mailbox-write-pins");
+    const trace: (number | "write")[] = [];
+    let failGuard = false;
+    const observe = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.origin !== config.url) throw new Error("Expected the disposable provider.");
+      if (url.pathname === "/v1/fluree/update") trace.push("write");
+      if (failGuard && trace.length && url.pathname.startsWith("/v1/fluree/show/")) {
+        failGuard = false;
+        return new Response(null, { status: 503 });
+      }
+      const pin = /@t:(\d+)$/.exec(decodeURIComponent(url.pathname));
+      if (pin !== null) {
+        const body = init?.body;
+        const text =
+          typeof body === "string"
+            ? body
+            : ArrayBuffer.isView(body)
+              ? new TextDecoder().decode(body)
+              : "";
+        if (text.includes('"?markerT"')) trace.push(Number(pin[1]));
+      }
+      return fetch(input, init);
+    };
+    const http = FetchHttpClient.layer.pipe(
+      Layer.provide(
+        Layer.succeed(
+          FetchHttpClient.Fetch,
+          Object.assign(observe, { preconnect: fetch.preconnect })
+        )
+      )
+    );
+    const store = await handle(
+      layerFluree(config).pipe(
+        Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, http))
+      ) as LedgerLayer
+    );
+    const initial = await store.cut();
+    const owner = presence();
+    trace.length = 0;
+    const joined = await store.start(owner, starting(owner, initial), initial);
+    if (joined.status !== "ADMITTED") throw new Error("Missing start");
+    expect(trace.splice(0)).toEqual([initial.head, "write", joined.cut.head]);
+    await store.append(message());
+    const basis = await store.cut();
+    const ack = acknowledgement(owner.id, initial.head, basis.head, basis);
+    expect(await store.receipt(ack.operation, basis)).toEqual({ status: "ABSENT", cut: basis });
+    trace.length = 0;
+    failGuard = true;
+    expect(await store.ack(ack, basis)).toEqual({ status: "UNKNOWN" });
+    expect(failGuard).toBe(false);
+    expect(trace.splice(0)).toEqual([basis.head]);
+    expect(await store.cut()).toEqual(basis);
+    const saved = await store.ack(ack, basis);
+    if (saved.status !== "APPLIED") throw new Error("Missing acknowledgement");
+    expect(trace.splice(0)).toEqual([basis.head, "write", saved.cut.head]);
+
+    // The owner is unchanged and both positions allow replay. Only the predecessor moved.
+    const entry = presence();
+    const replay = { ...starting(entry, basis, "replay"), position: 0 };
+    expect(await store.start(entry, replay, basis)).toEqual({ status: "REFUSED", cut: saved.cut });
+    expect(trace.splice(0)).toEqual([saved.cut.head, basis.head]);
+    expect(await store.receipt(replay.operation, saved.cut)).toEqual({
+      status: "ABSENT",
+      cut: saved.cut,
+    });
+    await store.append(message("claude/other"));
+    const later = await store.cut();
+    trace.length = 0;
+    const replayed = await store.start(entry, replay, saved.cut);
+    if (replayed.status !== "ADMITTED") throw new Error("Unrelated mail blocked replay");
+    expect(trace).toEqual([later.head, saved.cut.head, "write", replayed.cut.head]);
+  });
+
   test("position and historical receipt use a fixed number of pinned result queries", async () => {
     const config = await freshLedger("mailbox-pointer-reads");
     const relay = boundary(config.url);
@@ -1156,7 +1231,14 @@ describe("mailbox Fluree boundaries", () => {
     const beforeReceipt = relay.queries();
     expect((await observed.receipt(firstOperation, longCut)).status).toBe("FOUND");
     expect(relay.queries() - beforeReceipt).toBe(3);
-    // Current type evidence comes from the pinned receipt itself, even at an older cut.
+    const current = await direct.mailbox(address, longCut);
+    if (current.status !== "FOUND") throw new Error("Missing current operation");
+    const beforeCurrent = relay.queries();
+    expect((await observed.receipt(current.current.record.operation, longCut)).status).toBe(
+      "FOUND"
+    );
+    // When both pins match, the original reference and its receipt need only one query each.
+    expect(relay.queries() - beforeCurrent).toBe(2);
   }, 30_000);
 
   for (const readback of ["available", "unavailable"] as const) {
@@ -1929,7 +2011,7 @@ describe("mailbox Fluree boundaries", () => {
     await expect(store.mailbox(address, await store.cut())).rejects.toThrow();
   });
 
-  test("a start receipt without the same-commit presence cannot admit a join", async () => {
+  const startWithoutPresence = async (types: string | string[]) => {
     const config = await freshLedger("mailbox-missing-presence");
     const store = await handle(layerFluree(config).pipe(Layer.provide(platform)) as LedgerLayer);
     const basis = await store.cut();
@@ -1947,13 +2029,17 @@ describe("mailbox Fluree boundaries", () => {
         },
         {
           "@id": mailboxReceiptIri(operation),
-          "@type": "bus:MailboxStart",
+          "@type": types,
           "bus:mailboxRecord": json,
         },
       ],
     });
-    const cut = await store.cut();
-    expect((await store.mailbox(address, cut)).status).toBe("FOUND");
+    return { config, store, basis, value, entry };
+  };
+
+  test("a start receipt without the same-commit presence cannot admit a join", async () => {
+    const { store, basis, value, entry } = await startWithoutPresence("bus:MailboxStart");
+    expect((await store.mailbox(address, await store.cut())).status).toBe("FOUND");
     expect((await store.start(entry, value, basis)).status).toBe("UNKNOWN");
   });
 
@@ -1975,6 +2061,19 @@ describe("mailbox Fluree boundaries", () => {
     expect(removed.status).toBe(200);
     await removed.arrayBuffer();
   };
+
+  test("a repaired receipt cannot certify a damaged original reference", async () => {
+    const { config, store, entry } = await startWithoutPresence([
+      "bus:MailboxStart",
+      "bus:MailboxAck",
+    ]);
+    const original = await store.cut();
+    expect((await store.receipt(entry.id, original)).status).toBe("MALFORMED");
+    await removeType(config, { "@id": mailboxReceiptIri(entry.id), "@type": "bus:MailboxAck" });
+    const repaired = await store.cut();
+    expect((await store.mailbox(address, repaired)).status).toBe("FOUND");
+    expect((await store.receipt(entry.id, repaired)).status).toBe("UNAVAILABLE");
+  });
 
   test("an indexed receipt proves its sole current type at the original commit", async () => {
     if (flureeBin === null) throw new Error("The file-backed test requires Fluree.");
