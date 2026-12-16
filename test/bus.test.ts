@@ -3053,9 +3053,10 @@ describe("codex daemon borrow", () => {
     ["unrecognized", { result: { status: "unknown" } }, true],
     ["missing status", { result: {} }, true],
     ["refused", refuse("overloaded"), true],
+    ["refused with the transport error text", refuse("connection closed"), true],
     ["silent", "silent", true],
   ] as const)(
-    "a lost resume reply closes its own socket with %s cleanup while the deliverer lives",
+    "a lost resume reply closes its socket while the deliverer lives (cleanup %s)",
     (_, cleanup, uncertain) =>
       withBorrower(
         (method) => (method === "thread/resume" ? "silent" : cleanup),
@@ -3077,7 +3078,7 @@ describe("codex daemon borrow", () => {
       )
   );
 
-  test("four unconfirmed disconnects leave no sockets and no fifth load", () => {
+  test("four unconfirmed local cutoffs leave no sockets and no fifth load", () => {
     const malformed = [null, {}, { thread: {} }, { thread: { id: "other" } }];
     return withBorrower(
       (method, count) =>
@@ -3128,6 +3129,36 @@ describe("codex daemon borrow", () => {
           yield* server.disconnected;
           expect(yield* daemon.borrow("one")).toBe("loaded");
           expect(server.requests.filter((r) => r.method === "thread/loaded/list")).toHaveLength(2);
+        })
+    ));
+
+  test("peer disconnects during unsubscribe free all four slots for fresh residency checks", () =>
+    withBorrower(
+      (method, count, id) => {
+        if (count > 4) return ok(method, count, id);
+        return method === "thread/resume" ? "silent" : "disconnect";
+      },
+      (server, daemon) =>
+        Effect.gen(function* () {
+          const ids = ["one", "two", "three", "four"];
+          for (const id of ids) {
+            const result = yield* Effect.result(daemon.borrow(id));
+            expect(result._tag === "Failure" && result.failure.message).toContain("no answer");
+            yield* server.disconnected;
+          }
+          expect(server.requests.filter((r) => r.method === "thread/unsubscribe")).toEqual(
+            ids.map((threadId) => ({ method: "thread/unsubscribe", params: { threadId } }))
+          );
+          // The server can observe its own close before the client's onclose runs.
+          for (let i = 0; i < 100 && ids.some((id) => daemon.blocked?.(id)); i++)
+            yield* Effect.sleep("5 millis");
+          expect(yield* daemon.borrow("five")).toBe("loaded");
+          expect(yield* daemon.borrow("one")).toBe("loaded");
+          for (const id of ids) expect(daemon.blocked?.(id)).toBeUndefined();
+          expect(server.requests.filter((r) => r.method === "thread/loaded/list")).toHaveLength(6);
+          expect(server.requests.filter((r) => r.method === "thread/resume")).toMatchObject(
+            [...ids, "five", "one"].map((threadId) => ({ params: { threadId } }))
+          );
         })
     ));
 

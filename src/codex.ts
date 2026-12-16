@@ -149,7 +149,7 @@ const rpc = (write: (text: string) => void, timeout: Duration.Duration) => {
         try: () => write(JSON.stringify({ jsonrpc: "2.0", method: "initialized" })),
         catch: (cause) => new CodexError({ method: "initialized", message: String(cause) }),
       });
-      return { request };
+      return { request, isClosed: () => ended };
     });
 
   return { receive, closed, initialize };
@@ -441,7 +441,9 @@ export const daemonBorrower = (options: {
         // Only an actual removal proves this fresh connection subscribed if we missed the reply.
         const detached =
           cleanup._tag === "Success" && field(cleanup.success, "status") === "unsubscribed";
-        if (!detached) {
+        // Inspect the transport before terminating it. A refusal can have the
+        // same message as a peer close while the socket is still open.
+        if (!detached && !daemon.isClosed()) {
           cutOff = !progress.answered;
           daemon.terminate();
         }
