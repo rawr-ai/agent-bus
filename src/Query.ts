@@ -32,10 +32,11 @@ export class QueryGateway extends Context.Service<
   QueryGateway,
   {
     readonly pin: Effect.Effect<Pin, LedgerError>;
-    /** A JSON-LD query (without `from`) at commit `t`. */
+    /** A JSON-LD query at commit `t`. Only a response over the byte limit fails with the supplied marker. */
     readonly jsonld: (
       t: number,
-      body: Record<string, unknown>
+      body: Record<string, unknown>,
+      overflow?: LedgerError
     ) => Effect.Effect<unknown, LedgerError>;
     /** An already validated SPARQL SELECT at commit `t`, as budgeted Agent JSON. */
     readonly sparql: (t: number, text: string) => Effect.Effect<SparqlResult, LedgerError>;
