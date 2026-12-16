@@ -47,7 +47,7 @@ try {
     ],
     { env: { HOME: queueHome, CODEX_HOME: queueHome }, stdout: "inherit", stderr: "inherit" }
   );
-  if (!result.success) throw new Error("Codex queue or owner-scope qualification failed");
+  if (!result.success) throw new Error("Codex queue, owner-scope or handback qualification failed");
   console.log(`Codex ${pin} exposes the Bus app-server methods`);
 } finally {
   rmSync(home, { recursive: true, force: true });

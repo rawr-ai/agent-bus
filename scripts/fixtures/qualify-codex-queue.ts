@@ -2,6 +2,7 @@ import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { appServerQueue } from "../../src/codex.ts";
+import { qualifyHandback } from "./qualify-codex-handback.ts";
 
 const home = process.env.CODEX_HOME;
 if (!home || process.env.HOME !== home || home !== process.argv[2])
@@ -172,6 +173,8 @@ if (process.platform === "darwin") {
   } finally {
     await Promise.all(readers.map((reader) => reader.close()));
   }
+  for (const [index, binary] of binaries.entries())
+    await qualifyHandback(binary, binaries[(index + 1) % binaries.length]!, syntheticRollout);
 }
 
 const { threadId, path } = syntheticRollout(home);

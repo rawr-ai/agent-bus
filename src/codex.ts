@@ -1,6 +1,17 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { Clock, Duration, Effect, Fiber, Option, Schema, type Scope, Stream } from "effect";
+import {
+  Clock,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  Schema,
+  type Scope,
+  Stream,
+} from "effect";
 import { Bus, type Coverage, cover, type WakePending } from "./Bus.ts";
 import type { Subscriber } from "./domain.ts";
 import { RequestOrigin } from "./fluree-request-summary.ts";
@@ -23,6 +34,7 @@ import {
   RECONCILE,
   RELEASE_SECONDS,
   RESIDENT_RECHECK,
+  RESUME_GRACE,
   START_TIMEOUT,
   UNREAD_WARNING_AGE,
   UNSUBSCRIBE_TIMEOUT,
@@ -48,10 +60,17 @@ const decodeReply = Schema.decodeUnknownOption(Reply);
 const field = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined;
 
-type Resolve = (reply: {
+type Resolve = (reply?: {
   readonly result?: unknown;
   readonly error?: { readonly message: string };
 }) => void;
+
+/** A transport close cannot tell us whether a sent request ran. */
+interface RequestProgress {
+  sent: boolean;
+  answered: boolean;
+  readonly accepts: (result: unknown) => boolean;
+}
 
 const timeLimit =
   (method: string, timeout: Duration.Duration) =>
@@ -77,32 +96,41 @@ const rpc = (write: (text: string) => void, timeout: Duration.Duration) => {
   const receive = (text: string) => {
     const reply = decodeReply(text);
     if (Option.isNone(reply) || reply.value.method !== undefined) return;
-    const resolve = pending.get(reply.value.id);
-    pending.delete(reply.value.id);
-    resolve?.(reply.value);
+    if ((reply.value.result === undefined) === (reply.value.error === undefined)) return;
+    pending.get(reply.value.id)?.(reply.value);
   };
   const closed = () => {
     ended = true;
-    for (const resolve of pending.values()) resolve({ error: { message: "connection closed" } });
+    for (const resolve of pending.values()) resolve();
     pending.clear();
   };
 
-  const request = (method: string, params: unknown, limit = timeout) =>
+  const request = (method: string, params: unknown, limit = timeout, progress?: RequestProgress) =>
     Effect.callback<unknown, CodexError>((resume) => {
       if (ended) {
         resume(Effect.fail(new CodexError({ method, message: "connection closed" })));
         return;
       }
       const id = ++nextId;
-      pending.set(id, (reply) =>
+      pending.set(id, (reply) => {
+        if (reply === undefined) {
+          resume(Effect.fail(new CodexError({ method, message: "connection closed" })));
+          return;
+        }
+        if (progress) {
+          if (reply.error === undefined && !progress.accepts(reply.result)) return;
+          progress.answered = true;
+        }
+        pending.delete(id);
         resume(
           reply.error === undefined
             ? Effect.succeed(reply.result)
             : Effect.fail(new CodexError({ method, message: reply.error.message }))
-        )
-      );
+        );
+      });
       try {
         write(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+        if (progress) progress.sent = true;
       } catch (cause) {
         pending.delete(id);
         resume(Effect.fail(new CodexError({ method, message: String(cause) })));
@@ -121,7 +149,7 @@ const rpc = (write: (text: string) => void, timeout: Duration.Duration) => {
         try: () => write(JSON.stringify({ jsonrpc: "2.0", method: "initialized" })),
         catch: (cause) => new CodexError({ method: "initialized", message: String(cause) }),
       });
-      return { request };
+      return { request, isClosed: () => ended };
     });
 
   return { receive, closed, initialize };
@@ -245,7 +273,7 @@ const connectDaemon = (socket: string, timeout: Duration.Duration) =>
         try: () => new WebSocket(`ws+unix://${socket}:/rpc`),
         catch: (cause) => new CodexError({ method: "connect", message: String(cause) }),
       }),
-      (ws) => Effect.sync(() => ws.close())
+      (ws, exit) => Effect.sync(() => (Exit.hasInterrupts(exit) ? ws.terminate() : ws.close()))
     );
     // Something listens, so a failure here is the daemon's answer, not its absence.
     yield* Effect.callback<void, CodexError>((resume) => {
@@ -262,7 +290,8 @@ const connectDaemon = (socket: string, timeout: Duration.Duration) =>
     const client = rpc((text) => ws.send(text), timeout);
     ws.onmessage = (event) => client.receive(String(event.data));
     ws.onclose = client.closed;
-    return yield* client.initialize(false);
+    const initialized = yield* client.initialize(false);
+    return { ...initialized, terminate: () => ws.terminate() };
   });
 
 /**
@@ -274,6 +303,8 @@ export type Borrowed = "loaded" | "held" | "resident" | "pending" | "full";
 /** The machine's Codex daemon, asked to load threads so their queued nudges run. */
 export interface Daemon {
   readonly borrow: (threadId: string) => Effect.Effect<Borrowed, CodexError>;
+  /** A hint only. The borrow itself must still check the reservation. */
+  readonly blocked?: (threadId: string) => "pending" | "full" | undefined;
 }
 
 const notListening = (error: CodexError) =>
@@ -351,57 +382,105 @@ const resident = Effect.fn("Codex.resident")(function* (
 });
 
 /**
- * The delivery deadline limits waiting for a resume. It cannot cancel daemon
- * work. Keep its socket until a reply, disconnect or deliverer shutdown. Only
- * the caller can retry, so a late refusal never starts another load.
+ * The delivery deadline cannot cancel daemon work. Give the sent request a
+ * short grace, then unsubscribe on its own connection even if its reply was
+ * lost. Keep the reservation when neither reply establishes settlement.
  */
 export const daemonBorrower = (options: {
   readonly socket: string;
   readonly start: Effect.Effect<void, CodexError>;
   readonly timeout?: Duration.Duration;
+  readonly grace?: Duration.Duration;
   readonly startTimeout?: Duration.Duration;
   readonly scope: Scope.Scope;
 }): Daemon => {
   const timeout = options.timeout ?? BORROW_TIMEOUT;
+  const grace = options.grace ?? RESUME_GRACE;
   const deadline = Duration.sum(timeout, options.startTimeout ?? START_TIMEOUT);
   const pending = new Set<string>();
+  const blocked = (threadId: string): "pending" | "full" | undefined => {
+    if (pending.has(threadId)) return "pending";
+    if (pending.size >= MAX_BORROWS) return "full";
+    return undefined;
+  };
   const resume = Effect.fn("Codex.resume")(function* (threadId: string, accepted: () => void) {
-    if (pending.has(threadId)) return "pending" as const;
-    if (pending.size >= MAX_BORROWS) return "full" as const;
-    let sent = false;
+    if (!threadId.trim())
+      return yield* new CodexError({ method: "thread/resume", message: "empty thread id" });
+    const progress: RequestProgress = {
+      sent: false,
+      answered: false,
+      accepts: (result) => field(field(result, "thread"), "id") === threadId,
+    };
+    const abandoned = yield* Deferred.make<void>();
+    let cutOff = false;
     const load = Effect.scoped(
       Effect.gen(function* () {
         const daemon = yield* connectDaemon(options.socket, timeout);
         if (yield* resident(daemon, threadId)) return "resident" as const;
-        sent = true;
-        yield* daemon.request(
-          "thread/resume",
-          {
-            threadId,
-            excludeTurns: true,
-            config: { thread_unload_delay_secs: RELEASE_SECONDS },
-          },
-          Duration.infinity
+        // A reply can still arrive during unsubscribe. Observe it until the socket closes.
+        const reply = yield* daemon
+          .request(
+            "thread/resume",
+            {
+              threadId,
+              excludeTurns: true,
+              config: { thread_unload_delay_secs: RELEASE_SECONDS },
+            },
+            Duration.infinity,
+            progress
+          )
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        const confirmed = yield* Effect.raceFirst(
+          Fiber.join(reply).pipe(Effect.as(true)),
+          Deferred.await(abandoned).pipe(Effect.andThen(Effect.sleep(grace)), Effect.as(false))
         );
-        accepted();
-        yield* Effect.ignore(
-          daemon
-            .request("thread/unsubscribe", { threadId })
-            .pipe(timeLimit("thread/unsubscribe", UNSUBSCRIBE_TIMEOUT))
-        );
+        if (confirmed) accepted();
+        const cleanup = yield* daemon
+          .request("thread/unsubscribe", { threadId }, Duration.min(timeout, UNSUBSCRIBE_TIMEOUT))
+          .pipe(Effect.result);
+        // Only an actual removal proves this fresh connection subscribed if we missed the reply.
+        const detached =
+          cleanup._tag === "Success" && field(cleanup.success, "status") === "unsubscribed";
+        // Inspect the transport before terminating it. A refusal can have the
+        // same message as a peer close while the socket is still open.
+        if (!detached && !daemon.isClosed()) {
+          cutOff = !progress.answered;
+          daemon.terminate();
+        }
+        if (!confirmed)
+          return yield* new CodexError({
+            method: "thread/resume",
+            message: "resume still unanswered after the delivery deadline",
+          });
         return "loaded" as const;
       })
     );
+    const reason = blocked(threadId);
+    if (reason !== undefined) return reason;
     pending.add(threadId);
     const fiber = yield* load.pipe(
-      Effect.ensuring(Effect.sync(() => pending.delete(threadId))),
+      Effect.ensuring(
+        Effect.suspend(() => {
+          // A peer disconnect still ends a borrow. Never turn our own deadline
+          // into permission to retry an unanswered load.
+          if (cutOff)
+            return Effect.logWarning(
+              "Codex resume outcome unknown after forced disconnect. Retaining the reservation for this deliverer's lifetime."
+            );
+          pending.delete(threadId);
+          return Effect.void;
+        })
+      ),
       Effect.forkIn(options.scope, { startImmediately: true })
     );
     return yield* Fiber.join(fiber).pipe(
-      Effect.onInterrupt(() => (sent ? Effect.void : Fiber.interrupt(fiber)))
+      Effect.onInterrupt(() =>
+        progress.sent ? Deferred.succeed(abandoned, undefined) : Fiber.interrupt(fiber)
+      )
     );
   });
   return {
+    blocked,
     borrow: (threadId) =>
       Effect.suspend(() => {
         let loaded = false;
@@ -791,6 +870,15 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           const early =
             again && now < covered.at + Duration.toMillis(reconcileDelay(covered.reconciles));
           if (early && (retry === undefined || (retry.recheckAt ?? 0) > now)) return undefined;
+          // An unchanged earlier post cannot be borrowed yet. New coverage, a due
+          // reconcile and cleanup after an owner read must still inspect the queue.
+          if (early && retry !== undefined) {
+            const blocked = daemon.blocked?.(threadId);
+            if (stalled !== undefined || blocked !== undefined) {
+              update({ queued: { ...retry, deferred: blocked !== "pending" } });
+              return undefined;
+            }
+          }
           const reconciles = again ? covered.reconciles + (early ? 0 : 1) : 0;
           // The app-server is ended before the lock is released, so an add can't land later.
           const queued = yield* Effect.scoped(

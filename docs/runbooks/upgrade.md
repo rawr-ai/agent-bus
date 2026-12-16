@@ -45,6 +45,14 @@ Dependabot checks the pinned stable `@openai/codex` dependency daily and opens a
 
 2. **List the findings to recheck** with the command in [Before you start](#before-you-start), pattern `Codex|daemon|desktop app is|bundled CLI`. Rerun each experiment its row names or links, on throwaway threads. The queue methods are experimental and the register says to retest them after every Codex upgrade, and CI qualifies the unloaded queue. In the live retest, look for `Codex wake attempt for <address>` in `serve`'s log, a matching nudge turn in the throwaway thread, and the owner's read of the test mail ([delivery](../architecture/delivery.md#codex-threads)). *Unverified*
 
+   To check handback on macOS before activation, use the repository's installed dependencies and pass the absolute paths of the two candidate Codex executables. The pinned helper participates automatically.
+
+   ```sh
+   bun --no-env-file scripts/qualify-codex.ts "$daemon_binary" "$desktop_binary"
+   ```
+
+   Expect an owner-scope check, one handback result for each binary and the helper's protocol confirmation. The fixture tests queue interoperability and a second process acquiring the original synthetic thread after a normal borrow and a withheld reply. It also checks that a different subscriber keeps its writer. This does not exercise the Desktop UI or a model turn. *Rehearsed 2026-12-16 on disposable app-servers.*
+
 3. **Verify delivery after activating the new Bus release.** Its next post and removal use the release’s pinned helper ([topology](../architecture/topology.md#processes)). Watch its log for new warnings:
 
    ```sh
