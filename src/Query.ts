@@ -1,4 +1,4 @@
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect, Layer, Schema } from "effect";
 import { LedgerError } from "./domain.ts";
 
 /** The ledger's identity at one moment: its head commit and the incarnation it belongs to. */
@@ -11,6 +11,39 @@ export interface Pin {
    */
   readonly incarnation: string;
 }
+
+// Zero is a position before the first commit, never an assertion time. Decode
+// even lookahead rows before grouping, retaining a ranking or deciding activity.
+export const assertionAt = (t: number) =>
+  Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: t }));
+
+export const entryRowsAt = (t: number) =>
+  Schema.Array(Schema.Tuple([assertionAt(t), Schema.String, Schema.NullOr(Schema.String)]));
+
+export type EntryPage = ReturnType<typeof entryRowsAt>["Type"];
+type Key = readonly [number, string, ...unknown[]];
+
+// Fluree compares tied strings in UTF-8 order, including legacy non-BMP IDs.
+const compareKeys = (a: Key, b: Key) =>
+  a[0] - b[0] || Buffer.compare(Buffer.from(a[1]), Buffer.from(b[1]));
+
+/** Cross the last consumed key strictly. Equal keys within a page can expose damage. */
+export const validEntryPage = (
+  rows: EntryPage,
+  size: number,
+  bound: Key | undefined,
+  direction: "after" | "before"
+) => {
+  if (rows.length > size + 1) return false;
+  const sign = direction === "after" ? 1 : -1;
+  if (bound !== undefined && rows[0] !== undefined && sign * compareKeys(rows[0], bound) <= 0)
+    return false;
+  for (const [index, row] of rows.entries()) {
+    const previous = rows[index - 1];
+    if (previous !== undefined && sign * compareKeys(row, previous) < 0) return false;
+  }
+  return true;
+};
 
 /** Agent JSON's result for a single-ledger SELECT. */
 export interface SparqlResult {

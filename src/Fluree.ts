@@ -162,7 +162,8 @@ export const flureeLedgerExists = (config: FlureeConfig) =>
     Effect.timeoutOrElse({ duration: QUERY_TIMEOUT, orElse: () => Effect.fail(invalidResponse()) })
   );
 const Info = Schema.Struct({
-  ledger: Schema.Struct({ t: Schema.Number }),
+  // A newly created ledger has no commits until the first configuration write.
+  ledger: Schema.Struct({ t: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) }),
   t: Schema.optionalKey(Schema.Unknown),
   commitId: Schema.optionalKey(Schema.Unknown),
 });

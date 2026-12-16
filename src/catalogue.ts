@@ -34,7 +34,14 @@ import {
 import { messageIri, scopeIri } from "./Ledger.ts";
 import { checkoutMatches } from "./orientation-model.ts";
 import { DAMAGE_MESSAGE, directoryAt } from "./orientation-read.ts";
-import { type Pin, QueryGateway } from "./Query.ts";
+import {
+  assertionAt,
+  type EntryPage,
+  entryRowsAt,
+  type Pin,
+  QueryGateway,
+  validEntryPage,
+} from "./Query.ts";
 import {
   MAX_QUERY_LENGTH,
   MAX_SPARQL_ROWS,
@@ -938,10 +945,6 @@ const windowValues = (window: {
     ["?toTs", window.toTs === undefined ? [] : [dateTime(window.toTs)]],
   ] as const;
 
-const CandidateRows = Schema.Array(
-  Schema.Tuple([Schema.Number, Schema.String, Schema.NullOr(Schema.String)])
-);
-
 /** Keyset filters on (?t, ?id) against a bound key (?bt, ?bid). */
 const AFTER_KEY = "(or (> ?t ?bt) (and (= ?t ?bt) (> ?id ?bid)))";
 const BEFORE_KEY = "(or (< ?t ?bt) (and (= ?t ?bt) (< ?id ?bid)))";
@@ -980,21 +983,40 @@ const groupCandidates = <R extends Candidate>(
   return whole.slice(0, size);
 };
 
+/** Membership folds consume the last presence. A reversed reply could resurrect a holder.
+ * Peers orders by transaction alone, so copies at a tied transaction can be non-adjacent. */
+const presenceGroups = (rows: EntryPage) =>
+  Effect.gen(function* () {
+    const keyed = new Map<string, Group<EntryPage[number]>>();
+    let previous = 0;
+    for (const [index, row] of rows.entries()) {
+      if (row[0] < previous) return yield* invalidResponse();
+      previous = row[0];
+      const key = JSON.stringify([row[0], row[1]]);
+      const group = keyed.get(key);
+      if (group === undefined) keyed.set(key, { first: row, copies: 1, last: index });
+      else group.copies += 1;
+    }
+    return keyed.values();
+  });
+
 const TotalRows = Schema.Array(Schema.Tuple([Schema.Number]));
 
 /** A grouped candidate's entry, or nothing when it is damaged or stored more than once. */
 const decodeGroup = <R extends Candidate>(group: Group<R>) =>
   group.copies > 1 ? Option.none<Message>() : decodeEntry(group.first[1], group.first[2]);
 
-const ExactRows = Schema.Array(
-  Schema.Tuple([
-    Schema.String,
-    Schema.NullOr(Schema.Number),
-    Schema.NullOr(Schema.String),
-    Schema.NullOr(Schema.String),
-  ])
-);
-type ExactRow = (typeof ExactRows.Type)[number];
+const exactRows = (t: number) =>
+  Schema.Array(
+    Schema.Tuple([
+      Schema.String,
+      assertionAt(t),
+      Schema.NullOr(Schema.String),
+      Schema.NullOr(Schema.String),
+    ])
+  );
+// Only the separate typed-subject check can prove damage without an ID assertion.
+type ExactRow = ReturnType<typeof exactRows>["Type"][number] | readonly [string, null, null, null];
 type ExactGroup = [ExactRow, ...Array<ExactRow>];
 
 /** Keep the requested identity paired with its subject, even when its stored id is damaged. */
@@ -1008,7 +1030,7 @@ const exactEntries = (gateway: QueryGateway["Service"], t: number, ids: Readonly
         values: [["?m", "?requested"], ids.map((id) => [entryIri(id), { "@value": id }])],
         where: [candidate("?m"), storedJson("?m")],
       })
-      .pipe(Effect.flatMap(decodeRows(ExactRows)));
+      .pipe(Effect.flatMap(decodeRows(exactRows(t))));
     for (const row of rows) {
       const group = found.get(row[0]);
       if (group === undefined) found.set(row[0], [row]);
@@ -1121,8 +1143,11 @@ export const history = define({
             : ["?t", "?id"],
           limit: size + 1,
         })
-        .pipe(Effect.flatMap(decodeRows(CandidateRows)));
-      return entryItems(rows, size, backward ? "before" : "after");
+        .pipe(Effect.flatMap(decodeRows(entryRowsAt(at.t))));
+      const direction = backward ? "before" : "after";
+      if (!validEntryPage(rows, size, [boundT, boundId], direction))
+        return yield* invalidResponse();
+      return entryItems(rows, size, direction);
     }),
 });
 
@@ -1238,7 +1263,8 @@ export const thread = define({
           orderBy: ["?t", "?id"],
           limit: size + 1,
         })
-        .pipe(Effect.flatMap(decodeRows(CandidateRows)));
+        .pipe(Effect.flatMap(decodeRows(entryRowsAt(at.t))));
+      if (!validEntryPage(rows, size, [boundT, boundId], "after")) return yield* invalidResponse();
       return {
         ...entryItems(rows, size, "after"),
         extra: {
@@ -1250,12 +1276,14 @@ export const thread = define({
     }),
 });
 
-const SelectionRows = Schema.Array(
-  Schema.Tuple([Schema.Number, Schema.String, Schema.Finite, Schema.Array(Schema.String)])
-);
-const EncodingRows = Schema.Array(
-  Schema.Tuple([Schema.String, Schema.Number, Schema.String, Schema.NullOr(Schema.String)])
-);
+const selectionRows = (t: number) =>
+  Schema.Array(
+    Schema.Tuple([assertionAt(t), Schema.String, Schema.Finite, Schema.Array(Schema.String)])
+  );
+const encodingRows = (t: number) =>
+  Schema.Array(
+    Schema.Tuple([Schema.String, assertionAt(t), Schema.String, Schema.NullOr(Schema.String)])
+  );
 const propertyValues = (properties: ReadonlyArray<string>) =>
   properties.map((property) => ({ "@value": property, "@type": "@id" }));
 const rankedTextProperties = propertyValues(["bus:body", "bus:subject"]);
@@ -1328,7 +1356,7 @@ const selectRanked = (
         orderBy: [["desc", "?best"], "?t", "?id"],
         limit: policy.entries + 1,
       })
-      .pipe(Effect.flatMap(decodeRows(SelectionRows)));
+      .pipe(Effect.flatMap(decodeRows(selectionRows(t))));
     const entries = rows
       .slice(0, policy.entries)
       .map(([entryT, id, score, subjects]): Selected => ({ t: entryT, id, score, subjects }));
@@ -1351,7 +1379,7 @@ const encodingsOf = (t: number, entries: ReadonlyArray<Selected>) =>
         values: [["?m"], subjects.map((subject) => [{ "@type": "@id", "@value": subject }])],
         where: [candidate("?m"), storedJson("?m")],
       })
-      .pipe(Effect.flatMap(decodeRows(EncodingRows)));
+      .pipe(Effect.flatMap(decodeRows(encodingRows(t))));
     const bySubject = new Map<string, Array<(typeof rows)[number]>>();
     for (const row of rows) bySubject.set(row[0], [...(bySubject.get(row[0]) ?? []), row]);
     const encodings: Array<ReadonlySet<string | null>> = [];
@@ -1581,19 +1609,12 @@ export const peers = define({
           where: [...typed("?m", ["presence"]), candidate("?m"), storedJson("?m")],
           orderBy: "?t",
         })
-        .pipe(Effect.flatMap(decodeRows(CandidateRows)));
+        .pipe(Effect.flatMap(decodeRows(entryRowsAt(at.t))));
       const decoded: Array<Message> = [];
       const commits = new Map<string, number>();
       const damaged: Array<number> = [];
-      // Grouped by key, so a presence stored with several bus:json values is damaged once.
-      const keyed = new Map<string, Group<(typeof rows)[number]>>();
-      for (const [index, row] of rows.entries()) {
-        const key = JSON.stringify([row[0], row[1]]);
-        const group = keyed.get(key);
-        if (group === undefined) keyed.set(key, { first: row, copies: 1, last: index });
-        else group.copies += 1;
-      }
-      for (const group of keyed.values()) {
+      const groups = yield* presenceGroups(rows);
+      for (const group of groups) {
         const [t, id] = group.first;
         const message = decodeGroup(group);
         if (Option.isSome(message)) {
@@ -1613,9 +1634,11 @@ export const peers = define({
         window.map((peer) => peer.address),
         "peers"
       );
-      const items = window.map((peer, index): Item<PeerRow> => {
-        const t = commits.get(peer.joinId) ?? 0;
-        return {
+      const items: Array<Item<PeerRow>> = [];
+      for (const [index, peer] of window.entries()) {
+        const t = commits.get(peer.joinId);
+        if (t === undefined) return yield* invalidResponse();
+        items.push({
           kind: "row",
           row: {
             address: peer.address,
@@ -1636,8 +1659,8 @@ export const peers = define({
           },
           at: { offset: offset + index + 1 },
           label: `${peer.address} (t=${t})`,
-        };
-      });
+        });
+      }
       // Every page folds every presence; damage is reported once, on the first page.
       return {
         items,
@@ -1797,18 +1820,12 @@ export const orientationAssociations = define({
           where: [...typed("?m", ["presence"]), candidate("?m"), storedJson("?m")],
           orderBy: ["?t", "?id"],
         })
-        .pipe(Effect.flatMap(decodeRows(CandidateRows)));
-      const keyed = new Map<string, Group<(typeof rows)[number]>>();
-      for (const [index, row] of rows.entries()) {
-        const key = JSON.stringify([row[0], row[1]]);
-        const group = keyed.get(key);
-        if (group === undefined) keyed.set(key, { first: row, copies: 1, last: index });
-        else group.copies += 1;
-      }
+        .pipe(Effect.flatMap(decodeRows(entryRowsAt(at.t))));
+      const groups = yield* presenceGroups(rows);
       const decoded: Array<Message> = [];
       const commits = new Map<string, number>();
       const damaged: Array<number> = [];
-      for (const group of keyed.values()) {
+      for (const group of groups) {
         const [t, id] = group.first;
         const message = decodeGroup(group);
         if (
@@ -1848,42 +1865,42 @@ export const orientationAssociations = define({
               at.t,
               all.map(({ peer }) => peer.address)
             );
-      const items = all
-        .slice(offset, offset + size)
-        .map(({ peer, association }, index): Item<OrientationAssociationRow> => {
-          const t = commits.get(peer.joinId) ?? 0;
-          return {
-            kind: "row",
-            row: {
-              address: peer.address,
-              runtime: peer.presence.runtime,
-              status: peer.presence.status,
-              ...(args.projection === "membership"
-                ? {}
-                : {
-                    topics: [...peer.presence.topics],
-                    ...optionalKey("since", peer.since),
-                    t,
-                    ...optionalKey("host", peer.host),
-                    ...optionalKey("note", peer.presence.note),
-                    ...shownFields(shown.get(peer.address)),
-                  }),
-              association,
-              resolution: {
-                directory: selected === undefined ? "UNRESOLVED" : "REGISTERED",
-                concern:
-                  args.concern === undefined
-                    ? "NOT_SELECTED"
-                    : registered.has(args.concern)
-                      ? "REGISTERED"
-                      : "UNRESOLVED",
-                danglingConcerns: association.concerns.filter((id) => !registered.has(id)),
-              },
+      const items: Array<Item<OrientationAssociationRow>> = [];
+      for (const [index, { peer, association }] of all.slice(offset, offset + size).entries()) {
+        const t = commits.get(peer.joinId);
+        if (t === undefined) return yield* invalidResponse();
+        items.push({
+          kind: "row",
+          row: {
+            address: peer.address,
+            runtime: peer.presence.runtime,
+            status: peer.presence.status,
+            ...(args.projection === "membership"
+              ? {}
+              : {
+                  topics: [...peer.presence.topics],
+                  ...optionalKey("since", peer.since),
+                  t,
+                  ...optionalKey("host", peer.host),
+                  ...optionalKey("note", peer.presence.note),
+                  ...shownFields(shown.get(peer.address)),
+                }),
+            association,
+            resolution: {
+              directory: selected === undefined ? "UNRESOLVED" : "REGISTERED",
+              concern:
+                args.concern === undefined
+                  ? "NOT_SELECTED"
+                  : registered.has(args.concern)
+                    ? "REGISTERED"
+                    : "UNRESOLVED",
+              danglingConcerns: association.concerns.filter((id) => !registered.has(id)),
             },
-            at: { offset: offset + index + 1 },
-            label: `${peer.address} (t=${t})`,
-          };
+          },
+          at: { offset: offset + index + 1 },
+          label: `${peer.address} (t=${t})`,
         });
+      }
       return { items, more: offset + size < all.length };
     }),
 });

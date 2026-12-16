@@ -148,7 +148,7 @@ const expected = (
         : [],
   },
 });
-const fixture = () => {
+const fixture = (reverseOwnership = false) => {
   let head = 14;
   let incarnation = "incarnation-1";
   let current = "project";
@@ -208,7 +208,18 @@ const fixture = () => {
               .map(([at, id, json]) => [messageIri(id), at, at, id, json, senderOf(json)]);
           if (JSON.stringify(query.selectDistinct) === '["?m"]')
             return missingIdAt !== undefined && missingIdAt <= t ? [["urn:unkeyed-presence"]] : [];
-          return rows.filter((row) => row[0] <= t);
+          const selected = rows.filter((row) => row[0] <= t);
+          // Only the forward history query pages these rows. Each fixture entry has its own t.
+          if (typeof query.limit === "number" && query.values !== undefined) {
+            const [keys, [[after]]] = query.values as [string[], [[number, string]]];
+            expect(keys).toEqual(["?bt", "?bid"]);
+            return selected.filter(([at]) => at > after).slice(0, query.limit);
+          }
+          if (reverseOwnership)
+            selected.sort(([a], [b]) =>
+              a === 11 && b === 12 ? 1 : a === 12 && b === 11 ? -1 : a - b
+            );
+          return selected;
         }),
       sparql: () => Effect.die("unexpected sparql"),
     })
@@ -239,6 +250,16 @@ const fixture = () => {
 };
 
 describe("orientation members", () => {
+  test("a reversed membership projection cannot resurrect the previous holder", async () => {
+    const f = fixture(true);
+    for (const projection of ["full", "membership"] as const) {
+      await expect(f.run({ directory: "project", projection })).rejects.toMatchObject({
+        _tag: "LedgerError",
+        message: "Fluree returned an invalid response.",
+      });
+    }
+  });
+
   test("folds the complete latest states at named cuts without inferring membership", async () => {
     const f = fixture();
     expect((await f.run({ directory: "project" }, { t: 6 })).rows).toEqual([
@@ -481,7 +502,10 @@ describe("orientation members", () => {
     expect(first.catalogueVersion).toBe(1);
     expect(CATALOGUE_VERSION).toBe(1);
     expect(first.next).toBeDefined();
-    expect((await f.old({ kinds: ["presence"], limit: 1 }, { cursor: first.next })).t).toBe(14);
+    const second = await f.old({ kinds: ["presence"], limit: 1 }, { cursor: first.next });
+    expect(second.t).toBe(14);
+    expect(first.rows.map((row) => row.t)).toEqual([2]);
+    expect(second.rows.map((row) => row.t)).toEqual([3]);
   });
 });
 

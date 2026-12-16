@@ -96,19 +96,27 @@ test("undecodable stored presence is a sanitized MCP failure", async () => {
   for (const stored of [`{"session":"${marker}"`, JSON.stringify({ session: marker })]) {
     // The pinned presence read's row: node, entry and id commits, id, stored entry, sender.
     failure = {
-      body: JSON.stringify([["urn:agent-bus:message:x", 7, 7, "x", stored, null]]),
+      body: JSON.stringify([["urn:agent-bus:message:x", 2, 2, "x", stored, null]]),
       status: 200,
     };
     await refused(
       "bus_join",
       { address: "codex/test", runtime: "codex", session: "session", cwd: "/tmp" },
-      "A ledger entry at t=7 could not be decoded."
+      "A ledger entry at t=2 could not be decoded."
     );
   }
 });
 
 test("invalid presence commit metadata is classified without echoing it", async () => {
-  for (const row of [["{}"], ["{}", marker], ["{}", 0], ["{}", 1.5]]) {
+  for (const row of [
+    ["{}"],
+    ["{}", marker],
+    ["{}", 0],
+    ["{}", 1.5],
+    // The fixture head is 2. Refuse either future assertion before decoding the entry.
+    ["urn:agent-bus:message:x", 7, 2, "x", marker, null],
+    ["urn:agent-bus:message:x", 2, 7, "x", marker, null],
+  ]) {
     failure = { body: JSON.stringify([row]), status: 200 };
     await refused(
       "bus_join",

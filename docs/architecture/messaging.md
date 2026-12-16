@@ -57,7 +57,11 @@ An owner sets its address's activity and mutes with `bus_activity`, which writes
 
 Every page of the `peers` query validates the full presence and command log. Only addresses in the requested range after filtering and sorting need direct mail checks. The response byte budget can still trim that range. A failed direct mail request affects the page that needs it.
 
+Every reported presence and command assertion must fall between transaction 1 and the selected transaction. The log can use a dated ID when the JSON date is absent. It rejects an invalid date even when the other date is usable. The query for the latest presence of each address must return transactions in ascending order, with ties allowed. A reversed reply could otherwise restore a previous holder.
+
 The query reads the first page of direct candidates for up to eight addresses in one request. Each address keeps its own inactive anchor, order and 201-row limit. The extra row shows whether the last group might continue. Each scan resumes separately at the same commit and counts its first page against the usual 50-page budget. An address with no matching rows contributes an empty page. Orientation and wake decisions read each address separately.
+
+The same checks apply to a batch, an individual read and a continuation. Each candidate must follow the inactive anchor and any key already consumed. Within one page equal keys can reveal duplicate values. The reader checks every row before accepting even the first qualifying message.
 
 ### Who owns an address
 
