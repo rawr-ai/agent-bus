@@ -10,9 +10,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
+import { directAt } from "../src/activity-read.ts";
 import * as Bus from "../src/Bus.ts";
 import { orientationAssociations, peers } from "../src/catalogue.ts";
-import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
+import { LedgerError, Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import { toNode } from "../src/Fluree.ts";
 import * as Ledger from "../src/Ledger.ts";
 import { messageIri, scopeIri } from "../src/Ledger.ts";
@@ -51,6 +52,7 @@ import {
   uuid,
   withSentinel,
 } from "./activity-support.ts";
+import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { insertRaw } from "./fluree-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 
@@ -116,6 +118,362 @@ const settled = (effect: Effect.Effect<unknown, { readonly _tag: string }, Bus.B
     Effect.map((value) => ({ ok: plain(value) })),
     Effect.catch((error) => Effect.succeed({ error: error._tag }))
   );
+
+test(
+  "the pinned peers batch preserves each direct scan before and after a newer index",
+  () =>
+    scoped(async (track) => {
+      const fluree = await startFileFlureeServer();
+      track(fluree, fluree.stop);
+      const config = fluree.freshLedger("peers-direct-batch");
+      const serve = await open(track, config);
+      const literalAddress = "?m";
+      const busy = "claude/busy";
+      const damaged = "claude/damaged";
+      const late = "claude/late";
+      for (const address of [literalAddress, busy, damaged, late]) await serve.run(joinAs(address));
+
+      const deactivate = async (address: string, mutes: ReadonlyArray<MuteScope> = []) => {
+        const result = await serve.run(act(address, { activity: "inactive", mutes }));
+        if (result.status !== "APPLIED")
+          throw new Error("Fixture could not set its inactive anchor");
+        return result.cut.head;
+      };
+      const makeMail = (id: string, ts: string, to: string[], from = y) =>
+        new Message({ id, ts, from, to, kind: "message", body: id });
+      const encode = Schema.encodeSync(MessageJson);
+      const node = (message: Message) => toNode(message, encode(message));
+
+      const literalAnchor = await deactivate(literalAddress, [programme]);
+      const literalMail = makeMail("early", "2026-01-02T03:00:00.000Z", [literalAddress, late]);
+      await insertRaw(config, node(literalMail));
+      const literalT = await serve.run(end);
+      const lateAnchor = await deactivate(late, [topic("watch")]);
+      const busyAnchor = await deactivate(busy);
+      const damagedAnchor = await deactivate(damaged);
+      expect(literalAnchor).toBeLessThan(literalT);
+      expect(literalT).toBeLessThan(lateAnchor);
+
+      // At one commit, the 201st tuple is one of two JSON values of the same entry. Neither
+      // copy qualifies once the group is complete. The valid direct mail sorts after that key.
+      const busyMail = makeMail("page-201", "2026-01-02T04:00:00.000Z", [busy, literalAddress]);
+      const split = makeMail("page-200", "2026-01-02T03:59:00.000Z", [busy]);
+      const { "bus:json": _missing, ...broken } = node(makeMail("broken", busyMail.ts, [damaged]));
+      await insertRaw(config, [
+        ...Array.from({ length: 200 }, (_, i) =>
+          node(makeMail(`page-${String(i).padStart(3, "0")}`, busyMail.ts, [busy], busy))
+        ),
+        {
+          ...node(split),
+          "bus:json": [encode(split), encode(new Message({ ...split, body: "copy" }))],
+        },
+        node(busyMail),
+        // Fluree orders these legacy IDs by UTF-8. JS string comparison reverses them.
+        node(makeMail("\ue000", busyMail.ts, [late], late)),
+        node(makeMail("\u{10000}", busyMail.ts, [late], late)),
+        broken,
+      ]);
+      const cut = await serve.run(end);
+
+      const readPeers = (t: number) =>
+        serve.run(
+          Effect.gen(function* () {
+            const gateway = yield* QueryGateway;
+            const batches: Array<{ readonly t: number; readonly rows: unknown }> = [];
+            const continuations: Array<{ readonly t: number; readonly where: unknown }> = [];
+            const observe = QueryGateway.of({
+              ...gateway,
+              jsonld: (at, body, overflow) =>
+                gateway.jsonld(at, body, overflow).pipe(
+                  Effect.tap((rows) =>
+                    Effect.sync(() => {
+                      const where = body.where;
+                      if (!Array.isArray(where)) return;
+                      if (where.some((clause) => Array.isArray(clause) && clause[0] === "union")) {
+                        batches.push({ t: at, rows });
+                      } else if (
+                        where.some(
+                          (clause) =>
+                            Array.isArray(clause) &&
+                            clause[0] === "values" &&
+                            Array.isArray(clause[1]) &&
+                            clause[1][0] === "?recipient"
+                        )
+                      ) {
+                        continuations.push({ t: at, where });
+                      }
+                    })
+                  )
+                ),
+            });
+            const page = yield* peers
+              .run({ limit: 500 }, { t }, undefined)
+              .pipe(Effect.provideService(QueryGateway, observe));
+            expect(page).toMatchObject({ t, exhausted: true, complete: true });
+            expect(batches).toHaveLength(1);
+            const batch = batches[0];
+            if (batch === undefined || !Array.isArray(batch.rows)) {
+              throw new Error("Fluree did not return the peers batch rows");
+            }
+            expect(batch.t).toBe(t);
+            const busyRows = batch.rows.filter((row) => Array.isArray(row) && row[0] === busy);
+            expect(busyRows).toHaveLength(201);
+            expect(busyRows.filter((row) => row[2] === split.id)).toHaveLength(1);
+            expect(busyRows.some((row) => row[2] === busyMail.id)).toBe(false);
+            expect(batch.rows).toContainEqual([
+              literalAddress,
+              literalT,
+              literalMail.id,
+              encode(literalMail),
+            ]);
+            expect(batch.rows).toContainEqual([damaged, cut, "broken", null]);
+            expect(
+              batch.rows.filter((row) => row[0] === late && row[1] === cut).map((row) => row[2])
+            ).toEqual(["\ue000", "\u{10000}"]);
+            expect(continuations).toHaveLength(1);
+            expect(continuations[0]?.t).toBe(t);
+            expect(continuations[0]?.where).toContainEqual(["values", ["?recipient", [busy]]]);
+            expect(continuations[0]?.where).toContainEqual([
+              "filter",
+              expect.stringContaining('"page-199"'),
+            ]);
+            return page.rows.map(({ address, activity, activeSince, activityReason, mutes }) => ({
+              address,
+              activity,
+              activeSince,
+              activityReason,
+              mutes,
+            }));
+          })
+        );
+
+      const expected: Awaited<ReturnType<typeof readPeers>> = [
+        {
+          address: literalAddress,
+          activity: "active",
+          activeSince: literalMail.ts,
+          activityReason: undefined,
+          mutes: [programme],
+        },
+        {
+          address: busy,
+          activity: "active",
+          activeSince: busyMail.ts,
+          activityReason: undefined,
+          mutes: [],
+        },
+        {
+          address: damaged,
+          activity: "unknown",
+          activeSince: undefined,
+          activityReason: "damaged-mail",
+          mutes: [],
+        },
+        {
+          address: late,
+          activity: "inactive",
+          activeSince: undefined,
+          activityReason: undefined,
+          mutes: [topic("watch")],
+        },
+      ];
+      expect(await readPeers(cut)).toEqual(expected);
+
+      const lateMail = makeMail("late", "2026-01-02T05:00:00.000Z", [late]);
+      await insertRaw(config, node(lateMail));
+      const head = await serve.run(end);
+      expect(head).toBeGreaterThan(cut);
+      const decodeIndex = Schema.decodeUnknownSync(
+        Schema.Struct({ ledger: Schema.Struct({ "index-t": Schema.Int }) })
+      );
+      let indexed = 0;
+      for (let attempt = 0; attempt < 100 && indexed < head; attempt++) {
+        const info = await fetch(
+          `${config.url}/v1/fluree/info/${encodeURIComponent(config.ledger)}`,
+          {
+            headers: { authorization: `Bearer ${config.token}` },
+            signal: AbortSignal.timeout(1000),
+          }
+        );
+        if (!info.ok) throw new Error(`Fixture index status failed (HTTP ${info.status})`);
+        indexed = decodeIndex(await info.json()).ledger["index-t"];
+        if (indexed < head) await Bun.sleep(100);
+      }
+      expect(indexed).toBeGreaterThanOrEqual(head);
+      expect(await readPeers(cut)).toEqual(expected);
+      expect(await readPeers(head)).toEqual(
+        expected.map((row) =>
+          row.address === late
+            ? { ...row, activity: "active" as const, activeSince: lateMail.ts }
+            : row
+        )
+      );
+
+      const serial = (address: string, anchor: number, t = cut) =>
+        serve.run(Effect.flatMap(QueryGateway, (gateway) => directAt(gateway, address, anchor, t)));
+      expect(await serial(literalAddress, literalAnchor)).toEqual({
+        found: { ts: literalMail.ts, t: literalT },
+        damaged: false,
+        complete: true,
+      });
+      expect(await serial(busy, busyAnchor)).toEqual({
+        found: { ts: busyMail.ts, t: cut },
+        damaged: true,
+        complete: true,
+      });
+      expect(await serial(damaged, damagedAnchor)).toEqual({ damaged: true, complete: true });
+      expect(await serial(late, lateAnchor)).toEqual({ damaged: false, complete: true });
+      expect(await serial(late, lateAnchor, head)).toEqual({
+        found: { ts: lateMail.ts, t: head },
+        damaged: false,
+        complete: true,
+      });
+    }),
+  TIMEOUT
+);
+
+test(
+  "the pinned peers batch returns eight full pages and reads a ninth recipient separately",
+  () =>
+    scoped(async (track) => {
+      const fluree = await startFileFlureeServer();
+      track(fluree, fluree.stop);
+      const config = fluree.freshLedger("peers-full-batch");
+      const serve = await open(track, config);
+      const eight = Array.from({ length: 8 }, (_, i) => `claude/peer-${i}`);
+      const last = "claude/peer-8";
+      const addresses = [...eight, last];
+      for (const address of addresses) {
+        await serve.run(joinAs(address));
+        const result = await serve.run(act(address, { activity: "inactive", mutes: [] }));
+        expect(result.status).toBe("APPLIED");
+      }
+      const encode = Schema.encodeSync(MessageJson);
+      const make = (id: string, ts: string, to: string[]) =>
+        new Message({ id, ts, from: y, to, kind: "message", body: id });
+      const early = "2026-01-02T04:00:00.000Z";
+      const late = "2026-01-02T05:00:00.000Z";
+      const mail = Array.from({ length: 201 }, (_, i) =>
+        make(`mail-${String(i).padStart(3, "0")}`, early, eight)
+      );
+      const ninth = make("separate", late, [last]);
+      await insertRaw(
+        config,
+        [...mail, ninth].map((message) => toNode(message, encode(message)))
+      );
+      const t = await serve.run(end);
+      const pages: unknown[] = [];
+      const result = await serve.run(
+        Effect.gen(function* () {
+          const gateway = yield* QueryGateway;
+          const observe = QueryGateway.of({
+            ...gateway,
+            jsonld: (at, body, overflow) =>
+              gateway.jsonld(at, body, overflow).pipe(
+                Effect.tap((rows) =>
+                  Effect.sync(() => {
+                    const clause = Array.isArray(body.where) ? body.where[0] : undefined;
+                    if (clause?.[0] === "union" || clause?.[0] === "values") {
+                      expect(at).toBe(t);
+                      pages.push(rows);
+                    }
+                  })
+                )
+              ),
+          });
+          return yield* peers
+            .run({ limit: 500 }, { t }, undefined)
+            .pipe(Effect.provideService(QueryGateway, observe));
+        })
+      );
+      expect(pages).toEqual([
+        eight.flatMap((address) => mail.map((item) => [address, t, item.id, encode(item)])),
+        [[t, ninth.id, encode(ninth)]],
+      ]);
+      expect(result).toMatchObject({ t, exhausted: true, complete: true });
+      expect(
+        result.rows.map(({ address, activity, activeSince }) => [address, activity, activeSince])
+      ).toEqual(addresses.map((address) => [address, "active", address === last ? late : early]));
+    }),
+  TIMEOUT
+);
+
+test(
+  "the pinned peers batch checks every standing but probes direct mail only in the requested window",
+  () =>
+    scoped(async (track) => {
+      const config = await freshFluree("peer-windows");
+      const serve = await open(track, config);
+      const a = "claude/a";
+      const b = "claude/b";
+      const c = "claude/c";
+      const d = "claude/d";
+      const roster = [a, b, c, d];
+      for (const address of [d, b, c, a]) {
+        await serve.run(joinAs(address));
+        const result = await serve.run(act(address, { activity: "inactive", mutes: [programme] }));
+        expect(result.status).toBe("APPLIED");
+      }
+      await serve.run(Effect.flatMap(Bus.Bus, (bus) => bus.leave(b, sid(b))));
+      const t = await serve.run(end);
+      const probes: Array<[number, string[]]> = [];
+      let refuseD = true;
+      const page = (cursor?: string, includeLeft = false) =>
+        serve.run(
+          Effect.gen(function* () {
+            const gateway = yield* QueryGateway;
+            const observe = QueryGateway.of({
+              ...gateway,
+              jsonld: (at, body, overflow) => {
+                const where = JSON.stringify(body.where);
+                const recipients = roster.filter((address) =>
+                  where.includes(JSON.stringify(["values", ["?recipient", [address]]]))
+                );
+                if (recipients.length > 0) probes.push([at, recipients]);
+                if (refuseD && recipients.includes(d)) {
+                  return Effect.fail(new LedgerError({ message: "D unavailable" }));
+                }
+                return gateway.jsonld(at, body, overflow);
+              },
+            });
+            return yield* peers
+              .run({ limit: 2, includeLeft }, { cursor }, undefined)
+              .pipe(Effect.provideService(QueryGateway, observe));
+          })
+        );
+      const first = await page();
+      expect(first.rows.map((row) => row.address)).toEqual([a, c]);
+      expect(first).toMatchObject({ t, complete: false, exhausted: false });
+      expect(first.next).toBeDefined();
+      expect(probes.splice(0)).toEqual([[t, [a, c]]]);
+      const includingLeft = await page(undefined, true);
+      expect(includingLeft.rows.map((row) => row.address)).toEqual([a, b]);
+      expect(probes.splice(0)).toEqual([[t, [a]]]);
+
+      await serve.run(say(a, [d], "after the first page"));
+      await expect(page(first.next)).rejects.toMatchObject({
+        _tag: "LedgerError",
+        message: "D unavailable",
+      });
+      expect(probes.splice(0)).toEqual([[t, [d]]]);
+      refuseD = false;
+      const second = await page(first.next);
+      expect(second).toMatchObject({ t, complete: true, exhausted: true });
+      expect(second.next).toBeUndefined();
+      expect(second.rows).toMatchObject([{ address: d, activity: "inactive", mutes: [programme] }]);
+      expect(probes.splice(0)).toEqual([[t, [d]]]);
+      expect(await peerRow(serve, d)).toMatchObject({ activity: "active" });
+
+      await insertRaw(config, rawCommand(uuid(), { address: d }));
+      const damaged = await serve.run(end);
+      await expect(page()).rejects.toMatchObject({
+        _tag: "LedgerError",
+        message: `A ledger entry at t=${damaged} could not be decoded.`,
+      });
+      expect(probes).toEqual([]);
+    }),
+  TIMEOUT
+);
 
 describe("bus_activity: the command applicability race", () => {
   /** Serve A writes through the boundary; serve B is another machine's serve on the same ledger. */

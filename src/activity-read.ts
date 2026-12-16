@@ -221,35 +221,50 @@ export const logAt = (gateway: Gateway, t: number, witness?: ReadonlyArray<Locat
     return log.sort((a, b) => a.t - b.t);
   });
 
+type Anchor = { address: string; after: number };
+type Page = typeof EntryRows.Type;
+const entryColumns = ["?t", "?id", "?json"];
+
+const directQuery = (address: string, after: number, key?: readonly [number, string]) => ({
+  selectDistinct: entryColumns,
+  where: [
+    ["values", ["?recipient", [address]]],
+    { "@id": "?m", "bus:to": "?recipient" },
+    { "@id": "?m", "bus:id": { "@value": "?id", "@t": "?t" } },
+    ["optional", { "@id": "?m", "bus:json": "?json" }],
+    [
+      "filter",
+      key === undefined
+        ? `(> ?t ${after})`
+        : `(or (> ?t ${key[0]}) (and (= ?t ${key[0]}) (> ?id ${JSON.stringify(key[1])})))`,
+    ],
+  ],
+  orderBy: ["?t", "?id"],
+  limit: DIRECT_PAGE + 1,
+});
+
 /**
  * The direct candidates for `address` committed in (after, t], through the indexed `bus:to`,
  * each decoded from its stored JSON, which alone decides whether it qualifies. An indexed
  * sender never rules a damaged candidate out. Pages stop at the first qualifying message.
  */
-export const directAt = (gateway: Gateway, address: string, after: number, t: number) =>
+export const directAt = (
+  gateway: Gateway,
+  address: string,
+  after: number,
+  t: number,
+  first?: Page
+) =>
   Effect.gen(function* () {
     let damaged = false;
     let key: readonly [number, string] | undefined;
     for (let page = 0; page < DIRECT_PAGES; page++) {
-      const rows = yield* gateway
-        .jsonld(t, {
-          selectDistinct: ["?t", "?id", "?json"],
-          where: [
-            ["values", ["?recipient", [address]]],
-            { "@id": "?m", "bus:to": "?recipient" },
-            { "@id": "?m", "bus:id": { "@value": "?id", "@t": "?t" } },
-            ["optional", { "@id": "?m", "bus:json": "?json" }],
-            [
-              "filter",
-              key === undefined
-                ? `(> ?t ${after})`
-                : `(or (> ?t ${key[0]}) (and (= ?t ${key[0]}) (> ?id ${JSON.stringify(key[1])})))`,
-            ],
-          ],
-          orderBy: ["?t", "?id"],
-          limit: DIRECT_PAGE + 1,
-        })
-        .pipe(Effect.flatMap(decodeRows(EntryRows)));
+      const rows =
+        page === 0 && first !== undefined
+          ? first
+          : yield* gateway
+              .jsonld(t, directQuery(address, after, key))
+              .pipe(Effect.flatMap(decodeRows(EntryRows)));
       const more = rows.length > DIRECT_PAGE;
       const groups = grouped(rows);
       // A full page's last entry may have more copies on the next page: leave it to that page.
@@ -280,21 +295,98 @@ export interface Shown {
   readonly mutes: ReadonlyArray<MuteScope>;
 }
 
-/**
- * Activity and mutes at `t` for each address, from one log read and a direct-candidate scan
- * for each anchor-inactive address: the same fold delivery uses, never coerced.
- */
-export const activitiesAt = (gateway: Gateway, t: number, addresses: Iterable<string>) =>
+// Give each peer its own ordered first page. A single outer limit would let
+// one busy address hide another address's only message.
+const PEER_BATCH = 8;
+const RecipientRows = Schema.Array(
+  Schema.Tuple([Schema.String, Schema.Int, Schema.String, Schema.NullOr(Schema.String)])
+);
+const firstPages = (gateway: Gateway, t: number, anchors: ReadonlyArray<Anchor>) =>
+  Effect.gen(function* () {
+    if (anchors.length < 2) return;
+    const select = ["?recipient", ...entryColumns];
+    const union = anchors.map(({ address, after }) => [
+      [
+        "query",
+        {
+          "@context": { bus: "https://rawr.ai/ns/agent-bus#" },
+          ...directQuery(address, after),
+          selectDistinct: select,
+        },
+      ],
+    ]);
+    // The combined body may be too large even though every single page fits.
+    // Only this local refusal allows independent requests at the same cut.
+    const overflow = invalidResponse();
+    const rows = yield* gateway
+      .jsonld(
+        t,
+        {
+          select,
+          where: [["union", ...union]],
+          orderBy: ["?recipient", "?t", "?id"],
+        },
+        overflow
+      )
+      .pipe(
+        Effect.flatMap(decodeRows(RecipientRows)),
+        Effect.catchIf(
+          (error) => error === overflow,
+          () => Effect.succeed(undefined)
+        )
+      );
+    if (rows === undefined) return;
+    const grouped = new Map(
+      anchors.map(({ address, after }) => [address, { after, page: [] as Array<Page[number]> }])
+    );
+    for (const [address, at, id, json] of rows) {
+      const group = grouped.get(address);
+      if (group === undefined || at <= group.after || at > t || group.page.length > DIRECT_PAGE) {
+        return yield* invalidResponse();
+      }
+      const previous = group.page.at(-1);
+      // Fluree compares tied strings in UTF-8 order, including legacy non-BMP IDs.
+      if (
+        previous &&
+        (at < previous[0] ||
+          (at === previous[0] && Buffer.compare(Buffer.from(id), Buffer.from(previous[1])) < 0))
+      ) {
+        return yield* invalidResponse();
+      }
+      group.page.push([at, id, json]);
+    }
+    return grouped;
+  });
+
+/** Activity and mutes at one cut. Peer listings can share first requests, never scan state. */
+export const activitiesAt = (
+  gateway: Gateway,
+  t: number,
+  addresses: Iterable<string>,
+  mode: "individual" | "peers" = "individual"
+) =>
   Effect.gen(function* () {
     const log = yield* logAt(gateway, t);
+    const standings = new Map(
+      [...new Set(addresses)].map((address) => [address, foldStanding(address, log)])
+    );
+    const anchors = [...standings].flatMap(([address, standing]) =>
+      needsScan(standing) ? [{ address, after: standing.anchor.t }] : []
+    );
+    const scans = new Map<string, DirectScan>();
+    for (let i = 0; i < anchors.length; i += PEER_BATCH) {
+      const batch = anchors.slice(i, i + PEER_BATCH);
+      const pages = mode === "peers" ? yield* firstPages(gateway, t, batch) : undefined;
+      for (const { address, after } of batch) {
+        scans.set(address, yield* directAt(gateway, address, after, t, pages?.get(address)?.page));
+      }
+    }
     const shown = new Map<string, Shown>();
-    for (const address of addresses) {
-      if (shown.has(address)) continue;
-      const standing = foldStanding(address, log);
-      const scan = needsScan(standing)
-        ? yield* directAt(gateway, address, standing.anchor.t, t)
-        : undefined;
-      shown.set(address, { ...activityAt(standing, scan), mutes: [...standing.mutes] });
+    for (const [address, standing] of standings) {
+      shown.set(address, {
+        ...activityAt(standing, scans.get(address)),
+        mutes: [...standing.mutes],
+      });
     }
     return shown;
   });

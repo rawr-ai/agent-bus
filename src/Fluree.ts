@@ -1403,7 +1403,8 @@ export const layerFluree = (
       });
 
       const jsonldAt =
-        (operation: RequestOperation) => (t: number, body: Record<string, unknown>) =>
+        (operation: RequestOperation) =>
+        (t: number, body: Record<string, unknown>, overflow?: LedgerError) =>
           sendBounded(
             operation,
             HttpClientRequest.post(pinned(t)).pipe(
@@ -1413,7 +1414,7 @@ export const layerFluree = (
               })
             ),
             JSONLD_RESPONSE_BYTES,
-            undefined,
+            overflow,
             t
           ).pipe(Effect.withSpan("QueryGateway.jsonld"));
       const gateway = QueryGateway.of({

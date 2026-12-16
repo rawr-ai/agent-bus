@@ -1604,12 +1604,16 @@ export const peers = define({
       const all = [...latestPresences(decoded).values()]
         .filter((peer) => args.includeLeft === true || peer.presence.status === "joined")
         .sort((a, b) => (a.address < b.address ? -1 : a.address > b.address ? 1 : 0));
+      // Every page still validates the complete standing log. Only candidates
+      // for addresses in this requested window can affect its activity rows.
+      const window = all.slice(offset, offset + size);
       const shown = yield* activitiesAt(
         gateway,
         at.t,
-        all.map((peer) => peer.address)
+        window.map((peer) => peer.address),
+        "peers"
       );
-      const items = all.slice(offset, offset + size).map((peer, index): Item<PeerRow> => {
+      const items = window.map((peer, index): Item<PeerRow> => {
         const t = commits.get(peer.joinId) ?? 0;
         return {
           kind: "row",
@@ -1624,7 +1628,7 @@ export const peers = define({
             ...optionalKey("note", peer.presence.note),
             ...optionalKey(
               "wake",
-              // activitiesAt below refuses the cut if any typed presence lacks its id, can't be
+              // activitiesAt refuses the cut if any typed presence lacks its id, can't be
               // read or has its id claimed twice, so a standing never comes from a superseded join.
               peer.presence.status === "joined" ? wakeStanding(peer.presence) : undefined
             ),
