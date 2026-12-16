@@ -396,6 +396,30 @@ test("an equal route on the highest sibling breaks the proof after two advances,
   }
 });
 
+test("a lower ID in the open window replays only that window and protects it once closed", async () => {
+  const f = fixture({
+    cutAt: 1004,
+    entries: [mail(8, uid(10)), mail(950, uid(90), "other/sibling"), mail(1003, uid(80))],
+    routeEdits: [route(uid(90), "other/sibling", 1004, false)],
+  });
+  await f.run(
+    (service) =>
+      Effect.gen(function* () {
+        const { check } = wake(service);
+        expect((yield* check(1002)).map((entry) => entry.end)).toEqual([8]);
+        f.requests.length = 0;
+        expect((yield* check(1003)).map((entry) => entry.end)).toEqual([8, 1003]);
+        expect(f.ranges("carrier")).toEqual([[504, 1003]]);
+
+        f.requests.length = 0;
+        expect((yield* Effect.flip(check(1004))).message).toContain("t=950 ");
+        expect(f.ranges("carrier")).toEqual([[4, 1004]]);
+        expect((yield* readMailboxSlice(service, from, f.cut, subscriber)).damage).toBe(950);
+      }),
+    unfiltered
+  );
+});
+
 test("a window replay includes early stray routes and excludes closed windows from a new type's proof", async () => {
   for (const stray of [503, 1000]) {
     const f = fixture({

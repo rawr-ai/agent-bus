@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Effect, Layer, ManagedRuntime } from "effect";
+import { Effect, Exit, Layer, ManagedRuntime, Scheduler } from "effect";
 import { FetchHttpClient } from "effect/http";
 import type { Logged } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
@@ -201,4 +201,192 @@ for (const delayed of ["presence", "commands"]) {
       await runtime.dispose();
     }
   });
+}
+
+// Bound the barrier waits so a broken permit still reaches cleanup.
+const within = async <A>(promise: Promise<A>) => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Presence read missed its barrier.")), 2_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const nativePresenceRows = (head: number) => {
+  const body = JSON.stringify({
+    id: id(head),
+    ts: "2026-01-01T00:00:00Z",
+    from: "codex/a",
+    to: ["*"],
+    kind: "presence",
+    body: "joined",
+    presence: {
+      runtime: "codex",
+      status: "joined",
+      topics: [],
+      session: "session-" + head,
+      installation: "test-installation",
+    },
+  });
+  return [[messageIri(id(head)), head, head, id(head), body, "codex/a"]];
+};
+const expectedCut = (head: number) => ({ head, ids: [id(head)] });
+
+for (const scenario of [
+  "cold",
+  "interrupted",
+  "cancel follower",
+  "malformed",
+  "warm",
+  "superseded",
+] as const) {
+  test("independent native confirmations during a burst (" + scenario + ")", async () => {
+    const blocked = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const queued = Promise.withResolvers<void>();
+    const cancelled = Promise.withResolvers<void>();
+    let requests = 0;
+    let confirmations = 0;
+    let tips = 0;
+    let enabled = false;
+    let head = 8;
+    let later = 0;
+    const retry = Promise.withResolvers<void>();
+    const both = Promise.withResolvers<void>();
+    const warm = scenario === "warm";
+    const transport = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      const path = decodeURIComponent(url.pathname);
+      if (path.includes("/info/")) {
+        // Closing a tip request resumes that caller in the same turn.
+        if (enabled)
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              if (++tips === 3) queued.resolve();
+            },
+            { once: true }
+          );
+        return Response.json({ ledger: { t: head }, t: head, commitId: head === 8 ? "bb" : "bc" });
+      }
+      if (path.includes("/show/")) {
+        const t = Number(url.searchParams.get("commit")?.slice(2));
+        if (t === 8 && ++confirmations === 2 && warm) {
+          blocked.resolve();
+          await release.promise;
+        }
+        return Response.json({ id: t === 1 ? "ba" : t === 8 ? "bb" : "bc", t });
+      }
+      if (path.endsWith("/fixture:main@commit:bc")) {
+        later++;
+        return Response.json(nativePresenceRows(9));
+      }
+      if (!path.endsWith("/fixture:main@commit:bb")) throw new Error("Unexpected presence read.");
+      if (++requests === 1 && !warm) {
+        init?.signal?.addEventListener("abort", () => cancelled.resolve(), { once: true });
+        blocked.resolve();
+        await release.promise;
+        if (scenario === "malformed") return Response.json([["bad row"]]);
+      }
+      if (scenario === "superseded" && requests > 1) {
+        if (requests === 3) both.resolve();
+        await retry.promise;
+      }
+      return Response.json(nativePresenceRows(8));
+    };
+    const platform = FetchHttpClient.layer.pipe(
+      Layer.provide(
+        Layer.succeed(
+          FetchHttpClient.Fetch,
+          Object.assign(transport, { preconnect: fetch.preconnect })
+        )
+      )
+    );
+    const provider = layerFluree(
+      { url: "http://127.0.0.1:1", ledger: "fixture:main" },
+      { existingOnly: true, unfilteredHistory: true }
+    );
+    const runtime = ManagedRuntime.make(provider.pipe(Layer.provide(platform)));
+    const read = Effect.flatMap(Ledger, (ledger) => ledger.presenceAt()).pipe(
+      Effect.map(({ cut, entries }) => ({ head: cut.head, ids: entries.map((entry) => entry.id) })),
+      Effect.provideService(NativePresenceRead, true),
+      Effect.provideService(Scheduler.PreventSchedulerYield, true)
+    );
+    const controls = [new AbortController(), new AbortController(), new AbortController()] as const;
+    const start = (control: AbortController) =>
+      runtime.runPromiseExit(read, { signal: control.signal });
+    const waiting: Array<ReturnType<typeof start>> = [];
+    try {
+      await runtime.runPromise(Effect.asVoid(Ledger));
+      if (warm) expect(await runtime.runPromise(read)).toEqual(expectedCut(8));
+      enabled = true;
+      const owner = start(controls[0]);
+      waiting.push(owner);
+      await within(blocked.promise);
+      const first = start(controls[1]);
+      const second = start(controls[2]);
+      waiting.push(first, second);
+      await within(queued.promise);
+      expect(requests).toBe(1);
+      if (scenario === "superseded") {
+        head = 9;
+        expect(await within(runtime.runPromise(read))).toEqual(expectedCut(9));
+        release.resolve();
+        // Readers at the old commit can retry together and must leave the newer response intact.
+        await within(both.promise);
+        retry.resolve();
+        for (const result of await within(Promise.all(waiting)))
+          expect(Exit.isSuccess(result) && result.value).toEqual(expectedCut(8));
+        expect(await runtime.runPromise(read)).toEqual(expectedCut(9));
+        expect([requests, confirmations, later]).toEqual([3, 3, 1]);
+      } else if (scenario === "malformed" || scenario === "cancel follower") {
+        if (scenario === "cancel follower") {
+          controls[1].abort();
+          expect(Exit.hasInterrupts(await within(first))).toBe(true);
+        }
+        release.resolve();
+        const [leader, follower, remaining] = await within(Promise.all([owner, first, second]));
+        if (scenario === "malformed") {
+          expect(Exit.isFailure(leader)).toBe(true);
+          expect(Exit.isSuccess(follower) && follower.value).toEqual(expectedCut(8));
+          expect(requests).toBeGreaterThanOrEqual(2);
+        } else {
+          expect(Exit.isSuccess(leader) && leader.value).toEqual(expectedCut(8));
+          expect(requests).toBe(1);
+        }
+        expect(Exit.isSuccess(remaining) && remaining.value).toEqual(expectedCut(8));
+        const before = requests;
+        expect(await runtime.runPromise(read)).toEqual(expectedCut(8));
+        expect([requests, confirmations]).toEqual([before, 3]);
+      } else if (scenario === "interrupted") {
+        controls[1].abort();
+        expect(Exit.hasInterrupts(await within(first))).toBe(true);
+        controls[0].abort();
+        expect(Exit.hasInterrupts(await within(owner))).toBe(true);
+        await within(cancelled.promise);
+        const survivor = await within(second);
+        expect(Exit.isSuccess(survivor) && survivor.value).toEqual(expectedCut(8));
+        expect(await runtime.runPromise(read)).toEqual(expectedCut(8));
+        expect([requests, confirmations]).toEqual([2, 2]);
+      } else {
+        if (warm) await within(Promise.all([first, second]));
+        release.resolve();
+        for (const result of await within(Promise.all(waiting)))
+          expect(Exit.isSuccess(result) && result.value).toEqual(expectedCut(8));
+        expect([requests, confirmations]).toEqual([1, warm ? 4 : 3]);
+      }
+    } finally {
+      retry.resolve();
+      release.resolve();
+      for (const control of controls) control.abort();
+      await Promise.allSettled(waiting);
+      await runtime.dispose();
+    }
+  }, 7_000);
 }

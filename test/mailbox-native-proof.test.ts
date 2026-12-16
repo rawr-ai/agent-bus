@@ -19,7 +19,12 @@ const fallbackProfile = /^fluree 4\.2\.4\s*$/.test(
   Bun.spawnSync(["fluree", "--version"]).stdout.toString()
 );
 
-const open = async (options: { readonly reuseUnchangedNativeActivity?: boolean } = {}) => {
+const open = async (
+  options: {
+    readonly reuseUnchangedNativeActivity?: boolean;
+    readonly unfilteredHistory?: boolean;
+  } = {}
+) => {
   const server = await startFileFlureeServer();
   const config = server.freshLedger("native-proof");
   const transport = {
@@ -32,7 +37,13 @@ const open = async (options: { readonly reuseUnchangedNativeActivity?: boolean }
     presenceBytes: undefined as number | undefined,
     commandBytes: undefined as number | undefined,
   };
-  const queries: { path: string; presence: boolean; commands: boolean; direct: boolean }[] = [];
+  const queries: {
+    path: string;
+    presence: boolean;
+    commands: boolean;
+    direct: boolean;
+    receiptType: boolean;
+  }[] = [];
   const observeFetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.origin !== config.url) throw new Error("The fixture refused a non-disposable request.");
@@ -48,13 +59,14 @@ const open = async (options: { readonly reuseUnchangedNativeActivity?: boolean }
     let commands = false;
     if (path.startsWith("/v1/fluree/query") && text !== undefined) {
       const { select, selectDistinct } = JSON.parse(text) as {
-        select?: string[];
+        select?: string | string[];
         selectDistinct?: string[];
       };
       const presence = select?.includes("?jt") === true && select.includes("?it");
       commands = select?.[0] === "?c" && select[1] === "?json";
       const direct = selectDistinct?.join(" ") === "?t ?id ?json";
-      queries.push({ path, presence, commands, direct });
+      const receiptType = Array.isArray(select) && select.join(" ") === "?type ?t ?asserted";
+      queries.push({ path, presence, commands, direct, receiptType });
       scopedPresence = presence && path.includes("/query/");
       if (scopedPresence && path.includes("@commit:") && transport.fault === "presence_error")
         return new Response(null, { status: 503 });
@@ -702,8 +714,8 @@ test("native wake reuses activity after sends and an acknowledgement, then refre
   }
 }, 30_000);
 
-test("Claude discovery can reuse an unchanged pair and still checks the current holder", async () => {
-  const f = await open({ reuseUnchangedNativeActivity: true });
+const checkClaudeHolder = async (unfilteredHistory: boolean) => {
+  const f = await open({ reuseUnchangedNativeActivity: true, unfilteredHistory });
   try {
     await f.join(a, ["proof"]);
     await f.join(sender);
@@ -723,10 +735,17 @@ test("Claude discovery can reuse an unchanged pair and still checks the current 
     const wake = () => f.bus((bus) => bus.wake(session(sender), 3, true));
     for (let pass = 0; pass < 2; pass++) {
       f.queries.length = 0;
+      const history = f.history();
       expect((await wake()).addresses).toEqual([sender]);
       const reads = f.queries.filter((q) => q.presence);
       expect(reads.some((q) => q.path.includes("@commit:"))).toBe(false);
-      expect(reads).toHaveLength(at.optimized ? 1 : 2);
+      expect(reads).toHaveLength(at.optimized ? (unfilteredHistory ? 0 : 1) : 2);
+      if (at.optimized && unfilteredHistory) {
+        // Even a routing hit revalidates the receipt type under the address lock.
+        expect(f.queries.filter((q) => q.receiptType)).toHaveLength(1);
+        if (pass === 0) expect(f.history() - history).toBeGreaterThan(1);
+        else expect(f.history() - history).toBe(1);
+      }
     }
     await f.bus((bus) =>
       bus.join({
@@ -742,4 +761,15 @@ test("Claude discovery can reuse an unchanged pair and still checks the current 
   } finally {
     await f.stop();
   }
-}, 30000);
+};
+
+test(
+  "Claude discovery can reuse an unchanged pair and still checks the current holder",
+  () => checkClaudeHolder(false),
+  30_000
+);
+test(
+  "guarded Claude waits reuse verified presence and routing but reject a takeover",
+  () => checkClaudeHolder(true),
+  30_000
+);
