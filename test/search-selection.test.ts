@@ -227,6 +227,56 @@ test("search refuses cursors without a held ranking", async () => {
   await runtime.dispose();
 });
 
+test("a bad transaction beyond the selection or in extra hydration data cannot seed a ranking", async () => {
+  const { gateway } = stubLedger(3);
+  let fault: "lookahead" | "hydration" | undefined;
+  const runtime = runtimeOf(
+    {
+      ...gateway,
+      jsonld: (t, query, marker) =>
+        gateway.jsonld(t, query, marker).pipe(
+          Effect.map((data) => {
+            const rows = data as Array<Array<unknown>>;
+            if (fault === "lookahead" && query.select !== undefined) {
+              expect(rows.length).toBe(3);
+              return rows.map((row, i) => (i === 2 ? [0, ...row.slice(1)] : row));
+            }
+            if (fault === "hydration" && query.selectDistinct !== undefined) {
+              return [...rows, ["unrelated", t + 1, "extra", null]];
+            }
+            return rows;
+          })
+        ),
+    },
+    { ...PROCESS_POLICY, entries: 2, records: 1 }
+  );
+  const read = (cursor?: string) => search.run({ text: "kiwi", limit: 1 }, { cursor }, undefined);
+  const refuse = async (cursor?: string) => {
+    const error = await runtime.runPromise(Effect.flip(read(cursor)));
+    expect(error).toMatchObject({
+      _tag: "LedgerError",
+      message: "Fluree returned an invalid response.",
+    });
+  };
+  try {
+    fault = "lookahead";
+    await refuse();
+    fault = "hydration";
+    await refuse();
+    fault = undefined;
+    const first = await runtime.runPromise(read());
+    expect(first.next).toBeDefined();
+    fault = "hydration";
+    await refuse(first.next);
+    fault = undefined;
+    const last = await runtime.runPromise(read(first.next));
+    expect(last.rows).toHaveLength(1);
+    expect(last.rows[0]?.id).not.toBe(first.rows[0]?.id);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
 test("a ranking over its bounds is refused before any result", async () => {
   const ledger = stubLedger(5);
   const runtime = runtimeOf(ledger.gateway, { ...PROCESS_POLICY, subjects: 4 });

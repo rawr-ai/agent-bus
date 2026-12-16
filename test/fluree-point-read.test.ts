@@ -14,6 +14,7 @@ const CHUNK_INTERVAL_MS = 50;
 const body = { cancelledAt: undefined as number | undefined, sent: 0, finished: false };
 const initial = "fixture-incarnation";
 let incarnation = initial;
+let head = 7;
 let reply: ((body: string) => Response) | undefined;
 
 const server = Bun.serve({
@@ -25,7 +26,7 @@ const server = Bun.serve({
     if (url.pathname.startsWith("/v1/fluree/show/")) {
       return Response.json({ id: incarnation });
     }
-    if (url.pathname.startsWith("/v1/fluree/info/")) return Response.json({ ledger: { t: 7 } });
+    if (url.pathname.startsWith("/v1/fluree/info/")) return Response.json({ ledger: { t: head } });
     if (url.pathname.startsWith("/v1/fluree/query/")) {
       if (reply !== undefined) return reply(await request.text());
       // An early refusal whose body keeps coming for two seconds unless the reader closes it.
@@ -80,6 +81,23 @@ test("a refused point read is unavailable and closes its connection instead of d
     CHUNK_INTERVAL_MS * 4
   );
   expect(body.sent).toBeLessThan(CHUNKS / 2);
+});
+
+test("an invalid provider head cannot establish a transaction for a point read", async () => {
+  const id = Bun.randomUUIDv7();
+  try {
+    reply = () => Response.json([]);
+    for (head of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(await runtime.runPromise(Effect.flatMap(Ledger, (l) => l.readEntry(id)))).toEqual({
+        status: "UNAVAILABLE",
+      });
+    }
+    head = 0;
+    expect(await runtime.runPromise(Effect.flatMap(Ledger, (l) => l.end))).toBe(0);
+  } finally {
+    head = 7;
+    reply = undefined;
+  }
 });
 
 test("a failed command projection stays unavailable even if the subject exists", async () => {

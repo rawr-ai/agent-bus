@@ -2108,6 +2108,65 @@ describe("transport bounds", () => {
     }
   });
 
+  test("a saved page refuses unverified entry times, including the next page's first row", async () => {
+    const { bus, edge, failure } = await throughBoundary("entry-times");
+    const { t } = await bus.run("history", {});
+    const a = message({ from: "claude/a", to: ["*"], body: "first" });
+    const b = message({ from: "claude/a", to: ["*"], body: "second" });
+    const row = (n: number, m: Message) => [n, m.id, encodeJson(m)];
+    for (const bad of [0, 1.5, t + 1]) {
+      for (const [name, args, rows] of [
+        ["history", { direction: "forward", limit: 1 }, [row(1, a), row(bad, b)]],
+        ["messages", { ids: [a.id] }, [[a.id, ...row(bad, a)]]],
+        ["thread", { id: a.id }, [[a.id, ...row(bad, a)]]],
+        ["peers", {}, [row(bad, presence("claude/a", "joined"))]],
+      ] as const) {
+        const held = edge.next(() => Response.json(rows));
+        const call = bus.call("bus_run_query", { name, args });
+        expect(await failure(call)).toContain("Fluree returned an invalid response.");
+        expect((await held).t).toBe(t);
+      }
+    }
+    const held = edge.next(() => Response.json([row(1, a), row(t, b)]));
+    const page = await bus.run("history", { direction: "forward", limit: 1 });
+    expect((await held).t).toBe(t);
+    expect(page.rows).toMatchObject([{ id: a.id, t: 1 }]);
+    expect(page.next).toBeDefined();
+  });
+
+  test("a reversed page or repeated cursor boundary cannot change the selected entries", async () => {
+    const { bus, edge, failure } = await throughBoundary("entry-order");
+    const joined = presence("claude/order", "joined");
+    const left = presence("claude/order", "left");
+    await bus.append(joined);
+    await bus.append(left);
+    const { t } = await bus.run("history", {});
+    const earlier = [t - 1, joined.id, encodeJson(joined)];
+    const later = [t, left.id, encodeJson(left)];
+    for (const [name, args, rows] of [
+      ["peers", {}, [later, earlier]],
+      ["history", { direction: "forward", limit: 1 }, [later, earlier]],
+      ["history", { direction: "backward", limit: 1 }, [earlier, later]],
+    ] as const) {
+      const held = edge.next(() => Response.json(rows));
+      expect(await failure(bus.call("bus_run_query", { name, args }))).toContain(
+        "Fluree returned an invalid response."
+      );
+      expect((await held).t).toBe(t);
+    }
+    const args = { direction: "forward", kinds: ["presence"], limit: 1 } as const;
+    const page = await bus.run("history", args);
+    expect(page.next).toBeDefined();
+    const repeated = edge.next(() => Response.json([earlier, later]));
+    expect(
+      await failure(bus.call("bus_run_query", { name: "history", args, cursor: page.next }))
+    ).toContain("Fluree returned an invalid response.");
+    expect((await repeated).t).toBe(t);
+    expect((await bus.run("history", args, { cursor: page.next })).rows).toMatchObject([
+      { id: left.id },
+    ]);
+  });
+
   test("a query stalled before headers or mid-body fails at the 10 s deadline, ends its request and returns its permit", async () => {
     const { bus, edge, history, raw, failure, poolHolds } = await throughBoundary("deadline", {
       testClock: true,

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Effect, Exit, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { activitiesAt, type Shown } from "../src/activity-read.ts";
+import { activitiesAt, directAt, logAt, presencesOf, type Shown } from "../src/activity-read.ts";
 import type { LedgerError } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { commandIri, messageIri } from "../src/Ledger.ts";
@@ -193,6 +193,82 @@ const fixture = (
     },
   };
 };
+
+const fromRows = (...replies: unknown[]) =>
+  QueryGateway.of({
+    pin: Effect.die("unexpected pin"),
+    jsonld: () => Effect.sync(() => replies.shift()),
+    sparql: () => Effect.die("unexpected SPARQL"),
+  });
+
+test("both presence dates and every command must belong to the selected history", async () => {
+  const presence = (entry: number | null, id: number | null) =>
+    presenceRows.map(([iri, , , ...fields]) => [iri, entry, id, ...fields]);
+  for (const bad of [0, 1.5, cut + 1]) {
+    for (const dates of [presence(bad, 2), presence(2, bad)]) {
+      await expect(Effect.runPromise(presencesOf(dates, cut))).rejects.toMatchObject({
+        message: invalid,
+      });
+    }
+    const commands = commandRows.map(([iri, json]) => [iri, json, bad]);
+    await expect(
+      Effect.runPromise(logAt(fromRows(presenceRows, commands), cut))
+    ).rejects.toMatchObject({ message: invalid });
+  }
+  for (const [entry, id] of [
+    [null, 2],
+    [3, null],
+    [3, 2],
+  ] as const) {
+    const [first] = await Effect.runPromise(presencesOf(presence(entry, id), cut));
+    expect(first).toMatchObject({ t: entry ?? id, entryT: entry });
+  }
+  await expect(Effect.runPromise(presencesOf(presence(null, null), cut))).rejects.toMatchObject({
+    _tag: "LedgerError",
+  });
+  const log = await Effect.runPromise(
+    logAt(fromRows([...presenceRows].reverse(), [...commandRows].reverse()), cut)
+  );
+  expect(log.map(({ t }) => t)).toEqual([2, 3, 6, 8]);
+});
+
+test("an individual scan checks the entire page before accepting its first qualifying message", async () => {
+  const { address, after } = peers[0];
+  const hit = directRows[0][0];
+  for (const row of [
+    [after, "old", null],
+    [12.5, "fractional", null],
+    [cut + 1, "future", null],
+    [11, "reversed", null],
+    [12, "a", null],
+  ]) {
+    await expect(
+      Effect.runPromise(directAt(fromRows([hit, row]), address, after, cut))
+    ).rejects.toMatchObject({ message: invalid });
+  }
+  const full = Array.from({ length: 201 }, (_, i) => [12, String(i).padStart(3, "0"), null]);
+  const read = (rows: unknown[]) =>
+    Effect.runPromise(directAt(fromRows(full, rows), address, after, cut));
+  await expect(read([full[199], hit])).rejects.toMatchObject({ message: invalid });
+  expect(await read([full[200], full[200], hit])).toEqual({
+    found: { t: 12, ts: deliveredAt },
+    damaged: true,
+    complete: true,
+  });
+  await expect(
+    Effect.runPromise(directAt(fromRows([...full, hit]), address, after, cut))
+  ).rejects.toMatchObject({ message: invalid });
+});
+
+test("aggregate overflow cannot turn a future result into an independent activation", async () => {
+  const union = streamed(JSON.stringify(unionRows), { bytes: cap + 1, open: true });
+  const f = fixture(union.response, () =>
+    Response.json([directRows[0][0], [cut + 1, "future", null]])
+  );
+  await expect(Effect.runPromise(f.read)).rejects.toMatchObject({ message: invalid });
+  f.expectRequests([peers[0].address]);
+  expect(union.state.cancelled).toBe(true);
+});
 
 test("only the aggregate response crosses the byte cap and the pinned direct scans recover", async () => {
   const union = streamed(JSON.stringify(unionRows), { bytes: cap + 1, open: true });

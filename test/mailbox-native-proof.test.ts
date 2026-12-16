@@ -33,6 +33,7 @@ const open = async (
       | "presence_error"
       | "presence_large"
       | "command_damage"
+      | "command_future"
       | "command_error",
     presenceBytes: undefined as number | undefined,
     commandBytes: undefined as number | undefined,
@@ -82,6 +83,10 @@ const open = async (
         return new Response(null, { status: 503 });
     }
     const response = await fetch(input, init);
+    if (commands && transport.fault === "command_future" && response.ok) {
+      const rows = (await response.json()) as Array<[string, string, number]>;
+      return Response.json(rows.map(([subject, json]) => [subject, json, Number.MAX_SAFE_INTEGER]));
+    }
     if (fallbackProfile && path.startsWith("/v1/fluree/info/") && response.ok) {
       const info = (await response.json()) as Record<string, unknown>;
       delete info.commitId;
@@ -657,6 +662,13 @@ test("native wake refreshes activity after a same-height restore that changes on
       const codex = fakeCodex();
       const holds: Holds = new Map();
       const cycle = deliverOnce(codex.openQueue, codex.daemon, holds);
+      // A future command cannot activate a holder or enter the same-commit cache.
+      f.transport.fault = "command_future";
+      f.queries.length = 0;
+      await f.runtime.runPromise(cycle);
+      expect(f.queries.some(({ commands }) => commands)).toBe(true);
+      expect(codex.adds()).toBe(0);
+      f.transport.fault = "none";
       f.queries.length = 0;
       await f.runtime.runPromise(cycle);
       expect(codex.waiting(session(active))).toHaveLength(1);

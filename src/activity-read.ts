@@ -15,7 +15,13 @@ import {
   qualifies,
 } from "./domain.ts";
 import { COMMAND_PREFIX, messageIri } from "./Ledger.ts";
-import type { QueryGateway } from "./Query.ts";
+import {
+  assertionAt,
+  type EntryPage,
+  entryRowsAt,
+  type QueryGateway,
+  validEntryPage,
+} from "./Query.ts";
 
 /**
  * The one indexed basis for activity (docs/frames/reachable-inactivity.md, "One basis"): the
@@ -34,22 +40,21 @@ const decodeRows =
   (value: unknown) =>
     Schema.decodeUnknownEffect(schema)(value).pipe(Effect.mapError(invalidResponse));
 
-const EntryRows = Schema.Array(
-  Schema.Tuple([Schema.Number, Schema.String, Schema.NullOr(Schema.String)])
-);
-const PresenceRows = Schema.Array(
-  Schema.Tuple([
-    Schema.String,
-    Schema.NullOr(Schema.Number),
-    Schema.NullOr(Schema.Number),
-    Schema.NullOr(Schema.String),
-    Schema.NullOr(Schema.String),
-    Schema.NullOr(Schema.String),
-  ])
-);
-const CommandRows = Schema.Array(
-  Schema.Tuple([Schema.String, Schema.NullOr(Schema.String), Schema.NullOr(Schema.Number)])
-);
+const presenceRows = (t: number) =>
+  Schema.Array(
+    Schema.Tuple([
+      Schema.String,
+      Schema.NullOr(assertionAt(t)),
+      Schema.NullOr(assertionAt(t)),
+      Schema.NullOr(Schema.String),
+      Schema.NullOr(Schema.String),
+      Schema.NullOr(Schema.String),
+    ])
+  );
+const commandRows = (t: number) =>
+  Schema.Array(
+    Schema.Tuple([Schema.String, Schema.NullOr(Schema.String), Schema.NullOr(assertionAt(t))])
+  );
 const decodeEntry = Schema.decodeUnknownOption(MessageJson);
 const decodeCommand = Schema.decodeUnknownOption(AddressCommandJson, {
   onExcessProperty: "error",
@@ -161,7 +166,7 @@ export interface LocatedPresence {
  */
 export const presencesOf = (response: unknown, t: number) =>
   Effect.gen(function* () {
-    const rows = yield* decodeRows(PresenceRows)(response);
+    const rows = yield* decodeRows(presenceRows(t))(response);
     const entries: Array<LocatedPresence> = [];
     for (const node of presenceNodes(rows)) {
       // A node with no dated value has no commit of its own to name: the read's commit stands in.
@@ -191,7 +196,7 @@ export const logAt = (gateway: Gateway, t: number, witness?: ReadonlyArray<Locat
         ],
         orderBy: "?c",
       })
-      .pipe(Effect.flatMap(decodeRows(CommandRows)));
+      .pipe(Effect.flatMap(decodeRows(commandRows(t))));
     const log: Array<Logged> = presences.map(({ t, message }) => ({
       kind: "presence",
       t,
@@ -222,8 +227,9 @@ export const logAt = (gateway: Gateway, t: number, witness?: ReadonlyArray<Locat
   });
 
 type Anchor = { address: string; after: number };
-type Page = typeof EntryRows.Type;
 const entryColumns = ["?t", "?id", "?json"];
+const validDirectPage = (rows: EntryPage, after: number, key?: readonly [number, string]) =>
+  (rows[0] === undefined || rows[0][0] > after) && validEntryPage(rows, DIRECT_PAGE, key, "after");
 
 const directQuery = (address: string, after: number, key?: readonly [number, string]) => ({
   selectDistinct: entryColumns,
@@ -253,18 +259,20 @@ export const directAt = (
   address: string,
   after: number,
   t: number,
-  first?: Page
+  first?: EntryPage
 ) =>
   Effect.gen(function* () {
     let damaged = false;
     let key: readonly [number, string] | undefined;
     for (let page = 0; page < DIRECT_PAGES; page++) {
-      const rows =
-        page === 0 && first !== undefined
-          ? first
-          : yield* gateway
-              .jsonld(t, directQuery(address, after, key))
-              .pipe(Effect.flatMap(decodeRows(EntryRows)));
+      // The entire batch has passed the same check before any peer can request a continuation.
+      const inBatch = page === 0 && first !== undefined;
+      const rows = inBatch
+        ? first
+        : yield* gateway
+            .jsonld(t, directQuery(address, after, key))
+            .pipe(Effect.flatMap(decodeRows(entryRowsAt(t))));
+      if (!inBatch && !validDirectPage(rows, after, key)) return yield* invalidResponse();
       const more = rows.length > DIRECT_PAGE;
       const groups = grouped(rows);
       // A full page's last entry may have more copies on the next page: leave it to that page.
@@ -298,9 +306,10 @@ export interface Shown {
 // Give each peer its own ordered first page. A single outer limit would let
 // one busy address hide another address's only message.
 const PEER_BATCH = 8;
-const RecipientRows = Schema.Array(
-  Schema.Tuple([Schema.String, Schema.Int, Schema.String, Schema.NullOr(Schema.String)])
-);
+const recipientRows = (t: number) =>
+  Schema.Array(
+    Schema.Tuple([Schema.String, assertionAt(t), Schema.String, Schema.NullOr(Schema.String)])
+  );
 const firstPages = (gateway: Gateway, t: number, anchors: ReadonlyArray<Anchor>) =>
   Effect.gen(function* () {
     if (anchors.length < 2) return;
@@ -329,7 +338,7 @@ const firstPages = (gateway: Gateway, t: number, anchors: ReadonlyArray<Anchor>)
         overflow
       )
       .pipe(
-        Effect.flatMap(decodeRows(RecipientRows)),
+        Effect.flatMap(decodeRows(recipientRows(t))),
         Effect.catchIf(
           (error) => error === overflow,
           () => Effect.succeed(undefined)
@@ -337,23 +346,16 @@ const firstPages = (gateway: Gateway, t: number, anchors: ReadonlyArray<Anchor>)
       );
     if (rows === undefined) return;
     const grouped = new Map(
-      anchors.map(({ address, after }) => [address, { after, page: [] as Array<Page[number]> }])
+      anchors.map(({ address }) => [address, [] as Array<EntryPage[number]>])
     );
     for (const [address, at, id, json] of rows) {
       const group = grouped.get(address);
-      if (group === undefined || at <= group.after || at > t || group.page.length > DIRECT_PAGE) {
-        return yield* invalidResponse();
-      }
-      const previous = group.page.at(-1);
-      // Fluree compares tied strings in UTF-8 order, including legacy non-BMP IDs.
-      if (
-        previous &&
-        (at < previous[0] ||
-          (at === previous[0] && Buffer.compare(Buffer.from(id), Buffer.from(previous[1])) < 0))
-      ) {
-        return yield* invalidResponse();
-      }
-      group.page.push([at, id, json]);
+      if (group === undefined || group.length > DIRECT_PAGE) return yield* invalidResponse();
+      group.push([at, id, json]);
+    }
+    for (const { address, after } of anchors) {
+      const page = grouped.get(address);
+      if (page === undefined || !validDirectPage(page, after)) return yield* invalidResponse();
     }
     return grouped;
   });
@@ -378,7 +380,7 @@ export const activitiesAt = (
       const batch = anchors.slice(i, i + PEER_BATCH);
       const pages = mode === "peers" ? yield* firstPages(gateway, t, batch) : undefined;
       for (const { address, after } of batch) {
-        scans.set(address, yield* directAt(gateway, address, after, t, pages?.get(address)?.page));
+        scans.set(address, yield* directAt(gateway, address, after, t, pages?.get(address)));
       }
     }
     const shown = new Map<string, Shown>();
