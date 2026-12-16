@@ -20,6 +20,7 @@ import {
 import { storable } from "./message-carrier.ts";
 import type { Pin } from "./Query.ts";
 
+type TypeHistory = "receipt_type" | "message_type";
 type Query = Readonly<Record<string, unknown>>;
 type IO<A> = Effect.Effect<A, LedgerError>;
 
@@ -32,7 +33,7 @@ export interface MailboxTransport {
   readonly incarnation: IO<string>;
   readonly at: (head: number, body: Query) => IO<unknown>;
   /** History of one subject and predicate, bounded by a pinned inclusive commit range. */
-  readonly history: (from: number, through: number, body: Query) => IO<unknown>;
+  readonly history: (from: number, through: number, body: Query, kind: TypeHistory) => IO<unknown>;
   readonly update: (body: Query) => IO<number>;
   readonly messageNode: (message: Message, json: string) => Readonly<Record<string, unknown>>;
 }
@@ -168,17 +169,31 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
       .pipe(Effect.flatMap(decode(Schema.Array(Schema.String))));
 
   /** Snapshot IRI metadata can be zero. The original assertion must still be effective at cut. */
-  const effectiveType = (subject: string, type: string, t: number, through: number) =>
+  const effectiveType = (
+    kind: TypeHistory,
+    subject: string,
+    type: string,
+    t: number,
+    through: number
+  ) =>
     transport
-      .history(t, through, {
-        "@context": { bus: BUS, xsd: XSD, rdf: RDF },
-        select: ["?type", "?t", "?asserted"],
-        values: [["?subject"], [[iri(subject)]]],
-        where: [
-          { "@id": "?subject", "rdf:type": { "@value": "?type", "@t": "?t", "@op": "?asserted" } },
-        ],
-        limit: 2,
-      })
+      .history(
+        t,
+        through,
+        {
+          "@context": { bus: BUS, xsd: XSD, rdf: RDF },
+          select: ["?type", "?t", "?asserted"],
+          values: [["?subject"], [[iri(subject)]]],
+          where: [
+            {
+              "@id": "?subject",
+              "rdf:type": { "@value": "?type", "@t": "?t", "@op": "?asserted" },
+            },
+          ],
+          limit: 2,
+        },
+        kind
+      )
       .pipe(
         Effect.flatMap(decode(AssertionRows)),
         Effect.map(
@@ -342,7 +357,7 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
         )
           return { status: "MALFORMED" } as const;
         if (row[7] === null || row[7] === 0) {
-          if (!(yield* effectiveType(subject, row[1], row[3], cut.head)))
+          if (!(yield* effectiveType("message_type", subject, row[1], row[3], cut.head)))
             return { status: "MALFORMED" } as const;
         }
         if (row[6]) {
@@ -441,7 +456,7 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
         first[2] === null ||
         (first[7] !== null && first[7] !== 0 && first[7] !== first[4]) ||
         ((first[7] === null || first[7] === 0) &&
-          !(yield* effectiveType(subject, first[2], first[4], cut.head)))
+          !(yield* effectiveType("receipt_type", subject, first[2], first[4], cut.head)))
       )
         return { status: "MALFORMED" } satisfies ReceiptNode;
       return { status: "FOUND", record: record.value, t: first[4] } satisfies ReceiptNode;

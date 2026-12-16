@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
-import { LedgerError } from "../src/domain.ts";
+import { LedgerError, Message } from "../src/domain.ts";
 import { type MailboxTransport, makeFlureeMailbox } from "../src/FlureeMailbox.ts";
+import { messageIri } from "../src/Ledger.ts";
 import { encodeMailboxFact, mailboxFactOf, mailboxReceiptIri } from "../src/mailbox-model.ts";
 
 const cut = { head: 1, incarnation: "fixture" };
@@ -50,6 +51,24 @@ const record = mailboxFactOf(
 const recordJson = encodeMailboxFact(record);
 const original = [receiptType, recordT, true];
 const historyFailure = new LedgerError({ message: "Receipt type history unavailable." });
+const typeHistoryCall = (
+  subject: string,
+  kind: Parameters<MailboxTransport["history"]>[3]
+): Parameters<MailboxTransport["history"]> => [
+  recordT,
+  receiptCut.head,
+  expect.objectContaining({
+    values: [["?subject"], [[{ "@value": subject, "@type": "@id" }]]],
+    where: [
+      {
+        "@id": "?subject",
+        "rdf:type": { "@value": "?type", "@t": "?t", "@op": "?asserted" },
+      },
+    ],
+    limit: 2,
+  }),
+  kind,
+];
 
 const markerRow = ["bus:mailboxMarker", "v1", recordT, true, "xsd:string"];
 const pointerRow = ["bus:mailboxHead", receipt, recordT, true, "xsd:string"];
@@ -147,24 +166,7 @@ test.each([
     );
   }
   expect(historyCalls).toEqual(
-    typeT === null || typeT === 0
-      ? [
-          [
-            recordT,
-            receiptCut.head,
-            expect.objectContaining({
-              values: [["?subject"], [[{ "@value": receipt, "@type": "@id" }]]],
-              where: [
-                {
-                  "@id": "?subject",
-                  "rdf:type": { "@value": "?type", "@t": "?t", "@op": "?asserted" },
-                },
-              ],
-              limit: 2,
-            }),
-          ],
-        ]
-      : []
+    typeT === null || typeT === 0 ? [typeHistoryCall(receipt, "receipt_type")] : []
   );
   if (!valid && rows instanceof LedgerError) {
     expect(await Effect.runPromise(store.mailboxReceiptAt(address, operation, receiptCut))).toEqual(
@@ -173,4 +175,59 @@ test.each([
       }
     );
   }
+});
+
+test.each([
+  { typeT: null, valid: true },
+  { typeT: 0, valid: true },
+  { typeT: recordT, valid: true },
+  { typeT: recordT + 1, valid: false },
+])("checks a known message with type time $typeT", async ({ typeT, valid }) => {
+  const message = new Message({
+    id: operation,
+    ts: "2026-12-13T00:00:00Z",
+    from: address,
+    to: ["claude/inbox"],
+    kind: "message",
+    body: "known message",
+  });
+  const messageType = "bus:Message";
+  const stringDatatype = "xsd:string";
+  const historyCalls: Parameters<MailboxTransport["history"]>[] = [];
+  const store = makeFlureeMailbox({
+    ...transport(),
+    timeout: "1 second",
+    head: Effect.succeed(receiptCut.head),
+    at: () =>
+      Effect.succeed([
+        [
+          message.id,
+          messageType,
+          message.from,
+          recordT,
+          true,
+          stringDatatype,
+          true,
+          typeT,
+          recordT,
+          recordT,
+          true,
+          stringDatatype,
+          true,
+          stringDatatype,
+          true,
+        ],
+      ]),
+    history: (...args) => {
+      historyCalls.push(args);
+      return Effect.succeed([[messageType, recordT, true]]);
+    },
+  });
+
+  expect(
+    await Effect.runPromise(store.knownEntry(message, JSON.stringify(message), receiptCut))
+  ).toEqual(valid ? { status: "SAME", t: recordT } : { status: "MALFORMED" });
+  expect(historyCalls).toEqual(
+    typeT === null || typeT === 0 ? [typeHistoryCall(messageIri(message.id), "message_type")] : []
+  );
 });
