@@ -238,6 +238,85 @@ const nativePresenceRows = (head: number) => {
 };
 const expectedCut = (head: number) => ({ head, ids: [id(head)] });
 
+test("warm presence resolves the tip independently inside its own incarnation checks", async () => {
+  const trace: string[] = [];
+  let nextTarget: (() => Response) | undefined;
+  let replaceOnClose = false;
+  const transport = async (input: Parameters<typeof fetch>[0]) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    const path = decodeURIComponent(url.pathname);
+    if (path.includes("/info/")) {
+      trace.push("info");
+      return Response.json({ ledger: { t: 8 }, t: 8, commitId: "bb" });
+    }
+    if (path.includes("/show/")) {
+      const t = Number(url.searchParams.get("commit")?.slice(2));
+      const closing = trace.at(-1) === "show:8";
+      trace.push("show:" + t);
+      if (t === 1) return Response.json({ t, id: replaceOnClose && closing ? "bc" : "ba" });
+      const fault = nextTarget;
+      nextTarget = undefined;
+      return fault ? fault() : Response.json({ t, id: "bb" });
+    }
+    if (!path.endsWith("/fixture:main@commit:bb")) throw new Error("Unexpected read.");
+    trace.push("presence");
+    return Response.json(nativePresenceRows(8));
+  };
+  const platform = FetchHttpClient.layer.pipe(
+    Layer.provide(
+      Layer.succeed(
+        FetchHttpClient.Fetch,
+        Object.assign(transport, { preconnect: fetch.preconnect })
+      )
+    )
+  );
+  const runtime = ManagedRuntime.make(
+    layerFluree({ url: "http://127.0.0.1:1", ledger: "fixture:main" }, { existingOnly: true }).pipe(
+      Layer.provide(platform)
+    )
+  );
+  const read = async () => {
+    trace.length = 0;
+    const result = await runtime.runPromise(
+      Effect.flatMap(Ledger, (ledger) => ledger.presenceAt()).pipe(
+        Effect.provideService(NativePresenceRead, true)
+      )
+    );
+    expect(result.entries.map((entry) => entry.id)).toEqual([id(8)]);
+    return trace.slice();
+  };
+  try {
+    await runtime.runPromise(Effect.asVoid(Ledger));
+    const checks = ["show:1", "info"];
+    const cold = ["presence", "show:1", "show:1", "show:8", "show:1"];
+    const warm = [...checks, "show:8", "show:1"];
+    expect(await read()).toEqual([...checks, ...cold]);
+    expect(await read()).toEqual(warm);
+    for (const fail of [
+      () => Response.json({ id: "bc", t: 8 }),
+      () => Response.json({ id: "bb", t: 7 }),
+      () => Response.json({ t: 8 }),
+      () => new Response("["),
+      () => new Response(null, { status: 503 }),
+      () => {
+        throw new Error("Lost confirmation");
+      },
+    ]) {
+      nextTarget = fail;
+      // Every inconclusive comparison discards the old bytes before fetching again.
+      expect(await read()).toEqual([...checks, "show:8", ...cold]);
+      expect(await read()).toEqual(warm);
+    }
+    replaceOnClose = true;
+    await expect(read()).rejects.toThrow("ledger was replaced");
+    expect(trace).toEqual(warm);
+    replaceOnClose = false;
+    expect(await read()).toEqual(warm);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
 for (const scenario of [
   "cold",
   "interrupted",

@@ -36,6 +36,7 @@ const open = async (
       | "command_error",
     presenceBytes: undefined as number | undefined,
     commandBytes: undefined as number | undefined,
+    inspect: undefined as ((url: URL) => Response | undefined) | undefined,
   };
   const queries: {
     path: string;
@@ -48,6 +49,8 @@ const open = async (
   const observeFetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.origin !== config.url) throw new Error("The fixture refused a non-disposable request.");
+    const override = transport.inspect?.(url);
+    if (override !== undefined) return override;
     const body = init?.body;
     const text =
       typeof body === "string"
@@ -346,6 +349,79 @@ test("native proof reuse retains routing rather than bodies and still reads elig
     await f.stop();
   }
 }, 30_000);
+
+test.skipIf(fallbackProfile)(
+  "each warm Codex visit confirms authority before posting and removing a nudge",
+  async () => {
+    const f = await open({ unfilteredHistory: true });
+    try {
+      const { cursor } = await f.join(a);
+      await f.join(sender);
+      const sent = await f.send([a], "direct");
+      const codex = fakeCodex();
+      const holds: Holds = new Map();
+      const cycle = deliverOnce(codex.openQueue, codex.daemon, holds);
+      const prime = () =>
+        f.runtime.runPromise(f.delivery(a).pipe(Effect.provideService(NativePresenceRead, true)));
+      const check = async (refuse: boolean) => {
+        const before = await f.cut();
+        const trace: string[] = [];
+        const target = "t:" + before.head;
+        let confirmations = 0;
+        const previous = structuredClone(holds);
+        const opened = codex.state.opened;
+        f.transport.inspect = (url) => {
+          if (url.pathname.includes("/info/")) trace.push("info");
+          if (!url.pathname.includes("/show/")) return undefined;
+          const at = url.searchParams.get("commit") ?? "";
+          trace.push(at);
+          if (at === target) confirmations++;
+          // Only the closing incarnation check after final confirmation sees a replacement.
+          if (refuse && confirmations === 3 && at === "t:1")
+            return Response.json({ id: "changed" });
+          return undefined;
+        };
+        try {
+          await f.runtime.runPromise(cycle);
+        } finally {
+          f.transport.inspect = undefined;
+        }
+        const presence = ["t:1", "info", target, "t:1"];
+        expect(trace).toEqual([
+          ...presence, // discovery
+          ...presence, // locked holder
+          "t:1",
+          "info",
+          "t:1",
+          "info", // mailbox position
+          "t:1",
+          target,
+          "t:1", // final authority
+        ]);
+        if (refuse) {
+          expect(codex.state.opened).toBe(opened);
+          expect(holds).toEqual(previous);
+        }
+        expect(await f.cut()).toEqual(before);
+      };
+      expect(await prime()).toEqual({ eligible: [sent], unread: [sent], cursor });
+      await check(true);
+      expect(codex.adds()).toBe(0);
+      await check(false);
+      expect(codex.waiting(session(a))).toHaveLength(1);
+      expect((await f.read(a)).map(({ id }) => id)).toEqual([sent]);
+      expect(await prime()).toBeUndefined();
+      await check(true);
+      expect(codex.waiting(session(a))).toHaveLength(1);
+      await check(false);
+      expect(codex.waiting(session(a))).toEqual([]);
+      expect(codex.adds()).toBe(1);
+    } finally {
+      await f.stop();
+    }
+  },
+  30_000
+);
 
 test("native wake proofs share one byte budget across inboxes", async () => {
   const f = await open();
