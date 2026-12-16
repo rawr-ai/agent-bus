@@ -19,7 +19,8 @@ import {
   vacantSuccessor,
 } from "./FlureePresence.ts";
 import {
-  type RequestOperation,
+  type HistoryKind,
+  type RequestKind,
   type RequestSummary,
   withRequestOrigin,
 } from "./fluree-request-summary.ts";
@@ -366,7 +367,7 @@ export const layerFluree = (
       const plainClient = HttpClient.withScope(provider);
       const plainEventsClient = HttpClient.withScope(eventsProvider);
       const execute = (
-        operation: RequestOperation,
+        operation: RequestKind,
         request: HttpClientRequest.HttpClientRequest,
         cut?: number
       ) => {
@@ -382,7 +383,7 @@ export const layerFluree = (
 
       /** Upstream bodies and transport details are never safe tool error messages. */
       const send = (
-        operation: RequestOperation,
+        operation: RequestKind,
         request: HttpClientRequest.HttpClientRequest,
         cut?: number
       ) =>
@@ -416,7 +417,7 @@ export const layerFluree = (
        * over-bound body or a timeout closes the connection instead of leaving the body flowing.
        */
       const sendBounded = (
-        operation: RequestOperation,
+        operation: RequestKind,
         request: HttpClientRequest.HttpClientRequest,
         maxBytes: number,
         overflow?: LedgerError,
@@ -468,7 +469,7 @@ export const layerFluree = (
           HttpClientRequest.post(`${api}${path}`).pipe(HttpClientRequest.bodyJsonUnsafe(body))
         );
 
-      const query = (operation: RequestOperation, cut: number, body: Record<string, unknown>) =>
+      const query = (operation: RequestKind, cut: number, body: Record<string, unknown>) =>
         send(
           operation,
           HttpClientRequest.post(`${api}/query`).pipe(
@@ -545,7 +546,7 @@ export const layerFluree = (
       // Unlike the general-purpose sender, every guarded request owns its transport until its
       // body is consumed or the enclosing scope is interrupted. Errors never expose upstream data.
       const guardedSend = (
-        operation: RequestOperation,
+        operation: RequestKind,
         request: HttpClientRequest.HttpClientRequest,
         maxBytes = SPARQL_RESPONSE_BYTES,
         cut?: number
@@ -924,6 +925,7 @@ export const layerFluree = (
         });
 
       const entryHistory = (
+        kind: HistoryKind,
         start: number,
         stop: number,
         body: Record<string, unknown>,
@@ -931,7 +933,7 @@ export const layerFluree = (
         overflow?: LedgerError
       ) =>
         sendBounded(
-          "mailbox_history",
+          kind,
           HttpClientRequest.post(`${api}/query`).pipe(
             HttpClientRequest.bodyJsonUnsafe({
               "@context": context,
@@ -955,6 +957,7 @@ export const layerFluree = (
         }
         const start = Math.max(hintedThrough + 1, head - 63);
         const rows = yield* entryHistory(
+          "recent_recipients",
           start,
           head,
           {
@@ -991,7 +994,8 @@ export const layerFluree = (
                 mailboxWindow(
                   start,
                   stop,
-                  (body) => entryHistory(start, stop, body, carrierBytes, carrierOverflow),
+                  (body) =>
+                    entryHistory("carriers", start, stop, body, carrierBytes, carrierOverflow),
                   carrierOverflow,
                   wide
                     ? undefined
@@ -1035,8 +1039,14 @@ export const layerFluree = (
         ).pipe(Effect.withSpan("Ledger.readAt"));
 
       const routeOverflow = capacity(JSONLD_RESPONSE_BYTES);
-      const routes = (start: number, stop: number, subjects?: ReadonlyArray<string>) =>
+      const routes = (
+        kind: "route_changes" | "candidate_routes" | "targeted_routes",
+        start: number,
+        stop: number,
+        subjects?: ReadonlyArray<string>
+      ) =>
         entryHistory(
+          kind,
           start,
           stop,
           {
@@ -1058,7 +1068,7 @@ export const layerFluree = (
           Effect.gen(function* () {
             if (cut.head <= from || cut.head - from > READ_WINDOW) return undefined;
             yield* checkEntryCut(from, cut);
-            const changed = yield* routes(from + 1, cut.head).pipe(
+            const changed = yield* routes("route_changes", from + 1, cut.head).pipe(
               Effect.catchIf(
                 (error) => error === routeOverflow,
                 () => Effect.succeed(undefined)
@@ -1081,6 +1091,7 @@ export const layerFluree = (
               unfiltered,
               (start, stop) =>
                 entryHistory(
+                  "candidate_types",
                   start,
                   stop,
                   {
@@ -1110,7 +1121,7 @@ export const layerFluree = (
               cut.head,
               READ_WINDOW,
               unfiltered,
-              (start, stop) => routes(start, stop),
+              (start, stop) => routes("candidate_routes", start, stop),
               (row) => row[3],
               routeOverflow,
               invalidResponse
@@ -1121,7 +1132,9 @@ export const layerFluree = (
               READ_WINDOW,
               types,
               (start, stop, subjects) =>
-                subjects === undefined ? broad(start, stop) : routes(start, stop, subjects),
+                subjects === undefined
+                  ? broad(start, stop)
+                  : routes("targeted_routes", start, stop, subjects),
               routeOverflow,
               invalidResponse
             );
@@ -1402,7 +1415,7 @@ export const layerFluree = (
       });
 
       const jsonldAt =
-        (operation: RequestOperation) =>
+        (operation: RequestKind) =>
         (t: number, body: Record<string, unknown>, overflow?: LedgerError) =>
           sendBounded(
             operation,
@@ -1539,17 +1552,20 @@ export const layerFluree = (
           undefined,
           head
         );
-      const ownership = makeOwnership(at, entryHistory, (address, basis) =>
-        Effect.gen(function* () {
-          let map = transitions.get(basis);
-          if (!map) {
-            const read = yield* presenceAt(basis.head);
-            if (read.cut.incarnation !== basis.incarnation) return yield* replaced();
-            map = transitions.get(read.cut);
-          }
-          if (!map) return yield* replaced();
-          return map.get(address);
-        })
+      const ownership = makeOwnership(
+        at,
+        (start, stop, body) => entryHistory("ownership", start, stop, body),
+        (address, basis) =>
+          Effect.gen(function* () {
+            let map = transitions.get(basis);
+            if (!map) {
+              const read = yield* presenceAt(basis.head);
+              if (read.cut.incarnation !== basis.incarnation) return yield* replaced();
+              map = transitions.get(read.cut);
+            }
+            if (!map) return yield* replaced();
+            return map.get(address);
+          })
       );
       const update = (body: Readonly<Record<string, unknown>>) =>
         bounded(
@@ -1601,7 +1617,7 @@ export const layerFluree = (
         head: bounded(guardedHead),
         incarnation: bounded(guardedIncarnation),
         at,
-        history: entryHistory,
+        history: (from, through, body, kind) => entryHistory(kind, from, through, body),
         update,
         messageNode: toGuardedNode,
       });

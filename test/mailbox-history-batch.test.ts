@@ -3,6 +3,11 @@ import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { Message, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
+import {
+  type HistoryKind,
+  makeRequestSummary,
+  type RequestSummary,
+} from "../src/fluree-request-summary.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import { readMailboxSlice, servedPrefix } from "../src/mailbox-read.ts";
 import { advancingWakeReader } from "../src/native-wake.ts";
@@ -41,6 +46,7 @@ interface HistoryRequest {
   readonly start: number;
   readonly stop: number;
   readonly values: string | undefined;
+  readonly payload: string;
 }
 
 const historyKinds = new Map<string, HistoryRequest["kind"]>([
@@ -89,7 +95,8 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override }: Provide
       return Response.json({ ledger: { t: cutAt } });
     if (target.pathname.startsWith("/v1/fluree/show/")) return Response.json({ id: incarnation });
     if (target.pathname !== "/v1/fluree/query") return new Response(null, { status: 404 });
-    const body: unknown = await request.json();
+    const payload = await request.text();
+    const body: unknown = JSON.parse(payload);
     if (
       typeof body !== "object" ||
       body === null ||
@@ -106,7 +113,7 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override }: Provide
     const kind = historyKinds.get(JSON.stringify(body.select));
     if (kind === undefined || !Number.isSafeInteger(start) || !Number.isSafeInteger(stop))
       return new Response(null, { status: 400 });
-    const query = { kind, start, stop, values };
+    const query = { kind, start, stop, values, payload };
     requests.push(query);
     const overridden = override?.(query);
     if (overridden !== undefined) return overridden;
@@ -158,6 +165,7 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override }: Provide
     run,
     checked: (options?: Parameters<typeof layerFluree>[1]) =>
       run((service) => readMailboxSlice(service, from, cut, subscriber), options),
+    historyRequests: () => requests.map(({ payload }) => payload).sort(),
     ranges: (kind: HistoryRequest["kind"], selective = false) =>
       requests
         .filter((request) => request.kind === kind && (request.values !== undefined) === selective)
@@ -191,6 +199,15 @@ test("default history reads keep the visibility of each original endpoint", asyn
 
 const unfiltered = { unfilteredHistory: true };
 
+const recording = () => {
+  const summary = makeRequestSummary(0, () => 0);
+  if (summary === undefined) throw new Error("The fixture window was not created.");
+  return summary;
+};
+
+const firstBin = (summary: RequestSummary, kind: HistoryKind) =>
+  summary.timeline().series.find((series) => series.kind === kind)?.bins[0];
+
 const denseHistory = () => {
   const unread = [
     mail(4, "begin"),
@@ -217,12 +234,13 @@ test("batched carrier, type and broad route reads preserve mail at logical and p
   };
   const stock = fixture(evidence);
   const batched = fixture(evidence);
+  const requestSummary = recording();
   const expected = {
     entries: unread.map(({ t, message }) => ({ end: t, message })),
     damage: undefined,
   };
   expect(await stock.checked()).toEqual(expected);
-  expect(await batched.checked(unfiltered)).toEqual(expected);
+  expect(await batched.checked({ ...unfiltered, requestSummary })).toEqual(expected);
   for (const kind of ["carrier", "types", "routes"] as const) {
     expect(stock.ranges(kind)).toHaveLength(9);
     expect(batched.ranges(kind)).toEqual([
@@ -230,6 +248,7 @@ test("batched carrier, type and broad route reads preserve mail at logical and p
       [4004, 4004],
     ]);
   }
+  expect(firstBin(requestSummary, "candidate_routes")).toEqual([2, 2, 0, 0, 0, 2, 0, 0]);
 });
 
 test("aggregate carrier overflow keeps the allowance of each original window", async () => {
@@ -241,7 +260,13 @@ test("aggregate carrier overflow keeps the allowance of each original window", a
     Buffer.byteLength(JSON.stringify([carrier(second)]))
   );
   const f = fixture({ cutAt: 1503, entries: unread });
-  const result = await f.checked({ ...unfiltered, mailboxHistoryBytes });
+  const options = { ...unfiltered, mailboxHistoryBytes };
+  const result = await f.checked(options);
+  const requestsWithoutSummary = f.historyRequests();
+  f.requests.length = 0;
+  const requestSummary = recording();
+  expect(await f.checked({ ...options, requestSummary })).toEqual(result);
+  expect(f.historyRequests()).toEqual(requestsWithoutSummary);
 
   expect(result).toEqual({
     entries: unread.map(({ t, message }) => ({ end: t, message })),
@@ -258,6 +283,9 @@ test("aggregate carrier overflow keeps the allowance of each original window", a
     [4, 1503],
     [504, 1503],
   ]);
+  expect(firstBin(requestSummary, "carriers")).toEqual([4, 4, 0, 0, 0, 3, 1, 0]);
+  expect(firstBin(requestSummary, "candidate_types")).toEqual([1, 1, 0, 0, 0, 1, 0, 0]);
+  expect(firstBin(requestSummary, "targeted_routes")).toEqual([2, 2, 0, 0, 0, 2, 0, 0]);
 });
 
 test("a later route edit refuses reconstruction at the original damaged commit", async () => {
@@ -540,6 +568,7 @@ test("a type after the boundary cannot take routing from its subject in a closed
 
 test("a partial guard is a refusal and a retry checks the same old proof again", async () => {
   let interrupted = true;
+  const requestSummary = recording();
   const f = fixture({
     cutAt: 505,
     entries: [mail(8, uid(1))],
@@ -564,6 +593,8 @@ test("a partial guard is a refusal and a retry checks the same old proof again",
         ]);
         expect(f.ranges("carrier")).toEqual([[504, 505]]);
       }),
-    unfiltered
+    { ...unfiltered, requestSummary }
   );
+  expect(firstBin(requestSummary, "route_changes")).toEqual([2, 2, 0, 0, 0, 1, 1, 0]);
+  expect(firstBin(requestSummary, "targeted_routes")).toEqual([1, 1, 0, 0, 0, 1, 0, 0]);
 });

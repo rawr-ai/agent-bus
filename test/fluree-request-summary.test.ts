@@ -8,11 +8,12 @@ import { TestClock } from "effect/testing";
 import * as Bus from "../src/Bus.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { makeRequestSummary, withRequestOrigin } from "../src/fluree-request-summary.ts";
+import { Ledger } from "../src/Ledger.ts";
 import * as Serve from "../src/serve.ts";
 
 const epoch = 1_900_000_000_000;
-const recording = () => {
-  let now = epoch;
+const recording = (initial = epoch) => {
+  let now = initial;
   const summary = makeRequestSummary(epoch, () => now);
   if (summary === undefined) throw new Error("The fixture window was not created.");
   return {
@@ -28,7 +29,9 @@ test("sums dispatched headers and reports an empty epoch at most once", async ()
   const request = HttpClientRequest.get("https://private-marker.invalid/path");
   const response = (status: number) =>
     Effect.succeed(HttpClientResponse.fromWeb(request, new Response("body-marker", { status })));
-  const beforeHeaders = summary.observe("gateway_jsonld", undefined, Effect.never);
+  const beforeHeaders = summary
+    .observe("gateway_jsonld", undefined, Effect.never)
+    .pipe(Effect.scoped);
   await Effect.runPromise(
     Effect.gen(function* () {
       const started = yield* Deferred.make<void>();
@@ -42,16 +45,16 @@ test("sums dispatched headers and reports an empty epoch at most once", async ()
               return yield* Effect.never;
             })
           )
-          .pipe(withRequestOrigin("bus_search"))
+          .pipe(withRequestOrigin("bus_search"), Effect.scoped)
       );
       yield* Deferred.await(started);
-      yield* summary.observe("show", undefined, response(200));
-      yield* summary.observe("info", undefined, response(503));
+      yield* summary.observe("show", undefined, response(200)).pipe(Effect.scoped);
+      yield* summary.observe("info", undefined, response(503)).pipe(Effect.scoped);
       yield* Fiber.interrupt(held);
       const crossing = yield* Effect.forkChild(beforeHeaders, { startImmediately: true });
       setNow(epoch + 120_000);
       yield* Fiber.interrupt(crossing);
-      yield* summary.observe("write", undefined, response(200));
+      yield* summary.observe("write", undefined, response(200)).pipe(Effect.scoped);
     })
   );
   expect(summary.snapshot().requests).toEqual([
@@ -101,6 +104,14 @@ test("sums dispatched headers and reports an empty epoch at most once", async ()
     },
   ]);
 
+  const finite = summary.timeline().series;
+  expect(
+    finite.find((row) => row.kind === "gateway_jsonld" && row.origin === "bus_search")?.bins[0]
+  ).toEqual([1, 0, 0, 0, 1, 0, 0, 1]);
+  expect(
+    finite.find((row) => row.kind === "gateway_jsonld" && row.origin === "unclassified")?.bins[0]
+  ).toEqual([1, 0, 0, 0, 0, 0, 0, 0]);
+  expect(JSON.stringify(finite)).not.toMatch(/private-marker|body-marker/);
   const empty = recording().summary;
   const lines: unknown[][] = [];
   const capture = {
@@ -129,10 +140,190 @@ test("sums dispatched headers and reports an empty epoch at most once", async ()
         requests: [],
       })}`,
     ],
+    [
+      `fluree-request-timeline ${JSON.stringify({
+        version: 1,
+        start: epoch,
+        durationMs: 120_000,
+        binMs: 5_000,
+        pid: process.pid,
+        series: [],
+      })}`,
+    ],
   ]);
   expect(makeRequestSummary(undefined, () => epoch)).toBeUndefined();
   expect(makeRequestSummary(epoch - 1, () => epoch)).toBeUndefined();
   expect(makeRequestSummary(epoch + 24 * 3_600_000, () => epoch)).toBeUndefined();
+});
+
+test("carries in open calls, counts events in their own bins and freezes at the exclusive end", async () => {
+  const { summary, setNow } = recording(epoch - 1);
+  const request = HttpClientRequest.get("https://example.invalid/private");
+  const responseAt = (offset: number) =>
+    Effect.sync(() => {
+      setNow(epoch + offset);
+      return HttpClientResponse.fromWeb(request, new Response("private"));
+    });
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const first = yield* Effect.forkChild(
+        summary
+          .observe("receipt_type", 7, responseAt(0))
+          .pipe(
+            Effect.andThen(Deferred.succeed(entered, undefined)),
+            Effect.andThen(Deferred.await(release)),
+            Effect.scoped
+          )
+      );
+      yield* Deferred.await(entered);
+      summary.hints(7, 5);
+      setNow(epoch + 4_999);
+      const received = yield* Deferred.make<void>();
+      const second = yield* Effect.forkChild(
+        summary
+          .observe("receipt_type", 7, responseAt(5_000))
+          .pipe(
+            Effect.andThen(Deferred.succeed(received, undefined)),
+            Effect.andThen(Effect.never),
+            Effect.scoped
+          )
+      );
+      yield* Deferred.await(received);
+      summary.hints(10, 9);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(first);
+      setNow(epoch + 10_000);
+      yield* Fiber.interrupt(second);
+      setNow(epoch + 119_999);
+      yield* summary.observe("receipt_type", 7, responseAt(120_000)).pipe(Effect.scoped);
+    })
+  );
+  const { series } = summary.timeline();
+  expect(series).toHaveLength(1);
+  expect(series[0]).toMatchObject({ kind: "receipt_type", incoming: 1, awaiting: 1 });
+  const bins = series[0]?.bins;
+  expect(bins).toHaveLength(24);
+  expect(bins?.[0]).toEqual([1, 1, 0, 0, 0, 0, 0, 0]);
+  expect(bins?.[1]).toEqual([0, 1, 0, 0, 0, 1, 0, 0]);
+  expect(bins?.[2]).toEqual([0, 0, 0, 0, 0, 0, 0, 1]);
+  expect(
+    bins
+      ?.slice(3, 23)
+      .flat()
+      .every((count) => count === 0)
+  ).toBe(true);
+  expect(bins?.[23]).toEqual([1, 0, 0, 0, 0, 0, 0, 0]);
+  expect(summary.snapshot().requests).toMatchObject([
+    { operation: "mailbox_history", cut: "at_observed_head", started: 1, successfulHeaders: 1 },
+    { operation: "mailbox_history", cut: "below_observed_index", started: 1, successfulHeaders: 0 },
+  ]);
+});
+
+test("separates scope failure from successful headers, header failure and subscription headers", async () => {
+  const { summary } = recording();
+  const request = HttpClientRequest.get("https://example.invalid/private");
+  const ok = Effect.sync(() => HttpClientResponse.fromWeb(request, new Response()));
+  const declined = Effect.sync(() =>
+    HttpClientResponse.fromWeb(request, new Response(null, { status: 503 }))
+  );
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* summary.observe("events_open", undefined, ok).pipe(Effect.scoped);
+      yield* summary
+        .observe("info", undefined, Effect.fail("private"))
+        .pipe(Effect.scoped, Effect.exit);
+      yield* summary
+        .observe("info", undefined, ok)
+        .pipe(Effect.andThen(Effect.fail("private")), Effect.scoped, Effect.exit);
+      yield* summary
+        .observe("info", undefined, declined)
+        .pipe(Effect.andThen(Effect.fail("private")), Effect.scoped, Effect.exit);
+    })
+  );
+  const result = summary.timeline();
+  expect(result.series).toHaveLength(1);
+  expect(result.series[0]?.bins[0]).toEqual([3, 1, 1, 1, 0, 0, 3, 0]);
+  expect(summary.snapshot().requests[0]).toMatchObject({
+    operation: "events_open",
+    successfulHeaders: 1,
+  });
+  expect(JSON.stringify(result)).not.toContain("private");
+});
+
+test("interrupting a body already open at the start closes the transport and only its original scope", async () => {
+  const { summary, setNow } = recording(epoch - 1);
+  let aborted = false;
+  const provider = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (new URL(request.url).pathname.includes("/show/")) {
+        return Response.json({ id: "incarnation-marker" });
+      }
+      request.signal.addEventListener(
+        "abort",
+        () => {
+          aborted = true;
+        },
+        { once: true }
+      );
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            // Flush a partial JSON response. Headers arrive while the decoder still needs the body.
+            controller.enqueue(new TextEncoder().encode('{"ledger":'));
+          },
+        }),
+        { headers: { "content-type": "application/json" } }
+      );
+    },
+  });
+  const until = async (ready: () => boolean) => {
+    const end = performance.now() + 2_000;
+    while (!ready() && performance.now() < end) await Bun.sleep(2);
+    expect(ready()).toBe(true);
+  };
+  const read = Effect.runFork(
+    Effect.flatMap(Ledger, (ledger) => ledger.end).pipe(
+      Effect.provide(
+        layerFluree(
+          { url: provider.url.origin, ledger: "summary:main", token: "token-marker" },
+          { existingOnly: true, requestSummary: summary }
+        )
+      ),
+      Effect.provide(FetchHttpClient.layer)
+    )
+  );
+  try {
+    const info = () => summary.timeline().series.find((row) => row.kind === "info");
+    await until(() => info()?.incoming === 1 && info()?.awaiting === 0);
+    expect(aborted).toBe(false);
+    setNow(epoch + 15_000);
+    await Effect.runPromise(Fiber.interrupt(read));
+    await until(() => aborted);
+    const row = info();
+    expect(row).toMatchObject({ incoming: 1, awaiting: 0 });
+    expect(row?.bins[3]).toEqual([0, 0, 0, 0, 0, 0, 0, 1]);
+    expect(row?.bins.flat().reduce((total, value) => total + value, 0)).toBe(1);
+    expect(summary.snapshot().requests).toEqual([]);
+    const lines: string[] = [];
+    const capture = {
+      ...globalThis.console,
+      log: (line: string) => {
+        lines.push(line);
+      },
+    };
+    setNow(epoch + 120_000);
+    await Effect.runPromise(summary.report.pipe(Effect.provideService(Console.Console, capture)));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('"requests":[]');
+    expect(lines[1]).toContain(JSON.stringify(row));
+  } finally {
+    await Effect.runPromise(Fiber.interrupt(read));
+    provider.stop(true);
+  }
 });
 
 test("counts real concurrent delivery and MCP paths without changing the MCP result", async () => {
@@ -197,7 +388,7 @@ test("counts real concurrent delivery and MCP paths without changing the MCP res
         name: "bus_run_query",
         arguments: { name: "search", args: { text: "query-marker" }, t: 7 },
       });
-      return { page, requests, rows: summary.snapshot().requests };
+      return { page, requests, rows: summary.snapshot().requests, timeline: summary.timeline() };
     } finally {
       resumeDelivery.resolve();
       await client.close();
@@ -211,6 +402,13 @@ test("counts real concurrent delivery and MCP paths without changing the MCP res
   expect(withSummary.page).toEqual(without.page);
   expect(withSummary.requests).toEqual(without.requests);
   expect(without.rows).toEqual([]);
+  expect(without.timeline.series).toEqual([]);
+  expect(withSummary.timeline.series.some((s) => s.kind === "events_open")).toBe(false);
+  expect(
+    withSummary.timeline.series.find(
+      (s) => s.kind === "gateway_jsonld" && s.origin === "bus_search"
+    )?.bins[0]
+  ).toEqual([1, 1, 0, 0, 0, 1, 0, 0]);
   expect(withSummary.rows).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -225,7 +423,7 @@ test("counts real concurrent delivery and MCP paths without changing the MCP res
       }),
     ])
   );
-  expect(JSON.stringify(withSummary.rows)).not.toMatch(
+  expect(JSON.stringify([withSummary.rows, withSummary.timeline])).not.toMatch(
     /token-marker|query-marker|incarnation-marker|summary:main/
   );
 });
