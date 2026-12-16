@@ -1,13 +1,14 @@
 import { Effect, Schema } from "effect";
 import type { LocatedPresence } from "./activity-read.ts";
 import { LedgerError, type Message } from "./domain.ts";
+import { assertions } from "./FlureeHistory.ts";
 import { type LocatedSlice, messageIri } from "./Ledger.ts";
 
 type IO<A> = Effect.Effect<A, LedgerError>;
 type Body = Record<string, unknown>;
 const Rows = Schema.Array(Schema.Tuple([Schema.String, Schema.String, Schema.Int]));
 const Slots = Schema.Array(Schema.Tuple([Schema.String, Schema.Int]));
-const where = [{ "@id": "?m", "bus:json": { "@value": "?json", "@t": "?t", "@op": true } }];
+const where = assertions("json");
 const select = ["?m", "?json", "?t"];
 const invalid = () =>
   new LedgerError({ message: "The mailbox carrier inventory is inconsistent." });

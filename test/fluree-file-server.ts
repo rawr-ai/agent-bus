@@ -21,7 +21,8 @@ let serverNumber = 0;
 
 /** One owned, authenticated file-backed server. Stop it in the owning suite's afterAll. */
 export const startFileFlureeServer = async (
-  initialExecutable?: string
+  initialExecutable?: string,
+  reindexMinBytes?: number
 ): Promise<FileFlureeServer> => {
   const work = mkdtempSync(join(tmpdir(), "agent-bus-file-fluree-"));
   const number = ++serverNumber;
@@ -97,6 +98,7 @@ export const startFileFlureeServer = async (
           `127.0.0.1:${port}`,
           "--",
           "--cors-enabled=false",
+          ...(reindexMinBytes === undefined ? [] : [`--reindex-min-bytes=${reindexMinBytes}`]),
           ...auth,
         ],
         { cwd: work, stdout: "ignore", stderr: "ignore" }

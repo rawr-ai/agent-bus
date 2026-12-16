@@ -9,6 +9,13 @@ import {
   presencesOf,
 } from "./activity-read.ts";
 import { LedgerError, type Message, MessageJson } from "./domain.ts";
+import {
+  assertions,
+  candidateEvents,
+  changedRoutes,
+  messageTypes,
+  routingEvents,
+} from "./FlureeHistory.ts";
 import { makeFlureeMailbox } from "./FlureeMailbox.ts";
 import {
   makeOwnership,
@@ -64,6 +71,7 @@ export interface FlureeConfig {
 }
 
 const BUS = "https://rawr.ai/ns/agent-bus#";
+const RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 const context = { bus: BUS, xsd: "http://www.w3.org/2001/XMLSchema#" };
 const iri = (value: string) => ({ "@type": "@id", "@value": value });
 
@@ -170,15 +178,30 @@ const Tip = Schema.Struct({
 const Rows = Schema.Array(
   Schema.Tuple([Schema.String, Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))])
 );
-const CandidateRows = Schema.Array(Schema.Tuple([Schema.String, Schema.Int, Schema.Boolean]));
-const RoutingRows = Schema.Array(
-  Schema.Tuple([
-    Schema.String,
-    Schema.String,
-    Schema.Unknown,
-    Schema.Int,
-    Schema.Boolean,
-    Schema.Unknown,
+const CandidateRow = Schema.Tuple([Schema.String, Schema.Int, Schema.Boolean]);
+const CandidateRows = Schema.Array(CandidateRow);
+const routingFields = ["id", "from", "to"];
+const routeValue = [Schema.Unknown, Schema.Int, Schema.Boolean, Schema.Unknown] as const;
+const RoutingRow = Schema.Tuple([Schema.String, Schema.String, ...routeValue]);
+const RoutingRows = Schema.Array(RoutingRow);
+const ChangedRows = Schema.Array(Schema.Tuple([Schema.String, Schema.Int]));
+const CandidateHistoryRows = Schema.Array(
+  Schema.Union([
+    Schema.Tuple([
+      Schema.String,
+      Schema.Literals([RDF_TYPE, "rdf:type", "@type"]),
+      Schema.Literals(["bus:Message", `${BUS}Message`]),
+      Schema.Int,
+      Schema.Boolean,
+      Schema.Literal("@id"),
+      Schema.Literal(true),
+    ]),
+    Schema.Tuple([
+      Schema.String,
+      Schema.Literals(routingFields.flatMap((field) => [`bus:${field}`, `${BUS}${field}`])),
+      ...routeValue,
+      Schema.Literal(false),
+    ]),
   ])
 );
 const PointerRows = Schema.Array(Schema.Tuple([Schema.String]));
@@ -889,14 +912,14 @@ export const layerFluree = (
           });
         }
         const entries = [];
-        // Each message is its own commit, so a window of commits bounds each response.
+        // Limit the commit range. Multiple entries can still share a transaction.
         for (let start = from + 1; start <= head; start += READ_WINDOW) {
           const stop = Math.min(head, start + READ_WINDOW - 1);
           const rows = yield* query("message_history", start, {
             from: `${config.ledger}@t:${start}`,
             to: `${config.ledger}@t:${stop}`,
             select: ["?json", "?t"],
-            where: [{ "@id": "?m", "bus:json": { "@value": "?json", "@t": "?t", "@op": true } }],
+            where: assertions("json"),
             orderBy: "?t",
           }).pipe(Effect.flatMap(decode(Rows)));
           for (const [text, t] of rows) {
@@ -962,7 +985,7 @@ export const layerFluree = (
           head,
           {
             select: ["?to", "?t"],
-            where: [{ "@id": "?m", "bus:to": { "@value": "?to", "@t": "?t", "@op": true } }],
+            where: assertions("to"),
             orderBy: [["desc", "?t"]],
             limit: 512,
           },
@@ -1040,7 +1063,7 @@ export const layerFluree = (
 
       const routeOverflow = capacity(JSONLD_RESPONSE_BYTES);
       const routes = (
-        kind: "route_changes" | "candidate_routes" | "targeted_routes",
+        kind: "candidate_routes" | "targeted_routes",
         start: number,
         stop: number,
         subjects?: ReadonlyArray<string>
@@ -1050,15 +1073,10 @@ export const layerFluree = (
           start,
           stop,
           {
-            select: ["?m", "?p", "?value", "?t", "?op", "?datatype"],
+            ...routingEvents,
             ...(subjects === undefined
               ? {}
               : { values: [["?m"], subjects.map((subject) => [iri(subject)])] }),
-            where: [
-              ["values", ["?p", ["id", "from", "to"].map((p) => iri(`bus:${p}`))]],
-              { "@id": "?m", "?p": { "@value": "?value", "@t": "?t", "@op": "?op" } },
-              ["bind", "?datatype", "(datatype ?value)"],
-            ],
           },
           JSONLD_RESPONSE_BYTES,
           routeOverflow
@@ -1068,25 +1086,63 @@ export const layerFluree = (
           Effect.gen(function* () {
             if (cut.head <= from || cut.head - from > READ_WINDOW) return undefined;
             yield* checkEntryCut(from, cut);
-            const changed = yield* routes("route_changes", from + 1, cut.head).pipe(
+            const changed = yield* entryHistory(
+              "route_changes",
+              from + 1,
+              cut.head,
+              changedRoutes,
+              JSONLD_RESPONSE_BYTES,
+              routeOverflow
+            ).pipe(
+              Effect.flatMap(decode(ChangedRows)),
               Effect.catchIf(
                 (error) => error === routeOverflow,
                 () => Effect.succeed(undefined)
               )
             );
             if (changed === undefined) return undefined;
-            if (changed.some(([, , , t]) => t <= from || t > cut.head))
-              return yield* invalidResponse();
+            if (changed.some(([, t]) => t <= from || t > cut.head)) return yield* invalidResponse();
             yield* checkEntryCut(from, cut);
             return [...new Set(changed.map(([subject]) => subject))];
           })
         ).pipe(Effect.withSpan("Ledger.mailboxRouteSubjectsAt"));
+      // In one window the two branches have identical time and visibility bounds.
+      const combinedWindow = (start: number, stop: number) =>
+        Effect.gen(function* () {
+          const rows = yield* entryHistory(
+            "candidate_events",
+            start,
+            stop,
+            candidateEvents,
+            JSONLD_RESPONSE_BYTES,
+            routeOverflow
+          ).pipe(Effect.flatMap(decode(CandidateHistoryRows)));
+          const typed: Array<typeof CandidateRow.Type> = [];
+          const routing: Array<typeof RoutingRow.Type> = [];
+          for (const [subject, predicate, value, t, asserted, datatype, isType] of rows) {
+            if (t < start || t > stop) return yield* invalidResponse();
+            if (isType === true) typed.push([subject, t, asserted]);
+            else routing.push([subject, predicate, value, t, asserted, datatype]);
+          }
+          return { typed, routing };
+        });
       const mailboxCandidatesAt = (from: number, cut: Pin) =>
         bounded(
           Effect.gen(function* () {
             yield* checkEntryCut(from, cut);
+            const { head } = cut;
+            // Only a capacity error permits a retry with separate projections.
+            const combined =
+              head > from && head - from <= READ_WINDOW
+                ? yield* combinedWindow(from + 1, head).pipe(
+                    Effect.catchIf(
+                      (error) => error === routeOverflow,
+                      () => Effect.succeed(undefined)
+                    )
+                  )
+                : undefined;
             const types = historyWindows(
-              cut.head,
+              head,
               READ_WINDOW,
               unfiltered,
               (start, stop) =>
@@ -1094,22 +1150,7 @@ export const layerFluree = (
                   "candidate_types",
                   start,
                   stop,
-                  {
-                    select: ["?m", "?t", "?op"],
-                    // Filtering the matched type preserves @t and @op; prebinding ?type does not.
-                    where: [
-                      {
-                        "@id": "?m",
-                        "http://www.w3.org/1999/02/22-rdf-syntax-ns#type": {
-                          "@type": "@id",
-                          "@value": "?type",
-                          "@t": "?t",
-                          "@op": "?op",
-                        },
-                      },
-                      ["filter", `(= ?type <${BUS}Message>)`],
-                    ],
-                  },
+                  messageTypes,
                   JSONLD_RESPONSE_BYTES,
                   routeOverflow
                 ).pipe(Effect.flatMap(decode(CandidateRows))),
@@ -1118,7 +1159,7 @@ export const layerFluree = (
               invalidResponse
             );
             const broad = historyWindows(
-              cut.head,
+              head,
               READ_WINDOW,
               unfiltered,
               (start, stop) => routes("candidate_routes", start, stop),
@@ -1128,13 +1169,15 @@ export const layerFluree = (
             );
             const candidates = yield* scanMailboxCandidates(
               from,
-              cut.head,
+              head,
               READ_WINDOW,
-              types,
-              (start, stop, subjects) =>
-                subjects === undefined
-                  ? broad(start, stop)
-                  : routes("targeted_routes", start, stop, subjects),
+              combined ? () => Effect.succeed(combined.typed) : types,
+              combined
+                ? () => Effect.succeed(combined.routing)
+                : (start, stop, subjects) =>
+                    subjects === undefined
+                      ? broad(start, stop)
+                      : routes("targeted_routes", start, stop, subjects),
               routeOverflow,
               invalidResponse
             );

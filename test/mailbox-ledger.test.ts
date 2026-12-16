@@ -2328,6 +2328,55 @@ describe("mailbox Fluree boundaries", () => {
     });
   });
 
+  test("a route asserted and removed before the type is damage only within the candidate window", async () => {
+    const config = await freshLedger("mailbox-pre-type-route");
+    const store = await handle(layerFluree(config).pipe(Layer.provide(platform)) as LedgerLayer);
+    const before = await store.cut();
+    const later = message();
+    const subject = messageIri(later.id);
+    const ctx = { bus: "https://rawr.ai/ns/agent-bus#" };
+    const stray = { "@id": subject, "bus:to": "other/stray" };
+    await insertRaw(config, { "@context": ctx, ...stray });
+    const removed = await flureeFetch(
+      `/v1/fluree/update?ledger=${encodeURIComponent(config.ledger)}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ "@context": ctx, where: stray, delete: stray }),
+      }
+    );
+    expect(removed.ok).toBe(true);
+    await removed.arrayBuffer();
+    const afterRemoval = await store.cut();
+    // Local filtering would give the same candidates but overflow this transport.
+    await insertRaw(config, {
+      "@context": ctx,
+      "@id": "urn:unrelated",
+      "bus:to": "x".repeat(16 * 1024),
+    });
+    await store.append(later);
+    const afterType = await store.cut();
+
+    const relay = boundary(config.url, { queryResponseBytes: () => 4096 });
+    cleanups.push(() => relay.stop());
+    const observed = await handle(
+      layerFluree({ ...config, url: relay.url }).pipe(Layer.provide(platform)) as LedgerLayer
+    );
+    const queries = relay.queries();
+    expect(await observed.candidates(before.head, afterType)).toEqual([
+      { subject, end: afterType.head },
+    ]);
+    expect(relay.queries() - queries).toBe(1);
+    expect(await store.checked(before.head, afterType)).toEqual({
+      entries: [],
+      damage: afterType.head,
+    });
+    expect(await store.checked(afterRemoval.head, afterType)).toEqual({
+      entries: [{ message: later, end: afterType.head }],
+      damage: undefined,
+    });
+  });
+
   test("a fresh guarded write exposes matching routing, including a deliberately empty audience", async () => {
     const config = await freshLedger("mailbox-guarded-routing");
     const store = await handle(layerFluree(config).pipe(Layer.provide(platform)) as LedgerLayer);

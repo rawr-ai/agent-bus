@@ -7,7 +7,7 @@ import { Message, MessageJson } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import type { Pin } from "../src/Query.ts";
-import { freshLedger, insertRaw } from "./fluree-server.ts";
+import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 const inbox = "codex/advance";
@@ -44,6 +44,8 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
     routes: [],
   };
   const presenceHeads: number[] = [];
+  let changedRouteSubjects: ReadonlyArray<string> | undefined;
+  let acknowledgements = 0;
   let wrongCommitAt: number | undefined;
   let refuseConfirmation = false;
   const controlled = Layer.effect(
@@ -80,16 +82,27 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
           ),
         mailboxRouteSubjectsAt: (from, cut) =>
           Effect.sync(() => scans.routes.push([from, cut.head])).pipe(
-            Effect.andThen(routes(from, cut))
+            Effect.andThen(routes(from, cut)),
+            Effect.tap((subjects) =>
+              Effect.sync(() => {
+                changedRouteSubjects = subjects;
+              })
+            )
+          ),
+        appendMailboxAck: (record, cut) =>
+          Effect.sync(() => acknowledgements++).pipe(
+            Effect.andThen(base.appendMailboxAck(record, cut))
           ),
       });
     })
   ).pipe(Layer.provideMerge(store));
-  const runtime = ManagedRuntime.make(
-    Bus.layer("advance-fixture").pipe(Layer.provideMerge(controlled), Layer.provide(platform))
-  );
-  const bus = <A, E>(fn: (service: Bus.Bus["Service"]) => Effect.Effect<A, E>) =>
-    runtime.runPromise(Effect.flatMap(Bus.Bus, fn));
+  const makeRuntime = () =>
+    ManagedRuntime.make(
+      Bus.layer("advance-fixture").pipe(Layer.provideMerge(controlled), Layer.provide(platform))
+    );
+  const runtime = makeRuntime();
+  const bus = <A, E>(fn: (service: Bus.Bus["Service"]) => Effect.Effect<A, E>, on = runtime) =>
+    on.runPromise(Effect.flatMap(Bus.Bus, fn));
   const head = () => runtime.runPromise(Effect.flatMap(Ledger, (ledger) => ledger.end));
   const mailbox = (address = inbox) =>
     runtime.runPromise(
@@ -101,22 +114,24 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
     );
   let nudges = 0;
   let idle = 0;
-  const deliver = () =>
-    bus((service) =>
-      service.deliverWake(
-        inbox,
-        ({ messages, unread, cursor }) =>
-          Effect.sync(() => {
-            nudges++;
-            return { eligible: messages.map(({ id }) => id), unread, cursor };
-          }),
-        {
-          idle: () =>
+  const deliver = (on = runtime) =>
+    bus(
+      (service) =>
+        service.deliverWake(
+          inbox,
+          ({ messages, unread, cursor }) =>
             Effect.sync(() => {
-              idle++;
+              nudges++;
+              return { eligible: messages.map(({ id }) => id), unread, cursor };
             }),
-        }
-      )
+          {
+            idle: () =>
+              Effect.sync(() => {
+                idle++;
+              }),
+          }
+        ),
+      on
     );
   const expectScans = (ranges: Array<Range>, routes: Array<Range> = []) => {
     expect(scans.carriers.splice(0)).toEqual(ranges);
@@ -170,9 +185,10 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
 
     const ambient = fixtureId(10);
     const sibling = node(fixtureId(20), [siblingRecipient]);
+    const lowSibling = node(fixtureId(5), [siblingRecipient]);
     await insertRaw(config, {
       "@context": sibling["@context"],
-      "@graph": [node(ambient, [`#${topic}`]), sibling],
+      "@graph": [node(ambient, [`#${topic}`]), sibling, lowSibling],
     });
     const originalGroup = await head();
     const boundary = position + 500;
@@ -251,23 +267,54 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
     expect(await deliver()).toEqual(pending);
     expectScans([[position, low]], [[advanced, low]]);
 
-    const response = await fetch(
-      `${config.url}/v1/fluree/update?ledger=${encodeURIComponent(config.ledger)}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${config.token}` },
-        body: JSON.stringify({
-          "@context": sibling["@context"],
-          delete: { "@id": sibling["@id"], "bus:to": siblingRecipient },
-        }),
-      }
-    );
-    await response.arrayBuffer();
-    expect(response.ok).toBe(true);
-    const damaged = low + 1;
-    await expect(deliver()).rejects.toThrow(`The complete mailbox group at t=${originalGroup}`);
+    const retractRecipient = async (subject: string, recipient: string) => {
+      const response = await flureeFetch(
+        `/v1/fluree/update?ledger=${encodeURIComponent(config.ledger)}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            "@context": sibling["@context"],
+            delete: { "@id": subject, "bus:to": recipient },
+          }),
+        }
+      );
+      await response.arrayBuffer();
+      expect(response.ok).toBe(true);
+    };
+    // The closed proof covers this typed sibling even though its mail never went to the inbox.
+    // Both edits occur between wakes, restoring the original route at the final cut.
+    await insertRaw(config, {
+      "@context": sibling["@context"],
+      "@id": lowSibling["@id"],
+      "bus:to": inbox,
+    });
+    await retractRecipient(lowSibling["@id"], inbox);
+    const restored = low + 2;
+    expect(await head()).toBe(restored);
+
+    const damage = `The complete mailbox group at t=${originalGroup}`;
+    await expect(deliver()).rejects.toThrow(damage);
+    expect(changedRouteSubjects).toEqual([lowSibling["@id"]]);
+    expectScans([[position, restored]], [[low, restored]]);
+
+    const cold = makeRuntime();
+    try {
+      await expect(deliver(cold)).rejects.toThrow(damage);
+      expectScans([[position, restored]]);
+    } finally {
+      await cold.dispose();
+    }
+    expect({ nudges, idle, acknowledgements }).toEqual({ nudges: 4, idle: 0, acknowledgements: 0 });
+    expect(await mailbox()).toEqual(start);
+    expect(await head()).toBe(restored);
+
+    await retractRecipient(sibling["@id"], siblingRecipient);
+    const damaged = restored + 1;
+    await expect(deliver()).rejects.toThrow(damage);
     expectScans([[position, damaged]], [[low, damaged]]);
-    expect({ nudges, idle }).toEqual({ nudges: 4, idle: 0 });
+    expect(changedRouteSubjects?.slice().sort()).toEqual([lowSibling["@id"], sibling["@id"]]);
+    expect({ nudges, idle, acknowledgements }).toEqual({ nudges: 4, idle: 0, acknowledgements: 0 });
     expect(await mailbox()).toEqual(start);
   } finally {
     await runtime.dispose();
