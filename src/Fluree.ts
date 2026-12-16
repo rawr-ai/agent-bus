@@ -1192,9 +1192,14 @@ export const layerFluree = (
           if (ticket.ready !== ready && previousPresence?.commit !== commit)
             yield* ticket.ready.await;
           const cached = previousPresence;
-          if (cached?.commit === commit && (yield* confirmedPresenceCut(cut, commit))) {
-            const response = yield* decodeJsonBody(cached.bytes);
-            return Option.some({ response, bytes: cached.bytes, alreadyConfirmed: true, ticket });
+          if (cached?.commit === commit && cached.head === cut.head) {
+            // presenceAt checks genesis before reading the tip and again after decoding.
+            // Inside that pair, independently resolve the observed height on every reuse.
+            const shown = yield* Effect.option(showCommit(cut.head));
+            if (Option.isSome(shown) && shown.value.id === commit) {
+              const response = yield* decodeJsonBody(cached.bytes);
+              return Option.some({ response, bytes: cached.bytes, alreadyConfirmed: true, ticket });
+            }
           }
           if (
             cached?.transferable &&
@@ -1579,34 +1584,39 @@ export const layerFluree = (
             Effect.map((response) => response.t)
           )
         );
+      const unavailableCommit = () =>
+        new LedgerError({ message: "Cannot establish the native commit at this pin." });
+      const showCommit = (t: number) =>
+        Effect.gen(function* () {
+          const raw = yield* bounded(
+            guardedSend(
+              "show",
+              HttpClientRequest.get(`${api}/show/${ledger}?commit=t:${t}`),
+              JSONLD_RESPONSE_BYTES,
+              t
+            )
+          );
+          const native = yield* decode(NativeCommit)(raw);
+          if (
+            native.t !== t ||
+            !/^b[a-z2-7]+$/.test(native.id) ||
+            (t === 1 && native.id !== instance)
+          )
+            return yield* unavailableCommit();
+          return { id: native.id, raw };
+        });
       const checkedCommitAt = (source: Pin) =>
         Effect.gen(function* () {
-          const unavailable = () =>
-            new LedgerError({ message: "Cannot establish the native commit at this pin." });
           if (
             !Number.isSafeInteger(source.head) ||
             source.head < 1 ||
             source.incarnation !== instance ||
             (yield* bounded(guardedIncarnation)) !== instance
           )
-            return yield* unavailable();
-          const raw = yield* bounded(
-            guardedSend(
-              "show",
-              HttpClientRequest.get(`${api}/show/${ledger}?commit=t:${source.head}`),
-              JSONLD_RESPONSE_BYTES,
-              source.head
-            )
-          );
-          const native = yield* decode(NativeCommit)(raw);
-          if (
-            native.t !== source.head ||
-            !/^b[a-z2-7]+$/.test(native.id) ||
-            (native.t === 1 && native.id !== instance) ||
-            (yield* bounded(guardedIncarnation)) !== instance
-          )
-            return yield* unavailable();
-          return { id: native.id, raw };
+            return yield* unavailableCommit();
+          const native = yield* showCommit(source.head);
+          if ((yield* bounded(guardedIncarnation)) !== instance) return yield* unavailableCommit();
+          return native;
         }).pipe(Effect.withSpan("Ledger.sourceCommitAt"));
       const sourceCommitAt = (source: Pin) =>
         checkedCommitAt(source).pipe(Effect.map(({ id }) => id));
