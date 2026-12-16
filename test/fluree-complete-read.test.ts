@@ -126,35 +126,49 @@ const fixture = () => {
         if (fields === '["?m","?t","?op"]') {
           return Response.json(selected.map(([json, t]) => [messageRow(json, t).subject, t, true]));
         }
-        if (fields === '["?m","?p","?value","?t","?op","?datatype"]') {
+        const combined = fields === '["?m","?p","?value","?t","?op","?datatype","?isType"]';
+        if (combined || fields === '["?m","?p","?value","?t","?op","?datatype"]') {
           const subjectBindings =
             typeof query === "object" && query !== null && "values" in query
               ? JSON.stringify(query.values)
               : undefined;
-          return Response.json(
-            selected.flatMap(([json, t]) => {
-              const { subject, id, from, to } = messageRow(json, t);
-              if (
-                (subjectBindings !== undefined &&
-                  !subjectBindings.includes(JSON.stringify(subject))) ||
-                id === undefined ||
-                from === undefined ||
-                to === undefined
-              )
-                return [];
-              const values = [["id", id], ["from", from], ...to.map((to) => ["to", to])];
-              return values.map(([predicate, value]) => [
-                subject,
-                `bus:${predicate}`,
-                value,
+          const types = combined
+            ? selected.map(([json, t]) => [
+                messageRow(json, t).subject,
+                "rdf:type",
+                "bus:Message",
                 t,
                 true,
-                "xsd:string",
-              ]);
-            })
-          );
+                "@id",
+                true,
+              ])
+            : [];
+          const routes = selected.flatMap(([json, t]) => {
+            const { subject, id, from, to } = messageRow(json, t);
+            if (
+              (subjectBindings !== undefined &&
+                !subjectBindings.includes(JSON.stringify(subject))) ||
+              id === undefined ||
+              from === undefined ||
+              to === undefined
+            )
+              return [];
+            const values = [["id", id], ["from", from], ...to.map((to) => ["to", to])];
+            return values.map(([predicate, value]) => [
+              subject,
+              `bus:${predicate}`,
+              value,
+              t,
+              true,
+              "xsd:string",
+              ...(combined ? [false] : []),
+            ]);
+          });
+          return Response.json([...types, ...routes]);
         }
-        return Response.json(selected);
+        return fields === '["?json","?t"]'
+          ? Response.json(selected)
+          : new Response(null, { status: 400 });
       }
       if (path.endsWith("/events"))
         return new Response("", { headers: { "content-type": "text/event-stream" } });

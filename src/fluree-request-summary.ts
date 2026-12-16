@@ -50,6 +50,7 @@ const historyKinds = [
   "candidate_routes",
   "targeted_routes",
   "candidate_types",
+  "candidate_events",
   "recent_recipients",
   "carriers",
 ] as const;
