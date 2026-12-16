@@ -994,10 +994,12 @@ describe("codex delivery", () => {
   const fakeDaemon = () => {
     const daemonState = {
       answer: "loaded" as Borrowed | "fails" | "times out",
+      blocked: undefined as "pending" | "full" | undefined,
       borrows: [] as Array<string>,
       gate: undefined as Deferred.Deferred<void> | undefined,
     };
     const daemon: Daemon = {
+      blocked: () => daemonState.blocked,
       borrow: (threadId) =>
         Effect.gen(function* () {
           daemonState.borrows.push(threadId);
@@ -1956,6 +1958,37 @@ describe("codex delivery", () => {
       })
     ));
 
+  test("a resident recheck skipped by a timeout keeps priority without a queue helper", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, daemonState, queueState, deliver, send } = yield* setup;
+        yield* bus.join({
+          address: "codex/c",
+          runtime: "codex",
+          session: "t-2",
+          cwd: process.cwd(),
+          codexThreadId: "t-2",
+        });
+        yield* bus.publish({
+          from: "claude/b",
+          session: sid("claude/b"),
+          to: ["codex/c"],
+          body: "hi",
+        });
+        daemonState.answer = "resident";
+        yield* deliver;
+        yield* TestClock.adjust("6 seconds");
+        yield* send("fresh");
+        daemonState.answer = "times out";
+        yield* deliver;
+        expect(queueState.opened).toBe(3);
+        daemonState.answer = "loaded";
+        yield* TestClock.adjust("30 seconds");
+        yield* deliver;
+        expect(daemonState.borrows).toEqual(["t-1", "t-2", "t-1", "t-2", "t-1"]);
+      })
+    ));
+
   test.each(["times out", "resident"] as const)(
     "a taken hint is not reposted early after a borrow that returns %s",
     (answer) =>
@@ -2041,6 +2074,65 @@ describe("codex delivery", () => {
         })
       )
   );
+
+  test.each(["pending", "full"] as const)(
+    "unchanged mail opens no early helper while %s and is rechecked when capacity returns",
+    (reason) =>
+      run(
+        Effect.gen(function* () {
+          const { daemonState, queueState, deliver, waiting, runNext, send, bus } = yield* setup;
+          daemonState.answer = reason;
+          daemonState.blocked = reason;
+          yield* deliver;
+          expect(waiting("t-1")).toHaveLength(1);
+          expect(queueState.opened).toBe(1);
+          for (let i = 0; i < 5; i++) {
+            yield* TestClock.adjust("15 seconds");
+            yield* deliver;
+          }
+          expect(queueState.opened).toBe(1);
+          expect(daemonState.borrows).toEqual(["t-1"]);
+          runNext("t-1");
+          yield* send("new");
+          yield* deliver;
+          expect(queueState.opened).toBe(2);
+          expect(waiting("t-1")).toHaveLength(1);
+          yield* TestClock.adjust("5 minutes");
+          yield* deliver;
+          expect(queueState.opened).toBe(3);
+          expect(waiting("t-1")).toHaveLength(1);
+          daemonState.blocked = undefined;
+          daemonState.answer = "loaded";
+          yield* deliver;
+          expect(queueState.opened).toBe(4);
+          expect(daemonState.borrows).toHaveLength(4);
+          expect(waiting("t-1")).toHaveLength(1);
+          daemonState.blocked = reason;
+          yield* bus.read({ address: "codex/a", session: "t-1" });
+          yield* deliver;
+          expect(waiting("t-1")).toEqual([]);
+        })
+      )
+  );
+
+  test("a deferred hint taken by another client is not reposted on early recovery", () =>
+    run(
+      Effect.gen(function* () {
+        const { daemonState, queueState, deliver, runNext, waiting } = yield* setup;
+        daemonState.answer = "pending";
+        yield* deliver;
+        daemonState.blocked = "pending";
+        runNext("t-1");
+        yield* deliver;
+        expect(queueState.opened).toBe(1);
+        daemonState.blocked = undefined;
+        daemonState.answer = "loaded";
+        yield* deliver;
+        expect(queueState.opened).toBe(2);
+        expect(waiting("t-1")).toEqual([]);
+        expect(daemonState.borrows).toEqual(["t-1"]);
+      })
+    ));
 
   test("a failed borrow leaves the mail uncovered, and the retry borrows without a second nudge", () =>
     run(
@@ -2736,7 +2828,10 @@ describe("codex thread eligibility", () => {
 
 describe("codex daemon borrow", () => {
   /** A Unix socket path short enough for macOS's limit, whatever the temp directory. */
-  const socketPath = () => join(mkdtempSync("/tmp/ab-"), "d.sock");
+  const socketRoot = mkdtempSync("/tmp/ab-");
+  let socketId = 0;
+  const socketPath = () => join(socketRoot, `d-${++socketId}.sock`);
+  afterAll(() => rmSync(socketRoot, { recursive: true, force: true }));
 
   /**
    * A stand-in daemon on a Unix socket: WebSocket JSON-RPC at `/rpc`. It
@@ -2745,12 +2840,13 @@ describe("codex daemon borrow", () => {
   const standIn = (
     answer: (
       method: string,
-      count: number
-    ) => { result: unknown } | { error: { message: string } } | "silent",
+      count: number,
+      threadId: string
+    ) => { result: unknown } | { error: { message: string } } | "silent" | "disconnect",
     socket = socketPath(),
     listing: (count: number) => unknown = () => ({ data: [], nextCursor: null })
   ) => {
-    const late: Array<() => void> = [];
+    const late: Array<(reply?: { result: unknown } | { error: { message: string } }) => void> = [];
     const requests: Array<{ method: string; params?: unknown }> = [];
     const counts = new Map<string, number>();
     const state = { open: 0 };
@@ -2771,7 +2867,7 @@ describe("codex daemon borrow", () => {
           const message = JSON.parse(String(data)) as {
             id?: number;
             method: string;
-            params?: unknown;
+            params?: { threadId?: string };
           };
           requests.push({ method: message.method, params: message.params });
           if (message.id === undefined) return;
@@ -2782,20 +2878,32 @@ describe("codex daemon borrow", () => {
               ? { result: {} }
               : message.method === "thread/loaded/list"
                 ? { result: listing(count) }
-                : answer(message.method, count);
+                : answer(message.method, count, message.params?.threadId ?? "");
+          if (reply === "disconnect") return ws.close();
           if (reply === "silent")
-            late.push(() =>
-              ws.send(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {} }))
+            late.push(
+              (
+                answer: { result: unknown } | { error: { message: string } } = ok(
+                  message.method,
+                  count,
+                  message.params?.threadId ?? ""
+                )
+              ) => ws.send(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...answer }))
             );
           if (reply !== "silent")
             ws.send(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...reply }));
         },
       },
     });
-    return { socket, requests, state, late, stop: () => server.stop(true) };
+    const disconnected = Effect.gen(function* () {
+      for (let i = 0; state.open > 0 && i < 150; i++) yield* Effect.sleep("10 millis");
+      expect(state.open).toBe(0);
+    });
+    return { socket, requests, state, late, disconnected, stop: () => server.stop(true) };
   };
-  const ok = (method: string) => ({
-    result: method === "thread/unsubscribe" ? { status: "unsubscribed" } : { thread: {} },
+  const ok = (method: string, _count = 1, threadId = "t-1") => ({
+    result:
+      method === "thread/unsubscribe" ? { status: "unsubscribed" } : { thread: { id: threadId } },
   });
   const refuse = (message: string) => ({ error: { message } });
   const notStarted = Effect.fail(
@@ -2869,8 +2977,8 @@ describe("codex daemon borrow", () => {
   );
 
   test("silent loads stay bounded across cycles until a late answer frees a slot", async () => {
-    const server = standIn((method, n) =>
-      method === "thread/resume" && n <= 4 ? "silent" : ok(method)
+    const server = standIn((method, n, threadId) =>
+      method === "thread/resume" && n <= 4 ? "silent" : ok(method, n, threadId)
     );
     try {
       await Effect.runPromise(
@@ -2899,6 +3007,9 @@ describe("codex daemon borrow", () => {
             for (let i = 0; server.state.open === 4 && i < 100; i++)
               yield* Effect.sleep("10 millis");
             expect(server.state.open).toBe(3);
+            expect(server.requests.filter((r) => r.method === "thread/unsubscribe")).toEqual([
+              { method: "thread/unsubscribe", params: { threadId: "blocked-0" } },
+            ]);
             expect(yield* daemon.borrow("new")).toBe("loaded");
           })
         )
@@ -2909,6 +3020,131 @@ describe("codex daemon borrow", () => {
       server.stop();
     }
   });
+
+  /** The deliverer stays alive until the last assertion, independently of each caller. */
+  const withBorrower = async (
+    answer: Parameters<typeof standIn>[0],
+    check: (server: ReturnType<typeof standIn>, daemon: Daemon) => Effect.Effect<void, CodexError>,
+    timeout = 150,
+    grace = 100
+  ) => {
+    const server = standIn(answer);
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const daemon = daemonBorrower({
+              socket: server.socket,
+              start: notStarted,
+              scope: yield* Effect.scope,
+              timeout: Duration.millis(timeout),
+              grace: Duration.millis(grace),
+            });
+            yield* check(server, daemon);
+          })
+        )
+      );
+    } finally {
+      await server.stop();
+    }
+  };
+  test.each([
+    ["confirmed", { result: { status: "unsubscribed" } }, false],
+    ["unrecognized", { result: { status: "unknown" } }, true],
+    ["missing status", { result: {} }, true],
+    ["refused", refuse("overloaded"), true],
+    ["silent", "silent", true],
+  ] as const)(
+    "a lost resume reply closes its own socket with %s cleanup while the deliverer lives",
+    (_, cleanup, uncertain) =>
+      withBorrower(
+        (method) => (method === "thread/resume" ? "silent" : cleanup),
+        (server, daemon) =>
+          Effect.gen(function* () {
+            const result = yield* Effect.result(daemon.borrow("lost"));
+            expect(result._tag === "Failure" && result.failure.message).toContain("no answer");
+            expect(yield* daemon.borrow("lost")).toBe("pending");
+            yield* server.disconnected;
+            expect(server.requests.filter((r) => r.method.startsWith("thread/"))).toMatchObject([
+              { method: "thread/loaded/list" },
+              { method: "thread/resume", params: { threadId: "lost" } },
+              { method: "thread/unsubscribe", params: { threadId: "lost" } },
+            ]);
+            expect(daemon.blocked?.("lost")).toBe(uncertain ? "pending" : undefined);
+            if (uncertain) expect(yield* daemon.borrow("lost")).toBe("pending");
+            expect(daemon.blocked?.("other")).toBeUndefined();
+          })
+      )
+  );
+
+  test("four unconfirmed disconnects leave no sockets and no fifth load", () => {
+    const malformed = [null, {}, { thread: {} }, { thread: { id: "other" } }];
+    return withBorrower(
+      (method, count) =>
+        method === "thread/resume"
+          ? { result: malformed[count - 1] }
+          : { result: { status: "notSubscribed" } },
+      (server, daemon) =>
+        Effect.gen(function* () {
+          for (let i = 0; i < 4; i++)
+            expect((yield* Effect.result(daemon.borrow("uncertain-" + i)))._tag).toBe("Failure");
+          yield* server.disconnected;
+          expect(yield* daemon.borrow("uncertain-0")).toBe("pending");
+          expect(yield* daemon.borrow("fifth")).toBe("full");
+          expect(server.requests.filter((r) => r.method === "thread/resume")).toHaveLength(4);
+          expect(server.requests.filter((r) => r.method === "thread/unsubscribe")).toHaveLength(4);
+        })
+    );
+  });
+
+  test.each(["late", "different"])("a %s thread id arriving during cleanup is checked", (id) =>
+    withBorrower(
+      () => "silent",
+      (server, daemon) =>
+        Effect.gen(function* () {
+          expect((yield* Effect.result(daemon.borrow("late")))._tag).toBe("Failure");
+          for (let i = 0; server.late.length < 2 && i < 100; i++) yield* Effect.sleep("5 millis");
+          expect(server.late).toHaveLength(2);
+          // Invalid replies must neither count as settlement nor discard the real reply.
+          server.late[0]?.({ result: { thread: { id: "invalid" } } });
+          server.late[0]?.({ result: { thread: { id } } });
+          server.late[1]?.(refuse("overloaded"));
+          yield* server.disconnected;
+          expect(daemon.blocked?.("late")).toBe(id === "late" ? undefined : "pending");
+          expect(server.requests.filter((r) => r.method === "thread/unsubscribe")).toHaveLength(1);
+        }),
+      250
+    )
+  );
+
+  test("a peer disconnect while awaiting a resume still permits a fresh residency check", () =>
+    withBorrower(
+      (method, count, id) =>
+        method === "thread/resume" && count === 1 ? "disconnect" : ok(method, count, id),
+      (server, daemon) =>
+        Effect.gen(function* () {
+          const result = yield* Effect.result(daemon.borrow("one"));
+          expect(result._tag === "Failure" && result.failure.message).toBe("connection closed");
+          yield* server.disconnected;
+          expect(yield* daemon.borrow("one")).toBe("loaded");
+          expect(server.requests.filter((r) => r.method === "thread/loaded/list")).toHaveLength(2);
+        })
+    ));
+
+  test("a late refusal releases the reservation without a second resume", () =>
+    withBorrower(
+      () => "silent",
+      (server, daemon) =>
+        Effect.gen(function* () {
+          expect((yield* Effect.result(daemon.borrow("late")))._tag).toBe("Failure");
+          server.late[0]?.(refuse("thread late is closing"));
+          yield* server.disconnected;
+          expect(daemon.blocked?.("late")).toBeUndefined();
+          expect(
+            server.requests.map((r) => r.method).filter((m) => m.startsWith("thread/"))
+          ).toEqual(["thread/loaded/list", "thread/resume"]);
+        })
+    ));
 
   test("a thread another process holds is left to it", async () => {
     const daemon = standIn(() => refuse("thread t-1 already has an active writer"));

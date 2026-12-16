@@ -6,6 +6,7 @@ on:
       - bun.lock
       - runtime/codex/**
       - scripts/fixtures/qualify-codex-queue.ts
+      - scripts/fixtures/qualify-codex-handback.ts
       - src/bin.ts
       - src/managed-codex.ts
       - src/codex.ts

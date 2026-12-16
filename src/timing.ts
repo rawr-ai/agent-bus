@@ -69,6 +69,8 @@ export const ROLLOUT_CHUNK = 64 * 1024;
 
 /** A load's deadline, so a wedged daemon can't hold up the other peers. */
 export const BORROW_TIMEOUT = Duration.seconds(15);
+/** Extra time to receive a sent resume's reply after the delivery stops waiting. */
+export const RESUME_GRACE = Duration.seconds(2);
 /** The extra time a borrow has when it must start the daemon first. */
 export const START_TIMEOUT = Duration.seconds(10);
 /** The daemon is releasing the thread; it is gone within milliseconds. */

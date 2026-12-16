@@ -378,6 +378,23 @@ For a held, responsive writer, leave it alone; let the owner decide any waiting 
 
 Hand off an observed mismatch in the writer's cached selection to the runtime owner with its time; do not treat a past observation as a current repair decision. Hand off verified quota on the intended route to the quota owner. If a matching turn reports a credits error but its serving route can't be verified, record the failed turn and leave the cause unknown. Preserve a provider safety or policy refusal even if a route mismatch was separately corrected. Do not retry or redirect the refused request, change model or account to get it through, or ask another executor to run it. None of these observations authorizes process termination.
 
+### When Desktop cannot reopen a thread
+
+1. Identify the original thread ID, machine and project connection (Local or SSH). On that Mac, inspect the live file handles on just that thread's writer lock.
+
+   ```sh
+   thread_id='<original thread id>'
+   lsof -nP -- "$HOME/.codex/thread-writer-locks/$thread_id.lock"
+   ```
+
+   Match the PID to the app-server identified by the runtime owner. A file left on disk cannot establish a current writer. An open descriptor is a lead. Corroborate it with the matching owner and time of the writer conflict. If access or attribution is incomplete, leave the writer unknown. *Checked read-only 2026-12-16.*
+
+2. Compare the existing wake log with that writer's timeline. A queue post can wake the current writer. A resident listing skipped the resume. An active-writer refusal left the thread with its holder. For an accepted resume, check the last turn end, subsequent input and last subscriber separately. A [borrow's release delay](../architecture/delivery.md#codex-threads) begins only once both work and subscriptions have ended. A thread already resident can have a different delay. A live SSH proxy alone cannot attribute any thread to its client. *Checked read-only 2026-12-16.*
+
+3. If a subscriber holds the thread, use the **subscribing client's** evidence. A failed view in a second client has no demonstrated subscription to release. Only the owning connection can unsubscribe itself for that ID. Let the owner finish pending work and release its view. If that client offers no selective control, ask its owner to coordinate a release window. Do not discard a turn, delete a lock, disconnect a shared proxy or restart a daemon to test the diagnosis. After the [idle delay](../platforms/codex.md#how-long-a-thread-stays-loaded), verify release and the owner's successful access to the **same original**. *Rehearsed 2026-12-16 on disposable app-servers. Selective release from Desktop's UI remains unverified.*
+
+4. If the Bus reports `Codex resume outcome unknown after forced disconnect`, its own connection ended. The remote request could still have run. The deliverer retains that reservation until it ends. Four such reservations stop further borrows, while queue posts continue. Preserve the first timeout and subsequent owner observations for [daemon diagnosis](#the-codex-daemon-is-wedged). A restart would lose the reservation history. *Rehearsed 2026-12-16 with simulated missing replies.*
+
 ### Why a thread isn't borrowed
 
 `Not borrowing …: <reason>` is logged once per run of joins, and again when the reason changes. [Delivery rule 9](../architecture/delivery.md#rules) says why each exists. The bus still posts or finds the nudge before it checks eligibility. Borrow ineligibility doesn't tell you whether the nudge is still queued or has run in another writer. *Unverified, this table: the reasons are read in `src/rollout.ts`.*

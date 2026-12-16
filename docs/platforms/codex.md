@@ -65,7 +65,11 @@ What a person sees (read in code): the TUI shows a read-only view, "This thread 
 
 ## How long a thread stays loaded
 
-A thread's lock lasts as long as some app-server keeps it loaded. Read in Codex 0.164.0-alpha.11.1, with the same default, rule and lock code in 0.165.0; verified live where marked.
+**Verified on disposable macOS app-servers, 2026-12-16.** The [handback qualification](../../scripts/fixtures/qualify-codex-handback.ts) ran Codex 0.174.0, 0.177.1 and 0.178.0-alpha.5 in turn as the first writer. In a private home with empty synthetic threads, the next build in that sequence (wrapping to the first) initially met an active writer. It acquired the same thread about five seconds after an ordinary borrow. When a relay withheld a successful resume reply, the original connection still removed its own subscription. The competing writer acquired the thread while the relay's upstream connection stayed open. The test uses a shorter caller deadline and grace than production. No turn or Desktop UI ran.
+
+**Subscriber scope.** In the same checks an independent connection received `notSubscribed` and could not release another client's idle thread. It stayed held past its configured delay and became available after the subscriber itself unsubscribed. In Codex 0.177.1 the [unsubscribe handler](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/app-server/src/request_processors/thread_processor.rs#L1229-L1259) takes the caller's connection ID, and the [idle timer](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/app-server/src/request_processors/thread_lifecycle.rs#L47-L92) depends on both inactivity and absence of subscribers. The delay is a condition for unloading. Actual writer release also requires shutdown to finish.
+
+A thread's lock lasts as long as some app-server keeps it loaded. The following observations were read in Codex 0.164.0-alpha.11.1, with the same default, rule and lock code in 0.165.0, and verified live where marked.
 
 **The setting.** `thread_unload_delay_secs`, at the top level of `config.toml` (not in profiles), in whole seconds: 1800 by default, and 0 unloads at once. An app-server unloads a thread at whichever is later of "no subscribers since" and "idle since", plus the delay. Closing a connection drops its subscriptions, so a TUI or SSH proxy exiting starts the clock.
 - **Per thread:** `thread/start` and `thread/resume` accept it in their `config`. Verified live: a thread started with 5 s on a 20 s server was released after 5.1 s, and a resume with 2 s after 2.0 s.
