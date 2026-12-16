@@ -394,6 +394,7 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
   /** All predicates on one operation node, so extra values cannot be hidden by a selector. */
   const receiptNode = (operation: string, cut: Pin) =>
     Effect.gen(function* () {
+      const subject = mailboxReceiptIri(operation);
       const rows = yield* transport
         .at(cut.head, {
           "@context": { bus: BUS, xsd: XSD, rdf: RDF },
@@ -408,10 +409,16 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
             "?typeT",
             "?typeIri",
           ],
-          values: [["?receipt"], [[iri(mailboxReceiptIri(operation))]]],
+          values: [["?receipt"], [[iri(subject)]]],
           where: [
             ["optional", { "@id": "?receipt", "?predicate": "?object" }],
-            ["optional", { "@id": "?receipt", "rdf:type": { "@value": "?type", "@t": "?typeT" } }],
+            // A fixed subject and a local time check ask the indexed scan for the assertion
+            // time before the optional join. Keep missing times for the history check below.
+            [
+              "optional",
+              { "@id": subject, "rdf:type": { "@value": "?type", "@t": "?typeT" } },
+              ["filter", `(<= (coalesce (t ?type) 0) ${cut.head})`],
+            ],
             [
               "optional",
               { "@id": "?receipt", "bus:mailboxRecord": { "@value": "?json", "@t": "?t" } },
@@ -452,7 +459,7 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
         first[2] === null ||
         (first[7] !== null && first[7] !== 0 && first[7] !== first[4]) ||
         ((first[7] === null || first[7] === 0) &&
-          !(yield* effectiveType(mailboxReceiptIri(operation), first[2], first[4], cut.head)))
+          !(yield* effectiveType(subject, first[2], first[4], cut.head)))
       )
         return { status: "MALFORMED" } satisfies ReceiptNode;
       return { status: "FOUND", record: record.value, t: first[4] } satisfies ReceiptNode;
