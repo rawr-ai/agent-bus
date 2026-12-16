@@ -42,6 +42,7 @@ const open = async (
     presence: boolean;
     commands: boolean;
     direct: boolean;
+    receipt: boolean;
     receiptType: boolean;
   }[] = [];
   const observeFetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -66,7 +67,9 @@ const open = async (
       commands = select?.[0] === "?c" && select[1] === "?json";
       const direct = selectDistinct?.join(" ") === "?t ?id ?json";
       const receiptType = Array.isArray(select) && select.join(" ") === "?type ?t ?asserted";
-      queries.push({ path, presence, commands, direct, receiptType });
+      const receipt =
+        Array.isArray(select) && select.includes("?typeT") && select.includes("?predicate");
+      queries.push({ path, presence, commands, direct, receipt, receiptType });
       scopedPresence = presence && path.includes("/query/");
       if (scopedPresence && path.includes("@commit:") && transport.fault === "presence_error")
         return new Response(null, { status: 503 });
@@ -741,10 +744,13 @@ const checkClaudeHolder = async (unfilteredHistory: boolean) => {
       expect(reads.some((q) => q.path.includes("@commit:"))).toBe(false);
       expect(reads).toHaveLength(at.optimized ? (unfilteredHistory ? 0 : 1) : 2);
       if (at.optimized && unfilteredHistory) {
-        // Even a routing hit revalidates the receipt type under the address lock.
-        expect(f.queries.filter((q) => q.receiptType)).toHaveLength(1);
-        if (pass === 0) expect(f.history() - history).toBeGreaterThan(1);
-        else expect(f.history() - history).toBe(1);
+        // A routing hit still validates the receipt under the address lock, at this pass's cut.
+        expect(f.queries.filter((q) => q.receipt).map((q) => q.path)).toEqual([
+          expect.stringMatching(new RegExp(`@t:${at.head + 1}$`)),
+        ]);
+        expect(f.queries.some((q) => q.receiptType)).toBe(false);
+        if (pass === 0) expect(f.history() - history).toBeGreaterThan(0);
+        else expect(f.history() - history).toBe(0);
       }
     }
     await f.bus((bus) =>

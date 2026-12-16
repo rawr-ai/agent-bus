@@ -26,8 +26,23 @@ import { readMailboxSlice } from "../src/mailbox-read.ts";
 import type { Pin } from "../src/Query.ts";
 import { boundary } from "./fluree-boundary.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
-import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
+import { flureeBin, flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
+
+const waitForIndex = async (config: Awaited<ReturnType<typeof freshLedger>>, through: number) => {
+  const index = Schema.decodeUnknownSync(
+    Schema.Struct({ ledger: Schema.Struct({ "index-t": Schema.Int }) })
+  );
+  for (let i = 0; i < 100; i++) {
+    const info = await fetch(`${config.url}/v1/fluree/info/${encodeURIComponent(config.ledger)}`, {
+      headers: { authorization: `Bearer ${config.token}` },
+    });
+    if (!info.ok) throw new Error(`index status unavailable: HTTP ${info.status}`);
+    if (index(await info.json()).ledger["index-t"] >= through) return;
+    await Bun.sleep(100);
+  }
+  throw new Error(`The fixture index did not reach t=${through}`);
+};
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 const address = "claude/mailbox";
@@ -1043,22 +1058,7 @@ describe("mailbox Fluree boundaries", () => {
         if (taken.status !== "ADMITTED") throw new Error("takeover did not apply");
         for (let i = 0; i < 96; i++) await store.append(message("claude/other"));
         const current = await store.cut();
-        const index = Schema.decodeUnknownSync(
-          Schema.Struct({ ledger: Schema.Struct({ "index-t": Schema.Int }) })
-        );
-        let indexed = 0;
-        for (let i = 0; i < 100 && indexed < taken.cut.head; i++) {
-          const info = await fetch(
-            `${config.url}/v1/fluree/info/${encodeURIComponent(config.ledger)}`,
-            {
-              headers: { authorization: `Bearer ${config.token}` },
-            }
-          );
-          if (!info.ok) throw new Error(`index status unavailable: HTTP ${info.status}`);
-          indexed = index(await info.json()).ledger["index-t"];
-          if (indexed < taken.cut.head) await Bun.sleep(100);
-        }
-        expect(indexed).toBeGreaterThanOrEqual(taken.cut.head);
+        await waitForIndex(config, taken.cut.head);
         return { cut: current, holding: transfer.id };
       } finally {
         clearTimeout(deadline);
@@ -1151,12 +1151,12 @@ describe("mailbox Fluree boundaries", () => {
     const beforeLong = relay.queries();
     expect((await observed.mailbox(address, longCut)).status).toBe("FOUND");
     const longQueries = relay.queries() - beforeLong;
-    expect(shortQueries).toBe(3);
+    expect(shortQueries).toBe(2);
     expect(longQueries).toBe(shortQueries);
     const beforeReceipt = relay.queries();
     expect((await observed.receipt(firstOperation, longCut)).status).toBe("FOUND");
-    expect(relay.queries() - beforeReceipt).toBe(5);
-    // Includes the subject's type history. Request count is not a measurement of engine work.
+    expect(relay.queries() - beforeReceipt).toBe(3);
+    // Current type evidence comes from the pinned receipt itself, even at an older cut.
   }, 30_000);
 
   for (const readback of ["available", "unavailable"] as const) {
@@ -1957,6 +1957,75 @@ describe("mailbox Fluree boundaries", () => {
     expect((await store.start(entry, value, basis)).status).toBe("UNKNOWN");
   });
 
+  const removeType = async (
+    config: Awaited<ReturnType<typeof freshLedger>>,
+    node: { "@id": string; "@type": string }
+  ) => {
+    const removed = await fetch(
+      `${config.url}/v1/fluree/update?ledger=${encodeURIComponent(config.ledger)}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${config.token}` },
+        body: JSON.stringify({
+          "@context": { bus: "https://rawr.ai/ns/agent-bus#" },
+          delete: node,
+        }),
+      }
+    );
+    expect(removed.status).toBe(200);
+    await removed.arrayBuffer();
+  };
+
+  test("an indexed receipt proves its sole current type at the original commit", async () => {
+    if (flureeBin === null) throw new Error("The file-backed test requires Fluree.");
+    const server = await startFileFlureeServer();
+    cleanups.push(server.stop);
+    const config = server.freshLedger("receipt-type-time");
+    const store = await handle(layerFluree(config).pipe(Layer.provide(platform)) as LedgerLayer);
+    const owner = presence();
+    const before = await store.cut();
+    const start = starting(owner, before);
+    const admitted = await store.start(owner, start, before);
+    if (admitted.status !== "ADMITTED") throw new Error("fixture join was not admitted");
+    const original = await store.mailbox(address, admitted.cut);
+    expect(original.status).toBe("FOUND");
+    const context = { bus: "https://rawr.ai/ns/agent-bus#" };
+    const subject = mailboxReceiptIri(owner.id);
+    const other = { "@id": subject, "@type": "bus:MailboxAck" };
+    await insertRaw(config, { "@context": context, ...other });
+    const ambiguous = await store.cut();
+    await expect(store.mailbox(address, ambiguous)).rejects.toThrow();
+    await removeType(config, other);
+    const restored = await store.cut();
+    expect(restored.head).toBe(ambiguous.head + 1);
+    await store.append(message());
+    await waitForIndex(config, restored.head);
+    await server.coldCopy("indexed");
+    // Removing the competing type left the original assertion in force.
+    expect(await store.mailbox(address, restored)).toEqual(original);
+    expect(await store.mailbox(address, await store.cut())).toEqual(original);
+    expect((await store.receipt(owner.id, ambiguous)).status).toBe("MALFORMED");
+    await insertRaw(config, { "@context": context, "@id": subject, "bus:extra": "unexpected" });
+    expect((await store.receipt(owner.id, await store.cut())).status).toBe("MALFORMED");
+    expect((await store.receipt(owner.id, admitted.cut)).status).toBe("FOUND");
+
+    // Restore the clean receipt, then change only the time of its original type.
+    await server.openCopy("indexed");
+    const type = { "@id": subject, "@type": "bus:MailboxStart" };
+    await removeType(config, type);
+    await insertRaw(config, { "@context": context, ...type });
+    const changed = await store.cut();
+    await store.append(message());
+    await waitForIndex(config, changed.head);
+    await server.restart(flureeBin);
+    const current = await store.cut();
+    await expect(store.mailbox(address, current)).rejects.toThrow();
+    expect((await store.receipt(owner.id, changed)).status).toBe("MALFORMED");
+    expect(await store.mailbox(address, restored)).toEqual(original);
+    expect((await store.start(owner, start, before)).status).toBe("UNKNOWN");
+    expect(await store.cut()).toEqual(current);
+  }, 30_000);
+
   for (const target of ["receipt", "presence"] as const) {
     test(`reasserting the ${target} type cannot certify the original join`, async () => {
       const config = await freshLedger(`mailbox-reassert-type-${target}`);
@@ -1972,22 +2041,16 @@ describe("mailbox Fluree boundaries", () => {
         "@type": target === "receipt" ? "bus:MailboxStart" : "bus:Presence",
       };
       const context = { bus: "https://rawr.ai/ns/agent-bus#" };
-      const removed = await fetch(
-        `${config.url}/v1/fluree/update?ledger=${encodeURIComponent(config.ledger)}`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json", authorization: `Bearer ${config.token}` },
-          body: JSON.stringify({ "@context": context, delete: node }),
-        }
-      );
-      expect(removed.status).toBe(200);
-      await removed.arrayBuffer();
+      await removeType(config, node);
+      if (target === "receipt") {
+        expect((await store.receipt(owner.id, await store.cut())).status).toBe("MALFORMED");
+      }
       await insertRaw(config, { "@context": context, ...node });
       const changed = await store.cut();
       expect((await store.receipt(owner.id, admitted.cut)).status).toBe("FOUND");
       if (target === "receipt") {
         await expect(store.mailbox(owner.from, changed)).rejects.toThrow();
-        expect((await store.receipt(owner.id, changed)).status).not.toBe("FOUND");
+        expect((await store.receipt(owner.id, changed)).status).toBe("MALFORMED");
       }
       expect((await store.start(owner, start, basis)).status).toBe("UNKNOWN");
       expect(await store.cut()).toEqual(changed);

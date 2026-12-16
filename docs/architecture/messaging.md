@@ -10,6 +10,15 @@ agent-bus is an append-only ledger with one read cursor per address. It is not a
 
 Messages and presence entries for joins and leaves are immutable entries in one ledger. Each entry is one commit on the Fluree transaction server on the bus host, so every machine sees the same order, and a position in the ledger is a commit number. Orientation also retains immutable revisions and changes a designated pointer in the same commit as one ordinary notification; its metadata is not an entry ([orientation](orientation.md)).
 
+Use the transaction number `t` as shorthand within one known ledger history. It names a commit, which can contain several facts. A [saved history query](interfaces.md#bus_queries) orders entries by `(t, id)` and retains its pin and continuation. The ordinary pin pairs `t` with the first commit's ID. Two branches that share that first commit can still differ at the same height. Compare the full commit ID when proving an exact match across a restore or reusing [a native mailbox scan](delivery.md#reusing-a-native-mailbox-scan).
+
+| Question | Evidence |
+| --- | --- |
+| What was true at this position? | Read the snapshot at `t`. Check assertion times when the age of a fact matters. |
+| What changed since the cursor? | Read the assertions and retractions after the cursor through `t`. A final snapshot alone hides changes that were undone. |
+| When was this message sent? | Filter on the message's `ts`. Fluree's [recorded time](../platforms/fluree.md#transaction-numbers-and-recorded-time) answers when the ledger recorded a commit. |
+| Did this read advance the mailbox? | Check the [receipt and its reference](#checking-a-mailbox-receipt). A successful conditional update can return the current `t` without writing anything. |
+
 ### Addressing and replies
 
 A message's `to` lists its recipients, each one of:
@@ -101,7 +110,21 @@ An empty result writes no acknowledgement. Repeating a recorded `readId` within 
 
 On Fluree, each initialized mailbox has one marker and one reference to its current receipt. Only the receipt holds the position: the commit `t` through which mail has been acknowledged, or the starting cut before the first read. A join that sets a starting position writes the presence, receipt and reference in one commit; an offline import can also establish a position. An acknowledgement records the run, subscription, data cut, range, ordered message-id digest and result size. The same commit replaces the reference, conditional on both the marker and the previous reference still having the assertions the reader observed. A takeover inherits that reference rather than copying a position.
 
-Reading the position requires the current receipt, not a scan of all previous reads. A missing or inconsistent reference is an error, not permission to fall back to an older receipt or to start at the present. A by-id lookup checks that the reference actually named that receipt at the receipt's own commit. Neither the receipt nor its reference is mail. The installation that holds the address performs the read; the position survives a move to another installation.
+### Checking a mailbox receipt
+
+Each position read follows the current reference at the pinned commit. A missing or inconsistent reference stops the read. A lookup by operation id also checks that the reference pointed to this receipt at the receipt's own commit. Neither the receipt nor its reference is mail. The installation that holds the address performs the read. The position survives a move to another installation.
+
+The reader checks every predicate on the receipt. It requires exactly one record and one matching type, both asserted at the same commit. The [assertion time of the current type](../platforms/fluree.md#receipt-assertion-times) determines whether that type is still the original.
+
+| Evidence at the pinned commit | Decision |
+| --- | --- |
+| One matching type with the record's assertion time | Accept the type. A second type that has since been removed leaves the original assertion intact. |
+| Missing or extra fields, the wrong type, or a different assertion time | Reject the receipt. Removing and reasserting the same type changes its assertion time. |
+| The type is present but its time is missing or zero | Read all type changes for this receipt from the record's commit through the pin. Require exactly one event, the matching assertion at the record's commit. A second event, incomplete evidence or a failed read stops confirmation. |
+
+This check establishes the receipt in force now. It cannot certify that every intermediate state was valid. Even a [reused wake scan](delivery.md#reusing-a-native-mailbox-scan) checks the receipt again.
+
+### Reading message history
 
 The position, membership and mail come from one pinned cut. History reads encoded entries in windows of 500 commits and separately discovers every message-typed subject in each window, without requiring a projected id, recipient or carrier. A scan that fits in one window and finds at least two distinct typed subjects reads the three routing predicates across the window and keeps rows for those subjects. A single subject uses a restricted query. Longer sparse scans check their subjects' routing through the pinned head in batches. Longer dense scans read routing in nonoverlapping windows and track earlier subjects. Any later edit to a candidate's routing invalidates its original group, even if the value is restored. If a window-wide routing read exceeds the response budget, the reader retries that range in batches restricted to the subjects still needing proof.
 
