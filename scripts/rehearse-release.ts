@@ -850,8 +850,9 @@ try {
   ) => {
     const before = heldSurfaces();
     const result = held(name, target, expect, extra);
-    check(`${name}: refused`, result.status !== 0);
+    check(`${name}: refused`, result.status === 1);
     check(`${name}: owned bytes and witnesses unchanged`, heldSurfaces() === before);
+    return result;
   };
   const oldPid = loadedPid(LABEL);
   if (oldPid === null || oldPid === "loaded")
@@ -948,19 +949,17 @@ try {
     writeFileSync(servePlist, ownedPlist);
   }
 
-  const socket = Bun.listen({ hostname: "0.0.0.0", port: busPort, socket: { data() {} } });
-  try {
-    const seen = spawnSync("/usr/sbin/lsof", ["-nP", `-iTCP:${busPort}`, "-sTCP:LISTEN"], {
-      encoding: "utf8",
-      env: { LC_ALL: "C", PATH },
-    });
-    check(
-      "held busy port: non-HTTP wildcard listener independently seen",
-      seen.status === 0 && seen.stdout.includes("LISTEN")
-    );
-    refused("held busy port", B);
-  } finally {
-    socket.stop(true);
+  for (const hostname of ["0.0.0.0", "::1"]) {
+    const socket = Bun.listen({ hostname, port: busPort, socket: { data() {} } });
+    try {
+      const result = refused(`held busy port on ${hostname}`, B);
+      check(
+        `held: detected the non-HTTP listener on ${hostname}`,
+        result.stderr.trim() === "The serve port has a listener during held binding (preflight)"
+      );
+    } finally {
+      socket.stop(true);
+    }
   }
 
   const witnessNames = () => new Set(readdirSync(bindings));
@@ -981,16 +980,20 @@ try {
     check(`${name}: still disabled and unloaded`, disabled(LABEL) && unloaded(LABEL));
     check(`${name}: store binding unchanged`, stateDigest() === facts.stateDigest);
   };
+  const bindIdentical = (name: string, target: Built) => {
+    const before = heldSurfaces();
+    const inode = lstatSync(launcher, { bigint: true }).ino;
+    check(`${name}: succeeds`, held(name, target).status === 0);
+    check(
+      `${name}: launcher and witnesses untouched`,
+      heldSurfaces() === before && lstatSync(launcher, { bigint: true }).ino === inode
+    );
+  };
+  bindIdentical("held A before replacement", A);
   bindExactly("held B", B);
   bindExactly("held A", A);
   bindExactly("held B again", B);
-  const beforeRerun = heldSurfaces();
-  const beforeInode = lstatSync(launcher, { bigint: true }).ino;
-  check("held B rerun: succeeds", held("held B rerun", B).status === 0);
-  check(
-    "held B rerun: launcher and witnesses untouched",
-    heldSurfaces() === beforeRerun && lstatSync(launcher, { bigint: true }).ino === beforeInode
-  );
+  bindIdentical("held B rerun", B);
   bindExactly("held reset to A", A);
   writeFileSync(shimCalls, "");
   const swallowed = run(

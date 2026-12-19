@@ -516,11 +516,16 @@ install_runtime() {
     chmod 644 "$agent_tmp"
   fi
   if [ "$bind_only" = true ]; then
-    held_recheck
+    held_recheck staging
     # An identical held rerun leaves both the rollback witness and launcher alone.
-    if [ -f "$launcher" ] && [ ! -L "$launcher" ] && [ -x "$launcher" ] && cmp -s "$launcher" "$launcher_tmp"; then
-      echo "release already bound; serve remains disabled and unloaded"
-      return
+    if [ -f "$launcher" ] && [ ! -L "$launcher" ] && [ -x "$launcher" ]; then
+      comparison=0
+      /usr/bin/cmp -s "$launcher" "$launcher_tmp" || comparison=$?
+      case "$comparison" in
+        0) echo "release already bound; serve remains disabled and unloaded"; return ;;
+        1) ;; # Different bytes require a replacement.
+        *) fail "Cannot compare the staged launcher during held binding" ;;
+      esac
     fi
   fi
   if [ -n "$release" ] && { [ -e "$launcher" ] || [ -L "$launcher" ]; }; then
@@ -537,15 +542,17 @@ install_runtime() {
       [ ! -e "$backup_path" ] && [ ! -L "$backup_path" ] || fail "Rollback witness already exists: $backup_path"
       backup_pending="$backup_path"
       cp -P "$launcher" "$backup_pending"
-      held_recheck
-      # Once binding starts, retain the witness even if replacement fails.
-      backup_pending=""
     else
       mkdir -p "$bindings"
       cp -P "$launcher" "$bindings/launcher.$(date -u +%Y%m%dT%H%M%SZ).$$.before-$(basename "$release")"
     fi
   fi
   check_target_admission
+  if [ "$bind_only" = true ]; then
+    held_recheck replacement
+    # Once binding starts, retain the witness even if replacement fails.
+    backup_pending=""
+  fi
   mv -f "$launcher_tmp" "$launcher"
   launcher_tmp=""
   if [ "$keep_plist" = false ]; then
@@ -619,6 +626,40 @@ launcher_mark() {
     return 1
   fi
 }
+# Read the kernel TCP table directly. lsof can report unrelated filesystem
+# warnings even for a free port. Use numeric, long addresses and include all
+# TCP states: the listen-queue view alone omits sockets with a zero queue limit.
+held_port_state() {
+  # Append a marker so a truncated final line cannot look complete after
+  # command substitution strips trailing newlines. Keep the table private.
+  table=$(LC_ALL=C /usr/sbin/netstat -anl -p tcp 2>&1 && printf '.') || return 1
+  printf '%s\n' "$table" | LC_ALL=C /usr/bin/awk -v port="$bus_port" '
+    function endpoint(s, host, p) {
+      host = s
+      if (!sub(/[.](\*|[1-9][0-9]*)$/, "", host)) return -1
+      if (host != "*" && host !~ /^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$/ &&
+          host !~ /^[[:xdigit:]]*:[[:xdigit:].:]+(%[[:alnum:]_.-]+)?$/) return -1
+      p = substr(s, length(host) + 2)
+      return p == "*" ? 0 : (p + 0 <= 65535 ? p + 0 : -1)
+    }
+    NR == 1 && $0 == "Active Internet connections (including servers)" { next }
+    NR == 2 && /^Proto +Recv-Q +Send-Q +Local Address +Foreign Address +\(state\) *$/ { next }
+    NR > 3 && $0 == "." && !complete { complete = NR; next }
+    NR < 3 || NF != 6 || $1 !~ /^tcp(4|6|46)$/ || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ ||
+      endpoint($4) < 0 || endpoint($5) < 0 ||
+      $6 !~ /^(CLOSED|LISTEN|SYN_SENT|SYN_RCVD|ESTABLISHED|CLOSE_WAIT|FIN_WAIT_1|CLOSING|LAST_ACK|FIN_WAIT_2|TIME_WAIT)$/ {
+      bad = 1; exit
+    }
+    $6 == "LISTEN" {
+      if (!endpoint($4) || $5 != "*.*") { bad = 1; exit }
+      if (endpoint($4) == port) busy = 1
+    }
+    END {
+      if (bad || !complete || complete != NR) exit 1
+      print busy ? "busy" : "clear"
+    }
+  '
+}
 held_recheck() {
   validate_launcher
   check_owned_plist
@@ -641,12 +682,12 @@ held_recheck() {
   absent=$(printf 'Bad request.\nCould not find service "%s" in domain for user gui: %s' "$prefix" "$(id -u)")
   [ "$print_status" -eq 113 ] && [ "$printed" = "$absent" ] || fail "The exact serve job is not confirmed unloaded"
 
-  if listeners=$(LC_ALL=C /usr/sbin/lsof -nP -iTCP:"$bus_port" -sTCP:LISTEN 2>&1); then
-    listener_status=0
-  else
-    listener_status=$?
-  fi
-  [ "$listener_status" -eq 1 ] && [ -z "$listeners" ] || fail "The serve port has a listener or could not be inspected"
+  listener_status=$(held_port_state) || listener_status=unknown
+  case "$listener_status" in
+    clear) ;;
+    busy) fail "The serve port has a listener during held binding ($1)" ;;
+    *) fail "Cannot verify the TCP listener table during held binding ($1)" ;;
+  esac
 }
 if [ "$bind_only" = true ]; then
   case "$prefix" in *[!A-Za-z0-9._-]*) fail "--bind-only requires a label containing only letters, digits, dot, underscore or hyphen" ;; esac
@@ -655,7 +696,7 @@ if [ "$bind_only" = true ]; then
   held_launcher=$(launcher_mark) || fail "--bind-only requires an existing owned launcher"
   held_plist=$(/usr/bin/shasum -a 256 "$serve_plist") || fail "Cannot inspect the serve LaunchAgent"
   held_identity=$(/usr/bin/shasum -a 256 "$bus_dir/installation-id") || fail "Cannot inspect the installation identity"
-  held_recheck
+  held_recheck preflight
 fi
 
 if [ "$runtime_only" = true ] || [ -n "$release" ]; then
