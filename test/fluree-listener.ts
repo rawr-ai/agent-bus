@@ -19,7 +19,9 @@ const listening = (supervisor: Supervisor, port: number) => {
   const seen = Bun.spawnSync(["lsof", "-nP", "-R", `-iTCP:${port}`, "-sTCP:LISTEN", "-FRn"], {
     timeout: 2_000,
   });
-  if (seen.exitCode === 1 && !seen.stdout.length && !seen.stderr.length) return false;
+  // A filesystem warning can accompany a no-match result. Keep waiting within
+  // the startup deadline. Only a positively attributed socket permits a request.
+  if (seen.exitCode === 1 && !seen.stdout.length) return false;
   if (!seen.success) throw new Error("Cannot check the disposable Fluree listener.");
   const fields = seen.stdout.toString().trim().split("\n");
   const parents = fields.filter((field) => field.startsWith("R"));

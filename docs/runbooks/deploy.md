@@ -43,6 +43,44 @@ Use [retirement](deploy-transitions.md#retire-paired-mailbox-evidence) for the f
 installation, or [recovery](recover.md#the-serving-binding-is-refused) for missing
 evidence. *Unverified as a complete installed sequence.*
 
+### Bind a release while serve is held
+
+Use this only within a coordinated hold. First verify the target and recovery
+packages separately as [above](#check-a-paired-admission-target). Pin the
+reviewed installer itself by absolute path and SHA-256 outside both packages.
+Qualify that same installer against both targets. Before scheduling a hold,
+check that `LC_ALL=C /usr/sbin/netstat -anl -p tcp` shows a known listener
+on each Mac. The installer requires at least one recognizable TCP row.
+Empty output or headers alone leave inspection unverified. The table is a
+snapshot. It cannot rule out silent omissions or changes between the last
+check and replacement.
+
+1. **Confirm the hold.** Exclude concurrent changes. Prove the prior process
+   exited and the exact job is disabled and unloaded on each host. Where the
+   launcher is a regular executable file, is not a symlink, matches a
+   verified release byte for byte and that target still passes admission,
+   invoke the installer for that same target before either replacement.
+   Expect unchanged launcher inode, mode, bytes and rollback records. Skipping
+   the invocation leaves that host's installer checks untested.
+2. **Select the target.** For each bind, including recovery, supply the approved
+   target directory and its manifest digest. Check the installer separately
+   before executing it.
+
+   ```sh
+   (
+     set -eu
+     test -f "$installer" && test ! -L "$installer" || exit 1
+     actual=$(/usr/bin/shasum -a 256 "$installer") || exit 1
+     test "${actual%% *}" = "$installer_sha256" || exit 1
+     /bin/sh "$installer" --release "$target" --expect "$target_sha256" --bind-only
+   )
+   ```
+
+   A replacement saves the previous launcher once. Verify the exact new
+   launcher, unchanged plist and installation identity, and continued hold on
+   every host before the operator permits any start. Preserve accepted writes
+   and check delivery after resumption. *Unverified as a complete installed sequence.*
+
 ## Find the page for your change
 
 **If a release affects an installed ChatGPT Business connection,** start with the [hosted tools baseline](deploy-hosted-peer.md#accept-hosted-tools-in-work). Use the separate [guidance-only check](deploy-hosted-peer.md#accept-a-guidance-only-hosted-release) only when the exact release meets its eligibility conditions.
@@ -103,6 +141,8 @@ Moved to [transitions](deploy-transitions.md#switch-to-stable-native-delivery).
 
 | Symptom | Go to |
 | --- | --- |
+| Held bind reports a listener | Keep the job held. Identify the owner of the port across IPv4, IPv6 and wildcard addresses before retrying. A failed HTTP request cannot prove the port is free. |
+| Held bind cannot verify the TCP table | Keep the job held. Check the stage and inspect `LC_ALL=C /usr/sbin/netstat -anl -p tcp` privately on that Mac. A diagnostic, a changed table format or a partial result requires another complete inspection. Preserve the failure category without copying socket details into logs. See [recovery](recover.md). |
 | Launcher, plist, release agreement or primary checkout | [activate](deploy-activate.md#if-it-fails) |
 | Health, process identity, query tools or delivery | [deploy checks](deploy-checks.md#if-it-fails) |
 | Hosted peer refuses calls, or watch preparation waits | [hosted peer](deploy-hosted-peer.md#if-it-fails) |
