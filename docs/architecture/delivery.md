@@ -131,6 +131,8 @@ Codex threads join with their own thread id (`codexThreadId`, which must equal `
 1. **Post.** Under the address's lock, it puts one fixed nudge in the thread's own queue, through a short-lived app-server of its own, and asks where the thread's rollout is.
 2. **Borrow.** Outside the lock, it reads the rollout to decide whether the thread is eligible (rule 9), and if it is, asks the machine's daemon to load it. The writer lock decides who runs the nudge: the process already holding the thread, or the daemon.
 
+**What happens after a borrow?** The daemon releases the writer when the turn is idle and its subscribers have left, after the [applicable delay](../platforms/codex.md#how-long-a-thread-stays-loaded). The original then becomes available to open. The Bus never reopens a Desktop view. If Desktop kept its writer throughout, it runs the queued input itself. If Desktop had already unloaded the original, a later delivery can borrow it again. Neither case changes the address's join.
+
 ```mermaid
 sequenceDiagram
   participant Sender as Sending session
