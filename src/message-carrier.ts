@@ -1,8 +1,8 @@
 import { Effect, Schema } from "effect";
-import { InvalidQuery, type Message, MessageJson } from "./domain.ts";
+import { InvalidQuery, type Message, MessageJson, messageReferences } from "./domain.ts";
 
 /**
- * The most bytes one new message's full v1 public carrier may take: every creator of a message
+ * The most bytes one new message's full public carrier may take: every creator of a message
  * entry (publish, directory and bulletin notices) checks it before its single write, so any one
  * commit fits a reader whose result budget is at least this plus {@link READ_METADATA_BYTES} (a
  * peek's receipt also names its ledger and served digest). Stored entries are never re-checked.
@@ -72,8 +72,8 @@ const encodeEntry = Schema.encodeSync(MessageJson);
 
 /**
  * The bytes an entry's stored encoding takes in a read response: the whole entry as stored,
- * pierce set included, written as a JSON string, with every non-ASCII UTF-16 unit counted as a
- * six-byte `\uXXXX` escape, the most any JSON writer spends on it.
+ * pierce set and work references included, written as a JSON string, with every non-ASCII
+ * UTF-16 unit counted as a six-byte `\uXXXX` escape, the most any JSON writer spends on it.
  */
 export const storedReadBytes = (message: Message) => {
   const quoted = JSON.stringify(encodeEntry(message));
@@ -99,8 +99,8 @@ export const readableEntry = (message: Message, limit = MAX_STORED_ENTRY_BYTES) 
       );
 };
 
-/** The complete message as shown in inboxes and ordinary history. */
-export const conversationMessage = (
+/** Keep this projection fixed for persisted v1 acknowledgement evidence. */
+const v1Message = (
   message: Pick<Message, "id" | "ts" | "from" | "to" | "kind" | "body" | "subject" | "replyTo">
 ) => ({
   id: message.id,
@@ -113,10 +113,15 @@ export const conversationMessage = (
   ...(message.replyTo === undefined ? {} : { replyTo: message.replyTo }),
 });
 
-/** Historical public projection used by write admission and persisted v1 acknowledgement evidence. */
-export const publicMessages = (messages: ReadonlyArray<Message>) => ({
+/** The complete message as shown in inboxes and ordinary history. */
+export const conversationMessage = (
+  message: Parameters<typeof v1Message>[0] & Pick<Message, "issueRef" | "prRef">
+) => ({ ...v1Message(message), ...messageReferences(message) });
+
+/** Include origin for conservative wire budgeting and historical v1 evidence. */
+const sizedMessages = (messages: ReadonlyArray<Message>, includeReferences: boolean) => ({
   messages: messages.map((message) => ({
-    ...conversationMessage(message),
+    ...(includeReferences ? conversationMessage(message) : v1Message(message)),
     ...(message.origin === undefined
       ? {}
       : {
@@ -147,7 +152,7 @@ export const carrierBytes = (structuredContent: object) =>
 
 /** Exact JSON bytes of a carrier of messages alone: the single-message bound every writer checks. */
 export const messageCarrierBytes = (messages: ReadonlyArray<Message>) =>
-  carrierBytes(publicMessages(messages));
+  carrierBytes(sizedMessages(messages, true));
 
 /** A read id: a lowercase UUIDv7, always 36 ASCII characters. */
 export const READ_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -186,12 +191,12 @@ const readMetadata = (receipt: ReadReceipt | undefined, nextReadId: string) => (
   nextReadId,
 });
 
-/** Use the full v1 shape for durable evidence and for conservative, cross-version byte admission. */
+/** Size the full current result, including origin even though the inbox leaves it out. */
 export const readResult = (
   messages: ReadonlyArray<Message>,
   receipt: ReadReceipt | undefined,
   nextReadId: string
-) => ({ ...publicMessages(messages), ...readMetadata(receipt, nextReadId) });
+) => ({ ...sizedMessages(messages, true), ...readMetadata(receipt, nextReadId) });
 
 /** The inbox omits origin from the result without changing its durable carrier. */
 export const inboxResult = (
@@ -201,20 +206,19 @@ export const inboxResult = (
 ) => ({ messages: messages.map(conversationMessage), ...readMetadata(receipt, nextReadId) });
 
 /**
- * The bytes an acknowledgement records as its carrier: the read-shaped public result of exactly
- * that batch, with a receipt saying `replayed: false` and a 36-character `nextReadId`. A read
- * budgets that size and a replay two bytes less (`true`, in each copy), so a batch that fitted
- * fits again even with the old projection. A peek's receipt is larger, but `bus_ack` records
- * this same canonical size. It is compared on replay and never used to compute a position.
+ * The bytes an acknowledgement records as its carrier: the frozen v1 result of exactly that
+ * batch, with origin, without work references, with `replayed: false` and a 36-character
+ * `nextReadId`. Compared on replay by old and new serves; not a bound on the live result.
  */
 export const servedCarrierBytes = (
   messages: ReadonlyArray<Message>,
   from: number,
   through: number
 ) =>
-  carrierBytes(
-    readResult(messages, { readId: SIZING_ID, from, through, replayed: false }, SIZING_ID)
-  );
+  carrierBytes({
+    ...sizedMessages(messages, false),
+    ...readMetadata({ readId: SIZING_ID, from, through, replayed: false }, SIZING_ID),
+  });
 
 /** The smallest complete read result: no mail, only `nextReadId`. The read limits' minimum. */
 export const EMPTY_READ_RESULT_BYTES = carrierBytes(readResult([], undefined, SIZING_ID));
