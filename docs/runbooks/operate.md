@@ -204,11 +204,13 @@ A job stopped with `bootout` should load again at your next login, since its pli
 
 ## Count Fluree requests for one window
 
-Use this when process CPU or network traffic persists between writes and you need to identify which Agent Bus operations are sending requests.
+Use this when process CPU or network traffic persists between writes and you need to identify which Agent Bus operations are sending requests. Choose a two-minute window for a short check or a [35-minute window](#count-short-bursts-over-35-minutes) to catch intermittent bursts. Both are off by default.
 
-Before comparing installations, check that the collector recognizes the [request kinds](../../src/fluree-request-summary.ts) emitted by both releases. For example, `candidate_events` counts one combined request. Counting it as both a type request and a routing request doubles the dispatch count. *Unverified with a live collector for this request kind.*
+Before comparing installations, check that the collector recognizes the [request kinds](../../src/fluree-request-window.ts) emitted by both releases. For example, `candidate_events` counts one combined request. Counting it as both a type request and a routing request doubles the dispatch count. *Unverified with a live collector for this request kind.*
 
 If separate processes record the beginning and end of a phase on one host, verify that their clocks share an origin. A timer measured from process start cannot order observations across processes. Discard a comparison when the timing checks fail. *Checked read-only 2026-12-16 on a rejected comparison.*
+
+### Count requests for two minutes
 
 1. Choose a UTC start time two or more minutes ahead so the installed `serve` can start before the window. Convert it to epoch milliseconds. For example, pass the chosen ISO 8601 value to `bun -e 'console.log(Date.parse(Bun.argv.at(-1)))' '2026-12-07T06:00:00Z'`. When comparing two installations, use the same future start on each.
 2. Retain a private copy of the existing `config.json` in the configured Agent Bus state directory. Add the top-level number `flureeRequestSummaryStart` with the calculated value. Check that it is the only change. In the maintenance window, use [Restart `serve`](#restart-serve-fluree-or-the-tunnel) for the existing Bus job. Wait for its health check. The Fluree job continues running.
@@ -222,6 +224,20 @@ The **timeline** counts events in 24 consecutive five-second bins. It splits `ma
 Each bin lists starts, successful headers, refused headers, failures before headers, interruptions before headers, successful scope exits, failed scope exits and interrupted scope exits, in that order. Start with `incoming` open client scopes, of which `awaiting` have no header outcome. Add starts to both counts. Subtract the four header outcomes from the latter and the three scope exits from the former. A request can start in one bin and finish in another. A request already open at the start can finish without a matching start in this window.
 
 Scope exit includes any response handling and decoding inside that client scope. Successful headers can precede a failed decode or interruption. A client exit does not establish when Fluree stopped working. Use provider counters and a matched isolated comparison to attribute cost. Both records contain only fixed labels and numeric aggregates.
+
+### Count short bursts over 35 minutes
+
+Use the longer report when a two-minute count is unlikely to capture both a short burst and quieter work. It uses the same request path, header outcomes and finite scopes. It records 140 consecutive 15-second bins. A process that runs through the window can report zero activity. Use the [configuration and record layout](../architecture/interfaces.md#fluree-request-reports) for the selected release.
+
+1. Confirm that the release and collector support the longer profile. An earlier release can ignore the object and still pass readiness. Reserve exclusive access for the restart and arrange cleanup even if the operator loses contact. Choose one UTC start `S` in epoch milliseconds. Reject duplicate config keys or an existing diagnostic key.
+2. Add only `flureeRequestSummaryStart` with value `{"version":2,"start":S}`, substituting the chosen integer. Save the original and staged bytes privately before replacement. Before each write, verify the expected bytes, owner, group and approved private mode (such as `0600`) on a regular file with one link and no symlink. Preserve that metadata.
+3. Stage one host at a time. [Restart the approved Bus job](#restart-serve-fluree-or-the-tunnel) no earlier than 15 minutes before `S`. Verify readiness at least two minutes before `S`, with the staged file in place. Allow for clock uncertainty at both limits. Track the same process by PID and start time through cleanup and collection.
+4. **Clean up immediately at readiness and on every failure or interruption.** Restore the original only over the exact staged file. Leave a verified original alone. Verify the job and original config before opening the next host, resuming work or collecting either report.
+5. After a lost reply, reconcile the identity and start time of each affected job and check its file. Preserve any unexpected state and stop further starts for [owner recovery](recover.md). If only the measurement is uncertain and all approved jobs and original configs are verified healthy, discard the observation without restarting.
+6. Collect only the bounded append from the verified log. Require both records for the selected start and process in order. Reject rotation, lost prefix, an invalid marker, duplicate, interleaved or partial record, unknown version, clock discontinuity or size violation. Discard the comparison if either host fails.
+7. Compare rates by caller and kind. Divide starts by 2,100 for the whole window or 15 for one bin. For a resource interval, count entirely enclosed bins as a lower bound and all possibly overlapping bins as an upper bound. Allow for both clocks and in-flight calls. Avoid adding overlapping upper bounds. A quiet sample cannot establish the cause of a burst.
+
+*Unverified on an installed service. Source controls use a disposable loopback endpoint and a simulated clock.*
 
 ## Rerun the installer instead
 
