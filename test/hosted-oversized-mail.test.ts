@@ -599,8 +599,7 @@ test("the largest admitted hosted read fits 4 MiB as received over HTTP; one car
 
 // ---- searchable text --------------------------------------------------------------------------
 
-// Fluree 4.2.4 stores a full-text term's byte length and a value's distinct-term count in 16 bits
-// (FTA1), so the body and the subject are each held to 32,768 UTF-8 bytes: bytes, not characters.
+// Each field has its own UTF-8 byte limit. Exercise multibyte text at both boundaries.
 const L = MAX_INDEXED_FIELD_BYTES;
 const fieldRefusal = (field: string, bytes: number) =>
   `This message's ${field} takes ${bytes} UTF-8 bytes, over the 32768-byte limit for searchable text. Nothing was sent or written. Keep it shorter and link to longer content (a file path, URL or commit).`;

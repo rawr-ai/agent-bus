@@ -2,14 +2,17 @@ import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FlureeConfig } from "../src/Fluree.ts";
+import { flureePort, waitForFluree } from "./fluree-listener.ts";
 import { type Supervised, spawnSupervised } from "./supervised.ts";
 
 export interface FileFlureeServer {
   readonly url: string;
   readonly token: string;
   readonly freshLedger: (name?: string) => FlureeConfig & { readonly token: string };
-  /** Reopen this disposable store with the selected executable, preserving its files and endpoint. */
-  readonly restart: (executable: string) => Promise<void>;
+  /** Refuse new requests while the endpoint is unowned, including retries from a live waiter. */
+  readonly fetch: typeof fetch;
+  /** Omit the threshold to preserve the current file. "default" restores the initial config. */
+  readonly restart: (executable: string, threshold?: number | "default") => Promise<void>;
   /** Preserve and reopen a physically independent whole-store copy while the child is stopped. */
   readonly coldCopy: (name: string) => Promise<void>;
   /** Recover a new working copy of a retained cold image at the fixture's original endpoint. */
@@ -27,8 +30,10 @@ export const startFileFlureeServer = async (
   const work = mkdtempSync(join(tmpdir(), "agent-bus-file-fluree-"));
   const number = ++serverNumber;
   let child: Supervised | undefined;
+  let ready = false;
   let stopping: Promise<void> | undefined;
   const stop = () => {
+    ready = false;
     stopping ??= (async () => {
       if (child !== undefined && child.exitCode === null) {
         child.kill();
@@ -60,14 +65,20 @@ export const startFileFlureeServer = async (
       key.privateKey.hex
     );
     command([fluree, "init"]);
-    const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-    const port = (() => {
-      try {
-        return Number(probe.url.port);
-      } finally {
-        probe.stop(true);
-      }
-    })();
+    const port = flureePort();
+    const configFile = join(work, ".fluree", "config.toml");
+    const original = await Bun.file(configFile).text();
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(
+        (entry): entry is [string, string] =>
+          entry[1] !== undefined &&
+          ![
+            "FLUREE_INDEXING_ENABLED",
+            "FLUREE_REINDEX_MIN_BYTES",
+            "FLUREE_REINDEX_MAX_BYTES",
+          ].includes(entry[0])
+      )
+    );
     const url = `http://127.0.0.1:${port}`;
     const auth = ["data", "admin"].flatMap((scope) => [
       `--${scope}-auth-mode`,
@@ -78,48 +89,49 @@ export const startFileFlureeServer = async (
     let executable = fluree;
     let storage = join(work, "storage");
     const halt = async () => {
+      ready = false;
       if (child && child.exitCode === null) {
         child.kill();
         await child.exited;
       }
     };
     const captures = new Map<string, string>();
-    const launch = async () => {
+    const launch = async (threshold?: number | "default") => {
+      if (threshold !== undefined) {
+        const config =
+          threshold === "default"
+            ? original
+            : `${original}\n[server.indexing]\nreindex_min_bytes = ${threshold}\n`;
+        await Bun.write(configFile, config);
+      }
       child = spawnSupervised(
         [
           executable,
           "server",
           "run",
           "--config",
-          join(work, ".fluree", "config.toml"),
+          configFile,
           "--storage-path",
           storage,
           "--listen-addr",
           `127.0.0.1:${port}`,
           "--",
           "--cors-enabled=false",
-          ...(reindexMinBytes === undefined ? [] : [`--reindex-min-bytes=${reindexMinBytes}`]),
           ...auth,
         ],
-        { cwd: work, stdout: "ignore", stderr: "ignore" }
+        { cwd: work, env, stdout: "ignore", stderr: "ignore" }
       );
-      const status = (headers: Record<string, string>) =>
-        fetch(`${url}/v1/fluree/ledgers`, { headers, signal: AbortSignal.timeout(500) }).then(
-          (response) => response.status,
-          () => 0
-        );
-      for (let attempt = 0; attempt < 100 && child.exitCode === null; attempt++) {
-        if (
-          (await status({ authorization: `Bearer ${token}` })) === 200 &&
-          (await status({})) === 401
-        ) {
-          return;
-        }
-        await Bun.sleep(100);
-      }
-      throw new Error("The disposable authenticated Fluree fixture did not start");
+      await waitForFluree(child, port, token);
+      ready = true;
     };
-    await launch();
+    await launch(reindexMinBytes);
+    const guardedFetch = (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const target = new URL(input instanceof Request ? input.url : input);
+      if (!ready || child?.exitCode !== null || target.origin !== url) {
+        return Promise.reject(new TypeError("The disposable Fluree endpoint is closed."));
+      }
+      return fetch(input, { ...init, redirect: "error" });
+    };
     let ledgers = 0;
     return {
       url,
@@ -129,10 +141,11 @@ export const startFileFlureeServer = async (
         token,
         ledger: `${name}-${process.pid}-${number}-${++ledgers}:main`,
       }),
-      restart: async (replacement) => {
+      fetch: Object.assign(guardedFetch, { preconnect() {} }),
+      restart: async (replacement, threshold) => {
         await halt();
         executable = replacement;
-        await launch();
+        await launch(threshold);
       },
       coldCopy: async (name) => {
         if (captures.has(name)) throw new Error("Disposable store capture already exists");

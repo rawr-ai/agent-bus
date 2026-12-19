@@ -17,9 +17,9 @@ export const MAX_ORIGIN_CWD_BYTES = 4096;
 
 /**
  * The most UTF-8 bytes one full-text-indexed value may hold: a message's body or subject, or a
- * presence's generated body. Fluree 4.2.4 writes each term's byte length and each value's
- * distinct-term count as unchecked 16-bit numbers (fluree-db-binary-index/src/arena/fulltext.rs
- * :267, :276), and either past 65,535 corrupts the index. Lowercasing grows text at most 1.5
+ * presence's generated body. The FTA1 encoder writes each term's byte length and each value's
+ * distinct-term count as unchecked 16-bit numbers (docs/platforms/fluree.md#full-text-search).
+ * Either past 65,535 corrupts the index. Lowercasing grows text at most 1.5
  * times, so a value of 32,768 bytes indexes as at most 49,152: no term can reach 65,536 bytes,
  * and it holds at most about 24,576 tokens; stopwords only delete and stemming never lengthens a
  * long term.

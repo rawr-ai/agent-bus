@@ -4,8 +4,7 @@
  * (file-backed) server in a temporary directory. Rerun after upgrading Fluree.
  *
  * 1. Restart and catch-up: a cursor taken before a server restart reads every
- *    message committed after it, and a waiting reader is woken through the
- *    reconnected event stream.
+ *    message committed after it. A waiting reader finds new mail after restart.
  * 2. Search across the index boundary: with a 32 KiB indexing threshold on an
  *    already indexed store, full-text search finds both indexed messages and a
  *    fresh unindexed canary, including after restart and after index catch-up.
@@ -16,8 +15,8 @@
  *    current-revision pointer only while the pointer still names the revision
  *    the writer read, and in the same commit records an immutable witness and
  *    one ordinary notification. See docs/platforms/fluree.md#conditional-updates
- *    for each reviewed release's staging and commit path. The reported version
- *    selects that source citation; it does not attest the executable's build.
+ *    for the reviewed staging and commit path. The version check identifies
+ *    the release whose source was reviewed. It cannot attest a build.
  *    The run checks what a client can see: a
  *    stale writer writes nothing, a success status or a later t is not
  *    evidence of applying and the operation's own witness is, an operation id
@@ -34,9 +33,6 @@
  * The server requires a token, as the installed one does. It runs under a supervisor, so a
  * run killed before its cleanup still stops it ([supervised](../test/supervised.ts)).
  */
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Fiber, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -49,92 +45,37 @@ import { incompleteMailbox } from "../src/mailbox-read.ts";
 import { storable } from "../src/message-carrier.ts";
 import type { QueryGateway } from "../src/Query.ts";
 import * as Selections from "../src/RankedSelections.ts";
-import { boundary, type Forwarded } from "../test/fluree-boundary.ts";
-import { type Supervised, spawnSupervised } from "../test/supervised.ts";
+import { type Boundary, boundary, type Forwarded } from "../test/fluree-boundary.ts";
+import { startFileFlureeServer } from "../test/fluree-file-server.ts";
 
 const fluree = Bun.which("fluree");
 if (fluree === null) throw new Error("fluree is not on PATH");
 
-const dir = mkdtempSync(join(tmpdir(), "agent-bus-qualify-"));
-const port = 18_900 + Math.floor(Math.random() * 90);
-const command = (args: ReadonlyArray<string>, stdin?: string) => {
-  const result = Bun.spawnSync([...args], {
-    stdin: stdin === undefined ? "ignore" : Buffer.from(stdin),
-    stderr: "ignore",
-  });
-  if (!result.success) throw new Error(`${args.slice(0, 3).join(" ")} failed`);
-  return result.stdout.toString().trim();
-};
-const key = JSON.parse(command([fluree, "token", "keygen", "--format", "json"])) as {
-  readonly privateKey: { readonly hex: string };
-  readonly did: string;
-};
-const token = command(
-  [fluree, "token", "create", "--private-key", "@-", "--all", "--read-all", "--write-all"],
-  key.privateKey.hex
-);
-const AUTH = ["data", "admin"].flatMap((scope) => [
-  `--${scope}-auth-mode`,
-  "required",
-  `--${scope}-auth-trusted-issuer`,
-  key.did,
-]);
-const config = { url: `http://127.0.0.1:${port}`, ledger: "agent-bus-qualify:main", token };
-const api = `${config.url}/v1/fluree`;
-const configFile = join(dir, ".fluree", "config.toml");
-const serverEnv = Object.fromEntries(
-  Object.entries(process.env).filter(
-    (entry): entry is [string, string] =>
-      entry[1] !== undefined &&
-      !["FLUREE_INDEXING_ENABLED", "FLUREE_REINDEX_MIN_BYTES", "FLUREE_REINDEX_MAX_BYTES"].includes(
-        entry[0]
-      )
-  )
-);
-
-Bun.spawnSync([fluree, "init"], { cwd: dir, stdout: "ignore" });
-
-let server: Supervised | undefined;
-
-const start = async () => {
-  server = spawnSupervised(
-    [
-      fluree,
-      "server",
-      "run",
-      "--config",
-      configFile,
-      "--storage-path",
-      join(dir, "storage"),
-      "--listen-addr",
-      `127.0.0.1:${port}`,
-      "--",
-      ...AUTH,
-    ],
-    { cwd: dir, env: serverEnv, stdout: "ignore", stderr: "ignore" }
+const reported = Bun.spawnSync([fluree, "--version"], { stderr: "ignore", timeout: 10_000 });
+if (!reported.success) throw new Error("Could not read the Fluree version.");
+const version = reported.stdout.toString().trim();
+const reviewed = "fluree 4.2.9";
+if (version !== reviewed) {
+  throw new Error(
+    `Expected ${reviewed} on PATH, found ${version}. See docs/runbooks/upgrade.md before changing the reviewed release.`
   );
-  for (let attempt = 0; attempt < 100; attempt++) {
-    if (
-      await fetch(`${config.url}/health`).then(
-        (r) => r.ok,
-        () => false
-      )
-    )
-      return;
-    await Bun.sleep(100);
-  }
-  throw new Error("fluree server did not start");
-};
+}
+console.log(
+  `PASS reported Fluree release matches the source review (${version}, fluree/db 4b8fa30e4b20b7043751a4c41cc6218f4afce8c8)`
+);
 
-const stop = async () => {
-  server?.kill();
-  await server?.exited;
-};
+const server = await startFileFlureeServer(fluree);
+const config = server.freshLedger("agent-bus-qualify");
+const { token } = config;
+const api = `${config.url}/v1/fluree`;
+const restart = (threshold?: number | "default") => server.restart(fluree, threshold);
 
 const indexState = async () => {
-  const info = (await fetch(`${api}/info/${encodeURIComponent(config.ledger)}`, {
-    headers: { authorization: `Bearer ${token}` },
-  }).then((r) => r.json())) as {
+  const info = (await server
+    .fetch(`${api}/info/${encodeURIComponent(config.ledger)}`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+    .then((r) => r.json())) as {
     commitId: string;
     ledger: { "commit-t": number; "index-t": number };
   };
@@ -152,7 +93,11 @@ const waitForIndex = async () => {
   throw new Error("background index did not catch up");
 };
 
-const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
+const platform = Layer.mergeAll(
+  BunFileSystem.layer,
+  BunPath.layer,
+  FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, server.fetch)))
+);
 const busLayer = (store: Fluree.FlureeConfig = config) =>
   Bus.layer("qualification-installation").pipe(
     Layer.provideMerge(Fluree.layerFluree(store)),
@@ -281,17 +226,21 @@ const writeBody = (r: Replacement, guard: Guard) => {
 };
 
 const guardedQuery = async (body: object) =>
-  (await fetch(`${api}/query`, {
-    method: "POST",
-    headers: JSON_AUTH,
-    body: JSON.stringify({ "@context": BUS_CONTEXT, ...body }),
-  }).then((r) => r.json())) as ReadonlyArray<unknown>;
+  (await server
+    .fetch(`${api}/query`, {
+      method: "POST",
+      headers: JSON_AUTH,
+      body: JSON.stringify({ "@context": BUS_CONTEXT, ...body }),
+    })
+    .then((r) => r.json())) as ReadonlyArray<unknown>;
 const at = (t?: number) => (t === undefined ? GUARDED.ledger : `${GUARDED.ledger}@t:${t}`);
 const guardedHead = async () =>
   (
-    (await fetch(`${api}/info/${encodeURIComponent(GUARDED.ledger)}`, {
-      headers: JSON_AUTH,
-    }).then((r) => r.json())) as { ledger: { t: number } }
+    (await server
+      .fetch(`${api}/info/${encodeURIComponent(GUARDED.ledger)}`, {
+        headers: JSON_AUTH,
+      })
+      .then((r) => r.json())) as { ledger: { t: number } }
   ).ledger.t;
 const pointerAt = async (scope: string, t?: number) =>
   [
@@ -354,7 +303,7 @@ const joined = (from: string, session: string) =>
     to: ["*"],
     kind: "presence",
     body: `${from} joined`,
-    origin: new Origin({ host: "qualify", cwd: dir }),
+    origin: new Origin({ host: "qualify", cwd: "/qualify" }),
     presence: new Presence({ runtime: "claude", status: "joined", topics: [], session }),
   });
 
@@ -440,12 +389,15 @@ interface Sent {
  */
 const send = async (
   r: Replacement,
-  options: { readonly origin?: string; readonly guard?: Guard } = {}
+  options: { readonly relay?: Boundary; readonly guard?: Guard } = {}
 ): Promise<Sent> => {
   const started = performance.now();
-  const url = `${options.origin ?? config.url}/v1/fluree/update?ledger=${encodeURIComponent(GUARDED.ledger)}`;
+  const path = `/v1/fluree/update?ledger=${encodeURIComponent(GUARDED.ledger)}`;
+  const target = options.relay ?? server;
+  const request = options.relay === undefined ? server.fetch : fetch;
   try {
-    const response = await fetch(url, {
+    const response = await request(target.url + path, {
+      redirect: "error",
       method: "POST",
       headers: JSON_AUTH,
       body: JSON.stringify(writeBody(r, options.guard ?? "full")),
@@ -480,24 +432,18 @@ const same = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
   JSON.stringify(a) === JSON.stringify(b);
 
 const qualifyGuardedReplacement = async () => {
-  const version = command([fluree, "--version"]);
-  const source = new Map([
-    ["fluree 4.2.4", "ba4a982ecb469e5d9d10321fdd92e93997368d58"],
-    ["fluree 4.2.9", "4b8fa30e4b20b7043751a4c41cc6218f4afce8c8"],
-  ]).get(version);
-  check(
-    "reported Fluree release has reviewed transaction source",
-    source !== undefined,
-    source === undefined ? version : `${version}; fluree/db ${source}`
-  );
-
   // The production layer creates the ledger, joins the reader and writes one ordinary entry,
   // which calibrates the history oracle before a zero from it is read as absence.
   const ordinary = await withBus(
     Effect.gen(function* () {
       const bus = yield* Bus.Bus;
-      yield* bus.join({ address: GUARD_READER, runtime: "codex", session: READER, cwd: dir });
-      yield* bus.join({ address: "claude/a", runtime: "claude", session: SENDER, cwd: dir });
+      yield* bus.join({
+        address: GUARD_READER,
+        runtime: "codex",
+        session: READER,
+        cwd: "/qualify",
+      });
+      yield* bus.join({ address: "claude/a", runtime: "claude", session: SENDER, cwd: "/qualify" });
       return (yield* bus.publish({
         from: "claude/a",
         session: SENDER,
@@ -654,14 +600,14 @@ const qualifyGuardedReplacement = async () => {
   );
 
   // The update reaches Fluree and its acknowledgement is lost.
-  const relay = boundary(config.url);
+  const relay = boundary(config.url, { fetch: server.fetch });
   try {
     const before = replacement("lost", null);
     await send(before);
     notified.push(before.op);
     const lost = replacement("lost", before.op);
     const forwarded = relay.loseNextUpdate();
-    const lostSent = await send(lost, { origin: relay.url });
+    const lostSent = await send(lost, { relay });
     // The client can fail before the boundary takes the update, so the wait is bounded too.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const outcome = await Promise.race([
@@ -810,9 +756,8 @@ const qualifyGuardedReplacement = async () => {
 };
 
 try {
-  await start();
   const corpus = Array.from({ length: 50 }, (_, i) => `routine status update ${i}`);
-  await withBus(
+  const indexedIds = await withBus(
     Effect.gen(function* () {
       const bus = yield* Bus.Bus;
       yield* bus.join({
@@ -827,14 +772,12 @@ try {
         session: SENDER,
         cwd: process.cwd(),
       });
-      yield* bus.publish({
-        from: "claude/a",
-        session: SENDER,
-        to: ["*"],
-        body: "indexed: deploying the adapters",
-      });
-      for (const body of corpus)
-        yield* bus.publish({ from: "claude/a", session: SENDER, to: ["*"], body });
+      const ids: string[] = [];
+      for (const body of ["indexed: deploying the adapters", ...corpus]) {
+        const sent = yield* bus.publish({ from: "claude/a", session: SENDER, to: ["*"], body });
+        ids.push(sent.message.id);
+      }
+      return ids;
     })
   );
   await waitForIndex();
@@ -842,14 +785,11 @@ try {
 
   // Use the same config-file setting as the installed-provider procedure.
   // The initial index already exists, and this canary fits below the threshold.
-  const originalConfig = await Bun.file(configFile).text();
-  await stop();
-  await Bun.write(configFile, `${originalConfig}\n[server.indexing]\nreindex_min_bytes = 32768\n`);
-  await start();
-  await withBus(
+  await restart(32_768);
+  const canary = await withBus(
     Effect.gen(function* () {
       const bus = yield* Bus.Bus;
-      yield* bus.publish({
+      return yield* bus.publish({
         from: "claude/a",
         session: SENDER,
         to: ["*"],
@@ -869,9 +809,8 @@ try {
     bodies(searchHeld).join(" | ")
   );
 
-  await stop();
-  await start();
-  const unauthenticated = await fetch(`${api}/info/${encodeURIComponent(config.ledger)}`);
+  await restart();
+  const unauthenticated = await server.fetch(`${api}/info/${encodeURIComponent(config.ledger)}`);
   check("reopened provider still requires authentication", unauthenticated.status === 401);
   await unauthenticated.body?.cancel();
   const searchRecovered = await search("deploy adapters");
@@ -893,9 +832,14 @@ try {
       return { recovered, again };
     })
   );
+  const published = [...indexedIds, canary.message.id];
   check(
     "cursor delivers indexed and recovered novelty messages once",
-    caughtUp.recovered.length === corpus.length + 2 &&
+    new Set(published).size === corpus.length + 2 &&
+      same(
+        caughtUp.recovered.map(({ id }) => id),
+        published
+      ) &&
       caughtUp.recovered.at(-1)?.body === "canary: redeployed adapter" &&
       caughtUp.again.length === 0,
     `${caughtUp.recovered.length} messages`
@@ -913,8 +857,7 @@ try {
           )
         );
         yield* Effect.sleep("500 millis");
-        yield* Effect.promise(stop);
-        yield* Effect.promise(() => start());
+        yield* Effect.promise(() => restart());
         const sent = Date.now();
         yield* bus.publish({
           from: "claude/a",
@@ -955,9 +898,7 @@ try {
     bodies(searchIndexed).join(" | ")
   );
 
-  await stop();
-  await Bun.write(configFile, originalConfig);
-  await start();
+  await restart("default");
 
   // A pinned traversal survives a restart and later appends, resuming at its own t.
   const first = await historyPage({});
@@ -965,8 +906,7 @@ try {
   const whole = await withBus(
     Catalogue.history.run({ kinds: ["message"], limit: 200 }, { t: pinned }, undefined)
   );
-  await stop();
-  await start();
+  await restart();
   await withBus(
     Effect.gen(function* () {
       const bus = yield* Bus.Bus;
@@ -991,6 +931,5 @@ try {
   await qualifyGuardedReplacement();
   await qualifyGuardedPresence();
 } finally {
-  await stop();
-  rmSync(dir, { recursive: true, force: true });
+  await server.stop();
 }

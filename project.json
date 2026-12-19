@@ -69,6 +69,7 @@
         "{workspaceRoot}/test/viewer-announcements.test.ts",
         "{workspaceRoot}/test/preload.ts",
         "{workspaceRoot}/test/fluree-server.ts",
+        "{workspaceRoot}/test/fluree-listener.ts",
         "{workspaceRoot}/test/supervised.ts",
         "{workspaceRoot}/tsconfig.json"
       ],
@@ -90,6 +91,7 @@
         "{workspaceRoot}/test/orientation-partial.test.ts",
         "{workspaceRoot}/test/preload.ts",
         "{workspaceRoot}/test/fluree-server.ts",
+        "{workspaceRoot}/test/fluree-listener.ts",
         "{workspaceRoot}/test/supervised.ts",
         "{workspaceRoot}/tsconfig.json"
       ],

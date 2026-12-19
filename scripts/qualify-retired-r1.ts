@@ -200,10 +200,9 @@ ${beforeR}`
     join(repo, "tools/retired-r1/rehearsal.ts"),
     join(exported, "test/retirement-companion.ts")
   );
-  copyFileSync(
-    join(repo, "test/fluree-file-server.ts"),
-    join(exported, "test/fluree-file-server.ts")
-  );
+  for (const fixture of ["fluree-file-server.ts", "fluree-listener.ts"]) {
+    copyFileSync(join(repo, "test", fixture), join(exported, "test", fixture));
+  }
   const out = spawnSync(bun, ["--no-env-file", "--config=/dev/null", "test", test], {
     cwd: exported,
     env: {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
-import { Effect, Layer, ManagedRuntime } from "effect";
+import { Deferred, Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
 import * as Bus from "../src/Bus.ts";
 import { deliverOnce, type Holds } from "../src/codex.ts";
@@ -15,19 +15,19 @@ const a = "codex/proof-a";
 const b = "codex/proof-b";
 const sender = "claude/proof-sender";
 const session = (address: string) => `session:${address}`;
-const fallbackProfile = /^fluree 4\.2\.4\s*$/.test(
-  Bun.spawnSync(["fluree", "--version"]).stdout.toString()
-);
 
-const open = async (
-  options: {
-    readonly reuseUnchangedNativeActivity?: boolean;
-    readonly unfilteredHistory?: boolean;
-  } = {}
-) => {
+const open = async ({
+  changes,
+  ...options
+}: {
+  readonly changes?: Stream.Stream<void>;
+  readonly reuseUnchangedNativeActivity?: boolean;
+  readonly unfilteredHistory?: boolean;
+} = {}) => {
   const server = await startFileFlureeServer();
   const config = server.freshLedger("native-proof");
   const transport = {
+    omitCommitId: false,
     fault: "none" as
       | "none"
       | "presence_error"
@@ -82,12 +82,12 @@ const open = async (
       if (commands && path.includes("@commit:") && transport.fault === "command_error")
         return new Response(null, { status: 503 });
     }
-    const response = await fetch(input, init);
+    const response = await server.fetch(input, init);
     if (commands && transport.fault === "command_future" && response.ok) {
       const rows = (await response.json()) as Array<[string, string, number]>;
       return Response.json(rows.map(([subject, json]) => [subject, json, Number.MAX_SAFE_INTEGER]));
     }
-    if (fallbackProfile && path.startsWith("/v1/fluree/info/") && response.ok) {
+    if (transport.omitCommitId && path.startsWith("/v1/fluree/info/") && response.ok) {
       const info = (await response.json()) as Record<string, unknown>;
       delete info.commitId;
       return Response.json(info);
@@ -126,7 +126,7 @@ const open = async (
       Layer.provide(
         Layer.succeed(
           FetchHttpClient.Fetch,
-          Object.assign(observeFetch, { preconnect: fetch.preconnect })
+          Object.assign(observeFetch, { preconnect: server.fetch.preconnect })
         )
       )
     )
@@ -141,8 +141,8 @@ const open = async (
     Effect.map(Ledger, (base) =>
       Ledger.of({
         ...base,
-        nativeCommitFor: (cut) =>
-          fallbackProfile ? undefined : (faults.seenCommit ?? base.nativeCommitFor?.(cut)),
+        changes: changes ?? base.changes,
+        nativeCommitFor: (cut) => faults.seenCommit ?? base.nativeCommitFor?.(cut),
         log: (t, presenceCut) =>
           faults.log
             ? Effect.fail(new LedgerError({ message: "unavailable standing" }))
@@ -211,7 +211,7 @@ const open = async (
         };
       })
     );
-    const response = await fetch(
+    const response = await server.fetch(
       `${config.url}/v1/fluree/info/${encodeURIComponent(config.ledger)}`,
       {
         headers: { authorization: `Bearer ${config.token}` },
@@ -219,13 +219,11 @@ const open = async (
     );
     expect(response.ok).toBe(true);
     const info = (await response.json()) as { t?: number; commitId?: string };
-    const optimized = !fallbackProfile;
-    if (optimized) {
-      expect(info.t).toBe(observed.head);
-      expect(info.commitId).toBe(native);
-    }
-    expect(witnessed).toBe(optimized ? native : undefined);
-    return { ...observed, native, optimized };
+    // Check the unmodified server separately from the evidence supplied to the reader.
+    expect(info.t).toBe(observed.head);
+    expect(info.commitId).toBe(native);
+    expect(witnessed).toBe(transport.omitCommitId ? undefined : native);
+    return { ...observed, native };
   };
   const history = () =>
     requestSummary
@@ -257,6 +255,55 @@ const open = async (
   };
 };
 
+test("a pending wait refuses the next read after a failed provider restart", async () => {
+  // Drive just the wake signal. The qualifier covers delivery after a successful restart.
+  const subscribed = Deferred.makeUnsafe<void>();
+  const retry = Deferred.makeUnsafe<void>();
+  const f = await open({
+    changes: Stream.fromEffect(
+      Deferred.succeed(subscribed, undefined).pipe(Effect.andThen(Deferred.await(retry)))
+    ),
+  });
+  try {
+    await f.join(a);
+    await f.bus((bus) =>
+      Effect.gen(function* () {
+        const pending = yield* Effect.forkChild(bus.wait({ address: a, session: session(a) }));
+        // Subscription follows the first complete, empty read.
+        yield* Deferred.await(subscribed).pipe(Effect.timeout("5 seconds"));
+        yield* Effect.promise(async () => {
+          await expect(f.server.restart("/usr/bin/false")).rejects.toThrow("supervisor exited");
+        });
+        let received = 0;
+        const other = Bun.serve({
+          hostname: "127.0.0.1",
+          port: Number(new URL(f.server.url).port),
+          fetch() {
+            received++;
+            return new Response();
+          },
+        });
+        try {
+          let attempts = 0;
+          f.transport.inspect = () => {
+            attempts++;
+            return undefined;
+          };
+          yield* Deferred.succeed(retry, undefined);
+          const failure = yield* Fiber.join(pending).pipe(Effect.flip, Effect.timeout("5 seconds"));
+          expect(failure._tag).toBe("LedgerError");
+          expect(attempts).toBeGreaterThan(0);
+          expect(received).toBe(0);
+        } finally {
+          other.stop(true);
+        }
+      })
+    );
+  } finally {
+    await f.stop();
+  }
+}, 30_000);
+
 test("native reuse never carries an empty hint or a nonempty proof into a different native history at the same height", async () => {
   const f = await open();
   try {
@@ -281,8 +328,7 @@ test("native reuse never carries an empty hint or a nonempty proof into a differ
     const cold = f.history() - before;
     const warmStart = f.history();
     expect(await f.run(b)).toEqual({ eligible: [old], unread: [old], cursor: bPosition });
-    if (original.optimized) expect(f.history() - warmStart).toBeLessThan(cold);
-    else expect(f.history() - warmStart).toBe(cold);
+    expect(f.history() - warmStart).toBeLessThan(cold);
 
     await f.server.openCopy("before-messages");
     const nextA = await f.send([a], "new direct");
@@ -291,13 +337,11 @@ test("native reuse never carries an empty hint or a nonempty proof into a differ
     expect(restored.head).toBe(original.head);
     expect(restored.incarnation).toBe(original.incarnation);
     expect(restored.native).not.toBe(original.native);
-    if (original.optimized) {
-      // Model a pass that observed the old tip before the provider was replaced.
-      f.faults.seenCommit = original.native;
-      expect((await f.runtime.runPromise(Effect.flip(f.delivery(a))))._tag).toBe("LedgerError");
-      expect((await f.runtime.runPromise(Effect.flip(f.delivery(b))))._tag).toBe("LedgerError");
-      f.faults.seenCommit = undefined;
-    }
+    // Model a pass that observed the old tip before the provider was replaced.
+    f.faults.seenCommit = original.native;
+    expect((await f.runtime.runPromise(Effect.flip(f.delivery(a))))._tag).toBe("LedgerError");
+    expect((await f.runtime.runPromise(Effect.flip(f.delivery(b))))._tag).toBe("LedgerError");
+    f.faults.seenCommit = undefined;
     expect(await f.run(a)).toEqual({ eligible: [nextA], unread: [nextA], cursor: aPosition });
     expect(await f.run(b)).toEqual({ eligible: [nextB], unread: [nextB], cursor: bPosition });
     expect(await f.cut()).toEqual(restored);
@@ -308,6 +352,60 @@ test("native reuse never carries an empty hint or a nonempty proof into a differ
     expect(f.history() - beforeAdvance).toBe(cold);
     expect((await f.read(a)).map(({ id }) => id)).toEqual([nextA]);
     expect((await f.read(b)).map(({ id }) => id)).toEqual([nextB]);
+  } finally {
+    await f.stop();
+  }
+}, 30_000);
+
+test("a missing commitId after a restore forces fresh reads at the same transaction", async () => {
+  const f = await open({ reuseUnchangedNativeActivity: true });
+  try {
+    const { cursor: emptyCursor } = await f.join(a);
+    const { cursor } = await f.join(b, ["proof"]);
+    await f.join(sender);
+    await f.server.coldCopy("before-mail");
+    const mail = async (body: string, target: string) => {
+      const id = await f.send(["#proof"], body);
+      const direct = await f.send([target], "direct");
+      return { expected: { eligible: [id], unread: [id], cursor }, direct, cut: await f.cut() };
+    };
+    const visit = f.delivery(b).pipe(Effect.provideService(NativePresenceRead, true));
+    const original = await mail("old", "codex/proof-unrelated");
+    expect(await f.run(a)).toBeUndefined();
+    const start = f.history();
+    expect(await f.runtime.runPromise(visit)).toEqual(original.expected);
+    const cold = f.history() - start;
+    const warm = f.history();
+    f.queries.length = 0;
+    expect(await f.runtime.runPromise(visit)).toEqual(original.expected);
+    expect(f.history() - warm).toBeLessThan(cold);
+    expect(f.queries.some((q) => q.presence || q.commands)).toBe(false);
+
+    await f.server.openCopy("before-mail");
+    f.transport.omitCommitId = true;
+    const restored = await mail("new", a);
+    expect(restored.cut.incarnation).toBe(original.cut.incarnation);
+    expect(restored.cut.head).toBe(original.cut.head);
+    expect(restored.cut.native).not.toBe(original.cut.native);
+    const current = expect.stringContaining(`@t:${restored.cut.head}`);
+    for (let pass = 0; pass < 2; pass++) {
+      f.queries.length = 0;
+      const before = f.history();
+      expect(await f.runtime.runPromise(visit)).toEqual(restored.expected);
+      expect(f.history() - before).toBeGreaterThan(0);
+      expect(f.queries.some((q) => q.path.includes("@commit:"))).toBe(false);
+      expect(f.queries.filter((q) => q.presence)).toHaveLength(2);
+      expect(f.queries.filter((q) => q.commands).map((q) => q.path)).toEqual([current]);
+    }
+    expect(await f.run(a)).toEqual({
+      eligible: [restored.direct],
+      unread: [restored.direct],
+      cursor: emptyCursor,
+    });
+    f.faults.position = true;
+    expect((await f.runtime.runPromise(Effect.flip(visit)))._tag).toBe("LedgerError");
+    f.faults.position = false;
+    expect(await f.runtime.runPromise(visit)).toEqual(restored.expected);
   } finally {
     await f.stop();
   }
@@ -329,8 +427,7 @@ test("native proof reuse retains routing rather than bodies and still reads elig
     const warm = f.history();
     f.faults.log = false;
     expect(await f.run(a)).toEqual(expected);
-    if (before.optimized) expect(f.history() - warm).toBeLessThan(cold);
-    else expect(f.history() - warm).toBe(cold);
+    expect(f.history() - warm).toBeLessThan(cold);
 
     f.faults.position = true;
     expect((await f.runtime.runPromise(Effect.flip(f.delivery(a))))._tag).toBe("LedgerError");
@@ -348,85 +445,79 @@ test("native proof reuse retains routing rather than bodies and still reads elig
     const second = f.history();
     await f.runtime.runPromise(cycle);
     expect(codex.adds()).toBe(1);
-    if (before.optimized) expect(f.history() - second).toBeLessThan(wakeHistory);
-    else expect(f.history() - second).toBe(wakeHistory);
+    expect(f.history() - second).toBeLessThan(wakeHistory);
   } finally {
     await f.stop();
   }
 }, 30_000);
 
-test.skipIf(fallbackProfile)(
-  "each warm Codex visit confirms authority before posting and removing a nudge",
-  async () => {
-    const f = await open({ unfilteredHistory: true });
-    try {
-      const { cursor } = await f.join(a);
-      await f.join(sender);
-      const sent = await f.send([a], "direct");
-      const codex = fakeCodex();
-      const holds: Holds = new Map();
-      const cycle = deliverOnce(codex.openQueue, codex.daemon, holds);
-      const prime = () =>
-        f.runtime.runPromise(f.delivery(a).pipe(Effect.provideService(NativePresenceRead, true)));
-      const check = async (refuse: boolean) => {
-        const before = await f.cut();
-        const trace: string[] = [];
-        const target = "t:" + before.head;
-        let confirmations = 0;
-        const previous = structuredClone(holds);
-        const opened = codex.state.opened;
-        f.transport.inspect = (url) => {
-          if (url.pathname.includes("/info/")) trace.push("info");
-          if (!url.pathname.includes("/show/")) return undefined;
-          const at = url.searchParams.get("commit") ?? "";
-          trace.push(at);
-          if (at === target) confirmations++;
-          // Only the closing incarnation check after final confirmation sees a replacement.
-          if (refuse && confirmations === 3 && at === "t:1")
-            return Response.json({ id: "changed" });
-          return undefined;
-        };
-        try {
-          await f.runtime.runPromise(cycle);
-        } finally {
-          f.transport.inspect = undefined;
-        }
-        const presence = ["t:1", "info", target, "t:1"];
-        expect(trace).toEqual([
-          ...presence, // discovery
-          ...presence, // locked holder
-          "t:1",
-          "info",
-          "t:1",
-          "info", // mailbox position
-          "t:1",
-          target,
-          "t:1", // final authority
-        ]);
-        if (refuse) {
-          expect(codex.state.opened).toBe(opened);
-          expect(holds).toEqual(previous);
-        }
-        expect(await f.cut()).toEqual(before);
+test("each warm Codex visit confirms authority before posting and removing a nudge", async () => {
+  const f = await open({ unfilteredHistory: true });
+  try {
+    const { cursor } = await f.join(a);
+    await f.join(sender);
+    const sent = await f.send([a], "direct");
+    const codex = fakeCodex();
+    const holds: Holds = new Map();
+    const cycle = deliverOnce(codex.openQueue, codex.daemon, holds);
+    const prime = () =>
+      f.runtime.runPromise(f.delivery(a).pipe(Effect.provideService(NativePresenceRead, true)));
+    const check = async (refuse: boolean) => {
+      const before = await f.cut();
+      const trace: string[] = [];
+      const target = "t:" + before.head;
+      let confirmations = 0;
+      const previous = structuredClone(holds);
+      const opened = codex.state.opened;
+      f.transport.inspect = (url) => {
+        if (url.pathname.includes("/info/")) trace.push("info");
+        if (!url.pathname.includes("/show/")) return undefined;
+        const at = url.searchParams.get("commit") ?? "";
+        trace.push(at);
+        if (at === target) confirmations++;
+        // Only the closing incarnation check after final confirmation sees a replacement.
+        if (refuse && confirmations === 3 && at === "t:1") return Response.json({ id: "changed" });
+        return undefined;
       };
-      expect(await prime()).toEqual({ eligible: [sent], unread: [sent], cursor });
-      await check(true);
-      expect(codex.adds()).toBe(0);
-      await check(false);
-      expect(codex.waiting(session(a))).toHaveLength(1);
-      expect((await f.read(a)).map(({ id }) => id)).toEqual([sent]);
-      expect(await prime()).toBeUndefined();
-      await check(true);
-      expect(codex.waiting(session(a))).toHaveLength(1);
-      await check(false);
-      expect(codex.waiting(session(a))).toEqual([]);
-      expect(codex.adds()).toBe(1);
-    } finally {
-      await f.stop();
-    }
-  },
-  30_000
-);
+      try {
+        await f.runtime.runPromise(cycle);
+      } finally {
+        f.transport.inspect = undefined;
+      }
+      const presence = ["t:1", "info", target, "t:1"];
+      expect(trace).toEqual([
+        ...presence, // discovery
+        ...presence, // locked holder
+        "t:1",
+        "info",
+        "t:1",
+        "info", // mailbox position
+        "t:1",
+        target,
+        "t:1", // final authority
+      ]);
+      if (refuse) {
+        expect(codex.state.opened).toBe(opened);
+        expect(holds).toEqual(previous);
+      }
+      expect(await f.cut()).toEqual(before);
+    };
+    expect(await prime()).toEqual({ eligible: [sent], unread: [sent], cursor });
+    await check(true);
+    expect(codex.adds()).toBe(0);
+    await check(false);
+    expect(codex.waiting(session(a))).toHaveLength(1);
+    expect((await f.read(a)).map(({ id }) => id)).toEqual([sent]);
+    expect(await prime()).toBeUndefined();
+    await check(true);
+    expect(codex.waiting(session(a))).toHaveLength(1);
+    await check(false);
+    expect(codex.waiting(session(a))).toEqual([]);
+    expect(codex.adds()).toBe(1);
+  } finally {
+    await f.stop();
+  }
+}, 30_000);
 
 test("native wake proofs share one byte budget across inboxes", async () => {
   const f = await open();
@@ -455,8 +546,7 @@ test("native wake proofs share one byte budget across inboxes", async () => {
       [b, bReply, coldB],
     ] as const) {
       const warm = await count(address, reply);
-      if (originalCut.optimized) expect(warm).toBeLessThan(cold);
-      else expect(warm).toBe(cold);
+      expect(warm).toBeLessThan(cold);
     }
     expect(await f.cut()).toEqual(originalCut);
 
@@ -472,8 +562,7 @@ test("native wake proofs share one byte budget across inboxes", async () => {
     const expandedColdB = await count(b, bExpanded);
     const expandedWarmA = await count(a, aExpanded);
     expect(await count(b, bExpanded)).toBe(expandedColdB);
-    if (nextCut.optimized) expect(expandedWarmA).toBeLessThan(expandedColdA);
-    else expect(expandedWarmA).toBe(expandedColdA);
+    expect(expandedWarmA).toBeLessThan(expandedColdA);
     expect(await f.cut()).toEqual(nextCut);
   } finally {
     await f.stop();
@@ -493,17 +582,11 @@ test("Claude shares verified discovery only and still checks ownership for every
     expect((await wake()).addresses).toEqual([sender]);
     expect((await wake()).addresses).toEqual([sender]);
     const presence = f.queries.filter((q) => q.presence);
-    expect(presence.filter((q) => q.path.includes("@commit:"))).toHaveLength(
-      fallbackProfile ? 0 : 1
-    );
-    expect(presence.filter((q) => !q.path.includes("@commit:"))).toHaveLength(
-      fallbackProfile ? 4 : 2
-    );
+    expect(presence.filter((q) => q.path.includes("@commit:"))).toHaveLength(1);
+    expect(presence.filter((q) => !q.path.includes("@commit:"))).toHaveLength(2);
     await post();
     expect((await wake()).addresses).toEqual([sender]);
-    expect(f.queries.filter((q) => q.presence && q.path.includes("@commit:"))).toHaveLength(
-      fallbackProfile ? 0 : 2
-    );
+    expect(f.queries.filter((q) => q.presence && q.path.includes("@commit:"))).toHaveLength(2);
     expect(await f.read(sender)).toHaveLength(2);
   } finally {
     await f.stop();
@@ -556,16 +639,14 @@ test("native delivery reuses one CID-bound presence across peers and refreshes a
     expect(first.waiting("fixture-old-thread")).toHaveLength(1);
     expect(first.waiting(session(b))).toHaveLength(0);
     const filled = f.queries.filter(({ presence }) => presence);
-    if (before.optimized)
-      expect(filled.map(({ path }) => path)).toEqual([
-        expect.stringContaining(`@commit:${before.native}`),
-      ]);
-    else expect(filled.every(({ path }) => !path.includes("@commit:"))).toBe(true);
+    expect(filled.map(({ path }) => path)).toEqual([
+      expect.stringContaining(`@commit:${before.native}`),
+    ]);
     f.queries.length = 0;
     await f.runtime.runPromise(initialCycle);
     expect(first.adds()).toBe(1);
-    expect(f.queries.filter(({ commands }) => commands)).toHaveLength(before.optimized ? 0 : 2);
-    if (before.optimized) expect(f.queries.filter(({ presence }) => presence)).toEqual([]);
+    expect(f.queries.filter(({ commands }) => commands)).toHaveLength(0);
+    expect(f.queries.filter(({ presence }) => presence)).toEqual([]);
 
     await f.server.openCopy("before-branch");
     const after = await branch("fixture-new-thread");
@@ -579,10 +660,9 @@ test("native delivery reuses one CID-bound presence across peers and refreshes a
     expect(next.waiting("fixture-new-thread")).toHaveLength(1);
     expect(next.waiting("fixture-old-thread")).toHaveLength(0);
     expect(next.waiting(session(b))).toHaveLength(0);
-    if (after.optimized)
-      expect(f.queries.filter(({ presence }) => presence).map(({ path }) => path)).toEqual([
-        expect.stringContaining(`@commit:${after.native}`),
-      ]);
+    expect(f.queries.filter(({ presence }) => presence).map(({ path }) => path)).toEqual([
+      expect.stringContaining(`@commit:${after.native}`),
+    ]);
   } finally {
     await f.stop();
   }
@@ -604,12 +684,10 @@ test("native presence fallback keeps activity's original wire bound and command 
     };
     f.transport.fault = "presence_error";
     expect(await cycle()).toBe(1);
-    if (cut.optimized) {
-      expect(f.queries.some(({ presence, path }) => presence && path.includes("@commit:"))).toBe(
-        true
-      );
-      expect(f.queries.some(({ presence, path }) => presence && path.includes("@t:"))).toBe(true);
-    }
+    expect(f.queries.some(({ presence, path }) => presence && path.includes("@commit:"))).toBe(
+      true
+    );
+    expect(f.queries.some(({ presence, path }) => presence && path.includes("@t:"))).toBe(true);
     expect(await cycle()).toBe(1);
     expect(f.queries.some(({ presence, path }) => presence && path === "/v1/fluree/query")).toBe(
       true
@@ -621,16 +699,15 @@ test("native presence fallback keeps activity's original wire bound and command 
     expect(await cycle()).toBe(0);
     expect(f.queries.some(({ commands }) => commands)).toBe(true);
     f.transport.fault = "command_error";
-    expect(await cycle()).toBe(cut.optimized ? 0 : 1);
-    if (cut.optimized)
-      expect(f.queries.filter(({ commands }) => commands).map(({ path }) => path)).toEqual([
-        expect.stringContaining(`@commit:${cut.native}`),
-      ]);
+    expect(await cycle()).toBe(0);
+    expect(f.queries.filter(({ commands }) => commands).map(({ path }) => path)).toEqual([
+      expect.stringContaining(`@commit:${cut.native}`),
+    ]);
     f.transport.fault = "none";
     expect(await cycle()).toBe(1);
     expect(f.queries.filter(({ commands }) => commands)).toHaveLength(1);
     expect(await cycle()).toBe(1);
-    expect(f.queries.filter(({ commands }) => commands)).toHaveLength(cut.optimized ? 0 : 1);
+    expect(f.queries.filter(({ commands }) => commands)).toHaveLength(0);
     expect(await f.cut()).toEqual(cut);
   } finally {
     await f.stop();
@@ -674,15 +751,13 @@ test("native wake refreshes activity after a same-height restore that changes on
       expect(codex.waiting(session(active))).toHaveLength(1);
       expect(codex.waiting(session(active === a ? b : a))).toHaveLength(0);
       const commands = f.queries.filter(({ commands }) => commands);
-      if (cut.optimized)
-        expect(commands.map(({ path }) => path)).toEqual([
-          expect.stringContaining(`@commit:${cut.native}`),
-        ]);
-      else expect(commands).toHaveLength(2);
+      expect(commands.map(({ path }) => path)).toEqual([
+        expect.stringContaining(`@commit:${cut.native}`),
+      ]);
       f.queries.length = 0;
       await f.runtime.runPromise(cycle);
       expect(codex.adds()).toBe(1);
-      expect(f.queries.filter(({ commands }) => commands)).toHaveLength(cut.optimized ? 0 : 2);
+      expect(f.queries.filter(({ commands }) => commands)).toHaveLength(0);
       expect(await f.cut()).toEqual(cut);
     };
     const before = await branch(b);
@@ -713,10 +788,6 @@ test("native activity shares one retained wire budget and keeps the full command
       await f.runtime.runPromise(deliverOnce(codex.openQueue, codex.daemon, new Map()));
       return { adds: codex.adds(), commands: f.queries.filter(({ commands }) => commands).length };
     };
-    if (!cut.optimized) {
-      expect(await cycle()).toEqual({ adds: 1, commands: 1 });
-      return;
-    }
     f.transport.presenceBytes = 16 * 1024 * 1024;
     f.transport.commandBytes = 16 * 1024 * 1024 + 1;
     expect(await cycle()).toEqual({ adds: 1, commands: 1 });
@@ -759,14 +830,9 @@ test("native wake reuses activity after sends and an acknowledgement, then refre
       const presence = f.queries.filter((query) => query.presence).map(({ path }) => path);
       const commands = f.queries.filter((query) => query.commands).map(({ path }) => path);
       const direct = f.queries.filter((query) => query.direct).map(({ path }) => path);
-      if (!at.optimized) {
-        expect(presence).toHaveLength(2);
-        expect(commands).toEqual([expect.stringContaining(`@t:${at.head}`)]);
-      } else {
-        const reads = fresh ? [expect.stringContaining(`@commit:${at.native}`)] : [];
-        expect(presence).toEqual(reads);
-        expect(commands).toEqual(reads);
-      }
+      const reads = fresh ? [expect.stringContaining(`@commit:${at.native}`)] : [];
+      expect(presence).toEqual(reads);
+      expect(commands).toEqual(reads);
       expect(direct).toEqual([expect.stringContaining(`@t:${at.head}`)]);
     };
 
@@ -830,8 +896,8 @@ const checkClaudeHolder = async (unfilteredHistory: boolean) => {
       expect((await wake()).addresses).toEqual([sender]);
       const reads = f.queries.filter((q) => q.presence);
       expect(reads.some((q) => q.path.includes("@commit:"))).toBe(false);
-      expect(reads).toHaveLength(at.optimized ? (unfilteredHistory ? 0 : 1) : 2);
-      if (at.optimized && unfilteredHistory) {
+      expect(reads).toHaveLength(unfilteredHistory ? 0 : 1);
+      if (unfilteredHistory) {
         // A routing hit still validates the receipt under the address lock, at this pass's cut.
         expect(f.queries.filter((q) => q.receipt).map((q) => q.path)).toEqual([
           expect.stringMatching(new RegExp(`@t:${at.head + 1}$`)),
@@ -840,6 +906,18 @@ const checkClaudeHolder = async (unfilteredHistory: boolean) => {
         if (pass === 0) expect(f.history() - history).toBeGreaterThan(0);
         else expect(f.history() - history).toBe(0);
       }
+    }
+    if (unfilteredHistory) {
+      f.transport.omitCommitId = true;
+      f.queries.length = 0;
+      const history = f.history();
+      expect((await wake()).addresses).toEqual([sender]);
+      expect(f.queries.filter((q) => q.presence)).toHaveLength(2);
+      expect(f.queries.some((q) => q.path.includes("@commit:"))).toBe(false);
+      expect(f.queries.filter((q) => q.receipt).map((q) => q.path)).toEqual([
+        expect.stringContaining(`@t:${at.head + 1}`),
+      ]);
+      expect(f.history() - history).toBeGreaterThan(0);
     }
     await f.bus((bus) =>
       bus.join({
@@ -852,6 +930,10 @@ const checkClaudeHolder = async (unfilteredHistory: boolean) => {
       })
     );
     expect((await wake()).addresses).toEqual([]);
+    if (unfilteredHistory) {
+      f.transport.omitCommitId = false;
+      expect((await wake()).addresses).toEqual([]);
+    }
   } finally {
     await f.stop();
   }

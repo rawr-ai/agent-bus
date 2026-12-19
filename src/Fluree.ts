@@ -97,9 +97,8 @@ const SPARQL_RESPONSE_BYTES = 256 * 1024;
 /** The largest catalogue query response read; page sizes and caps keep real ones far smaller. */
 const JSONLD_RESPONSE_BYTES = 32 * 1024 * 1024;
 /**
- * Each query request's deadline; the request is interrupted after it. A fuel
- * limit would not help: in Fluree 4.2.4 it switches on fuel tracking, which
- * replaces Agent JSON with an unbudgeted result.
+ * Interrupt each query at its deadline. Fuel tracking on the pinned SPARQL route
+ * bypasses the Agent JSON budget. See docs/platforms/fluree.md#query-limits.
  */
 const QUERY_TIMEOUT = HISTORY_DEADLINE;
 
