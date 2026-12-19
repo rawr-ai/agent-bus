@@ -8,9 +8,9 @@ agent-bus is an append-only ledger with one read cursor per address. It is not a
 
 ### One ledger, in one order
 
-Messages and presence entries for joins and leaves are immutable entries in one ledger. Each entry is one commit on the Fluree transaction server on the bus host, so every machine sees the same order, and a position in the ledger is a commit number. Orientation also retains immutable revisions and changes a designated pointer in the same commit as one ordinary notification; its metadata is not an entry ([orientation](orientation.md)).
+Messages and the presence entries for joins and leaves are immutable entries in one ledger. The transaction server on the bus host orders commits for every machine. A normal send writes one entry. If several entries share a commit, the mailbox reader checks the entire group before advancing past it. An orientation update writes a notification and changes a designated pointer in the same commit. Its immutable revision is [orientation metadata](orientation.md).
 
-Use the transaction number `t` as shorthand within one known ledger history. It names a commit, which can contain several facts. A [saved history query](interfaces.md#bus_queries) orders entries by `(t, id)` and retains its pin and continuation. The ordinary pin pairs `t` with the first commit's ID. Two branches that share that first commit can still differ at the same height. Compare the full commit ID when proving an exact match across a restore or reusing [a native mailbox scan](delivery.md#reusing-a-native-mailbox-scan).
+Use the transaction number `t` as shorthand within one known ledger history. It names a commit, which can contain several facts. A [saved history query](interfaces.md#bus_queries) orders entries by `(t, id)`. The [continuation](interfaces.md#bus_run_query) also verifies the selected commit. The ordinary pin pairs `t` with the first commit's ID. Two branches that share that first commit can still differ at the same height. Compare the full commit ID when proving an exact match across a restore or reusing [a native mailbox scan](delivery.md#reusing-a-native-mailbox-scan).
 
 | Question | Evidence |
 | --- | --- |
@@ -150,6 +150,8 @@ The presence read that decides ownership reads every typed presence node under t
 
 Each `serve` has two locks per address. One serializes reads, deliveries and anything else that moves the cursor. The other serializes ownership changes with sends. A join or leave takes both, ownership first. Across machines, a write checks the unused successor slot of the last presence at its decision commit, including a leave. An address with no prior presence has its own initial slot. A presence consumes the slot atomically with its entry; a send or mailbox acknowledgement checks the slot without consuming it. Two transitions from the same predecessor cannot both commit. The bus confirms a presence by reading its entry and matching successor fact at the same commit, not from the HTTP status (rule 8; [Fluree](../platforms/fluree.md#conditional-updates)).
 
+The ownership marker records when the successor rule began. The writer checks the active marker at each decision and checks its history through that commit. A competing marker invalidates the decision even if it was retracted before the read. The writer remembers how far it checked, so it needs one append-only history with [complete, stable visibility of marker changes](../platforms/fluree.md#mailbox-history-visibility) for its lifetime. This requirement applies even when optional read optimizations are off. [Recovery](../runbooks/recover-provider-copy.md#before-you-start) starts a new writer and verifies the retained commit.
+
 ### How an entry is stored
 
 Every entry (`src/domain.ts`) has:
@@ -224,7 +226,7 @@ Naming the holder's current join id means a takeover can't race a newer join, an
 
 ### Fluree as the one store
 
-One shared, ordered log across machines, with history and full-text search. Each message is one commit, so a cursor is a commit number and every machine sees the same order. Queries read the same log at a pinned commit through a read-only gateway ([interfaces](interfaces.md#bus_queries)); they do not change the internal representation or the reads used by ownership and delivery.
+The machines share an ordered log with history and full-text search. An acknowledged position names the last commit through which all entries were checked. A [saved query](interfaces.md#bus_queries) reads the same log at a pinned commit through a read-only gateway. It leaves mailbox positions unchanged.
 - **JSONL is test support only.** The unit tests' ledger (`test/jsonl-ledger.ts`) has byte-offset cursors, file watching and substring search. Like Fluree, its retained `select` capability refuses.
 - **Rejected: JSONL as a second production store.** Both machines already ran on Fluree, so a second path had no use ([retired mechanisms](../frames/README.md#retired-mechanisms)).
 

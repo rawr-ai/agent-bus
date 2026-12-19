@@ -1,5 +1,12 @@
-import { Clock, Effect, Schema } from "effect";
-import { CATALOGUE_VERSION, orientationAssociations, orientationDirectories } from "./catalogue.ts";
+import { Clock, Effect, Schema, type Semaphore } from "effect";
+import {
+  CATALOGUE_VERSION,
+  initialCut,
+  orientationAssociations,
+  orientationDirectories,
+  UnverifiedPage,
+  verifySnapshot,
+} from "./catalogue.ts";
 import { InvalidQuery, LedgerError, type QueryCapacity } from "./domain.ts";
 import {
   bulletinView,
@@ -9,13 +16,17 @@ import {
   type OrientRequest,
 } from "./orientation-model.ts";
 import { bulletinAt, DAMAGE_MESSAGE, directoryAt } from "./orientation-read.ts";
-import { QueryGateway } from "./Query.ts";
+import { atCommit, QueryGateway } from "./Query.ts";
 import { MAX_ENVELOPE_BYTES } from "./query-contract.ts";
 
 const Candidates = Schema.Array(
   Schema.Struct({ id: Schema.String, name: Schema.String, revision: Schema.String })
 );
-export const ORIENT_DEADLINE = "20 seconds";
+const ORIENT_DEADLINE = "20 seconds";
+
+// Keep the user's selection, but never advise continuing an unverified history.
+const restart = ({ t: _t, candidateCursor: _cursor, ...input }: OrientRequest) =>
+  ({ tool: "bus_orient", input }) as const;
 type Section =
   | "query"
   | "programme"
@@ -59,8 +70,9 @@ const unavailable = (
 
 const sectionError =
   (section: Section, message: string, recovery?: OrientationRecovery) =>
-  (error: LedgerError | InvalidQuery | QueryCapacity) =>
-    unavailable(
+  (error: LedgerError | InvalidQuery | QueryCapacity) => {
+    if (error instanceof UnverifiedPage) return unavailable("FAULT", "query", error.message);
+    return unavailable(
       error instanceof InvalidQuery
         ? "INADMISSIBLE"
         : error.message === DAMAGE_MESSAGE
@@ -70,6 +82,7 @@ const sectionError =
       message,
       recovery
     );
+  };
 
 /** One independent read. It never joins, subscribes, advances a cursor or sends a message. */
 const readOrient = (input: OrientRequest, budget: number) =>
@@ -86,27 +99,19 @@ const readOrient = (input: OrientRequest, budget: number) =>
     if (input.cwd !== undefined && !input.cwd.startsWith("/")) {
       return yield* invalid("cwd must be an absolute path.");
     }
-    const gateway = yield* QueryGateway;
-    const first = yield* gateway.pin;
-    if (
-      input.t !== undefined &&
-      (!Number.isInteger(input.t) || input.t < 1 || input.t > first.head)
-    ) {
-      return yield* invalid(`t must be a commit from 1 to ${first.head}.`);
-    }
-    // The saved query owns cursor validation, including argument binding and incarnation.
-    const candidateCut =
-      input.directory === undefined && input.cwd !== undefined
+    const source = yield* QueryGateway;
+    // Open one cut before reading programme guidance. A continuation obtains
+    // that cut from its own saved query, including argument and identity checks.
+    const snapshot =
+      input.candidateCursor !== undefined && input.cwd !== undefined
         ? yield* orientationDirectories.resolveCut(
             { cwd: input.cwd, limit: 20 },
             { t: input.t, cursor: input.candidateCursor }
           )
-        : undefined;
-    const cut = candidateCut ?? { head: input.t ?? first.head, incarnation: first.incarnation };
-    if (cut.incarnation !== first.incarnation) {
-      return yield* unavailable("FAULT", "query", "The ledger changed while orientation began.");
-    }
+        : yield* initialCut(input.t);
+    const { cut } = snapshot;
     const t = cut.head;
+    const gateway = atCommit(source, snapshot);
     const time = yield* Clock.currentTimeMillis;
     const evaluatedAt = new Date(time).toISOString();
     const retry: OrientationRecovery = { tool: "bus_orient", input: { ...input, t } };
@@ -345,13 +350,21 @@ const readOrient = (input: OrientRequest, budget: number) =>
           (memberPage === undefined || memberPage.complete),
       };
     }).pipe(
+      Effect.provideService(QueryGateway, gateway),
       Effect.map((value) => ({ value })),
       Effect.catchTag("OrientationUnavailable", (failure) => Effect.succeed({ failure }))
     );
-    // A partial result is still tied to the original incarnation, not a replacement ledger.
-    const after = yield* gateway.pin;
-    if (after.incarnation !== cut.incarnation) {
-      return yield* unavailable("FAULT", "query", "The ledger changed during orientation.");
+    // An earlier failed check stays conclusive even if the original ledger is back now.
+    const lostCut = () =>
+      unavailable(
+        "FAULT",
+        "query",
+        "Orientation could not confirm its selected commit.",
+        restart(input)
+      );
+    const after = yield* verifySnapshot(source, snapshot).pipe(Effect.mapError(lostCut));
+    if ("failure" in outcome && outcome.failure.section === "query") {
+      return yield* lostCut();
     }
     const shared = {
       cut,
@@ -391,17 +404,25 @@ const readOrient = (input: OrientRequest, budget: number) =>
     return jsonBytes(withProgramme) <= budget ? withProgramme : minimal;
   });
 
-export const orient = (input: OrientRequest, budget = MAX_ENVELOPE_BYTES) =>
-  readOrient(input, Math.max(0, Math.min(budget, MAX_ENVELOPE_BYTES))).pipe(
+export const orient = (
+  input: OrientRequest,
+  budget = MAX_ENVELOPE_BYTES,
+  pool?: Semaphore.Semaphore
+) => {
+  const read = readOrient(input, Math.max(0, Math.min(budget, MAX_ENVELOPE_BYTES)));
+  // MCP includes admission in the same deadline. Direct callers have no queue.
+  const admitted = pool === undefined ? read : pool.withPermit(read);
+  const fault = (message: string) =>
+    Effect.succeed({
+      status: "UNAVAILABLE" as const,
+      reason: "FAULT" as const,
+      section: "query" as const,
+      message,
+      recovery: restart(input),
+    });
+  return admitted.pipe(
     Effect.catchTags({
-      LedgerError: () =>
-        Effect.succeed({
-          status: "UNAVAILABLE" as const,
-          reason: "FAULT" as const,
-          section: "query" as const,
-          message: "Orientation could not establish a reliable ledger cut.",
-          recovery: { tool: "bus_orient" as const, input },
-        }),
+      LedgerError: () => fault("Orientation could not establish a reliable ledger cut."),
       OrientationUnavailable: (error) =>
         Effect.succeed({
           status: "UNAVAILABLE" as const,
@@ -413,13 +434,7 @@ export const orient = (input: OrientRequest, budget = MAX_ENVELOPE_BYTES) =>
     }),
     Effect.timeoutOrElse({
       duration: ORIENT_DEADLINE,
-      orElse: () =>
-        Effect.succeed({
-          status: "UNAVAILABLE" as const,
-          reason: "FAULT" as const,
-          section: "query" as const,
-          message: "Orientation did not finish within its deadline.",
-          recovery: { tool: "bus_orient" as const, input },
-        }),
+      orElse: () => fault("Orientation did not finish within its deadline."),
     })
   );
+};

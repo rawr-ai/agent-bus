@@ -22,15 +22,33 @@ import { QueryGateway } from "../src/Query.ts";
 import { operationNames } from "../src/query-contract.ts";
 import * as Selections from "../src/RankedSelections.ts";
 import * as Serve from "../src/serve.ts";
-import { READABLE_PREDICATES } from "../src/sparql.ts";
+import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
+import { READABLE_PREDICATES, runSparql } from "../src/sparql.ts";
 import { boundary, chunked, padded, stallBeforeHeaders, stallMidBody } from "./fluree-boundary.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
+import { ledgerReads } from "./query-observations.ts";
 
 type Config = Awaited<ReturnType<typeof freshLedger>>;
 type Json = Record<string, any>;
+
+const indexCut = async (config: Config) => {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const response = await fetch(
+      `${config.url}/v1/fluree/info/${encodeURIComponent(config.ledger)}`,
+      { headers: { authorization: `Bearer ${config.token}` } }
+    );
+    if (!response.ok) throw new Error(`Fixture info failed (HTTP ${response.status})`);
+    const { ledger } = (await response.json()) as {
+      ledger: { t: number; "index-t": number };
+    };
+    if (ledger["index-t"] === ledger.t) return ledger.t;
+    await Bun.sleep(50);
+  }
+  throw new Error("Fixture index did not reach its head");
+};
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 const dirs: Array<string> = [];
@@ -295,7 +313,22 @@ describe("entries", () => {
     // The same ts: the commit decides the order, and the later write comes later.
     const second = message({ from: "codex/b", to: ["claude/a"], body: "two", ts });
     const third = message({ from: "claude/c", to: ["*"], body: "three" });
-    await bus.append(first, presence("claude/a", "joined", { session: "s" }), second, third);
+    const pin = () =>
+      bus.runtime.runPromise(Effect.flatMap(QueryGateway, (gateway) => gateway.pin));
+    await bus.append(first);
+    const written = (await pin()).head;
+    await bus.append(presence("claude/a", "joined", { session: "s" }));
+    const selected = (await pin()).head;
+    await bus.append(second, third);
+    const current = (await pin()).head;
+
+    // A message-only page can end at a presence. Its row still names the original write.
+    expect(written).toBeLessThan(selected);
+    expect(selected).toBeLessThan(current);
+    const earlier = await bus.run("history", {}, { t: selected });
+    expect(earlier).toMatchObject({ t: selected, currentHeadT: current, complete: true });
+    expect(earlier.rows).toHaveLength(1);
+    expect(earlier.rows[0]).toMatchObject({ id: first.id, t: written });
 
     const forward = await bus.all("history", { limit: 2 });
     expect(forward.map((page) => page.rows.length)).toEqual([2, 1]);
@@ -307,7 +340,7 @@ describe("entries", () => {
     ]);
     const [firstRow] = rowsOf(forward);
     expect(firstRow).toEqual({
-      t: expect.any(Number),
+      t: written,
       id: first.id,
       ts,
       from: "claude/a",
@@ -948,21 +981,6 @@ describe("entries", () => {
     disposers.push(fluree.stop);
     const config = fluree.freshLedger("search-participant-terms");
     const bus = await startBus(flureeStore(config));
-    const indexCut = async () => {
-      for (let attempt = 0; attempt < 50; attempt++) {
-        const response = await fetch(
-          `${config.url}/v1/fluree/info/${encodeURIComponent(config.ledger)}`,
-          { headers: { authorization: `Bearer ${config.token}` } }
-        );
-        if (!response.ok) throw new Error(`Fixture info failed (HTTP ${response.status})`);
-        const { ledger } = (await response.json()) as {
-          ledger: { t: number; "index-t": number };
-        };
-        if (ledger["index-t"] === ledger.t) return ledger.t;
-        await Bun.sleep(50);
-      }
-      throw new Error("Fixture index did not reach its head");
-    };
     const participant = "urn:qualification:participant";
     const text = "participanttermcanary";
     const fixtureMessage = () => message({ from: "claude/a", to: [participant], body: text });
@@ -980,7 +998,7 @@ describe("entries", () => {
     ] as const) {
       await insertRaw(config, { ...toNode(record, encodeJson(record)), "bus:to": recipient });
     }
-    const pin = { t: await indexCut() };
+    const pin = { t: await indexCut(config) };
     const unscoped = await bus.run("search", { text }, pin);
     expect(ids(unscoped.rows).sort()).toEqual(
       [plain, iri, language, uri, variableLike].map((record) => record.id).sort()
@@ -990,7 +1008,7 @@ describe("entries", () => {
       "@id": `urn:agent-bus:message:${uri.id}`,
       "bus:to": participant,
     });
-    expect(await indexCut()).toBeGreaterThan(pin.t);
+    expect(await indexCut(config)).toBeGreaterThan(pin.t);
     const historical = await bus.run("search", { text, participants: [participant] }, pin);
     expect(historical).toMatchObject({ t: pin.t, complete: false, damaged: 0, exhausted: true });
     expect(ids(historical.rows)).toEqual([plain.id]);
@@ -1010,7 +1028,7 @@ describe("entries", () => {
     // test every scored row, and on a ledger of a few thousand messages it failed with HTTP 507.
     const queries: Array<Json> = [];
     const gateway = QueryGateway.of({
-      pin: Effect.succeed({ head: 1, incarnation: "stub" }),
+      ...ledgerReads(Effect.succeed({ head: 1, incarnation: "stub" })),
       jsonld: (_t, query) =>
         Effect.sync(() => {
           queries.push(query);
@@ -1365,6 +1383,93 @@ describe("aggregates and peers", () => {
 });
 
 describe("snapshots and cursors", () => {
+  test("a restored branch with the same genesis, height and message ids cannot supply page two", async () => {
+    const fluree = await startFileFlureeServer();
+    disposers.push(fluree.stop);
+    const config = fluree.freshLedger("cursor-branch");
+    const bus = await startBus(flureeStore(config));
+    const genesis = await bus.run("history", {});
+    expect(genesis.t).toBe(1);
+    await fluree.coldCopy("genesis");
+
+    const entries = [1, 2, 3].map((index) =>
+      message({ from: "claude/a", to: ["codex/b"], body: `apricot ${index}` })
+    );
+    const first = entries[0] as Message;
+    const write = (rows: ReadonlyArray<Message>) =>
+      insertRaw(config, {
+        "@context": toNode(first, encodeJson(first))["@context"],
+        "@graph": rows.map((row) => {
+          const { "@context": _, ...node } = toNode(row, encodeJson(row));
+          return node;
+        }),
+      });
+    await write(entries);
+    // Full-text search needs an indexed first page before a restore can test its ranking.
+    expect(await indexCut(config)).toBe(genesis.t + 1);
+    const native = (head: number) =>
+      bus.runtime.runPromise(
+        Effect.flatMap(Ledger, (ledger) =>
+          ledger.sourceCommitAt({ head, incarnation: genesis.ledger })
+        )
+      );
+    const original = await native(genesis.t + 1);
+    // A new writer checks the serving anchor and the independently retained recovery point.
+    // Use a fresh layer for each preflight. Only the query reader survives the switch.
+    const binding: ServeBinding = {
+      version: 1,
+      installation: crypto.randomUUID(),
+      url: config.url,
+      ledger: config.ledger,
+      incarnation: genesis.ledger,
+      era: 1,
+      anchor: { head: genesis.t, commit: genesis.ledger },
+    };
+    const recovery = { head: genesis.t + 1, commit: original };
+    const verify = (point?: ServeBinding["anchor"]) =>
+      Effect.runPromise(
+        verifyServeHistory(binding, point).pipe(Effect.provide(flureeStore(config)))
+      );
+    await verify(recovery);
+    const plans = [
+      { name: "history", args: { direction: "forward", limit: 1 } },
+      { name: "search", args: { text: "apricot", limit: 1 } },
+    ];
+    const pages = [];
+    for (const { name, args } of plans) {
+      const page = await bus.run(name, args);
+      expect(page).toMatchObject({ ledger: genesis.ledger, t: genesis.t + 1 });
+      expect(page.next, name).toBeString();
+      const second = await bus.run(name, args, { cursor: page.next });
+      expect(second.rows[0].body).toStartWith("apricot ");
+      pages.push({ name, args, cursor: page.next, rows: second.rows });
+    }
+    await bus.append(message({ from: "claude/a", to: ["codex/b"], body: "apricot later" }));
+    await fluree.coldCopy("extended");
+    expect(await native(genesis.t + 1)).toBe(original);
+    await verify(recovery);
+    for (const { name, args, cursor, rows } of pages) {
+      const later = await bus.run(name, args, { cursor });
+      expect(later.rows).toEqual(rows);
+      expect(later.t).toBe(genesis.t + 1);
+      expect(later.currentHeadT).toBe(genesis.t + 2);
+    }
+    await fluree.openCopy("genesis");
+    await write(entries.map((row) => new Message({ ...row, body: "peach" })));
+    const current = await bus.run("history", { direction: "forward" });
+    expect(current).toMatchObject({ ledger: genesis.ledger, t: genesis.t + 1, complete: true });
+    expect(await native(current.t)).not.toBe(original);
+    await verify();
+    await expect(verify(recovery)).rejects.toThrow("independently known recovery cut");
+    expect(ids(current.rows)).toEqual(ids(entries));
+    expect(current.rows.map((row: Json) => row.body)).toEqual(["peach", "peach", "peach"]);
+    for (const { name, args, cursor } of pages) {
+      expect(await bus.refused("bus_run_query", { name, args, cursor })).toContain(
+        "ledger was replaced"
+      );
+    }
+  }, 30_000);
+
   test("whole-row budgets refuse an oversized middle row without consuming the cursor", async () => {
     const config = await freshLedger("native-budget-pages");
     const bus = await startBus(flureeStore(config));
@@ -1409,11 +1514,14 @@ describe("snapshots and cursors", () => {
         const ledger = yield* Ledger;
         return QueryGateway.of({
           ...inner,
-          jsonld: (t, body) =>
+          jsonld: (t, body, ...options) =>
             Effect.suspend(() => {
-              if (!armed) return inner.jsonld(t, body);
+              if (!armed) return inner.jsonld(t, body, ...options);
               armed = false;
-              return Effect.andThen(Effect.orDie(ledger.append(late)), inner.jsonld(t, body));
+              return Effect.andThen(
+                Effect.orDie(ledger.append(late)),
+                inner.jsonld(t, body, ...options)
+              );
             }),
         });
       })
@@ -1474,7 +1582,7 @@ describe("snapshots and cursors", () => {
       Effect.map(QueryGateway, (inner) =>
         QueryGateway.of({
           ...inner,
-          jsonld: (t, body) => after(inner.jsonld(t, body)),
+          jsonld: (t, body, ...options) => after(inner.jsonld(t, body, ...options)),
           sparql: (t, text) => after(inner.sparql(t, text)),
         })
       )
@@ -1533,7 +1641,7 @@ describe("snapshots and cursors", () => {
       "The cursor is not one this bus issued."
     );
     expect(await reject("history", { limit: 2 }, { cursor: forge({ ...decoded, cv: 0 }) })).toBe(
-      `The cursor is from catalogue version 0; this bus runs version ${CATALOGUE_VERSION}. Start again, passing t=${head} to keep the snapshot.`
+      `The cursor is from catalogue version 0. This bus runs version ${CATALOGUE_VERSION}. Start again without the cursor. Reuse t=${head} only in the original history.`
     );
     expect(
       await reject("history", { limit: 2 }, { cursor: forge({ ...decoded, t: head + 5 }) })
@@ -1946,6 +2054,26 @@ describe("transport bounds", () => {
   const RAW = "SELECT ?id WHERE { ?m bus:id ?id }";
   const RAW_BODY = "SELECT ?body WHERE { ?m bus:body ?body }";
 
+  test("a restore below the selected transaction invalidates a raw SELECT", async () => {
+    const read = (t: number) => {
+      let head = 4;
+      const store = QueryGateway.of({
+        pin: Effect.sync(() => ({ head, incarnation: "same-first-commit" })),
+        inspect: () => Effect.die("single SELECT has no continuation"),
+        jsonld: () => Effect.die("unexpected query"),
+        sparql: (selected) =>
+          Effect.sync(() => {
+            head = 2;
+            return { t: selected, columns: {}, rows: [], truncated: false };
+          }),
+      });
+      return Effect.runPromise(runSparql(RAW, t).pipe(Effect.provideService(QueryGateway, store)));
+    };
+    await expect(read(1.5)).rejects.toThrow("t must be a commit");
+    await expect(read(3)).rejects.toThrow("ledger was replaced");
+    expect(await read(2)).toMatchObject({ t: 2, complete: true });
+  });
+
   for (const grant of ["never", "near-deadline"] as const) {
     test(`join orientation respects one deadline with permit ${grant}`, async () => {
       const dir = mkdtempSync(join(tmpdir(), "agent-bus-orientation-pool-"));
@@ -1953,14 +2081,23 @@ describe("transport bounds", () => {
       let entered = 0;
       let allowReads = false;
       const release: Array<() => void> = [];
+      const full = Promise.withResolvers<void>();
+      const admitted = Promise.withResolvers<void>();
+      const joinWaiting = Promise.withResolvers<void>();
+      const readWaiting = Promise.withResolvers<void>();
+      const deadlines = [joinWaiting, readWaiting];
       const stalled = QueryGateway.of({
-        pin: Effect.suspend(() => {
-          if (allowReads) return Effect.succeed({ head: 1, incarnation: "jsonl" });
-          return Effect.callback<{ head: number; incarnation: string }>((resume) => {
-            entered += 1;
-            release.push(() => resume(Effect.succeed({ head: 1, incarnation: "jsonl" })));
-          });
-        }),
+        ...ledgerReads(
+          Effect.suspend(() => {
+            if (allowReads) return Effect.succeed({ head: 1, incarnation: "jsonl" });
+            return Effect.callback<{ head: number; incarnation: string }>((resume) => {
+              entered += 1;
+              release.push(() => resume(Effect.succeed({ head: 1, incarnation: "jsonl" })));
+              if (entered === 4) full.resolve();
+              if (entered === 5) admitted.resolve();
+            });
+          })
+        ),
         jsonld: () => Effect.succeed([]),
         sparql: () => Effect.die("unexpected query"),
       });
@@ -1970,7 +2107,12 @@ describe("transport bounds", () => {
           Context.make(Ledger, ledger).pipe(Context.add(QueryGateway, stalled))
         )
       ).pipe(Layer.provide(source));
-      const bus = await startBus(store, { testClock: true });
+      const bus = await startBus(store, {
+        testClock: true,
+        onSleep: (milliseconds) => {
+          if (milliseconds === 20_000) deadlines.shift()?.resolve();
+        },
+      });
       const blocker = await bus.connect();
       const abort = new AbortController();
       const held = Array.from({ length: 4 }, () =>
@@ -1979,14 +2121,7 @@ describe("transport bounds", () => {
           .catch(() => undefined)
       );
       try {
-        const waitFor = async (predicate: () => Promise<boolean> | boolean) => {
-          const deadline = Date.now() + 3_000;
-          while (!(await predicate())) {
-            if (Date.now() > deadline) throw new Error("Fixture did not reach the expected state");
-            await Bun.sleep(10);
-          }
-        };
-        await waitFor(() => entered === 4);
+        await full.promise;
         const joining = bus.call("bus_join", {
           address: "pool-waiter",
           runtime: "other",
@@ -1994,23 +2129,14 @@ describe("transport bounds", () => {
           cwd: "/workspace",
           orient: true,
         });
-        await waitFor(async () =>
-          bus.runtime.runPromise(
-            Effect.map(Ledger, (ledger) =>
-              Effect.map(ledger.presenceAt(), (read) => read.entries)
-            ).pipe(
-              Effect.flatten,
-              Effect.map((presence) => presence.some(({ from }) => from === "pool-waiter"))
-            )
-          )
-        );
-        const reading =
-          grant === "never" ? bus.call("bus_orient", { cwd: "/workspace" }) : undefined;
-        await Bun.sleep(30);
+        await joinWaiting.promise;
+        const scope = { cwd: "/workspace", directory: "project", concern: "two" };
+        const reading = grant === "never" ? bus.call("bus_orient", { ...scope, t: 1 }) : undefined;
+        if (reading !== undefined) await readWaiting.promise;
         if (grant === "near-deadline") {
           await bus.adjust("19 seconds");
           release[0]?.();
-          await waitFor(() => entered === 5);
+          await admitted.promise;
           await bus.adjust("1 seconds");
         } else await bus.adjust("20 seconds");
         const joined = await joining;
@@ -2025,11 +2151,12 @@ describe("transport bounds", () => {
           },
         });
         if (reading !== undefined) {
-          expect((await reading).structuredContent).toMatchObject({
+          expect((await reading).structuredContent).toEqual({
             status: "UNAVAILABLE",
             reason: "FAULT",
             section: "query",
-            recovery: { tool: "bus_orient" },
+            message: "Orientation did not finish within its deadline.",
+            recovery: { tool: "bus_orient", input: scope },
           });
         }
         expect(entered).toBe(grant === "never" ? 4 : 5);
@@ -2165,6 +2292,149 @@ describe("transport bounds", () => {
     expect((await bus.run("history", args, { cursor: page.next })).rows).toMatchObject([
       { id: left.id },
     ]);
+  });
+
+  test("a saved page requires one full commit on both sides of its result request", async () => {
+    const { bus, edge, history, failure } = await throughBoundary("commit-evidence");
+    const first = await bus.run("history", {});
+    const a = "fluree:commit:sha256:" + "a".repeat(64);
+    const b = "fluree:commit:sha256:" + "b".repeat(64);
+    const answer = (t: number, ...commits: string[]) => ({
+      schema: { "?commit": "uri" },
+      t,
+      rowCount: commits.length,
+      hasMore: false,
+      rows: commits.map((id) => ({ "?commit": id })),
+    });
+    const valid = answer(first.t, a);
+    const known = edge.identityReads();
+    const changed = edge.nextPin(() => Response.json({ id: "another-ledger" }));
+    expect(
+      await failure(
+        bus.call("bus_run_query", { name: "history", t: first.t, ledger: first.ledger })
+      )
+    ).toContain("not the current incarnation");
+    expect((await changed).t).toBe(1);
+    expect(edge.identityReads()).toEqual({ ...known, genesis: known.genesis + 1 });
+
+    // A metadata response has its own byte bound, including trailing whitespace.
+    const cap = 32_768;
+    const passed = edge.passed();
+    const over = edge.nextMetadata(chunked(padded(valid, cap + 1), { open: true }));
+    expect(await failure(history())).toContain("invalid response");
+    await (await over).finalised;
+    expect(edge.passed()).toBe(passed);
+    for (const body of [
+      answer(first.t),
+      answer(first.t, a, a),
+      answer(first.t, a, b),
+      answer(first.t, a.slice(0, -1)),
+      answer(first.t, "private details"),
+      { ...valid, schema: { "?commit": "string" } },
+      { ...valid, t: first.t - 1 },
+    ]) {
+      const before = edge.passed();
+      const held = edge.nextMetadata(() => Response.json(body));
+      expect(await failure(history())).toContain("unique commit");
+      expect((await held).t).toBe(first.t);
+      expect(edge.passed()).toBe(before);
+    }
+    for (const broken of [
+      { t: undefined },
+      { t: first.t + 0.5 },
+      { t: Number.MAX_SAFE_INTEGER + 1 },
+      { rowCount: 2 },
+      { hasMore: true },
+      { hasMore: undefined },
+    ]) {
+      const before = edge.passed();
+      const held = edge.nextMetadata(() => Response.json({ ...valid, ...broken }));
+      expect(await failure(history())).toContain("invalid response");
+      expect((await held).t).toBe(first.t);
+      expect(edge.passed()).toBe(before);
+    }
+    // /info selected N. The two native lookups already see later writes.
+    const before = edge.identityReads();
+    const open = edge.nextMetadata(chunked(padded(answer(first.t + 1, a), cap)));
+    const page = edge.next(() => Response.json([]));
+    const close = edge.nextMetadata(() => Response.json(answer(first.t + 2, a)));
+    expect(await bus.run("history", {})).toMatchObject({ t: first.t, currentHeadT: first.t + 2 });
+    for (const read of [open, page, close]) expect((await read).t).toBe(first.t);
+    expect((await page).digest).toBe("a".repeat(64));
+    expect(edge.identityReads()).toEqual({
+      info: before.info + 1,
+      genesis: before.genesis + 2,
+      metadata: before.metadata + 2,
+    });
+
+    await bus.append(message({ from: "claude/a", to: ["*"], body: "newer" }));
+    const start = edge.nextMetadata(() => Response.json(answer(first.t + 1, a)));
+    const result = edge.next(() => Response.json([]));
+    const end = edge.nextMetadata(() => Response.json(answer(first.t + 1, b)));
+    const call = bus.call("bus_run_query", { name: "history", t: first.t });
+    expect(await failure(call)).toContain("selected commit changed");
+    for (const read of [start, result, end]) expect((await read).t).toBe(first.t);
+    expect((await result).digest).toBe("a".repeat(64));
+    const real = await bus.run("history", {}, { t: first.t });
+    expect(real.rows).toEqual(first.rows);
+    expect(real.currentHeadT).toBe(first.t + 1);
+    const explicit = edge.identityReads();
+    const pinned = await bus.run("history", { limit: 1 }, { t: first.t + 1 });
+    expect(pinned.next).toBeDefined();
+    expect(edge.identityReads()).toEqual({
+      info: explicit.info,
+      genesis: explicit.genesis + 2,
+      metadata: explicit.metadata + 2,
+    });
+    const continuation = { name: "history", args: { limit: 1 }, cursor: pinned.next };
+    const get = () => bus.call("bus_run_query", continuation);
+    // Use the real opening. Queue the closing fault only when the data request arrives.
+    const replaceClose = async (body: unknown) => {
+      const before = edge.identityReads();
+      let closing: ReturnType<typeof edge.nextMetadata> | undefined;
+      const arrived = edge.next(() => {
+        closing = edge.nextMetadata(() => Response.json(body));
+        return Response.json([]);
+      });
+      const error = await failure(get());
+      expect((await arrived).t).toBe(pinned.t);
+      expect((await closing)?.t).toBe(pinned.t);
+      expect(edge.identityReads()).toEqual({
+        info: before.info,
+        genesis: before.genesis + 2,
+        metadata: before.metadata + 2,
+      });
+      return error;
+    };
+    expect(await replaceClose(answer(pinned.t - 1))).toContain("ledger was replaced");
+    expect(await replaceClose(answer(pinned.t))).toContain("unique commit");
+    expect(await replaceClose({ ...answer(pinned.t, a), hasMore: true })).toContain(
+      "invalid response"
+    );
+    expect(
+      (await bus.run("history", continuation.args, { cursor: pinned.next })).rows
+    ).toHaveLength(1);
+  });
+
+  test("genesis and the commit lookup share one observation deadline", async () => {
+    const { bus, edge, history, failure } = await throughBoundary("metadata-deadline", {
+      testClock: true,
+    });
+    const first = await bus.run("history", {});
+    const reply = Promise.withResolvers<Response>();
+    const genesis = edge.nextPin(() => reply.promise);
+    const metadata = edge.nextMetadata(stallMidBody);
+    const call = history();
+    await genesis;
+    await bus.adjust("7 seconds");
+    reply.resolve(Response.json({ id: first.ledger }));
+    const body = await metadata;
+    await bus.adjust("2999 millis");
+    expect(body.isFinalised()).toBe(false);
+    await bus.adjust("1 millis");
+    expect(await failure(call)).toBe("Fluree request timed out.");
+    await body.finalised;
+    expect((await bus.run("history", {})).rows).toEqual(first.rows);
   });
 
   test("a query stalled before headers or mid-body fails at the 10 s deadline, ends its request and returns its permit", async () => {

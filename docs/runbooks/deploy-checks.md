@@ -8,6 +8,14 @@ Run each check when a lane step names it. The end-to-end check joins and removes
 
 ## Query tools
 
+If the release changes the [saved query cursor format](../architecture/interfaces.md#bus_run_query), give readers the following instructions before switching in either direction. Check both directions on the candidate and its predecessor with the currently installed clients and guidance.
+
+1. Finish each traversal on its original server or set its pages aside. An upgrade can report that the cursor predates commit verification. After rollback the earlier server can say only “The cursor is not one this bus issued.” Both require a fresh traversal.
+2. Restart `bus_run_query` without `cursor` or `bus_orient` without `candidateCursor`, keeping the original arguments and working directory. Omit `t` unless you can verify the original commit in the same history. Expect the first page again, including for directory discovery. A new search can rank the results differently. Never combine pages from the two traversals.
+3. In the rehearsal, check that an existing `readId` still returns its original result. Acknowledge the same pending peek twice and verify that the mailbox advances only once. Read the remaining mail in order. Keep live mailbox positions, read IDs and receipts intact. A query cursor refusal requires no mailbox repair.
+
+*Rehearsed 2026-12-16* in both directions on disposable source builds with an MCP SDK client. The [cursor test](../../test/search-selection-fluree.test.ts) checks refusal of a cursor that lacks the selected commit. Qualify installed clients and the hosted service separately.
+
 For every deployment or rollback, enumerate every `serve` that can front the shared ledger. Each must run a commit that either refuses public queries (public-query containment) or validates them ([connections rule 6](../architecture/connections.md#rules)); a commit from before containment runs SPARQL unvalidated. No Fluree credential change, reindex, migration or rejoin is needed. Do not widen credentials or change governance to make a query succeed. Refresh cached tool and skill guidance as described in [upgrade](upgrade.md#refreshing-guidance-in-running-sessions). This check is about the endpoint: a session that connected before the restart keeps the tool list it was given, so it says nothing about what running sessions can call.
 
 From a credential-free verification worktree with its frozen dependencies and approved Bun, verify each machine's local endpoint with this bounded check. A release needs no source dependencies to run; this SDK-based check uses the verification worktree, not the retained primary or release directory. It reads the ledger head, runs one pinned query and one forbidden one, prints no result data and changes no bus state:

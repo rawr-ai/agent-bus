@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { Clock, Deferred, Effect, Exit, Fiber, Layer, ManagedRuntime, Schema } from "effect";
 import { TestClock } from "effect/testing";
-import { search } from "../src/catalogue.ts";
+import { history, search } from "../src/catalogue.ts";
 import { LedgerError, Message, MessageJson } from "../src/domain.ts";
 import { historyPreset } from "../src/mcp.ts";
 import { QueryGateway } from "../src/Query.ts";
@@ -16,6 +16,7 @@ import {
   RankedSelections,
   make as selectionStore,
 } from "../src/RankedSelections.ts";
+import { ledgerReads } from "./query-observations.ts";
 
 const encodeJson = Schema.encodeSync(MessageJson);
 const HEAD = 20_000;
@@ -59,7 +60,7 @@ const stubLedger = (
   const rankLimits: Array<number> = [];
   const hydrated: Array<number> = [];
   const gateway = QueryGateway.of({
-    pin: Effect.succeed({ head: HEAD, incarnation: "stub" }),
+    ...ledgerReads(Effect.succeed({ head: HEAD, incarnation: "stub" })),
     jsonld: (at, query: Json) => {
       if ((query.select as Array<string> | undefined)?.some((v) => v.includes("collect"))) {
         return Effect.sync(() => {
@@ -233,8 +234,8 @@ test("a bad transaction beyond the selection or in extra hydration data cannot s
   const runtime = runtimeOf(
     {
       ...gateway,
-      jsonld: (t, query, marker) =>
-        gateway.jsonld(t, query, marker).pipe(
+      jsonld: (t, query, marker, commit) =>
+        gateway.jsonld(t, query, marker, commit).pipe(
           Effect.map((data) => {
             const rows = data as Array<Array<unknown>>;
             if (fault === "lookahead" && query.select !== undefined) {
@@ -277,6 +278,95 @@ test("a bad transaction beyond the selection or in extra hydration data cannot s
   }
 });
 
+test("a replacement at the same height cannot reuse a ranking, even with a fresh cursor", async () => {
+  let commit = "first";
+  const ledger = stubLedger(3);
+  const requests: Array<[number, string | undefined]> = [];
+  const runtime = runtimeOf({
+    ...ledger.gateway,
+    ...ledgerReads(ledger.gateway.pin, () => Effect.sync(() => commit)),
+    jsonld: (t, query, marker, cid) => {
+      requests.push([t, cid]);
+      return ledger.gateway.jsonld(t, query, marker, cid);
+    },
+  });
+  const first = () => runtime.runPromise(search.run({ text: "kiwi", limit: 1 }, {}, undefined));
+  const more = (cursor: string) => search.run({ text: "kiwi", limit: 1 }, { cursor }, undefined);
+  const refusal = (cursor: string) => runtime.runPromise(Effect.flip(more(cursor)));
+  try {
+    const old = (await first()).next as string;
+    expect(requests).toEqual([
+      [HEAD, "first"],
+      [HEAD, "first"],
+    ]);
+    commit = "replacement";
+    expect(await refusal(old)).toMatchObject({ code: "STALE_LEDGER" });
+    expect(requests).toHaveLength(2);
+
+    const fresh = (await first()).next as string;
+    const held = JSON.parse(Buffer.from(old.slice(4), "base64url").toString()).s;
+    const stillHeld = await runtime.runPromise(
+      Effect.flatMap(RankedSelections, (store) => store.lookup(held))
+    );
+    expect(stillHeld).toMatchObject({ _tag: "Some", value: { handle: held } });
+    const spliced = reencode(fresh, (decoded) => ({ ...decoded, s: held }));
+    expect(await refusal(spliced)).toMatchObject({ code: "RANKING_UNAVAILABLE" });
+    expect(ledger.hydrated).toEqual([1, 1]);
+    expect((await runtime.runPromise(more(fresh))).rows).toHaveLength(1);
+    expect(requests.slice(2)).toEqual(Array(3).fill([HEAD, "replacement"]));
+    await runtime.runPromise(TestClock.adjust("10 minutes"));
+    expect(await refusal(old)).toMatchObject({ code: "STALE_LEDGER" });
+    expect(await refusal(fresh)).toMatchObject({ code: "RANKING_UNAVAILABLE" });
+    expect(ledger.hydrated).toEqual([1, 1, 1]);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test("a commit change during hydration withholds the page and consumes no ranking slot", async () => {
+  let commit = "first";
+  const ledger = stubLedger(3, new Set(), {
+    beforeHydration: Effect.sync(() => {
+      commit = "replacement";
+    }),
+  });
+  const runtime = runtimeOf(
+    { ...ledger.gateway, ...ledgerReads(ledger.gateway.pin, () => Effect.sync(() => commit)) },
+    { ...PROCESS_POLICY, records: 1 }
+  );
+  const first = search.run({ text: "kiwi", limit: 1 }, {}, undefined);
+  try {
+    expect(await runtime.runPromise(Effect.flip(first))).toMatchObject({ _tag: "LedgerError" });
+    expect((await runtime.runPromise(first)).next).toBeString();
+    expect(ledger.evaluations()).toBe(2);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test("a page cannot issue a continuation longer than the input limit", async () => {
+  const ledger = stubLedger(2);
+  const runtime = runtimeOf({
+    ...ledger.gateway,
+    jsonld: () =>
+      Effect.succeed([
+        [1, "x".repeat(900), null],
+        [2, "y", null],
+      ]),
+  });
+  try {
+    const args = { direction: "forward", limit: 1 } as const;
+    const failed = await runtime.runPromise(Effect.flip(history.run(args, {}, undefined)));
+    expect(failed._tag).toBe("InvalidQuery");
+    expect(failed.message).toContain("cursor limit");
+    const whole = await runtime.runPromise(history.run({ ...args, limit: 2 }, {}, undefined));
+    expect(whole).toMatchObject({ damaged: 2, exhausted: true });
+    expect(whole.next).toBeUndefined();
+  } finally {
+    await runtime.dispose();
+  }
+});
+
 test("a ranking over its bounds is refused before any result", async () => {
   const ledger = stubLedger(5);
   const runtime = runtimeOf(ledger.gateway, { ...PROCESS_POLICY, subjects: 4 });
@@ -311,16 +401,13 @@ test("the store holds a fixed number of rankings, however small", async () => {
   await runtime.dispose();
 });
 
+const storeBinding = { snapshot: "fixture-1", hash: "h", size: 1 };
+
 test("the store refuses a selection with more entries than its bound, rather than trim it", async () => {
   const store = await Effect.runPromise(selectionStore({ ...PROCESS_POLICY, entries: 1 }));
   const entry = (id: string) => ({ t: 1, id, score: 1, subjects: [`urn:x:${id}`] });
   const refused = await Effect.runPromise(
-    Effect.flip(
-      store.admit(
-        { entries: [entry("a"), entry("b")], truncated: false },
-        { incarnation: "stub", t: 1, hash: "h", size: 1 }
-      )
-    )
+    Effect.flip(store.admit({ entries: [entry("a"), entry("b")], truncated: false }, storeBinding))
   );
   expect(refused._tag).toBe("QueryCapacity");
 });
@@ -338,9 +425,7 @@ test("the process store holds a viewer's abandoned traversals with room to spare
     return { entries: [{ t: 1, id, score: 1, subjects: [subject] }], truncated: false };
   };
   const admit = (selection = largest()) =>
-    runtime.runPromise(
-      Effect.exit(store.admit(selection, { incarnation: "stub", t: 1, hash: "h", size: 1 }))
-    );
+    runtime.runPromise(Effect.exit(store.admit(selection, storeBinding)));
   expect(descriptorBytes(largest().entries)).toBe(PROCESS_POLICY.bytes);
 
   // A viewer refreshing every 15 seconds for the whole expiry, abandoning two traversals each time.
@@ -357,9 +442,7 @@ test("the process store holds a viewer's abandoned traversals with room to spare
   let held = 112;
   while (held <= PROCESS_POLICY.records && Exit.isSuccess(await admit())) held += 1;
   expect(held).toBe(128);
-  const refused = await runtime.runPromise(
-    Effect.flip(store.admit(largest(), { incarnation: "stub", t: 1, hash: "h", size: 1 }))
-  );
+  const refused = await runtime.runPromise(Effect.flip(store.admit(largest(), storeBinding)));
   expect(refused).toMatchObject({
     _tag: "QueryCapacity",
     message: expect.stringContaining(
@@ -383,11 +466,7 @@ test("the rolling expiry returns room two at a time as a viewer's oldest travers
     truncated: false,
   });
   const admit = (id: string) =>
-    runtime
-      .runPromise(
-        Effect.exit(store.admit(one(id), { incarnation: "stub", t: 1, hash: "h", size: 1 }))
-      )
-      .then(Exit.isSuccess);
+    runtime.runPromise(Effect.exit(store.admit(one(id), storeBinding))).then(Exit.isSuccess);
   const results: Array<boolean> = [];
   // Three expiries' worth: 240 admissions, far more than the store's 128 at once.
   for (let tick = 0; tick < 120; tick += 1) {
@@ -626,7 +705,7 @@ test("a replaced ledger refuses its rankings at once, and their room returns onl
   const runtime = runtimeOf(
     QueryGateway.of({
       ...ledger.gateway,
-      pin: Effect.sync(() => ({ head: HEAD, incarnation })),
+      ...ledgerReads(Effect.sync(() => ({ head: HEAD, incarnation }))),
     }),
     { ...PROCESS_POLICY, records: 1 }
   );

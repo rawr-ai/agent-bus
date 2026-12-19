@@ -5,10 +5,7 @@ import { LedgerError } from "./domain.ts";
 export interface Pin {
   /** The latest commit `t`. */
   readonly head: number;
-  /**
-   * The id of the ledger's first commit. A ledger replaced under the same
-   * alias has another, so `t` alone never names a snapshot across replacements.
-   */
+  /** The first commit's ID. Two diverging histories can share this ancestor. */
   readonly incarnation: string;
 }
 
@@ -45,6 +42,17 @@ export const validEntryPage = (
   return true;
 };
 
+/** The selected position and its full digest, resolved from the provider. */
+export interface Snapshot {
+  readonly cut: Pin;
+  readonly commit: string;
+}
+
+/** A replacement is conclusive at genesis. An out-of-range t has a head but no snapshot. */
+export type Observation =
+  | { readonly replaced: true }
+  | { readonly pin: Pin; readonly snapshot?: Snapshot };
+
 /** Agent JSON's result for a single-ledger SELECT. */
 export interface SparqlResult {
   /** Each variable's datatype, or its datatypes when they vary. */
@@ -57,19 +65,27 @@ export interface SparqlResult {
 }
 
 /**
- * Read-only access to the ledger for queries. Every query is pinned in the
- * request path to one commit (`/query/{ledger}@t:{t}`), so it reads what was
- * visible at that commit and nothing else; there is no method that writes.
+ * Read-only access to the ledger. Saved pages also name the full native
+ * commit at their selected transaction, including on a continuation.
  */
 export class QueryGateway extends Context.Service<
   QueryGateway,
   {
     readonly pin: Effect.Effect<Pin, LedgerError>;
+    /** Only a nested read may reuse its caller's opening observation. Closures stay live. */
+    readonly opened?: Snapshot;
+    /** Observe the live head and resolve a saved view, including on a continuation. */
+    readonly inspect: (
+      t?: number,
+      expectedLedger?: string
+    ) => Effect.Effect<Observation, LedgerError>;
+
     /** A JSON-LD query at commit `t`. Only a response over the byte limit fails with the supplied marker. */
     readonly jsonld: (
       t: number,
       body: Record<string, unknown>,
-      overflow?: LedgerError
+      overflow?: LedgerError,
+      commit?: string
     ) => Effect.Effect<unknown, LedgerError>;
     /** An already validated SPARQL SELECT at commit `t`, as budgeted Agent JSON. */
     readonly sparql: (t: number, text: string) => Effect.Effect<SparqlResult, LedgerError>;
@@ -80,6 +96,7 @@ export class QueryGateway extends Context.Service<
     QueryGateway,
     QueryGateway.of({
       pin: Effect.fail(unavailable()),
+      inspect: () => Effect.fail(unavailable()),
       jsonld: () => Effect.fail(unavailable()),
       sparql: () => Effect.fail(unavailable()),
     })
@@ -89,3 +106,19 @@ export class QueryGateway extends Context.Service<
 function unavailable() {
   return new LedgerError({ message: "Queries need the Fluree ledger." });
 }
+
+/** Bind all JSON-LD reads in one page, including its nested lookups. */
+export const atCommit = (gateway: typeof QueryGateway.Service, snapshot: Snapshot) => {
+  if (gateway.opened === snapshot) return gateway;
+  const { cut, commit } = snapshot;
+  return QueryGateway.of({
+    ...gateway,
+    opened: snapshot,
+    jsonld: (at, body, marker, requested) =>
+      at === cut.head && (requested === undefined || requested === commit)
+        ? gateway.jsonld(at, body, marker, commit)
+        : Effect.fail(
+            new LedgerError({ message: "The requested commit changed during this query." })
+          ),
+  });
+};

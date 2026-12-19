@@ -720,7 +720,7 @@ export const Query = Tool.make("bus_query", {
     t: Schema.optionalKey(
       Schema.Int.annotate({
         description:
-          "The commit to read at, from 1 to the current head; defaults to head. Reuse a result's t to read the same snapshot again.",
+          "The transaction number to read, from 1 to the current head. Defaults to head. Reuse t only within the same ledger history.",
       })
     ),
   }),
@@ -774,12 +774,13 @@ export const RunQuery = Tool.make("bus_run_query", {
     t: Schema.optionalKey(
       Schema.Int.annotate({
         description:
-          "The commit to read at, from 1 to the current head; defaults to head, or the cursor's.",
+          "The transaction number in this history, from 1 to the current head. Defaults to the cursor's t or the head.",
       })
     ),
     cursor: Schema.optionalKey(
       Schema.String.annotate({
-        description: "A previous result's next, to continue that traversal.",
+        description:
+          "Pass next unchanged. The bus checks the commit at t. If the cursor predates commit verification or the history changed, start a new traversal.",
       })
     ),
     maxPageBytes: Schema.optionalKey(

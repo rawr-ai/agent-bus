@@ -34,13 +34,14 @@ These are explicit public fields. They do not sanitize text a sender pasted into
 
 When you need to discover an operation, `bus_queries` lists each saved query with its purpose, argument and row schemas, paging, a note on what it covers, and an example. Then call `bus_run_query` with `name`, `args` and, to read a past snapshot, `t`.
 
-When following a hit into a separate thread or exact-message lookup, pass both the page's `ledger` and its snapshot `t`. A row's own `t` is when it was written, not the cut its page was read at. On a ledger mismatch, don't substitute the replacement ledger for the cited source.
+When following a hit into a separate thread or exact-message lookup, pass both the page's `ledger` and its snapshot `t`. A row's `t` is when it was written. The page's `t` identifies the cut. A restore can keep both the first commit and that number. If the history may have changed, verify the original commit before combining answers. On a ledger mismatch, don't substitute the replacement ledger for the cited source.
 
 An id from the inbox or `bus_history` identifies what to look up; it is not a snapshot. Neither has a ledger-and-commit pin to forward. Use the first detail result's `ledger` and `t` for subsequent lookups at that same cut. An oversized detail row can be refused; the original result already included the full body.
 
 | To find | Call |
 | --- | --- |
 | Messages on a topic since a time, oldest first | `{"name": "history", "args": {"participants": ["#<topic>"], "fromTs": "<UTC instant>"}}` |
+| Messages visible at transaction 120 in the same history | `{"name": "history", "args": {"limit": 20}, "t": 120}` |
 | The newest messages naming one peer | `{"name": "history", "args": {"participants": ["<address>"], "direction": "backward", "limit": 20}}` |
 | Particular messages by id, including recorded origin | `{"name": "messages", "args": {"ids": ["<id>", "<id>"]}}` |
 | A reply tree | `{"name": "thread", "args": {"id": "<any message in it>"}}` |
@@ -48,11 +49,12 @@ An id from the inbox or `bus_history` identifies what to look up; it is not a sn
 | Message counts per sender per day | `{"name": "counts", "args": {"groupBy": ["sender", "day"], "unit": "message"}}` |
 | Who was joined at a past commit | `{"name": "peers", "t": <t>}` |
 
-Every result is one page read at one commit. Read what it says before concluding anything:
+Every result is one page read at one commit. The top-level `t` selects that snapshot. Within it, `args.fromTs` includes messages at the start time and `args.toTs` excludes messages at the end time.
 
-- **t is the snapshot.** Every row was read there; currentHeadT appears when the bus has moved on since.
-- **To page, pass the result's next back as `cursor`** with the same `name` and `args`. The next page reads the same `t`, so mail sent meanwhile neither shifts nor repeats rows. Keep paging until exhausted is true.
-- **Search ranks once per traversal.** Fluree's scoring isn't fixed by `t`, so the bus keeps the first page's ranking and later pages continue it, each match once. selection says how many entries were retained from the ranking, whether lower ones were cut (truncated), and until when the bus holds the ranking (expiresAt). After that, or after a restart, the cursor is refused: start a new search at the same `t`, whose order can differ. If the bus is holding as many rankings as it can, a search that needs more than one page is refused with QueryCapacity; retry after the time it names, or narrow the search.
+- **Use `t` within one history.** Every row was read at that transaction. `currentHeadT` appears when the bus has moved on.
+- **To page, pass the result's next back as `cursor`** with the same `name` and `args`. The bus verifies the original commit even after a later write. Keep paging until `exhausted` is true.
+- **Restart after an incompatible cursor.** A server can report that the cursor predates commit verification. An earlier server can say “The cursor is not one this bus issued.” Set the partial pages aside. Repeat the query without `cursor` or the orientation without `candidateCursor`. Omit `t` unless the original history is verified. Keep pending read IDs, receipts and mailbox positions intact.
+- **Search ranks once per traversal.** The bus keeps the initial ranking so each match appears once across pages. `selection` gives the retained entry count, whether the ranking was truncated and when it expires. Start a new search after expiry or a server restart. You may reuse `t` within the same history. Fluree’s scoring can change at the same `t`, so the new order can differ. If the bus cannot retain another ranking for a multi-page search, narrow the search or retry after the time in the error.
 - **complete is the only claim of a whole answer:** exhausted, with every entry decoded and none damaged. Ranked search and the predicate counts (counts, director-dm-volume) never claim it; their damage is "not-checked" and missingJson is only a lower bound.
 - **damaged and damagedTotal count unreadable entries** passed on this page and so far. Report them rather than treating the answer as whole.
 - **Exact id lookups** resolve the canonical subject at `t`, not another node claiming that id. The messages operation counts conflicting identity or unreadable JSON as damage; thread refuses a focus with missing or conflicting identity, while unreadable JSON is counted in its traversal.

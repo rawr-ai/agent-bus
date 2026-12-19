@@ -164,8 +164,8 @@ const fixture = (
     activitiesAt(
       QueryGateway.of({
         ...gateway,
-        jsonld: (t, body, marker) =>
-          gateway.jsonld(t, body, marker).pipe(
+        jsonld: (t, body, marker, commit) =>
+          gateway.jsonld(t, body, marker, commit).pipe(
             Effect.tapError((error) =>
               Effect.sync(() => {
                 failures.push({ error, isMarker: error === marker });
@@ -197,6 +197,7 @@ const fixture = (
 const fromRows = (...replies: unknown[]) =>
   QueryGateway.of({
     pin: Effect.die("unexpected pin"),
+    inspect: () => Effect.die("unexpected lookup"),
     jsonld: () => Effect.sync(() => replies.shift()),
     sparql: () => Effect.die("unexpected SPARQL"),
   });

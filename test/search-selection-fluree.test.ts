@@ -3,11 +3,12 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
-import { Layer, ManagedRuntime, Schema } from "effect";
+import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { history, search } from "../src/catalogue.ts";
 import { Message, MessageJson, Origin } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
+import { Ledger } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
 import {
   PROCESS_POLICY,
@@ -260,8 +261,8 @@ test("one grouped evaluation keeps every node of an entry, and hydration reads e
   expect(paged.sort()).toEqual(valid.map((m) => m.id).sort());
   expect(page).toMatchObject({ damagedTotal: damaged.length, exhausted: true });
 
-  // Other operations keep their cursors: one built by hand in the format issued before kept
-  // rankings, with no revision or handle, continues history exactly as the issued one does.
+  // A history position has no ranking handle. A cursor that proves only the
+  // first commit cannot identify the history at the selected transaction.
   // At the blank node's commit, the newest two entries (it and the non-canonical one) are valid.
   const at = tOf.get(blank.id) as number;
   const latest = await runtime.runPromise(
@@ -279,7 +280,7 @@ test("one grouped evaluation keeps every node of an entry, and hydration reads e
             .map((key) => `${JSON.stringify(key)}:${sortedJson((value as Json)[key])}`)
             .join(",")}}`
         : JSON.stringify(value);
-  const handBuilt = {
+  const legacy = {
     v: 1,
     cv: 1,
     op: "history",
@@ -294,12 +295,45 @@ test("one grouped evaluation keeps every node of an entry, and hydration reads e
     p: { before: [last?.t, last?.id] },
     u: 0,
   };
+  // /show returns a base32 CID. Its final 32 bytes are the SHA-256
+  // digest, independent of the catalogue's transaction metadata query.
+  const cid = await runtime.runPromise(
+    Effect.flatMap(Ledger, (ledger) =>
+      ledger.sourceCommitAt({ head: at, incarnation: latest.ledger })
+    )
+  );
+  expect(cid).toMatch(/^b[a-z2-7]+$/);
+  const bits = [...cid.slice(1)]
+    .map((c) => "abcdefghijklmnopqrstuvwxyz234567".indexOf(c).toString(2).padStart(5, "0"))
+    .join("");
+  const end = bits.length - (bits.length % 8);
+  const commit = BigInt(`0b${bits.slice(end - 256, end)}`)
+    .toString(16)
+    .padStart(64, "0");
+  expect(await runtime.runPromise(gateway.inspect(at))).toMatchObject({ snapshot: { commit } });
+  const handBuilt = {
+    ...legacy,
+    v: 2,
+    i: createHash("sha256")
+      .update(JSON.stringify([latest.ledger, at, commit]))
+      .digest("base64url"),
+  };
   const issued = JSON.parse(Buffer.from((latest.next as string).slice(4), "base64url").toString());
   expect(issued).toEqual(handBuilt);
+  expect(latest.next?.length).toBeLessThanOrEqual(1024);
+  const encoded = (payload: Json) =>
+    `bq1.${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
+  const refused = await runtime.runPromise(
+    Effect.flip(
+      history.run({ direction: "backward", limit: 2 }, { cursor: encoded(legacy) }, undefined)
+    )
+  );
+  expect(refused._tag).toBe("InvalidQuery");
+  expect(refused.message).toContain("predates commit verification");
   const continued = (cursor: string) =>
     runtime.runPromise(history.run({ direction: "backward", limit: 2 }, { cursor }, undefined));
-  expect(
-    (await continued(`bq1.${Buffer.from(JSON.stringify(handBuilt)).toString("base64url")}`)).rows
-  ).toEqual((await continued(latest.next as string)).rows);
+  expect((await continued(encoded(handBuilt))).rows).toEqual(
+    (await continued(latest.next as string)).rows
+  );
   await runtime.dispose();
 });

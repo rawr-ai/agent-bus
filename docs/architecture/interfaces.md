@@ -363,7 +363,13 @@ No parameters. Returns the catalogue that `bus_run_query` runs, from the one def
 | `cursor` | string | no | none | A previous result's `next`, to continue that traversal; pass the same `name` and `args` |
 | `maxPageBytes` | integer, 1 to 65536 | no | 65,536 | Smaller logical UTF-8 JSON page ceiling, not a wire byte ceiling |
 
-A saved query has 15 seconds including admission, waiting for a query permit, both ledger pins and execution. Each pin has its own Fluree request deadline.
+A saved query has 15 seconds including admission, waiting for a query permit, both ledger pins and execution. Each pin has one 10-second deadline across its requests. If the first commit proves the ledger changed, the check stops there.
+
+The row's `t` dates the entry. The page's `t` selects the view. For example, if transaction 5 adds a message and 6 adds a presence, a message history requested at 6 can end with a row at 5. If the ledger has since reached 9, the page reports `currentHeadT: 9`.
+
+Within a verified history, `t` is enough to request an earlier transaction. A new query that supplies `ledger` and `t` checks the first commit and selects that number on the current branch. A restored copy can have the same first commit and a different later history. Verify the original commit independently before combining separate queries across a restore.
+
+For a continuation, pass the opaque `next` unchanged. It binds the operation, catalogue version, arguments, page size, ledger incarnation, transaction and full selected commit identity. The bus checks the identity before executing and again before releasing the page. Ranking handles also bind the selected commit. A missing or ambiguous identity prevents a result. A changed commit or an older cursor without commit evidence requires a new traversal. Discard any partial result from the prior traversal. A continuation longer than 1,024 characters is refused before issuing the page.
 
 Each returned entry's `t` must be a whole transaction number from 1 through the selected transaction. The bus refuses an invalid assertion time even in the extra row used to decide whether another page exists. A typed subject without an ID can still count as damage without a known transaction.
 
@@ -375,7 +381,9 @@ Returns one page read at one commit of one ledger incarnation: `name`, `catalogu
 - `damage`: `checked` when every entry was decoded, so `damaged` (unreadable entries passed on this page, an entry with no stored encoding, an undecodable one or more than one counting once, with their commits in `damagedAt`, up to 20) and `damagedTotal` (passed so far in the traversal) are exact; `not-checked` when the operation counts graph predicates without decoding entries, with `missingJson` as a lower bound on damaged entries in scope.
 - `complete`: `exhausted`, with `damage` `checked`, `damagedTotal` 0 and entry coverage. `search`, `counts` and `director-dm-volume` never claim it.
 
-Operation fields: `notFound` (`messages`), `root`, `members` and `missingReplyTargets` (`thread`), `total` (`counts`), and `totals` (`director-dm-volume`). A page is at most 65,536 bytes of JSON by default and keeps whole rows: a page cut short ends at its last kept row, damage after that row is neither counted nor skipped, and the next page starts right after it; a first row that cannot fit alone is refused, never returned as an empty success. `director-dm-volume` has no pages, so it is never trimmed: a result over the limit is refused whole, asking for a narrower window, cohort or topics. An entry stored more than once is consumed whole on one page; `search`'s offsets count entries, however many nodes or copies an entry has. The cursor binds the catalogue version, operation, arguments, page size, ledger incarnation and `t`, so a resumed traversal reads the same snapshot (for `search`, also the same ranking, through a handle the cursor names), and a cursor from a replaced ledger is refused.
+`messages` returns `notFound`. `thread` returns `root`, `members` and `missingReplyTargets`. `counts` returns `total`, and `director-dm-volume` returns `totals`.
+
+By default a page holds up to 65,536 bytes of JSON and always ends on a whole row. A shortened page counts damage only through its last retained row. The next page starts immediately after it. If the first row cannot fit alone, the query fails. `director-dm-volume` has no paging and refuses an oversized result. Narrow the window, cohort or topics. Multiple copies of an entry stay together on one page. `search` offsets count each entry once regardless of how many nodes or copies it has.
 
 Native cursors are trusted-local continuations, not confidential tokens.
 
@@ -510,6 +518,7 @@ A refusal comes back as the tool's error result, carrying the message as text. I
 | "The cursor was issued for different args; resend the same args." | A `cursor` with changed `args` (or another page size: "The cursor was issued for page size …") | Resend the original `name` and `args`, or start again |
 | "The cursor belongs to `<name>`, not `<name>`." | A `cursor` passed to another operation | Pass it with its own `name` |
 | "The ledger was replaced since this cursor was issued; start the traversal again." | A `cursor` from a ledger since replaced under the same name | Start again without the cursor |
+| "This cursor predates commit verification." | A continuation from before the bus verified commit identity | Start over without a cursor and keep the earlier partial result separate |
 | "The ledger was replaced while the query ran; run it again." | The ledger was replaced between the call's two pins | Run it again |
 | "The entry `<row>` alone exceeds the `<bytes>`-byte result limit; read it with bus_query, selecting fewer fields." | A saved-query page whose first row cannot fit alone | Read that entry's fields with `bus_query` |
 | "Message `<id>` is not in the ledger at t=`<t>`." | `thread` with an id absent at `t` | Check the id, or read at a later `t` |
@@ -715,7 +724,7 @@ The rules about who owns an address, takeover and rejoining are [messaging's rul
 3. **A Codex join passes its own thread id.** For runtime `codex`, `codexThreadId` equals `session`, or the join is refused (messaging rule 10).
 4. **`bus_takeover` requires `holder`,** the holder's current join id from the refusal. `bus_join` has no `takeover` parameter (messaging rule 4).
 5. **A wait for arrivals lasts at most 50 seconds.** `bus_wait` first reads immediately. Expiry while waiting returns an empty list before an acknowledgement is attempted, or a recoverable error once an acknowledgement is in progress. `bus_wake` is for the hook, not for sessions.
-6. **Every query reads one commit of one ledger and says how complete it is.** `bus_query` and `bus_run_query` pin `t` in Fluree's request path and check the ledger's incarnation before and after; a cursor carries both. Raw SPARQL is validated and regenerated before it is sent, without `FROM`, `GRAPH` or `SERVICE`, and reads only the projected predicates, so session claims stay off every query surface. No result claims `complete` past a cap, past damage it did not check, or for a ranked match ([connections](connections.md#rules)).
+6. **Every query reads one commit of one ledger and says how complete it is.** Both query tools check the ledger incarnation before and after the read. `bus_query` uses `t` in the request path. `bus_run_query` verifies the commit selected at `t` and pins the data by digest. Raw SPARQL is validated and regenerated before it is sent, without `FROM`, `GRAPH` or `SERVICE`, and reads only the projected predicates, so session claims stay off every query surface. No result claims `complete` past a cap, past damage it did not check, or for a ranked match ([connections](connections.md#rules)).
 7. **Annotations say what a tool does to the caller's world.** All tools are closed-world. Only `bus_takeover` is destructive. A tool is read-only only if it moves nothing, not even a cursor, so only the nine lookups/observations are. A new tool is annotated the same way, since Codex's approval follows the annotations.
 8. **Wake texts carry no text from other sessions,** and the Codex nudge's first sentence never changes.
 9. **The tools and parameters named on this page are the tools and parameters in code.** A new tool, a new parameter, a changed bound or a changed refusal updates this page in the same change; `test/docs-coverage.test.ts` fails otherwise.

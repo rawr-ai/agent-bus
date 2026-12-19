@@ -1,6 +1,6 @@
 /**
  * A controlled HTTP boundary in front of the throwaway Fluree server: every request passes
- * through unchanged, except pinned query requests (`/v1/fluree/query/{ledger}@t:{t}`) that a
+ * through unchanged, except pinned query requests (by t or digest) and identity reads that a
  * test has queued a reply for. A queued reply can stall before headers, stall mid-body, or
  * stream a chosen body in chunks, and the boundary reports when the bus ended that request
  * (the request's signal aborted or the response stream was cancelled). It shows what the bus
@@ -11,8 +11,10 @@
 
 /** A query request the boundary answered, and when the bus let go of it. */
 export interface Held {
-  /** The commit the request was pinned to. */
+  /** The transaction selected by the path, data freshness header or metadata pattern. */
   readonly t: number;
+  /** Full digest when the request names a commit in its path. */
+  readonly digest?: string;
   /** Resolves when the bus aborted the request or cancelled the response body. */
   readonly finalised: Promise<void>;
   /** Whether that has happened yet. */
@@ -79,6 +81,9 @@ export interface Boundary {
   readonly url: string;
   /** Queues a reply for the next pinned query request; resolves when that request arrives. */
   readonly next: (reply: Reply) => Promise<Held>;
+  /** Separately intercept the ledger-scoped transaction metadata check. */
+  readonly nextMetadata: (reply: Reply) => Promise<Held>;
+  readonly identityReads: () => { info: number; genesis: number; metadata: number };
   /** Queues one native commit readback; t=1 is the usual ledger-incarnation check. */
   readonly nextPin: (reply: Reply, t?: number) => Promise<Held>;
   /** Pinned query requests that passed through to Fluree. */
@@ -119,6 +124,7 @@ export const boundary = (
 ): Boundary => {
   type Pending = { readonly reply: Reply; readonly arrived: (held: Held) => void };
   const queued: Pending[] = [];
+  const metadata: Pending[] = [];
   const pins = new Map<number, Pending[]>();
   const lostUpdates: Array<(forwarded: Forwarded) => void> = [];
   const lostCreates: Array<(forwarded: Forwarded) => void> = [];
@@ -126,6 +132,9 @@ export const boundary = (
   let refused = 0;
   let passed = 0;
   let queries = 0;
+  let info = 0;
+  let genesis = 0;
+  let metadataReads = 0;
   let updates = 0;
   let creates = 0;
   const server = Bun.serve({
@@ -140,16 +149,34 @@ export const boundary = (
       }
       const url = new URL(request.url);
       const pinned = PINNED.exec(url.pathname);
-      const t = Number(/@t:(\d+)$/.exec(decodeURIComponent(pinned?.[1] ?? ""))?.[1] ?? Number.NaN);
+      const selector = decodeURIComponent(pinned?.[1] ?? "");
+      const height = /@t:(\d+)$/.exec(selector)?.[1];
+      const digest = /@commit:([a-f0-9]{64})$/.exec(selector)?.[1];
+      const identity = pinned !== null && !selector.includes("@");
+      const t = Number(height ?? request.headers.get("Fluree-Min-T") ?? Number.NaN);
       const show = SHOW.test(url.pathname)
         ? /^t:(\d+)$/.exec(url.searchParams.get("commit") ?? "")
         : null;
-      const commit = show ? Number(show[1]) : t;
+      if (url.pathname.startsWith("/v1/fluree/info/")) info++;
+      if (show?.[1] === "1") genesis++;
+      if (identity) metadataReads++;
+      // Claim the reply before reading the body. A concurrent request may need to forward its own.
+      const pendingMetadata = identity ? metadata.shift() : undefined;
+      // Metadata must see the actual tip, even after a restore below the requested t.
+      const target =
+        pendingMetadata !== undefined && !request.headers.has("Fluree-Min-T")
+          ? /^SELECT \?commit FROM <txn-meta> WHERE \{ \?commit <https:\/\/ns\.flur\.ee\/db#t> (\d+) \} LIMIT 2$/.exec(
+              await request.text()
+            )?.[1]
+          : undefined;
+      const commit = show ? Number(show[1]) : identity ? Number(target) : t;
       const waiting = show
         ? pins.get(commit)?.shift()
-        : pinned === null
-          ? undefined
-          : queued.shift();
+        : identity
+          ? pendingMetadata
+          : height !== undefined || digest !== undefined
+            ? queued.shift()
+            : undefined;
       if (waiting !== undefined) {
         let done = false;
         let ended = () => {};
@@ -161,10 +188,15 @@ export const boundary = (
         });
         request.signal.addEventListener("abort", ended);
         const response = waiting.reply(commit, ended);
-        waiting.arrived({ t: commit, finalised, isFinalised: () => done });
+        waiting.arrived({
+          t: commit,
+          ...(digest === undefined ? {} : { digest }),
+          finalised,
+          isFinalised: () => done,
+        });
         return response;
       }
-      if (pinned !== null) passed += 1;
+      if (pinned !== null && !identity) passed += 1;
       if (pinned !== null || url.pathname === "/v1/fluree/query") queries += 1;
       const headers = new Headers(request.headers);
       headers.delete("host");
@@ -219,12 +251,14 @@ export const boundary = (
   return {
     url: server.url.origin,
     next: (reply) => new Promise<Held>((arrived) => queued.push({ reply, arrived })),
+    nextMetadata: (reply) => new Promise<Held>((arrived) => metadata.push({ reply, arrived })),
     nextPin: (reply, t = 1) =>
       new Promise<Held>((arrived) => {
         const queue = pins.get(t) ?? [];
         queue.push({ reply, arrived });
         pins.set(t, queue);
       }),
+    identityReads: () => ({ info, genesis, metadata: metadataReads }),
     passed: () => passed,
     queries: () => queries,
     updates: () => updates,

@@ -139,6 +139,7 @@ for (const fixture of cases) {
     let witness: unknown = [[fixture.intent, revision, messageIri(notification)]];
     const gateway = QueryGateway.of({
       pin: Effect.die("must not pin"),
+      inspect: () => Effect.die("must not resolve a commit"),
       sparql: () => Effect.die("unexpected sparql"),
       jsonld: (t, query) =>
         Effect.sync(() => {

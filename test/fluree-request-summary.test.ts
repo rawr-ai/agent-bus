@@ -327,16 +327,20 @@ test("interrupting a body already open at the start closes the transport and onl
 });
 
 test("counts real concurrent delivery and MCP paths without changing the MCP result", async () => {
+  const digest = "ab".repeat(32);
+  const metadata = "/v1/fluree/query/summary:main";
+  const snapshot = `${metadata}@commit:${digest}`;
   const run = async (enabled: boolean) => {
     const { summary } = recording();
     const presence = Promise.withResolvers<void>();
     const resumeDelivery = Promise.withResolvers<void>();
     const requests: string[] = [];
+    const queries: Array<{ path: string; minT: string | null; body: string }> = [];
     const provider = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       async fetch(request) {
-        const path = new URL(request.url).pathname;
+        const path = decodeURIComponent(new URL(request.url).pathname);
         requests.push([request.method, path].join(" "));
         if (path.includes("/info/")) return Response.json({ ledger: { t: 11, "index-t": 9 } });
         if (path.includes("/show/")) return Response.json({ id: "incarnation-marker" });
@@ -350,7 +354,19 @@ test("counts real concurrent delivery and MCP paths without changing the MCP res
           await resumeDelivery.promise;
           return Response.json([]);
         }
-        return Response.json([]);
+        if (request.method === "POST" && (path === metadata || path === snapshot)) {
+          const body = await request.text();
+          queries.push({ path, minT: request.headers.get("Fluree-Min-T"), body });
+          if (path === snapshot) return Response.json([]);
+          return Response.json({
+            t: 11,
+            rowCount: 1,
+            hasMore: false,
+            schema: { "?commit": "uri" },
+            rows: [{ "?commit": `fluree:commit:sha256:${digest}` }],
+          });
+        }
+        return new Response(null, { status: 404 });
       },
     });
     const socket = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
@@ -388,7 +404,8 @@ test("counts real concurrent delivery and MCP paths without changing the MCP res
         name: "bus_run_query",
         arguments: { name: "search", args: { text: "query-marker" }, t: 7 },
       });
-      return { page, requests, rows: summary.snapshot().requests, timeline: summary.timeline() };
+      const { requests: rows } = summary.snapshot();
+      return { page, requests, queries, rows, timeline: summary.timeline() };
     } finally {
       resumeDelivery.resolve();
       await client.close();
@@ -399,16 +416,35 @@ test("counts real concurrent delivery and MCP paths without changing the MCP res
   const without = await run(false);
   const withSummary = await run(true);
   expect(without.page.isError).not.toBe(true);
+  expect(without.page.structuredContent).toMatchObject({
+    name: "search",
+    t: 7,
+    currentHeadT: 11,
+    rows: [],
+    exhausted: true,
+    complete: false,
+  });
+  const probe = {
+    path: metadata,
+    minT: null,
+    body: "SELECT ?commit FROM <txn-meta> WHERE { ?commit <https://ns.flur.ee/db#t> 7 } LIMIT 2",
+  };
+  expect(without.queries).toEqual([
+    probe,
+    { path: snapshot, minT: "7", body: expect.any(String) },
+    probe,
+  ]);
+  expect(JSON.parse(without.queries[1]!.body).values).toEqual([["?q"], [["query-marker"]]]);
   expect(withSummary.page).toEqual(without.page);
   expect(withSummary.requests).toEqual(without.requests);
+  expect(withSummary.queries).toEqual(without.queries);
   expect(without.rows).toEqual([]);
   expect(without.timeline.series).toEqual([]);
   expect(withSummary.timeline.series.some((s) => s.kind === "events_open")).toBe(false);
-  expect(
-    withSummary.timeline.series.find(
-      (s) => s.kind === "gateway_jsonld" && s.origin === "bus_search"
-    )?.bins[0]
-  ).toEqual([1, 1, 0, 0, 0, 1, 0, 0]);
+  const firstBin = (kind: "sparql" | "gateway_jsonld") =>
+    withSummary.timeline.series.find((s) => s.origin === "bus_search" && s.kind === kind)?.bins[0];
+  expect(firstBin("sparql")).toEqual([2, 2, 0, 0, 0, 2, 0, 0]);
+  expect(firstBin("gateway_jsonld")).toEqual([1, 1, 0, 0, 0, 1, 0, 0]);
   expect(withSummary.rows).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -418,12 +454,22 @@ test("counts real concurrent delivery and MCP paths without changing the MCP res
       }),
       expect.objectContaining({
         origin: "bus_search",
+        operation: "sparql",
+        cut: "none",
+        started: 2,
+        successfulHeaders: 2,
+      }),
+      expect.objectContaining({
+        origin: "bus_search",
         operation: "gateway_jsonld",
         cut: "below_observed_index",
+        started: 1,
+        successfulHeaders: 1,
       }),
     ])
   );
-  expect(JSON.stringify([withSummary.rows, withSummary.timeline])).not.toMatch(
-    /token-marker|query-marker|incarnation-marker|summary:main/
-  );
+  const reported = JSON.stringify([withSummary.rows, withSummary.timeline]);
+  expect(reported).not.toMatch(/token-marker|query-marker|incarnation-marker|summary:main/);
+  expect(reported).not.toContain("txn-meta");
+  expect(reported).not.toContain(digest);
 });

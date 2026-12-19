@@ -58,7 +58,7 @@ import { scanMailboxCandidates } from "./mailbox-candidate-scan.ts";
 import { mailboxWindow } from "./mailbox-window.ts";
 import { ENTRY_READ_BYTES, storable } from "./message-carrier.ts";
 import { datedPresences, orderedActivity, unchangedActivity } from "./native-activity.ts";
-import { type Pin, QueryGateway } from "./Query.ts";
+import { type Observation, type Pin, QueryGateway } from "./Query.ts";
 import { POLL_INTERVAL, RECONNECT_INTERVAL } from "./timing.ts";
 
 export interface FlureeConfig {
@@ -94,6 +94,8 @@ const AGENT_JSON = "application/vnd.fluree.agent+json";
 const SPARQL_MAX_BYTES = 49_152;
 /** The largest raw SPARQL response read; anything larger is refused unparsed. */
 const SPARQL_RESPONSE_BYTES = 256 * 1024;
+/** A commit lookup returns at most two short IRIs and the formatter's own metadata. */
+const COMMIT_ANSWER_BYTES = 32 * 1024;
 /** The largest catalogue query response read; page sizes and caps keep real ones far smaller. */
 const JSONLD_RESPONSE_BYTES = 32 * 1024 * 1024;
 /**
@@ -218,6 +220,13 @@ const WitnessRows = Schema.Array(
 );
 const UpdateResponse = Schema.Struct({ t: Schema.Int });
 const Commits = Schema.Array(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)));
+const CommitAnswer = Schema.Struct({
+  t: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  rowCount: Schema.Int,
+  hasMore: Schema.Literal(false),
+  schema: Schema.Record(Schema.String, Schema.Unknown),
+  rows: Schema.Array(Schema.Struct({ "?commit": Schema.String })),
+});
 const AgentJson = Schema.Struct({
   // A column whose values have several datatypes lists them all.
   schema: Schema.optionalKey(
@@ -1464,19 +1473,73 @@ export const layerFluree = (
 
       const jsonldAt =
         (operation: RequestKind) =>
-        (t: number, body: Record<string, unknown>, overflow?: LedgerError) =>
-          sendBounded(
+        (t: number, body: Record<string, unknown>, overflow?: LedgerError, commit?: string) => {
+          const query = {
+            ...body,
+            "@context": { ...context, ...(body["@context"] as object | undefined) },
+          };
+          return sendBounded(
             operation,
-            HttpClientRequest.post(pinned(t)).pipe(
-              HttpClientRequest.bodyJsonUnsafe({
-                ...body,
-                "@context": { ...context, ...(body["@context"] as object | undefined) },
-              })
-            ),
+            commit === undefined
+              ? HttpClientRequest.post(pinned(t)).pipe(HttpClientRequest.bodyJsonUnsafe(query))
+              : atNativeCommit(commit, query).pipe(
+                  HttpClientRequest.setHeader("Fluree-Min-T", String(t))
+                ),
             JSONLD_RESPONSE_BYTES,
             overflow,
             t
           ).pipe(Effect.withSpan("QueryGateway.jsonld"));
+        };
+      // Only a default opening needs /info. For any known transaction the Agent
+      // JSON envelope reports the current head alongside the selected digest.
+      const inspect = (
+        requested?: number,
+        expectedLedger?: string
+      ): Effect.Effect<Observation, LedgerError> =>
+        bounded(
+          Effect.gen(function* () {
+            // Keep one deadline per observation. A known replacement needs no more I/O.
+            const incarnation = yield* guardedIncarnation;
+            if (expectedLedger !== undefined && expectedLedger !== incarnation)
+              return { replaced: true } as const;
+            if (requested !== undefined && (!Number.isSafeInteger(requested) || requested < 1))
+              return { pin: { incarnation, head: yield* guardedHead } };
+            const t = requested ?? (yield* guardedHead);
+            // An expected digest in the pattern would hide duplicate identities.
+            // Leave this lookup at head so a rollback can return its actual t.
+            const select = `SELECT ?commit FROM <txn-meta> WHERE { ?commit <https://ns.flur.ee/db#t> ${t} } LIMIT 2`;
+            const answer = yield* guardedSend(
+              "sparql",
+              HttpClientRequest.post(`${api}/query/${ledger}`).pipe(
+                HttpClientRequest.setHeaders({
+                  accept: AGENT_JSON,
+                  "fluree-max-bytes": String(COMMIT_ANSWER_BYTES),
+                }),
+                HttpClientRequest.bodyText(select, "application/sparql-query")
+              ),
+              COMMIT_ANSWER_BYTES
+            ).pipe(Effect.flatMap(decode(CommitAnswer)));
+            const pin = { incarnation, head: answer.t };
+            if (answer.rowCount !== answer.rows.length) return yield* invalidResponse();
+            if (t > pin.head && answer.rowCount === 0) return { pin };
+            const iri = answer.rows[0]?.["?commit"];
+            const commit =
+              iri === undefined
+                ? undefined
+                : /^fluree:commit:sha256:([0-9a-f]{64})$/.exec(iri)?.[1];
+            if (
+              t > pin.head ||
+              answer.rowCount !== 1 ||
+              answer.schema["?commit"] !== "uri" ||
+              commit === undefined
+            )
+              return yield* new LedgerError({
+                message: "Cannot establish a unique commit for this query.",
+              });
+            return { pin, snapshot: { cut: { head: t, incarnation }, commit } };
+          })
+        ).pipe(Effect.withSpan("QueryGateway.inspect"));
+
       const gateway = QueryGateway.of({
         // The incarnation first: a head read after it belongs to that incarnation or a later
         // one, and a later one is caught by the incarnation check that follows every read.
@@ -1487,6 +1550,7 @@ export const layerFluree = (
             return { head, incarnation: id };
           })
         ).pipe(Effect.withSpan("QueryGateway.pin")),
+        inspect,
         jsonld: jsonldAt("gateway_jsonld"),
         sparql: (t, text) =>
           sendBounded(
