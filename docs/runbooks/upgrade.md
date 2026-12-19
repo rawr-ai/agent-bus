@@ -102,7 +102,7 @@ The terminal CLI and the desktop app's bundled copy are separate installs.
 
 ## After upgrading Fluree
 
-Follow the new version's own documentation first: it is installed with the CLI, pinned to its version.
+For routine checks, put the [reviewed transaction server release](../platforms/fluree.md#the-transaction-server) on `PATH`. For a new candidate, use its bundled documentation and review its [conditional update path](../platforms/fluree.md#conditional-updates) before changing the version and source revision together in [the qualifier](../../scripts/qualify-fluree.ts). Run the tests and qualification against that same candidate.
 
 1. **Read the docs for what changed,** at least on indexing, tokens and authentication, and the event stream:
 
@@ -115,7 +115,7 @@ Follow the new version's own documentation first: it is installed with the CLI, 
 
    Expected: the new version in each result's header (`docs v…`) and the pages the platform page cites ([platforms: Fluree](../platforms/fluree.md)). Look for changed defaults for authentication, CORS and indexing, because the installer's flags and the findings depend on them. *Checked read-only 2026-10-28*
 
-2. **Run the qualification.** It starts its own durable Fluree on a random port in a temporary directory, so it is safe to run beside the live bus:
+2. **Run the qualification.** The test starts a disposable file store on a loopback port assigned by the OS. After each start, it checks the supervised child’s listener with `lsof` before, between and after the authentication probes. These are point-in-time checks. The qualifier closes its request path during a restart and reopens it only after the checks pass.
 
    ```sh
    bun run qualify:fluree

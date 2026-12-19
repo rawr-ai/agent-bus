@@ -108,6 +108,8 @@ const UPDATE = "/v1/fluree/update";
 export const boundary = (
   upstream: string,
   options: {
+    /** Use the file fixture's guarded route when the server can restart. */
+    readonly fetch?: typeof fetch;
     readonly forwardTimeoutMs?: number;
     /** Hold a prepared transaction after its body arrives, before Fluree can evaluate it. */
     readonly beforeUpdate?: () => Promise<void>;
@@ -171,7 +173,8 @@ export const boundary = (
           ? undefined
           : await request.arrayBuffer();
       const forward = (signal: AbortSignal) =>
-        fetch(`${upstream}${url.pathname}${url.search}`, {
+        (options.fetch ?? fetch)(`${upstream}${url.pathname}${url.search}`, {
+          redirect: "error",
           method: request.method,
           headers,
           body,

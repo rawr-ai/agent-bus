@@ -11,6 +11,7 @@
  * the test process is gone ([supervised](./supervised.ts)).
  */
 import type { FlureeConfig } from "../src/Fluree.ts";
+import { flureePort, waitForFluree } from "./fluree-listener.ts";
 import { type Supervised, spawnSupervised } from "./supervised.ts";
 
 export const flureeBin = Bun.which("fluree");
@@ -29,16 +30,6 @@ interface Server {
   readonly token: string;
   readonly process: Supervised;
 }
-
-/** Whether nothing listens on the port now: a quick bind and release. */
-const portFree = (port: number) => {
-  try {
-    Bun.listen({ hostname: "127.0.0.1", port, socket: { data() {} } }).stop(true);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 const launch = async (): Promise<Server> => {
   if (flureeBin === null) {
@@ -59,48 +50,33 @@ const launch = async (): Promise<Server> => {
     `--${scope}-auth-trusted-issuer`,
     key.did,
   ]);
-  // Only the child trusts the key made above, and it refuses requests without a token: a
-  // server that answers both ways is this child, never another process on the same port.
-  const ours = async (url: string) => {
-    const status = (headers: Record<string, string>) =>
-      fetch(`${url}/v1/fluree/ledgers`, { headers }).then(
-        (r) => r.status,
-        () => 0
-      );
-    return (
-      (await status({ authorization: `Bearer ${token}` })) === 200 && (await status({})) === 401
-    );
-  };
-  for (let launchAttempt = 0; launchAttempt < 5; launchAttempt++) {
-    if (stopped) break;
-    const port = 18_500 + Math.floor(Math.random() * 1400);
-    if (!portFree(port)) continue;
-    const url = `http://127.0.0.1:${port}`;
-    const spawned = spawnSupervised(
-      [flureeBin, "server", "run", "--memory", "--listen-addr", `127.0.0.1:${port}`, "--"].concat([
-        "--cors-enabled=false",
-        ...auth,
-      ]),
-      { stdout: "ignore", stderr: "ignore" }
-    );
-    // Known to stop from the moment it exists, so a launch still polling is never orphaned.
-    child = spawned;
-    let ready = false;
-    try {
-      for (let attempt = 0; attempt < 50 && spawned.exitCode === null && !stopped; attempt++) {
-        if (await ours(url)) {
-          ready = true;
-          return { url, token, process: spawned };
-        }
-        await Bun.sleep(100);
-      }
-    } finally {
-      // Any attempt that does not return its server, whether it timed out, was stopped or
-      // threw, ends its own child before the next one starts.
-      if (!ready) await end(spawned);
-    }
+  if (stopped) throw new Error("The shared Fluree server was stopped.");
+  const port = flureePort();
+  const url = `http://127.0.0.1:${port}`;
+  const spawned = spawnSupervised(
+    [
+      flureeBin,
+      "server",
+      "run",
+      "--memory",
+      "--listen-addr",
+      `127.0.0.1:${port}`,
+      "--",
+      "--cors-enabled=false",
+      ...auth,
+    ],
+    { stdout: "ignore", stderr: "ignore" }
+  );
+  child = spawned;
+  try {
+    await waitForFluree(spawned, port, token);
+    if (stopped) throw new Error("The shared Fluree server was stopped.");
+    return { url, token, process: spawned };
+  } catch (error) {
+    await end(spawned);
+    child = undefined;
+    throw error;
   }
-  throw new Error(stopped ? "the shared fluree server was stopped" : "fluree server did not start");
 };
 
 /** Stops one supervised server and waits until it has exited; harmless once it has. */

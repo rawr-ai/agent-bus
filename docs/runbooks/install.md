@@ -51,7 +51,7 @@ command -v claude codex
 echo "$PATH" | tr ':' '\n' | grep -x "$HOME/.local/bin"
 ```
 
-Expected: the Bun version pinned in both `engines.bun` and `packageManager` in `package.json`, a Fluree version (bus host only), a path for each CLI you will use, and `~/.local/bin` echoed back. Fix anything missing first. With no `fluree`, the installer prints `fluree is not on PATH; install the Fluree CLI (docs/runbooks/install.md), then rerun` and exits with status 1 ([If it fails](#if-it-fails)). *Checked read-only 2026-10-28* for the prerequisite commands. The two-pin requirement is read in the current installer. The installer's message was *Rehearsed 2026-10-28*.
+Expected: the Bun version pinned in both `engines.bun` and `packageManager` in `package.json`, the [reviewed Fluree version](../platforms/fluree.md#the-transaction-server) (bus host only), a path for each CLI you will use, and `~/.local/bin` echoed back. Fix anything missing first. With no `fluree`, the installer prints `fluree is not on PATH; install the Fluree CLI (docs/runbooks/install.md), then rerun` and exits with status 1 ([If it fails](#if-it-fails)). *Checked read-only 2026-10-28* for the prerequisite commands. The two-pin requirement is read in the current installer. The installer's message was *Rehearsed 2026-10-28*.
 
 For Antigravity, also confirm that `command -v agy` returns the client path. If you obtain the archive through GitHub, confirm that `gh` is available and has repository read access. See the [archive procedure](qualify-private-peer.md#before-you-start) for the approved archive alternative. These extra prerequisite checks are *Unverified* here as part of a full install sequence.
 
