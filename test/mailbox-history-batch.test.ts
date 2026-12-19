@@ -3,11 +3,7 @@ import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { Message, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
-import {
-  type HistoryKind,
-  makeRequestSummary,
-  type RequestSummary,
-} from "../src/fluree-request-summary.ts";
+import { type HistoryKind, makeRequestSummary } from "../src/fluree-request-summary.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import { readMailboxSlice, servedPrefix } from "../src/mailbox-read.ts";
 import { advancingWakeReader } from "../src/native-wake.ts";
@@ -378,7 +374,7 @@ const recording = () => {
   return summary;
 };
 
-const firstBin = (summary: RequestSummary, kind: HistoryKind) =>
+const firstBin = (summary: ReturnType<typeof recording>, kind: HistoryKind) =>
   summary.timeline().series.find((series) => series.kind === kind)?.bins[0];
 
 test.each([false, true])(

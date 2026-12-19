@@ -330,8 +330,11 @@ test("counts real concurrent delivery and MCP paths without changing the MCP res
   const digest = "ab".repeat(32);
   const metadata = "/v1/fluree/query/summary:main";
   const snapshot = `${metadata}@commit:${digest}`;
-  const run = async (enabled: boolean) => {
+  const run = async (enabled: boolean | "long") => {
     const { summary } = recording();
+    let now = epoch;
+    const measurement =
+      enabled === "long" ? makeRequestSummary({ version: 2, start: epoch }, () => now)! : summary;
     const presence = Promise.withResolvers<void>();
     const resumeDelivery = Promise.withResolvers<void>();
     const requests: string[] = [];
@@ -341,7 +344,7 @@ test("counts real concurrent delivery and MCP paths without changing the MCP res
       hostname: "127.0.0.1",
       async fetch(request) {
         const path = decodeURIComponent(new URL(request.url).pathname);
-        requests.push([request.method, path].join(" "));
+        requests.push([request.method, path, request.headers.has("Authorization")].join(" "));
         if (path.includes("/info/")) return Response.json({ ledger: { t: 11, "index-t": 9 } });
         if (path.includes("/show/")) return Response.json({ id: "incarnation-marker" });
         if (path.endsWith("/events")) {
@@ -381,7 +384,7 @@ test("counts real concurrent delivery and MCP paths without changing the MCP res
             ledger: "summary:main",
             token: "token-marker",
           },
-          { existingOnly: true, ...(enabled ? { requestSummary: summary } : {}) }
+          { existingOnly: true, ...(enabled ? { requestSummary: measurement } : {}) }
         )
       ),
       Layer.provide(providers)
@@ -404,6 +407,29 @@ test("counts real concurrent delivery and MCP paths without changing the MCP res
         name: "bus_run_query",
         arguments: { name: "search", args: { text: "query-marker" }, t: 7 },
       });
+      if (enabled === "long") {
+        const lines: string[] = [];
+        now += 2_100_000;
+        await Effect.runPromise(
+          measurement.report.pipe(
+            Effect.provideService(Console.Console, {
+              ...globalThis.console,
+              log: (line: string) => {
+                lines.push(line);
+              },
+            })
+          )
+        );
+        expect(lines).toHaveLength(2);
+        expect(lines[1]).toStartWith("fluree-request-timeline-v2 ");
+        // bus_search (12), sparql (11) and gateway_jsonld (8) in the first bin.
+        const { bins } = JSON.parse(lines[1]!.split(" ")[1]!);
+        expect(bins).toContainEqual([40180, 2, 2, 0, 0, 0, 2, 0, 0]);
+        expect(bins).toContainEqual([39760, 1, 1, 0, 0, 0, 1, 0, 0]);
+        expect(lines.join("")).not.toMatch(
+          /token-marker|query-marker|incarnation-marker|summary:main|txn-meta/
+        );
+      }
       const { requests: rows } = summary.snapshot();
       return { page, requests, queries, rows, timeline: summary.timeline() };
     } finally {
@@ -415,6 +441,10 @@ test("counts real concurrent delivery and MCP paths without changing the MCP res
   };
   const without = await run(false);
   const withSummary = await run(true);
+  const longer = await run("long");
+  expect(longer.page).toEqual(without.page);
+  expect(longer.requests).toEqual(without.requests);
+  expect(longer.queries).toEqual(without.queries);
   expect(without.page.isError).not.toBe(true);
   expect(without.page.structuredContent).toMatchObject({
     name: "search",
