@@ -16,7 +16,7 @@ import { mailGuidance } from "./mail-guidance.ts";
 import * as Tools from "./mcp-tools.ts";
 import { conversationMessage, inboxResult } from "./message-carrier.ts";
 import { updateBulletin, updateDirectory } from "./Orientation.ts";
-import { ORIENT_DEADLINE, orient } from "./OrientationView.ts";
+import { orient } from "./OrientationView.ts";
 import { type OrientRequest } from "./orientation-model.ts";
 import { QueryGateway } from "./Query.ts";
 import { MAX_ENVELOPE_BYTES } from "./query-contract.ts";
@@ -182,19 +182,7 @@ const BusHandlers = BusToolkit.toLayer(
         pool.withPermits(1)
       );
     const timedOrient = (input: typeof OrientRequest.Type, budget?: number) =>
-      queries(orient(input, budget)).pipe(
-        Effect.timeoutOrElse({
-          duration: ORIENT_DEADLINE,
-          orElse: () =>
-            Effect.succeed({
-              status: "UNAVAILABLE" as const,
-              reason: "FAULT" as const,
-              section: "query" as const,
-              message: "Orientation did not finish within its deadline.",
-              recovery: { tool: "bus_orient" as const, input },
-            }),
-        })
-      );
+      orient(input, budget, pool).pipe(Effect.provideService(QueryGateway, gateway));
     const withOrientation = <T extends object>(joined: T, cwd: string) => {
       const fallback = {
         status: "UNAVAILABLE" as const,

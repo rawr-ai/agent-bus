@@ -972,9 +972,9 @@ test("an update between component reads cannot mix orientation cuts", async () =
         );
         const intercept = QueryGateway.of({
           ...gateway,
-          jsonld: (t, body) =>
+          jsonld: (t, body, ...options) =>
             Effect.gen(function* () {
-              const result = yield* gateway.jsonld(t, body);
+              const result = yield* gateway.jsonld(t, body, ...options);
               if (!injected) {
                 injected = true;
                 const replacement = yield* updateBulletin({
@@ -1121,7 +1121,7 @@ test("withdrawal validates revision scope and survives concern removal and re-re
         let directoryReads = 0;
         const noDirectory = QueryGateway.of({
           ...gateway,
-          jsonld: (t, body) => {
+          jsonld: (t, body, ...options) => {
             if (
               JSON.stringify(body.where).includes(
                 scopeIri({ kind: "directory", directory: "project" })
@@ -1130,7 +1130,7 @@ test("withdrawal validates revision scope and survives concern removal and re-re
               directoryReads += 1;
               return Effect.fail(new LedgerError({ message: "directory unavailable" }));
             }
-            return gateway.jsonld(t, body);
+            return gateway.jsonld(t, body, ...options);
           },
         });
         const withdrawn = yield* updateBulletin({

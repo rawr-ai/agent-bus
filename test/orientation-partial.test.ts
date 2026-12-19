@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { Effect, Layer } from "effect";
+import { Effect, Fiber, Layer } from "effect";
+import { TestClock } from "effect/testing";
 import { LedgerError } from "../src/domain.ts";
 import { messageIri, revisionIri, scopeIri, witnessIri } from "../src/Ledger.ts";
 import { orient } from "../src/OrientationView.ts";
@@ -14,6 +15,7 @@ import {
 } from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { MAX_ENVELOPE_BYTES } from "../src/query-contract.ts";
+import { ledgerReads } from "./query-observations.ts";
 
 const publishedAt = "2026-11-03T00:00:00.000Z";
 const uuid = (n: number) => `01900000-0000-7000-8000-${n.toString(16).padStart(12, "0")}`;
@@ -41,6 +43,7 @@ const notice = (id: string, from = "director") =>
   });
 
 type Mode =
+  | "ready"
   | "candidate-fault"
   | "candidate-damage"
   | "summary-fault"
@@ -52,6 +55,14 @@ type Mode =
   | "pages";
 const fixture = (mode: Mode) => {
   let incarnation = "synthetic-incarnation";
+  let branch = "original";
+  let replaceOnDiscovery = false;
+  let replaceOnMembership = false;
+  const observations: Array<string> = [];
+  type Fault = "replacement" | "incarnation" | "rollback" | "pin" | "commit" | "stall";
+  let fault: { kind: Fault; pin: number } | undefined;
+  let pins = 0;
+  let advanceAtOpen = false;
   let head = 10;
   let programmeReads = 0;
   const programmeCuts: Array<number> = [];
@@ -114,10 +125,47 @@ const fixture = (mode: Mode) => {
   const gateway = Layer.succeed(
     QueryGateway,
     QueryGateway.of({
-      pin: Effect.sync(() => ({ head, incarnation })),
+      ...ledgerReads(
+        Effect.gen(function* () {
+          pins++;
+          if (fault?.pin === pins) {
+            if (fault.kind === "stall") return yield* Effect.never;
+            if (fault.kind === "pin") {
+              observations.push("pin failed");
+              return yield* failure();
+            }
+            if (fault.kind === "rollback") {
+              observations.push("pin 9");
+              return { head: 9, incarnation };
+            }
+            if (fault.kind === "incarnation") {
+              observations.push("pin replaced");
+              return { head, incarnation: "another" };
+            }
+          }
+          observations.push(`pin ${head}`);
+          const opened = { head, incarnation };
+          if (advanceAtOpen) head = 12;
+          return opened;
+        }),
+        (t) =>
+          Effect.gen(function* () {
+            if (fault?.pin === pins && fault.kind === "commit") {
+              observations.push("commit failed");
+              return yield* failure();
+            }
+            if (fault?.pin === pins && fault.kind === "replacement") {
+              observations.push("commit replaced");
+              return `replacement-${t}`;
+            }
+            observations.push(`commit ${t}`);
+            return `${branch}-${t}`;
+          })
+      ),
       jsonld: (t, query) =>
         Effect.gen(function* () {
           if (JSON.stringify(query.selectDistinct) === '["?scope"]') {
+            if (replaceOnDiscovery) branch = "replacement";
             if (mode === "candidate-fault" || failDiscovery) return yield* failure();
             if (mode === "candidate-damage")
               return [
@@ -128,6 +176,7 @@ const fixture = (mode: Mode) => {
             return directories.slice(offset, offset + 201).map(({ scope }) => [scopeIri(scope)]);
           }
           if (JSON.stringify(query.selectDistinct) === '["?m"]') {
+            if (replaceOnMembership) branch = "replacement";
             if (mode === "association-fault") return yield* failure();
             return [];
           }
@@ -212,8 +261,23 @@ const fixture = (mode: Mode) => {
   const run = (input: Parameters<typeof orient>[0], budget?: number) =>
     Effect.runPromise(orient(input, budget).pipe(Effect.provide(gateway)));
   return Object.assign(run, {
+    gateway,
     programmeReads: () => programmeReads,
+    observations: () => [...observations],
+    failClose: (kind: Fault, page = 1) => {
+      observations.length = 0;
+      fault = { kind, pin: pins + 1 + page };
+    },
+    restoreDuringMembership: () => {
+      replaceOnMembership = true;
+    },
     programmeCuts: () => [...programmeCuts],
+    advanceAfterOpening: () => {
+      advanceAtOpen = true;
+    },
+    restoreDuringDiscovery: () => {
+      replaceOnDiscovery = true;
+    },
     replace: () => {
       incarnation = "replacement-incarnation";
     },
@@ -378,6 +442,138 @@ test("an unresolved requested concern does not hide the programme or imply a dir
   expect(ambiguous).not.toHaveProperty("members");
 });
 
+test("a new write after opening cannot move the first directory page or programme", async () => {
+  const run = fixture("pages");
+  run.advanceAfterOpening();
+  const page = await run({ cwd: "/workspace/project/src" });
+  expect(page).toMatchObject({
+    status: "INCOMPLETE",
+    cut: { head: 10 },
+    currentHeadT: 12,
+    candidates: { t: 10, currentHeadT: 12, complete: false },
+  });
+  expect(run.programmeCuts()).toEqual([10]);
+  // One opening, a live close for the embedded page, then the enclosing close.
+  expect(run.observations()).toEqual([
+    "pin 10",
+    "commit 10",
+    "pin 12",
+    "commit 10",
+    "pin 12",
+    "commit 10",
+  ]);
+});
+
+const expectLostCut = (response: unknown, input: Parameters<typeof orient>[0]) => {
+  expect(response).toEqual({
+    status: "UNAVAILABLE",
+    reason: "FAULT",
+    section: "query",
+    message: "Orientation could not confirm its selected commit.",
+    recovery: { tool: "bus_orient", input },
+  });
+};
+
+for (const [kind, middle] of [
+  ["replacement", ["pin 10", "commit replaced"]],
+  ["incarnation", ["pin replaced", "commit 10"]],
+  ["rollback", ["pin 9"]],
+  ["pin", ["pin failed"]],
+  ["commit", ["pin 10", "commit failed"]],
+] as const) {
+  test(`a temporary ${kind} fault at the membership close withholds every section`, async () => {
+    const run = fixture("ready");
+    const input = { directory: "project" };
+    run.failClose(kind);
+    expectLostCut(await run({ ...input, t: 10 }), input);
+    expect(run.observations()).toEqual(["pin 10", "commit 10", ...middle, "pin 10", "commit 10"]);
+    expect((await run(input)).status).toBe("COMPLETE");
+  });
+}
+
+test("a replacement visible only when the continuation closes discards its cursor", async () => {
+  const run = fixture("pages");
+  const input = { cwd: "/workspace/project/src" };
+  const first = await run(input);
+  const candidateCursor = (first as unknown as { candidates: { next: string } }).candidates.next;
+  expect(candidateCursor).toBeString();
+  run.failClose("replacement");
+  expectLostCut(await run({ ...input, candidateCursor }), input);
+  expect(run.observations()).toEqual([
+    "pin 10",
+    "commit 10",
+    "pin 10",
+    "commit replaced",
+    "pin 10",
+    "commit 10",
+  ]);
+});
+
+test("a failed opening or deadline restarts discovery without the unverified position", async () => {
+  const input = { cwd: "/workspace/project/src", concern: "two" };
+  const run = fixture("pages");
+  const first = await run(input);
+  const candidateCursor = (first as unknown as { candidates: { next: string } }).candidates.next;
+  expect(candidateCursor).toBeString();
+  const continuation = { ...input, t: 10, candidateCursor };
+  const recovery = { tool: "bus_orient", input } as const;
+  run.failClose("pin", 0);
+  expect(await run(continuation)).toEqual({
+    status: "UNAVAILABLE",
+    reason: "FAULT",
+    section: "query",
+    message: "Orientation could not establish a reliable ledger cut.",
+    recovery,
+  });
+  // Stall before discovery and at the outer close, after the inner page succeeded.
+  for (const page of [0, 2]) {
+    run.failClose("stall", page);
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(orient(continuation));
+        yield* TestClock.adjust("20 seconds");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(Layer.mergeAll(run.gateway, TestClock.layer())))
+    );
+    expect(result).toEqual({
+      status: "UNAVAILABLE",
+      reason: "FAULT",
+      section: "query",
+      message: "Orientation did not finish within its deadline.",
+      recovery,
+    });
+    expect(run.observations().length).toBe(page * 2);
+  }
+});
+
+test("a failed close while resizing the candidate page also discards the larger page", async () => {
+  const run = fixture("large-candidates");
+  const input = { cwd: "/workspace/project/src" };
+  run.failClose("commit", 2);
+  expectLostCut(await run(input, 45_000), input);
+  expect(run.observations()).toEqual([
+    "pin 10",
+    "commit 10",
+    "pin 10",
+    "commit 10",
+    "pin 10",
+    "commit failed",
+    "pin 10",
+    "commit 10",
+  ]);
+});
+
+test("the outer close rejects a restore during a failed membership read", async () => {
+  const run = fixture("association-fault");
+  run.advanceAfterOpening();
+  run.restoreDuringMembership();
+  const result = await run({ directory: "project" });
+  expect(result).toMatchObject({ status: "UNAVAILABLE", reason: "FAULT", section: "query" });
+  expect(result).not.toHaveProperty("programme");
+  expect(result).not.toHaveProperty("directory");
+  expect(run.observations()).toEqual(["pin 10", "commit 10", "pin 12", "commit 10"]);
+});
+
 test("incomplete discovery preserves programme and continuation remains bound to cwd and cut", async () => {
   const run = fixture("pages");
   const first = await run({ cwd: "/workspace/project/src" });
@@ -428,5 +624,22 @@ test("incomplete discovery preserves programme and continuation remains bound to
   await expect(run({ cwd: "/workspace/project/src", candidateCursor: next })).rejects.toThrow(
     "ledger was replaced"
   );
+  expect(run.programmeReads()).toBe(reads);
+});
+
+test("restoring another history at the same t withholds partial guidance and the next page", async () => {
+  const run = fixture("pages");
+  const cwd = "/workspace/project/src";
+  const first = await run({ cwd });
+  const candidateCursor = (first as unknown as { candidates: { next: string } }).candidates.next;
+  expect(candidateCursor).toBeString();
+  run.restoreDuringDiscovery();
+  run.failDiscovery(true);
+  const failure = await run({ cwd, candidateCursor });
+  expect(failure).toMatchObject({ status: "UNAVAILABLE", reason: "FAULT", section: "query" });
+  expect(failure).not.toHaveProperty("programme");
+  const reads = run.programmeReads();
+  run.failDiscovery(false);
+  await expect(run({ cwd, candidateCursor })).rejects.toThrow("ledger was replaced");
   expect(run.programmeReads()).toBe(reads);
 });

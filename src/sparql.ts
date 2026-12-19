@@ -235,7 +235,7 @@ export const runSparql = (text: string, t: number | undefined) =>
     const gateway = yield* QueryGateway;
     const validated = yield* validateSelect(text);
     const pin = yield* gateway.pin;
-    if (t !== undefined && (t < 1 || t > pin.head)) {
+    if (t !== undefined && (!Number.isSafeInteger(t) || t < 1 || t > pin.head)) {
       return yield* invalid(`t must be a commit from 1 to ${pin.head}.`);
     }
     const at = t ?? pin.head;
@@ -244,7 +244,7 @@ export const runSparql = (text: string, t: number | undefined) =>
       return yield* new LedgerError({ message: "Fluree answered at another commit." });
     }
     const after = yield* gateway.pin;
-    if (after.incarnation !== pin.incarnation) {
+    if (after.incarnation !== pin.incarnation || after.head < at) {
       return yield* new LedgerError({
         message: "The ledger was replaced while the query ran; run it again.",
       });

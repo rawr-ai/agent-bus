@@ -19,6 +19,7 @@ import { QueryGateway } from "../src/Query.ts";
 import * as Serve from "../src/serve.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { insertRaw } from "./fluree-server.ts";
+import { ledgerReads } from "./query-observations.ts";
 
 type Association = { directory: string; concerns: Array<string> };
 type State = {
@@ -158,7 +159,7 @@ const fixture = (reverseOwnership = false) => {
   const gateway = Layer.succeed(
     QueryGateway,
     QueryGateway.of({
-      pin: Effect.sync(() => ({ head, incarnation })),
+      ...ledgerReads(Effect.sync(() => ({ head, incarnation }))),
       jsonld: (t, query) =>
         Effect.sync(() => {
           const where = query.where as Array<Record<string, unknown>> | Record<string, unknown>;

@@ -36,10 +36,12 @@ import { checkoutMatches } from "./orientation-model.ts";
 import { DAMAGE_MESSAGE, directoryAt } from "./orientation-read.ts";
 import {
   assertionAt,
+  atCommit,
   type EntryPage,
   entryRowsAt,
   type Pin,
   QueryGateway,
+  type Snapshot,
   validEntryPage,
 } from "./Query.ts";
 import {
@@ -467,10 +469,11 @@ const PositionSchema = Schema.Union([
   Schema.Struct({ offset: Int.check(Schema.isGreaterThanOrEqualTo(0)) }),
 ]);
 const cursorFields = {
-  v: Schema.Literal(1),
+  v: Schema.Literals([1, 2]),
   cv: Int,
   op: Text,
   h: Text,
+  /** Version 1 held only the first commit. Version 2 binds the selected commit as well. */
   i: Text,
   t: Int.check(Schema.isGreaterThanOrEqualTo(1)),
   n: Int.check(Schema.isGreaterThanOrEqualTo(1)),
@@ -532,6 +535,27 @@ const argsHash = (args: Readonly<Record<string, unknown>>) => {
     .toString("base64url");
 };
 
+// A fixed-size comparison key keeps both identities inside the cursor budget.
+// The provider always receives a commit resolved from the ledger itself.
+const snapshotKey = (incarnation: string, t: number, commit: string) =>
+  createHash("sha256")
+    .update(JSON.stringify([incarnation, t, commit]))
+    .digest("base64url");
+
+const staleSnapshot = () =>
+  new InvalidQuery({
+    message: "The ledger was replaced since this cursor was issued; start the traversal again.",
+    code: "STALE_LEDGER",
+  });
+
+const changedSnapshot = () =>
+  new LedgerError({
+    message: "The selected commit changed during this query. Run the query again.",
+  });
+
+/** A containing view must discard every section if it loses its snapshot at a page boundary. */
+export class UnverifiedPage extends LedgerError {}
+
 const samePositionForm = (a: Position, b: Position) =>
   ("after" in a && "after" in b) ||
   ("before" in a && "before" in b) ||
@@ -541,35 +565,71 @@ const samePositionForm = (a: Position, b: Position) =>
 
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
 
-/** Pins the snapshot: an explicit t, the cursor's, or head, all checked against the pin. */
-const choose = (pin: Pin, input: RunInput, cursor: Cursor | undefined) =>
+/** Select the default, explicit or cursor transaction exactly once per view. */
+const openSnapshot = (gateway: typeof QueryGateway.Service, input: RunInput, cursor?: Cursor) =>
   Effect.gen(function* () {
-    if (input.ledger !== undefined && input.ledger !== pin.incarnation) {
+    const requested = cursor?.t ?? input.t;
+    const observed =
+      gateway.opened === undefined
+        ? yield* gateway.inspect(requested, input.ledger)
+        : { pin: gateway.opened.cut, snapshot: gateway.opened };
+    if (
+      "replaced" in observed ||
+      (input.ledger !== undefined && input.ledger !== observed.pin.incarnation)
+    ) {
       return yield* new InvalidQuery({
         message: "The requested ledger is not the current incarnation.",
         code: "STALE_LEDGER",
       });
     }
+    const { pin, snapshot } = observed;
     if (
       input.t !== undefined &&
-      (!Number.isInteger(input.t) || input.t < 1 || input.t > pin.head)
-    ) {
+      (!Number.isSafeInteger(input.t) || input.t < 1 || input.t > pin.head)
+    )
       return yield* invalid(`t must be a commit from 1 to ${pin.head}.`);
+    if (cursor !== undefined) {
+      if (cursor.t > pin.head)
+        return yield* invalid(`The cursor's t=${cursor.t} is ahead of the ledger (t=${pin.head}).`);
+      if (input.t !== undefined && input.t !== cursor.t)
+        return yield* invalid(`t=${input.t} differs from the cursor's t=${cursor.t}.`);
     }
-    if (cursor === undefined) return input.t ?? pin.head;
-    if (cursor.i !== pin.incarnation) {
-      return yield* new InvalidQuery({
-        message: "The ledger was replaced since this cursor was issued; start the traversal again.",
-        code: "STALE_LEDGER",
+    if (snapshot === undefined) return yield* changedSnapshot();
+    if (requested !== undefined && requested !== snapshot.cut.head)
+      return yield* invalid("The requested transaction differs from the enclosing view.");
+    return snapshot;
+  });
+
+/** Open a saved view without a continuation, using the same bounds as a page. */
+export const initialCut = (t: number | undefined) =>
+  Effect.flatMap(QueryGateway, (gateway) => openSnapshot(gateway, { t }));
+
+/** A closing observation is fresh even when the page shares its caller's opening. */
+export const verifySnapshot = (
+  gateway: typeof QueryGateway.Service,
+  { cut, commit }: Snapshot,
+  input: RunInput = {}
+) =>
+  Effect.gen(function* () {
+    const observed = yield* gateway.inspect(cut.head, cut.incarnation);
+    if ("replaced" in observed || observed.pin.incarnation !== cut.incarnation) {
+      if (input.cursor !== undefined) return yield* staleSnapshot();
+      if (input.ledger !== undefined) {
+        return yield* new InvalidQuery({
+          message: "The requested ledger is not the current incarnation.",
+          code: "STALE_LEDGER",
+        });
+      }
+      return yield* new LedgerError({
+        message: "The ledger was replaced while the query ran; run it again.",
       });
     }
-    if (cursor.t > pin.head) {
-      return yield* invalid(`The cursor's t=${cursor.t} is ahead of the ledger (t=${pin.head}).`);
+    const { pin: after, snapshot } = observed;
+    if (after.head < cut.head || snapshot?.commit !== commit) {
+      if (input.cursor !== undefined) return yield* staleSnapshot();
+      return yield* changedSnapshot();
     }
-    if (input.t !== undefined && input.t !== cursor.t) {
-      return yield* invalid(`t=${input.t} differs from the cursor's t=${cursor.t}.`);
-    }
-    return cursor.t;
+    return after;
   });
 
 /**
@@ -598,7 +658,7 @@ const prepareRun = <S extends Schema.Top & { readonly DecodingServices: never },
       if (spec.paging === "none") return yield* invalid(`${spec.name} has no pages to continue.`);
       if (cursor.cv !== CATALOGUE_VERSION) {
         return yield* invalid(
-          `The cursor is from catalogue version ${cursor.cv}; this bus runs version ${CATALOGUE_VERSION}. Start again, passing t=${cursor.t} to keep the snapshot.`
+          `The cursor is from catalogue version ${cursor.cv}. This bus runs version ${CATALOGUE_VERSION}. Start again without the cursor. Reuse t=${cursor.t} only in the original history.`
         );
       }
       if (cursor.op !== spec.name) {
@@ -612,22 +672,31 @@ const prepareRun = <S extends Schema.Top & { readonly DecodingServices: never },
       }
       if (spec.retains === true && handleOf(cursor) === undefined) {
         return yield* invalid(
-          `This ${spec.name} cursor predates kept rankings. Start a new ${spec.name}, passing t=${cursor.t} to keep the snapshot; its ranking is evaluated again, so its order can differ.`
+          `This ${spec.name} cursor predates kept rankings. Start a new ${spec.name}. Reuse t=${cursor.t} only in the original history. The new ranking can differ.`
         );
       }
       if (spec.retains !== true && handleOf(cursor) !== undefined) {
         return yield* invalid("The cursor's position does not fit this operation.");
       }
+      if (cursor.v === 1)
+        return yield* invalid(
+          "This cursor predates commit verification. Start the query again without the cursor."
+        );
     }
 
-    // Pin first: every name and input below resolves at this commit.
-    const pin = yield* gateway.pin;
-    const t = yield* choose(pin, input, cursor);
+    // A containing view has already selected its commit. Every page still checks
+    // that commit against the live provider when it finishes.
+    const snapshot = yield* openSnapshot(gateway, input, cursor);
+    const { head: t, incarnation } = snapshot.cut;
+
     const start = spec.start(args, t);
     if (cursor !== undefined && !samePositionForm(cursor.p, start)) {
       return yield* invalid("The cursor's position does not fit this operation.");
     }
     const position = cursor?.p ?? start;
+    const identity = snapshotKey(incarnation, t, snapshot.commit);
+
+    if (cursor !== undefined && cursor.i !== identity) return yield* staleSnapshot();
     let retained: Retained | undefined;
     const handle = cursor === undefined ? undefined : handleOf(cursor);
     if (handle !== undefined) {
@@ -635,19 +704,28 @@ const prepareRun = <S extends Schema.Top & { readonly DecodingServices: never },
       const record = Option.getOrUndefined(found);
       if (
         record === undefined ||
-        record.incarnation !== pin.incarnation ||
-        record.t !== t ||
+        record.snapshot !== identity ||
         record.hash !== hash ||
         record.size !== size
       ) {
         return yield* new InvalidQuery({
-          message: `This ${spec.name}'s ranking is no longer held: it expired, the bus restarted, or the cursor is from another server. Start a new ${spec.name}, passing t=${t} to keep the snapshot; its ranking is evaluated again, so its order can differ.`,
+          message: `This ${spec.name}'s ranking is no longer held. Start a new ${spec.name}. Reuse t=${t} only in the original history. The new ranking can differ.`,
           code: "RANKING_UNAVAILABLE",
         });
       }
       retained = record;
     }
-    return { gateway, normalized, hash, size, cursor, pin, t, position, retained };
+    return {
+      gateway,
+      normalized,
+      hash,
+      size,
+      cursor,
+      position,
+      retained,
+      snapshot,
+      identity,
+    };
   });
 
 const run = <S extends Schema.Top & { readonly DecodingServices: never }, Row, R>(
@@ -657,25 +735,26 @@ const run = <S extends Schema.Top & { readonly DecodingServices: never }, Row, R
   budget: number | undefined
 ) =>
   Effect.gen(function* () {
-    const { gateway, normalized, hash, size, cursor, pin, t, position, retained } =
+    const { gateway, normalized, hash, size, cursor, position, retained, snapshot, identity } =
       yield* prepareRun(spec, args, input);
-    const fetched = yield* spec.fetch(args, {
+    const { head: t, incarnation } = snapshot.cut;
+    const fetchPage = spec.fetch(args, {
       t,
       position,
       ...(retained === undefined ? {} : { retained }),
     });
-    const after = yield* gateway.pin;
-    if (after.incarnation !== pin.incarnation) {
-      if (input.ledger !== undefined) {
-        return yield* new InvalidQuery({
-          message: "The requested ledger is not the current incarnation.",
-          code: "STALE_LEDGER",
-        });
-      }
-      return yield* new LedgerError({
-        message: "The ledger was replaced while the query ran; run it again.",
-      });
-    }
+    // Scope every result query to this page, including ranking and hydration.
+    const fetched = yield* fetchPage.pipe(
+      Effect.provideService(QueryGateway, atCommit(gateway, snapshot))
+    );
+    const close = verifySnapshot(gateway, snapshot, input);
+    const after = yield* gateway.opened === undefined
+      ? close
+      : close.pipe(
+          Effect.mapError(
+            () => new UnverifiedPage({ message: "The selected commit could not be confirmed." })
+          )
+        );
     const selections = spec.retains === true ? yield* selectionsOf(spec) : undefined;
     /** Whether the selection's expiry is shown: only a selection kept across calls has one. */
     const expires = selections !== undefined && Number.isFinite(selections.policy.ttlMillis);
@@ -712,7 +791,7 @@ const run = <S extends Schema.Top & { readonly DecodingServices: never }, Row, R
       return {
         name: spec.name,
         catalogueVersion: CATALOGUE_VERSION,
-        ledger: pin.incarnation,
+        ledger: incarnation,
         t,
         ...(after.head > t ? { currentHeadT: after.head } : {}),
         unit: spec.unit,
@@ -727,11 +806,11 @@ const run = <S extends Schema.Top & { readonly DecodingServices: never }, Row, R
         ...(more && last !== undefined
           ? {
               next: encodeCursor({
-                v: 1,
+                v: 2,
                 cv: CATALOGUE_VERSION,
                 op: spec.name,
                 h: hash,
-                i: pin.incarnation,
+                i: identity,
                 t,
                 n: size,
                 p: last.at,
@@ -765,17 +844,21 @@ const run = <S extends Schema.Top & { readonly DecodingServices: never }, Row, R
     const serve = (kept: number) =>
       Effect.gen(function* () {
         const more = fetched.more || kept < fetched.items.length;
+        const page = envelope(kept);
+        if (page.next !== undefined && page.next.length > MAX_CURSOR_LENGTH)
+          return yield* invalid(
+            "The next position exceeds the cursor limit. Narrow the query or change the page size."
+          );
         if (
           selections === undefined ||
           retained !== undefined ||
           !more ||
           fetched.selection === undefined
         ) {
-          return envelope(kept);
+          return page;
         }
         const admitted = yield* selections.admit(fetched.selection, {
-          incarnation: pin.incarnation,
-          t,
+          snapshot: identity,
           hash,
           size,
         });
@@ -856,9 +939,7 @@ const define = <S extends Schema.Top & { readonly DecodingServices: never }, Row
     /** Resolve and validate this operation's original cut without fetching a page. */
     resolveCut: (args: S["Encoded"], input: RunInput) =>
       Effect.flatMap(prepare(args), (decoded) =>
-        prepareRun(spec, decoded, input).pipe(
-          Effect.map(({ pin, t }) => ({ head: t, incarnation: pin.incarnation }))
-        )
+        prepareRun(spec, decoded, input).pipe(Effect.map(({ snapshot }) => snapshot))
       ),
     /** Typed execution for the presets. */
     run: (args: S["Encoded"], input: RunInput, budget: number | undefined) =>

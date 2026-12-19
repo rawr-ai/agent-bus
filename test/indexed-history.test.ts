@@ -4,33 +4,64 @@ import { FetchHttpClient } from "effect/http";
 import { Message, MessageJson } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { messageTypes } from "../src/FlureeHistory.ts";
+import { ownershipEra } from "../src/FlureePresence.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
-import { startFileFlureeServer } from "./fluree-file-server.ts";
+import { type FileFlureeServer, startFileFlureeServer } from "./fluree-file-server.ts";
 import { flureeBin, insertRaw } from "./fluree-server.ts";
+
+const threshold = 64 * 1024;
+const fixture = (server: FileFlureeServer, label: string) => {
+  const config = server.freshLedger(label);
+  const api = `${config.url}/v1/fluree`;
+  const name = encodeURIComponent(config.ledger);
+  const headers = { authorization: `Bearer ${config.token}` };
+  const index = async () => {
+    const response = await fetch(`${api}/info/${name}`, { headers });
+    if (!response.ok) throw new Error("Could not read the fixture index.");
+    const info = Schema.decodeUnknownSync(
+      Schema.Struct({ ledger: Schema.Struct({ "index-t": Schema.Int }) })
+    )(await response.json());
+    return info.ledger["index-t"];
+  };
+  const open = () =>
+    ManagedRuntime.make(
+      layerFluree(config, { unfilteredHistory: true }).pipe(Layer.provide(FetchHttpClient.layer))
+    );
+  const context = {
+    bus: "https://rawr.ai/ns/agent-bus#",
+    xsd: "http://www.w3.org/2001/XMLSchema#",
+  };
+  const forceIndex = async (id: string, after: number) => {
+    await insertRaw(config, {
+      "@context": context,
+      "@id": id,
+      "bus:other": "x".repeat(2 * threshold),
+    });
+    for (let n = 0; n < 100 && (await index()) <= after; n++) await Bun.sleep(50);
+    expect(await index()).toBeGreaterThan(after);
+  };
+  const remove = async (nodes: ReadonlyArray<unknown>) => {
+    const response = await fetch(`${api}/update?ledger=${name}`, {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ "@context": context, delete: nodes }),
+    });
+    await response.arrayBuffer();
+    expect(response.ok).toBe(true);
+  };
+  return { api, config, context, headers, index, forceIndex, open, remove };
+};
 
 // The expected events come from the writes. Two predicate-bound history queries can
 // agree on an empty answer even when the index contains both halves of a change.
 test("a whole message removed in one index interval stays in history after reopen", async () => {
   if (!flureeBin) throw new Error("Missing Fluree executable.");
-  const threshold = 64 * 1024;
   const server = await startFileFlureeServer(flureeBin, threshold);
   try {
-    const config = server.freshLedger("vanished");
-    const api = `${config.url}/v1/fluree`;
-    const name = encodeURIComponent(config.ledger);
-    const headers = { authorization: `Bearer ${config.token}` };
-    const index = async () => {
-      const response = await fetch(`${api}/info/${name}`, { headers });
-      if (!response.ok) throw new Error("Could not read the fixture index.");
-      const info = Schema.decodeUnknownSync(
-        Schema.Struct({ ledger: Schema.Struct({ "index-t": Schema.Int }) })
-      )(await response.json());
-      return info.ledger["index-t"];
-    };
-    const open = () =>
-      ManagedRuntime.make(
-        layerFluree(config, { unfilteredHistory: true }).pipe(Layer.provide(FetchHttpClient.layer))
-      );
+    const { api, config, context, headers, index, forceIndex, open, remove } = fixture(
+      server,
+      "vanished"
+    );
     const messages = Array.from(
       { length: 8 },
       (_, i) =>
@@ -45,19 +76,6 @@ test("a whole message removed in one index interval stays in history after reope
     ).sort((a, b) => (a.id < b.id ? -1 : 1));
     const subjects = messages.map(({ id }) => messageIri(id));
     const nodes = messages.map((m) => toNode(m, Schema.encodeSync(MessageJson)(m)));
-    const context = {
-      bus: "https://rawr.ai/ns/agent-bus#",
-      xsd: "http://www.w3.org/2001/XMLSchema#",
-    };
-    const forceIndex = async (id: string, after: number) => {
-      await insertRaw(config, {
-        "@context": context,
-        "@id": id,
-        "bus:other": "x".repeat(2 * threshold),
-      });
-      for (let n = 0; n < 100 && (await index()) <= after; n++) await Bun.sleep(50);
-      expect(await index()).toBeGreaterThan(after);
-    };
     const writer = open();
     const prepare = async () => {
       const ledger = await writer.runPromise(Ledger);
@@ -69,13 +87,7 @@ test("a whole message removed in one index interval stays in history after reope
       expect(await index()).toBe(before.head);
       await insertRaw(config, { "@context": context, "@graph": nodes });
       const added = await pin();
-      const response = await fetch(`${api}/update?ledger=${name}`, {
-        method: "POST",
-        headers: { ...headers, "content-type": "application/json" },
-        body: JSON.stringify({ "@context": context, delete: nodes }),
-      });
-      await response.arrayBuffer();
-      expect(response.ok).toBe(true);
+      await remove(nodes);
       const removed = await pin();
       expect([added.head, removed.head]).toEqual([before.head + 1, before.head + 2]);
       expect(await index()).toBeLessThan(added.head);
@@ -162,6 +174,103 @@ test("a whole message removed in one index interval stays in history after reope
     };
     await check();
     await forceIndex("urn:surviving", removed.head);
+    await check();
+    await server.restart(flureeBin);
+    await check();
+  } finally {
+    await server.stop();
+  }
+}, 30_000);
+
+test("a transient ownership marker still blocks a write after indexing and reopen", async () => {
+  if (!flureeBin) throw new Error("Missing Fluree executable.");
+  const server = await startFileFlureeServer(flureeBin, threshold);
+  try {
+    const { api, config, context, headers, index, forceIndex, open, remove } = fixture(
+      server,
+      "ownership"
+    );
+    const other = {
+      ...ownershipEra,
+      "bus:presenceEra": { "@value": "competing", "@type": "xsd:string" },
+    };
+    const prepare = async () => {
+      const writer = open();
+      try {
+        const ledger = await writer.runPromise(Ledger);
+        const pin = () => writer.runPromise(Effect.map(ledger.presenceAt(), (r) => r.cut));
+        await forceIndex("urn:seed", (await pin()).head);
+        const before = await pin();
+        expect(await index()).toBe(before.head);
+        await insertRaw(config, { "@context": context, ...other });
+        await remove([other]);
+        const removed = await pin();
+        expect(removed.head).toBe(before.head + 2);
+        expect(await index()).toBe(before.head);
+        return { before, removed, cid: await writer.runPromise(ledger.sourceCommitAt(removed)) };
+      } finally {
+        await writer.dispose();
+      }
+    };
+    const { before, removed, cid } = await prepare();
+    const subject = ownershipEra["@id"];
+    const request = async (query: object) => {
+      const response = await fetch(`${api}/query`, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ "@context": context, ...query }),
+      });
+      expect(response.ok).toBe(true);
+      return response.json();
+    };
+    const check = async () => {
+      // The marker in force looks valid. Only the intervening history rules out a write.
+      const end = `${config.ledger}@t:${removed.head}`;
+      const value = { "@value": "?value", "@t": "?t" };
+      const active = await request({
+        from: end,
+        select: ["?value", "?t"],
+        where: { "@id": subject, "bus:presenceEra": value },
+      });
+      const changes = await request({
+        from: `${config.ledger}@t:${before.head + 1}`,
+        to: end,
+        select: ["?value", "?t", "?op"],
+        where: { "@id": subject, "bus:presenceEra": { ...value, "@op": "?op" } },
+      });
+      for (const primed of [false, true]) {
+        const runtime = open();
+        try {
+          const ledger = await runtime.runPromise(Ledger);
+          expect(await runtime.runPromise(ledger.sourceCommitAt(removed))).toBe(cid);
+          const era = (cut: typeof before) => runtime.runPromise(ledger.ownershipEraAt(cut));
+          if (primed) expect(await era(before)).toBe(1);
+          await expect(era(removed)).rejects.toThrow("ownership fence");
+          const head = await runtime.runPromise(ledger.end);
+          const attempt = new Message({
+            id: Bun.randomUUIDv7(),
+            ts: "2026-12-19T00:00:00.000Z",
+            from: "codex/owner",
+            to: ["claude/recipient"],
+            kind: "message",
+            body: "must not commit",
+          });
+          await expect(
+            runtime.runPromise(ledger.admit(attempt, { ...removed, head }))
+          ).rejects.toThrow("ownership fence");
+          expect(await runtime.runPromise(ledger.end)).toBe(head);
+          expect(await era(before)).toBe(1);
+        } finally {
+          await runtime.dispose();
+        }
+      }
+      expect(active).toEqual([["successor-1", 1]]);
+      expect(changes).toHaveLength(2);
+      expect(changes).toContainEqual(["competing", before.head + 1, true]);
+      expect(changes).toContainEqual(["competing", removed.head, false]);
+    };
+    await check();
+    await forceIndex("urn:later", removed.head);
     await check();
     await server.restart(flureeBin);
     await check();

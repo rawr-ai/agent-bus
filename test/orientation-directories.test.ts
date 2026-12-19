@@ -9,6 +9,7 @@ import { Ledger, messageIri, revisionIri, scopeIri, witnessIri } from "../src/Le
 import { canonicalJson } from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
+import { ledgerReads } from "./query-observations.ts";
 
 const revision = "01900000-0000-7000-8000-000000000001";
 const notice = "01900000-0000-7000-8000-000000000002";
@@ -65,7 +66,7 @@ const fixture = (
   const gateway = Layer.succeed(
     QueryGateway,
     QueryGateway.of({
-      pin: Effect.succeed({ head: 10, incarnation: "test-ledger" }),
+      ...ledgerReads(Effect.succeed({ head: 10, incarnation: "test-ledger" })),
       sparql: () => Effect.die("unexpected sparql"),
       jsonld: (_t, query) =>
         Effect.sync(() => {
@@ -238,7 +239,7 @@ test("directory discovery's page deadline fails rather than consuming a position
   const gateway = Layer.succeed(
     QueryGateway,
     QueryGateway.of({
-      pin: Effect.succeed({ head: 10, incarnation: "test-ledger" }),
+      ...ledgerReads(Effect.succeed({ head: 10, incarnation: "test-ledger" })),
       jsonld: () => Effect.never,
       sparql: () => Effect.die("unexpected sparql"),
     })

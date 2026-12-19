@@ -55,6 +55,7 @@ test("publication refuses an oversized projection even when its stored record fi
         });
         const gateway = QueryGateway.of({
           pin: Effect.succeed({ head: 1, incarnation: "jsonl" }),
+          inspect: () => Effect.die("unexpected commit lookup"),
           jsonld: () => Effect.die("unexpected query"),
           sparql: () => Effect.die("unexpected query"),
         });

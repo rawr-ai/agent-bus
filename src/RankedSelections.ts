@@ -34,8 +34,8 @@ export interface Selection {
 
 /** What a retained selection was evaluated for; a cursor must name the same. */
 export interface Binding {
-  readonly incarnation: string;
-  readonly t: number;
+  /** The first commit, transaction and selected digest, bound together by the query. */
+  readonly snapshot: string;
   /** The hash of the normalized arguments, without the page size. */
   readonly hash: string;
   /** The page size. */

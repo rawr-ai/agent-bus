@@ -183,8 +183,8 @@ test(
             const continuations: Array<{ readonly t: number; readonly where: unknown }> = [];
             const observe = QueryGateway.of({
               ...gateway,
-              jsonld: (at, body, overflow) =>
-                gateway.jsonld(at, body, overflow).pipe(
+              jsonld: (at, body, ...options) =>
+                gateway.jsonld(at, body, ...options).pipe(
                   Effect.tap((rows) =>
                     Effect.sync(() => {
                       const where = body.where;
@@ -368,8 +368,8 @@ test(
           const gateway = yield* QueryGateway;
           const observe = QueryGateway.of({
             ...gateway,
-            jsonld: (at, body, overflow) =>
-              gateway.jsonld(at, body, overflow).pipe(
+            jsonld: (at, body, ...options) =>
+              gateway.jsonld(at, body, ...options).pipe(
                 Effect.tap((rows) =>
                   Effect.sync(() => {
                     const clause = Array.isArray(body.where) ? body.where[0] : undefined;
@@ -424,7 +424,7 @@ test(
             const gateway = yield* QueryGateway;
             const observe = QueryGateway.of({
               ...gateway,
-              jsonld: (at, body, overflow) => {
+              jsonld: (at, body, ...options) => {
                 const where = JSON.stringify(body.where);
                 const recipients = roster.filter((address) =>
                   where.includes(JSON.stringify(["values", ["?recipient", [address]]]))
@@ -433,7 +433,7 @@ test(
                 if (refuseD && recipients.includes(d)) {
                   return Effect.fail(new LedgerError({ message: "D unavailable" }));
                 }
-                return gateway.jsonld(at, body, overflow);
+                return gateway.jsonld(at, body, ...options);
               },
             });
             return yield* peers
