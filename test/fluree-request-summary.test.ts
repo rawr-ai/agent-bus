@@ -575,7 +575,7 @@ test("counts history and search phases through MCP without changing responses or
           // Classify provider requests by their query shape. The fixture sees no recorder labels.
           const query = JSON.parse(body) as {
             groupBy?: string[];
-            where?: unknown[];
+            select?: string[];
             selectDistinct?: string[];
             orderBy?: unknown[];
             values?: [string[], unknown[][]];
@@ -583,9 +583,8 @@ test("counts history and search phases through MCP without changing responses or
           const [columns, bindings] = query.values ?? [[], []];
           if (
             query.groupBy?.join(" ") === "?t ?id" &&
-            query.where?.some(
-              (clause) => JSON.stringify(clause) === '["bind","?score","(fulltext ?text ?q)"]'
-            )
+            query.select?.includes("(as (max ?score) ?best)") &&
+            query.select.includes("(as (collect-distinct ?m) ?subjects)")
           ) {
             const term = bindings[0]?.[columns.indexOf("?q")];
             if (term !== textTerm && term !== savedTerm && term !== emptyTerm)
@@ -791,13 +790,6 @@ test("counts history and search phases through MCP without changing responses or
     expect(measured.pages).toEqual(disabled.pages);
     expect(measured.requests).toEqual(disabled.requests);
   }
-  const rank = disabled.requests.find(({ body }) => body.includes(textTerm));
-  const participantValue = { "@value": participant, "@type": "xsd:string" };
-  expect(JSON.parse(rank!.body).where).toContainEqual([
-    "union",
-    { "@id": "?m", "bus:from": participantValue },
-    { "@id": "?m", "bus:to": participantValue },
-  ]);
   expect(disabled.probes).toEqual([
     head,
     head,

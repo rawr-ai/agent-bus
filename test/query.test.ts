@@ -990,6 +990,9 @@ describe("entries", () => {
     const uri = fixtureMessage();
     const variableLike = fixtureMessage();
     await bus.append(plain);
+    const title = message({ from: "claude/a", to: [participant], body: "absent", subject: text });
+    const { "bus:body": _body, ...titleOnly } = toNode(title, encodeJson(title));
+    await insertRaw(config, titleOnly);
     for (const [record, recipient] of [
       [iri, { "@id": participant }],
       [language, { "@value": participant, "@language": "en" }],
@@ -1001,17 +1004,33 @@ describe("entries", () => {
     const pin = { t: await indexCut(config) };
     const unscoped = await bus.run("search", { text }, pin);
     expect(ids(unscoped.rows).sort()).toEqual(
-      [plain, iri, language, uri, variableLike].map((record) => record.id).sort()
+      [plain, title, iri, language, uri, variableLike].map((record) => record.id).sort()
     );
-    await insertRaw(config, {
-      "@context": toNode(uri, encodeJson(uri))["@context"],
-      "@id": `urn:agent-bus:message:${uri.id}`,
-      "bus:to": participant,
-    });
+    // Remove the only matching property of one node and bring a different node into scope.
+    const updated = await fetch(
+      `${config.url}/v1/fluree/update?ledger=${encodeURIComponent(config.ledger)}`,
+      {
+        method: "POST",
+        headers: { authorization: `Bearer ${config.token}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          "@context": titleOnly["@context"],
+          delete: { "@id": titleOnly["@id"], "bus:subject": text },
+          // Leave another subject indexed. Removing the entire field's corpus also removes
+          // its scores from fresh searches at the old commit, even if the text is visible.
+          insert: {
+            "@id": `urn:agent-bus:message:${uri.id}`,
+            "bus:to": participant,
+            "bus:subject": "ordinary weather",
+          },
+        }),
+      }
+    );
+    await updated.arrayBuffer();
+    expect(updated.ok).toBe(true);
     expect(await indexCut(config)).toBeGreaterThan(pin.t);
     const historical = await bus.run("search", { text, participants: [participant] }, pin);
     expect(historical).toMatchObject({ t: pin.t, complete: false, damaged: 0, exhausted: true });
-    expect(ids(historical.rows)).toEqual([plain.id]);
+    expect(ids(historical.rows).sort()).toEqual([plain.id, title.id].sort());
     const current = await bus.run("search", { text, participants: [participant] });
     expect(ids(current.rows).sort()).toEqual([plain.id, uri.id].sort());
     const mixed = [
@@ -1020,12 +1039,12 @@ describe("entries", () => {
       participant,
     ];
     const wide = await bus.run("search", { text, participants: mixed }, pin);
-    expect(ids(wide.rows).sort()).toEqual([plain.id, variableLike.id].sort());
+    expect(ids(wide.rows).sort()).toEqual([plain.id, title.id, variableLike.id].sort());
   });
 
-  test("search uses exact literal probes for very small participant scopes", async () => {
-    // A shape guard, not integration proof: a correlated exists after the scoring made Fluree
-    // test every scored row, and on a ledger of a few thousand messages it failed with HTTP 507.
+  test("small literal scopes bind each node once and use fixed text predicates", async () => {
+    // A variable predicate after membership can reopen historical scans for each node.
+    // The integration cases above check scores and subjects regardless of the plan.
     const queries: Array<Json> = [];
     const gateway = QueryGateway.of({
       ...ledgerReads(Effect.succeed({ head: 1, incarnation: "stub" })),
@@ -1055,15 +1074,24 @@ describe("entries", () => {
     const fixed = ["claude/a", 'codex/"b"'];
     await plan(fixed);
     const fast = queries[0];
-    expect(fast?.values).toEqual([["?q", "?textProperty"], predicates.map((iri) => ["kiwi", iri])]);
-    expect(fast?.where).toContainEqual({ "@id": "?m", "?textProperty": "?text" });
-    expect(fast?.where).toContainEqual([
+    const members = [
       "union",
       ...fixed.flatMap((token) => [
         { "@id": "?m", "bus:from": { "@value": token, "@type": "xsd:string" } },
         { "@id": "?m", "bus:to": { "@value": token, "@type": "xsd:string" } },
       ]),
+    ];
+    expect(fast?.values).toEqual([["?q"], [["kiwi"]]]);
+    expect(fast?.where).toContainEqual([
+      "query",
+      expect.objectContaining({ select: ["?m"], distinct: true, where: [members] }),
     ]);
+    for (const field of ["body", "subject"]) {
+      expect(fast?.where).toContainEqual([
+        "optional",
+        { "@id": "?m", [`bus:${field}`]: `?${field}` },
+      ]);
+    }
     await plan(["claude/a", "?text"]);
     const where = queries[1]?.where as Array<unknown>;
     expect(queries[1]?.values).toEqual([
