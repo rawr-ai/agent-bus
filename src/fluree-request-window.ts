@@ -18,6 +18,16 @@ export const origins = [
   "bus_saved_query",
   "bus_sparql",
 ] as const;
+// Only the outer dimension grows. Row and series strides remain identical.
+export const originsV3 = [
+  ...origins,
+  "bus_history_text",
+  "bus_history_text_rank",
+  "bus_history_text_encodings",
+  "bus_search_rank",
+  "bus_search_encodings",
+  "bus_saved_history",
+] as const;
 export const operations = [
   "info",
   "show",
@@ -70,7 +80,7 @@ const kinds = [
   ...historyKinds,
 ];
 export type Register = (
-  origin: (typeof origins)[number],
+  origin: (typeof originsV3)[number],
   kind: (typeof kinds)[number] | "events_open",
   operation: (typeof operations)[number],
   cut: (typeof cuts)[number],
@@ -80,9 +90,9 @@ export type Register = (
 const BIN_MS = 15_000;
 const BIN_COUNT = 140;
 const DURATION_MS = BIN_MS * BIN_COUNT;
-const SUMMARY_COUNT = origins.length * operations.length * cuts.length;
-const SERIES_COUNT = origins.length * kinds.length;
-const INVALID = "fluree-request-v2-invalid";
+type Version = 2 | 3;
+const table = (version: Version): readonly (typeof originsV3)[number][] =>
+  version === 3 ? originsV3 : origins;
 
 const add = (values: Uint32Array, index: number, change = 1) => {
   const next = values[index]! + change;
@@ -92,10 +102,22 @@ const add = (values: Uint32Array, index: number, change = 1) => {
 
 /** Per observation. Only finite series with activity allocate bins. */
 export class WindowCounters {
-  readonly requests = new Uint32Array(SUMMARY_COUNT * 5);
-  readonly headerMs = new Float64Array(SUMMARY_COUNT);
-  readonly carry = new Uint32Array(SERIES_COUNT * 2);
-  readonly bins = new Array<Uint32Array | undefined>(SERIES_COUNT);
+  readonly requests: Uint32Array;
+  readonly headerMs: Float64Array;
+  readonly carry: Uint32Array;
+  readonly bins: Array<Uint32Array | undefined>;
+  readonly version: Version;
+
+  constructor(version: Version = 2) {
+    this.version = version;
+    const sources = table(version).length;
+    const summaries = sources * operations.length * cuts.length;
+    const series = sources * kinds.length;
+    this.requests = new Uint32Array(summaries * 5);
+    this.headerMs = new Float64Array(summaries);
+    this.carry = new Uint32Array(series * 2);
+    this.bins = new Array(series);
+  }
 
   record(request: number, series: number, index: number, offset: number, elapsed: number) {
     if (index < 0) throw new RangeError();
@@ -147,7 +169,7 @@ export class WindowCounters {
       if (values) collect(bins, values, columns.length, series * BIN_COUNT);
     });
     const common = JSON.stringify({
-      version: 2,
+      version: this.version,
       start,
       durationMs: DURATION_MS,
       binMs: BIN_MS,
@@ -156,8 +178,8 @@ export class WindowCounters {
       complete: true,
       counts: [requests.length, carry.length, bins.length],
     }).slice(0, -1);
-    const summary = `fluree-request-summary-v2 ${common},"requests":[`;
-    const timeline = `fluree-request-timeline-v2 ${common},"carry":[`;
+    const summary = `fluree-request-summary-v${this.version} ${common},"requests":[`;
+    const timeline = `fluree-request-timeline-v${this.version} ${common},"carry":[`;
     const between = '],"bins":[';
     const end = "]}";
     if (summary.length + timeline.length + between.length + end.length * 2 + 2 > 16 * 1024)
@@ -169,10 +191,17 @@ export class WindowCounters {
   }
 }
 
-export const makeLongWindow = (start: number, created: number, clock: () => number) => {
+export const makeLongWindow = (
+  start: number,
+  created: number,
+  clock: () => number,
+  version: Version = 2
+) => {
+  const labels = table(version);
+  const invalid = `fluree-request-v${version}-invalid`;
   const end = start + DURATION_MS;
   let last = created;
-  let counters: WindowCounters | undefined = new WindowCounters();
+  let counters: WindowCounters | undefined = new WindowCounters(version);
   const discard = () => {
     counters = undefined;
   };
@@ -190,11 +219,26 @@ export const makeLongWindow = (start: number, created: number, clock: () => numb
     return end;
   };
   const register: Register = (origin, kind, operation, cut, began) => {
-    const source = origins.indexOf(origin);
+    const source = labels.indexOf(origin);
     const op = operations.indexOf(operation);
     const atCut = cuts.indexOf(cut);
     const reason = kind === "events_open" ? -1 : kinds.indexOf(kind);
     if (source < 0 || op < 0 || atCut < 0 || (kind !== "events_open" && reason < 0)) discard();
+    if (version === 3) {
+      // Every rank or encoding read is pinned. Generic search origins cover only other work.
+      const phase =
+        origin === "bus_history_text_rank" ||
+        origin === "bus_history_text_encodings" ||
+        origin === "bus_search_rank" ||
+        origin === "bus_search_encodings";
+      if (phase && (operation !== "gateway_jsonld" || kind !== operation || cut === "none"))
+        discard();
+      if (
+        (origin === "bus_history_text" || origin === "bus_search") &&
+        (operation === "gateway_jsonld" || kind === "gateway_jsonld")
+      )
+        discard();
+    }
     const request = began < start ? -1 : (source * operations.length + op) * cuts.length + atCut;
     const series = reason < 0 ? -1 : source * kinds.length + reason;
     // A pending HTTP scope must not retain a detached counter array after expiry.
@@ -221,13 +265,13 @@ export const makeLongWindow = (start: number, created: number, clock: () => numb
     return Effect.gen(function* () {
       yield* Effect.sleep(Math.max(0, end - now()));
       const lines = seal();
-      if (!lines) return yield* Console.log(INVALID);
+      if (!lines) return yield* Console.log(invalid);
       yield* Console.log(lines[0]);
       yield* Console.log(lines[1]);
     }).pipe(
       Effect.ensuring(Effect.sync(discard)),
-      Effect.catchDefect(() => Console.log(INVALID).pipe(Effect.ignoreCause))
+      Effect.catchDefect(() => Console.log(invalid).pipe(Effect.ignoreCause))
     );
   });
-  return { end, now, stopped: () => counters === undefined, register, report };
+  return { version, end, now, stopped: () => counters === undefined, register, report };
 };

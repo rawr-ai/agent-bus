@@ -14,18 +14,28 @@ import {
   makeLongWindow,
   operations,
   origins,
+  originsV3,
   WindowCounters,
 } from "../src/fluree-request-window.ts";
 
 const start = 1_900_000_000_000;
 const end = 2_100_000;
-const invalid = "fluree-request-v2-invalid";
+const longReport = test.each([2, 3] as const);
 const selected = { version: 2, start };
 
 test("wire ordinals are fixed independently of TypeScript union order", () => {
   expect(origins.join(" ")).toBe(
     "unclassified provider_events codex_delivery bus_wake bus_wait bus_observe_wake bus_read bus_attention bus_write bus_orientation bus_peers bus_history bus_search bus_saved_query bus_sparql"
   );
+  expect(originsV3).toEqual([
+    ...origins,
+    "bus_history_text",
+    "bus_history_text_rank",
+    "bus_history_text_encodings",
+    "bus_search_rank",
+    "bus_search_encodings",
+    "bus_saved_history",
+  ]);
   expect(operations.join(" ")).toBe(
     "info show events_open presence presence_witness message_history mailbox_history mailbox_projection guarded_query entry_query gateway_jsonld activity_log direct_scan sparql write"
   );
@@ -42,9 +52,9 @@ test("wire ordinals are fixed independently of TypeScript union order", () => {
 const http = HttpClientRequest.get("https://private-marker.invalid");
 const response = (status = 200) =>
   HttpClientResponse.fromWeb(http, new Response("body-marker", { status }));
-const fixture = (initial = 0) => {
+const fixture = (initial = 0, version = 2) => {
   let offset = initial;
-  const summary = makeRequestSummary(selected, () => start + offset);
+  const summary = makeRequestSummary({ version, start }, () => start + offset);
   if (!summary) throw new Error("Expected the longer observation");
   return {
     summary,
@@ -65,8 +75,8 @@ const capture = (report: RequestSummary["report"]) => {
   return { lines, run: report.pipe(Effect.provideService(Console.Console, output)) };
 };
 
-const common = (counts: number[]) => ({
-  version: 2,
+const common = (counts: number[], version = 2) => ({
+  version,
   start,
   durationMs: end,
   binMs: 15_000,
@@ -75,11 +85,11 @@ const common = (counts: number[]) => ({
   complete: true,
   counts,
 });
-const pair = (requests: number[][], carry: number[][], bins: number[][]) => {
-  const meta = common([requests.length, carry.length, bins.length]);
+const pair = (requests: number[][], carry: number[][], bins: number[][], version = 2) => {
+  const meta = common([requests.length, carry.length, bins.length], version);
   return [
-    "fluree-request-summary-v2 " + JSON.stringify({ ...meta, requests }),
-    "fluree-request-timeline-v2 " + JSON.stringify({ ...meta, carry, bins }),
+    `fluree-request-summary-v${version} ` + JSON.stringify({ ...meta, requests }),
+    `fluree-request-timeline-v${version} ` + JSON.stringify({ ...meta, carry, bins }),
   ];
 };
 
@@ -92,6 +102,10 @@ test("requires the exact fixed profile and emits one empty pair for a fully elap
     {},
     { start },
     { version: 1, start },
+    { version: 4, start },
+    { version: "3", start },
+    { version: 3, start, binMs: 15_000 },
+    { version: 3, start: start + 900_001 },
     { ...selected, binMs: 15_000 },
     { ...selected, durationMs: 0 },
     { ...selected, start: start + 0.5 },
@@ -118,6 +132,108 @@ test("requires the exact fixed profile and emits one empty pair for a fully elap
   const { lines, run } = capture(summary.report);
   await Effect.runPromise(Effect.all([run, run], { concurrency: "unbounded" }));
   expect(lines).toEqual(pair([], [], []));
+});
+
+test("saved history preserves adjacent bin keys across the 16-bit boundary only in v3", async () => {
+  for (const version of [2, 3]) {
+    let at = start;
+    const summary = makeRequestSummary({ version, start }, () => at)!;
+    summary.hints(11, 9);
+    for (const bin of [15, 16]) {
+      at = start + bin * 15_000;
+      await Effect.runPromise(
+        summary
+          .observe("gateway_jsonld", 11, Effect.succeed(response()))
+          .pipe(withRequestOrigin("bus_saved_history"), Effect.scoped)
+      );
+    }
+    at += end;
+    const { run, lines } = capture(summary.report);
+    await Effect.runPromise(Effect.all([run, run], { concurrency: "unbounded" }));
+    // Operation 10 and cut 4. Kind 8 yields series 468 in v3, 307 in v2.
+    const keys = version === 3 ? [65535, 65536] : [42995, 42996];
+    expect(lines).toEqual(
+      pair(
+        [[version === 3 ? 1554 : 1029, 2, 2, 0, 0, 0, 0]],
+        [],
+        keys.map((key) => [key, 1, 1, 0, 0, 0, 1, 0, 0]),
+        version
+      )
+    );
+  }
+});
+
+test("v3 rejects ambiguous or impossible phase assignments", async () => {
+  for (const assignment of [
+    ["bus_history_text_rank", "info", "info", "unobserved"],
+    ["bus_history_text_encodings", "gateway_jsonld", "info", "unobserved"],
+    ["bus_search_rank", "info", "gateway_jsonld", "at_observed_head"],
+    ["bus_search_encodings", "gateway_jsonld", "gateway_jsonld", "none"],
+    ["bus_history_text", "gateway_jsonld", "gateway_jsonld", "below_observed_index"],
+    ["bus_search", "gateway_jsonld", "gateway_jsonld", "below_observed_head"],
+  ] as const) {
+    const window = makeLongWindow(start, start, () => start + end, 3);
+    const [origin, kind, operation, cut] = assignment;
+    window.register(origin, kind, operation, cut, start)("started", start);
+    const { run, lines } = capture(window.report);
+    await Effect.runPromise(run);
+    expect(lines).toEqual(["fluree-request-v3-invalid"]);
+    expect(window.stopped()).toBe(true);
+  }
+});
+
+test("v3 keeps carry and the scope exit under the same caller", async () => {
+  let at = start - 1;
+  const summary = makeRequestSummary({ version: 3, start }, () => at)!;
+  await Effect.runPromise(
+    summary.observe("gateway_jsonld", 11, Effect.succeed(response())).pipe(
+      withRequestOrigin("bus_saved_history"),
+      Effect.andThen(() => {
+        at = start + 16 * 15_000;
+        return Effect.void;
+      }),
+      Effect.scoped
+    )
+  );
+  at = start + end;
+  const { run, lines } = capture(summary.report);
+  await Effect.runPromise(run);
+  expect(lines).toEqual(pair([], [[468, 1, 0]], [[65536, 0, 0, 0, 0, 0, 1, 0, 0]], 3));
+});
+
+test("short and v2 reports fold new labels before allocating a row", async () => {
+  const read = async (profile: unknown, refined: boolean) => {
+    let at = start;
+    const summary = makeRequestSummary(profile, () => at)!;
+    for (const [label, legacy] of [
+      ["bus_history_text", "bus_history"],
+      ["bus_search_rank", "bus_search"],
+      ["bus_saved_history", "bus_saved_query"],
+      ["bus_history_text_rank", "bus_history"],
+      ["bus_search_encodings", "bus_search"],
+      ["bus_history_text_encodings", "bus_history"],
+    ] as const) {
+      await Effect.runPromise(
+        summary
+          .observe(
+            label === "bus_history_text" ? "info" : "gateway_jsonld",
+            11,
+            Effect.succeed(response())
+          )
+          .pipe(withRequestOrigin(refined ? label : legacy), Effect.scoped)
+      );
+      at += 6600;
+    }
+    at += end;
+    const { lines, run } = capture(summary.report);
+    await Effect.runPromise(run);
+    return lines;
+  };
+  for (const profile of [start, selected]) {
+    const legacy = await read(profile, false);
+    expect(legacy).toHaveLength(2);
+    expect(await read(profile, true)).toEqual(legacy);
+  }
 });
 
 test("numeric v1 keeps its nonempty wire, string labels, insertion order and dense bins", async () => {
@@ -164,8 +280,8 @@ test("numeric v1 keeps its nonempty wire, string labels, insertion order and den
   ]);
 });
 
-test("v2 separates carry, dispatch cut, headers, finite scope exits and the exclusive end", async () => {
-  const { summary, set } = fixture(-1);
+longReport("v%d separates carry, cut, headers, scope exits and cutoff", async (version) => {
+  const { summary, set } = fixture(-1, version);
   const { lines, run } = capture(summary.report);
   await Effect.runPromise(
     Effect.gen(function* () {
@@ -268,7 +384,8 @@ test("v2 separates carry, dispatch cut, headers, finite scope exits and the excl
         [46899, 1, 0, 0, 0, 0, 0, 0, 0],
         [47182, 1, 1, 0, 0, 0, 1, 0, 0],
         [47882, 1, 1, 0, 0, 0, 1, 0, 0],
-      ]
+      ],
+      version
     )
   );
 });
@@ -332,11 +449,12 @@ test("measurement expiry releases the observer without ending pending scopes or 
   );
 });
 
-test("clock and reporting failures invalidate the sample without repeating or failing the request", async () => {
+longReport("v%d isolates clock and reporting failures from requests", async (version) => {
+  const profile = { version, start };
   for (const failure of ["regress", "throw", "log", "early"] as const) {
     let time = start;
     let calls = 0;
-    const summary = makeRequestSummary(selected, () => {
+    const summary = makeRequestSummary(profile, () => {
       if (failure === "throw" && calls > 0) throw new Error("clock");
       return time;
     })!;
@@ -367,12 +485,12 @@ test("clock and reporting failures invalidate the sample without repeating or fa
     time = start + end;
     if (failure === "early") {
       let reads = 0;
-      const early = makeRequestSummary(selected, () => (++reads === 1 ? start : start + end - 1))!;
+      const early = makeRequestSummary(profile, () => (++reads === 1 ? start : start + end - 1))!;
       await Effect.runPromise(early.report.pipe(Effect.provideService(Console.Console, output)));
     } else
       await Effect.runPromise(summary.report.pipe(Effect.provideService(Console.Console, output)));
-    expect(lines.at(-1)).toBe(invalid);
-    expect(lines.some((l) => l.includes("timeline-v2"))).toBe(false);
+    expect(lines.at(-1)).toBe(`fluree-request-v${version}-invalid`);
+    expect(lines.some((l) => l.includes("timeline-v"))).toBe(false);
   }
 });
 
@@ -391,9 +509,9 @@ test("checked counters refuse wrap, underflow and unsafe accumulated millisecond
   expect(state.headerMs[1]).toBe(Number.MAX_SAFE_INTEGER);
 });
 
-test("the complete compact pair fits the inclusive row budget with no dense padding", () => {
+longReport("v%d respects the inclusive tuple budget without dense padding", (version) => {
   // Independent conserved tuple construction. Every finite cell has one closed success.
-  const counters = new WindowCounters();
+  const counters = new WindowCounters(version);
   const keys = new Set<number>();
   for (let i = 0; i <= 20852; i++) {
     const series = Math.floor(i / 140);
@@ -427,10 +545,11 @@ test("the complete compact pair fits the inclusive row budget with no dense padd
   expect(() => counters.encode(start)).toThrow(RangeError);
 });
 
-test("a saturated vocabulary emits only the invalid marker, then drops all storage", async () => {
+longReport("v%d releases storage on saturation and reports once", async (version) => {
   let now = start;
-  const window = makeLongWindow(start, start, () => now);
+  const window = makeLongWindow(start, start, () => now, version);
   for (const origin of origins) {
+    if (version === 3 && origin === "bus_search") continue;
     for (const op of operations) {
       if (op === "events_open" || op === "mailbox_history") continue;
       for (let bin = 0; bin < 140; bin++) {
@@ -439,10 +558,11 @@ test("a saturated vocabulary emits only the invalid marker, then drops all stora
       }
     }
   }
+  expect(window.stopped()).toBe(false);
   now += end;
   const { run, lines } = capture(window.report);
   await Effect.runPromise(run);
-  expect(lines).toEqual([invalid]);
+  expect(lines).toEqual([`fluree-request-v${version}-invalid`]);
   expect(window.stopped()).toBe(true);
 });
 

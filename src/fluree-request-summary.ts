@@ -7,10 +7,11 @@ import {
   makeLongWindow,
   operations,
   origins,
+  originsV3,
   type Register,
 } from "./fluree-request-window.ts";
 
-export type RequestOrigin = (typeof origins)[number];
+export type RequestOrigin = (typeof originsV3)[number];
 
 export const RequestOrigin = Context.Reference<RequestOrigin>("agent-bus/FlureeRequestOrigin", {
   defaultValue: () => "unclassified",
@@ -18,6 +19,31 @@ export const RequestOrigin = Context.Reference<RequestOrigin>("agent-bus/FlureeR
 
 export const withRequestOrigin = (origin: RequestOrigin) =>
   Effect.provideService(RequestOrigin, origin);
+
+/** Refine only the dispatch being measured. Direct catalogue callers keep their origin. */
+export const withSearchPhase = (phase: "rank" | "encodings") =>
+  Effect.updateService(
+    RequestOrigin,
+    (origin): RequestOrigin =>
+      origin === "bus_history_text" || origin === "bus_search" ? `${origin}_${phase}` : origin
+  );
+
+// Project before registration so older profiles keep their exact counters and insertion order.
+const legacyOrigin = (origin: RequestOrigin): (typeof origins)[number] => {
+  switch (origin) {
+    case "bus_history_text":
+    case "bus_history_text_rank":
+    case "bus_history_text_encodings":
+      return "bus_history";
+    case "bus_search_rank":
+    case "bus_search_encodings":
+      return "bus_search";
+    case "bus_saved_history":
+      return "bus_saved_query";
+    default:
+      return origin;
+  }
+};
 
 export type RequestOperation = (typeof operations)[number];
 export type HistoryKind = (typeof historyKinds)[number];
@@ -52,6 +78,7 @@ interface Series {
 const MAX_LEAD_MS = 15 * 60_000;
 
 const observeWindow = (window: {
+  readonly version: 1 | 2 | 3;
   readonly end: number;
   readonly now: () => number;
   readonly stopped: () => boolean;
@@ -80,7 +107,13 @@ const observeWindow = (window: {
     if (stopped() || began >= end) return;
     const operation = isHistory(kind) ? "mailbox_history" : kind;
     const cut = classify(t);
-    const record = register(origin, kind, operation, cut, began);
+    const record = register(
+      window.version === 3 ? origin : legacyOrigin(origin),
+      kind,
+      operation,
+      cut,
+      began
+    );
     record("started", began);
     let pending = true;
     const headers = (exit: Exit.Exit<HttpClientResponse.HttpClientResponse, unknown>) => {
@@ -238,7 +271,7 @@ const shortSummary = (start: number, now: () => number) => {
     yield* Console.log(`fluree-request-timeline ${JSON.stringify(detail)}`);
   });
   return {
-    ...observeWindow({ end, now, stopped: () => finished, register, report }),
+    ...observeWindow({ version: 1, end, now, stopped: () => finished, register, report }),
     snapshot,
     timeline,
   };
@@ -257,20 +290,27 @@ export function makeRequestSummary(
   now?: () => number
 ): RequestSummary | undefined;
 export function makeRequestSummary(requested: unknown, now = Date.now) {
-  const long =
-    Predicate.isObject(requested) &&
-    Object.keys(requested).length === 2 &&
-    Object.hasOwn(requested, "start") &&
-    Object.hasOwn(requested, "version") &&
-    requested.version === 2;
-  const start = long ? requested.start : requested;
+  let start = requested;
+  let version: 1 | 2 | 3 = 1;
+  if (Predicate.isObject(requested)) {
+    if (
+      Object.keys(requested).length !== 2 ||
+      !Object.hasOwn(requested, "start") ||
+      !Object.hasOwn(requested, "version")
+    )
+      return undefined;
+    const selected = requested.version;
+    if (selected !== 2 && selected !== 3) return undefined;
+    version = selected;
+    start = requested.start;
+  }
   if (typeof start !== "number" || !Number.isSafeInteger(start)) return undefined;
   try {
     const created = now();
     if (start < created || start > created + MAX_LEAD_MS) return undefined;
-    if (!long) return shortSummary(start, now);
+    if (version === 1) return shortSummary(start, now);
     if (!Number.isSafeInteger(created) || created < 0) return undefined;
-    const window = makeLongWindow(start, created, now);
+    const window = makeLongWindow(start, created, now, version);
     return Number.isSafeInteger(window.end) ? observeWindow(window) : undefined;
   } catch {
     return undefined;

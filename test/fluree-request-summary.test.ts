@@ -2,14 +2,23 @@ import { expect, test } from "bun:test";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { Console, Deferred, Effect, Fiber, Layer, ManagedRuntime } from "effect";
+import { Cause, Console, Deferred, Effect, Exit, Fiber, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import * as Bus from "../src/Bus.ts";
+import { LedgerError } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
-import { makeRequestSummary, withRequestOrigin } from "../src/fluree-request-summary.ts";
+import {
+  makeRequestSummary,
+  RequestOrigin,
+  type RequestSummary,
+  withRequestOrigin,
+} from "../src/fluree-request-summary.ts";
 import { Ledger } from "../src/Ledger.ts";
+import { historyPreset } from "../src/mcp.ts";
+import { QueryGateway } from "../src/Query.ts";
 import * as Serve from "../src/serve.ts";
+import { ledgerReads } from "./query-observations.ts";
 
 const epoch = 1_900_000_000_000;
 const recording = (initial = epoch) => {
@@ -326,26 +335,210 @@ test("interrupting a body already open at the start closes the transport and onl
   }
 });
 
-test("counts real concurrent delivery and MCP paths without changing the MCP result", async () => {
-  const digest = "ab".repeat(32);
+const captureReport = async (summary: RequestSummary) => {
+  const lines: string[] = [];
+  const sink = {
+    ...globalThis.console,
+    log: (line: string) => {
+      lines.push(line);
+    },
+  };
+  await Effect.runPromise(summary.report.pipe(Effect.provideService(Console.Console, sink)));
+  expect(lines).toHaveLength(2);
+  expect(lines.join("")).not.toMatch(/marker|summary:main|txn-meta/);
+  return lines;
+};
+
+type WireTuple = [key: number, ...counts: number[]];
+
+const readHistoryReport = (lines: string[], version: 2 | 3) => {
+  const [summary, timeline] = lines;
+  expect(lines).toHaveLength(2);
+  expect(summary).toStartWith("fluree-request-summary-v" + version + " ");
+  expect(timeline).toStartWith("fluree-request-timeline-v" + version + " ");
+  const requests = JSON.parse(summary!.slice(summary!.indexOf(" ") + 1)) as {
+    version: number;
+    requests: WireTuple[];
+  };
+  const detail = JSON.parse(timeline!.slice(timeline!.indexOf(" ") + 1)) as {
+    version: number;
+    carry: WireTuple[];
+    bins: WireTuple[];
+  };
+  expect(requests.version).toBe(version);
+  expect(detail.version).toBe(version);
+  return { requests: requests.requests, carry: detail.carry, bins: detail.bins };
+};
+
+const foldHistoryOrigins = (tuples: WireTuple[], stride: number) => {
+  const totals = new Map<number, number[]>();
+  for (const [key, ...counts] of tuples) {
+    const origin = Math.floor(key / stride);
+    const legacy = [11, 11, 11, 12, 12, 13][origin - 15] ?? origin;
+    const folded = legacy * stride + (key % stride);
+    const previous = totals.get(folded);
+    totals.set(
+      folded,
+      previous === undefined ? counts : previous.map((count, index) => count + counts[index]!)
+    );
+  }
+  const rows = Array.from(totals, ([key, counts]): WireTuple => [key, ...counts]);
+  return rows.sort((a, b) => a[0] - b[0]);
+};
+
+test.each([0, 1, 2, 3] as const)("profile %d isolates search errors", async (version) => {
+  const http = HttpClientRequest.get("https://provider-marker.invalid");
+  for (const origin of ["unclassified", "bus_history_text"] as const) {
+    for (const fault of ["open", "rank", "interrupt", "damage", "replacement"] as const) {
+      const seen: string[] = [];
+      const refusal = new LedgerError({ message: "provider refused marker" });
+      let now = epoch;
+      const profile = version === 1 ? epoch : { version, start: epoch };
+      const summary = makeRequestSummary(profile, () => now);
+      expect(summary !== undefined).toBe(version !== 0);
+      const attempt = (kind: "show" | "gateway_jsonld", fail: boolean, cancel = false) => {
+        const send = fail
+          ? Effect.fail(refusal)
+          : cancel
+            ? Effect.interrupt
+            : Effect.succeed(HttpClientResponse.fromWeb(http, new Response(null)));
+        const t = kind === "show" ? undefined : 11;
+        return summary ? summary.observe(kind, t, send).pipe(Effect.scoped) : send;
+      };
+      let commit = "first";
+      const gateway = QueryGateway.of({
+        ...ledgerReads(
+          Effect.gen(function* () {
+            seen.push(yield* RequestOrigin);
+            yield* attempt("show", fault === "open");
+            return { head: 11, incarnation: "fixture" };
+          }),
+          () => Effect.succeed(commit)
+        ),
+        jsonld: (t, query, _, pinned) =>
+          Effect.gen(function* () {
+            seen.push(yield* RequestOrigin);
+            expect([t, pinned]).toEqual([11, "first"]);
+            const ranking = query.groupBy !== undefined;
+            yield* attempt(
+              "gateway_jsonld",
+              ranking && fault === "rank",
+              !ranking && fault === "interrupt"
+            );
+            if (ranking) {
+              return [[1, "m1", 1, ["urn:m1"]]];
+            }
+            if (fault === "replacement") commit = "second";
+            return [["urn:m1", 1, "m1", null]];
+          }),
+        sparql: () => Effect.die("unexpected query"),
+      });
+      const read = historyPreset({ query: "text-marker" }).pipe(
+        Effect.provideService(QueryGateway, gateway)
+      );
+      const effect = origin === "unclassified" ? read : read.pipe(withRequestOrigin(origin));
+      const rank = origin === "unclassified" ? origin : "bus_history_text_rank";
+      const fetch = origin === "unclassified" ? origin : "bus_history_text_encodings";
+      if (fault === "interrupt") {
+        const exit = await Effect.runPromiseExit(effect);
+        expect(Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)).toBe(true);
+        expect(seen).toEqual([origin, rank, fetch]);
+      } else if (fault === "open" || fault === "rank") {
+        expect(await Effect.runPromise(Effect.flip(effect))).toBe(refusal);
+        expect(seen).toEqual(fault === "open" ? [origin] : [origin, rank]);
+      } else {
+        if (fault === "damage") expect(await Effect.runPromise(effect)).toEqual({ messages: [] });
+        else
+          expect((await Effect.runPromise(Effect.flip(effect))).message).toContain(
+            "commit changed"
+          );
+        expect(seen).toEqual([origin, rank, fetch, origin]);
+      }
+      if (summary) {
+        now += 2_100_000;
+        const lines = await captureReport(summary);
+        if (version === 2 || version === 3) {
+          const { requests, bins } = readHistoryReport(lines, version);
+          const sum = (rows: WireTuple[], column: number) =>
+            rows.reduce((n, row) => n + row[column]!, 0);
+          expect(sum(requests, 1)).toBe(seen.length);
+          expect(sum(requests, 4)).toBe(Number(fault === "open" || fault === "rank"));
+          expect(sum(requests, 5)).toBe(Number(fault === "interrupt"));
+          expect(sum(bins, 7)).toBe(sum(requests, 4));
+          expect(sum(bins, 8)).toBe(sum(requests, 5));
+        }
+      }
+    }
+  }
+});
+
+test("counts history and search phases through MCP without changing responses or provider traffic", async () => {
+  const head = 211;
+  const savedCut = 207;
+  const headDigest = "ab".repeat(32);
+  const savedDigest = "cd".repeat(32);
   const metadata = "/v1/fluree/query/summary:main";
-  const snapshot = `${metadata}@commit:${digest}`;
-  const run = async (enabled: boolean | "long") => {
-    const { summary } = recording();
+  const digestFor = (t: number) => (t === savedCut ? savedDigest : headDigest);
+  const textTerm = "preset-query-marker";
+  const participant = "codex/sender-marker";
+  const savedTerm = "saved-query-marker";
+  const emptyTerm = "empty-query-marker";
+  const entries = Array.from({ length: 201 }, (_, index) => {
+    const t = index + 1;
+    const id = "id-marker-" + t;
+    const iri = "urn:agent-bus:message:" + id;
+    const message = {
+      id,
+      ts: new Date(epoch + t * 1000).toISOString(),
+      from: participant,
+      to: ["claude/recipient-marker"],
+      kind: "message",
+      body: "body-marker",
+    };
+    return { t, iri, message, row: [t, id, JSON.stringify(message)] };
+  });
+  const byIri = new Map(entries.map((entry) => [entry.iri, entry]));
+  const pair = entries.slice(0, 2);
+  const newestPair = [...pair].reverse();
+  const newestFirst = [...entries].reverse();
+
+  const run = async (version: 0 | 1 | 2 | 3) => {
     let now = epoch;
+    const short = version === 1 ? makeRequestSummary(epoch, () => now) : undefined;
     const measurement =
-      enabled === "long" ? makeRequestSummary({ version: 2, start: epoch }, () => now)! : summary;
+      version === 2 || version === 3
+        ? makeRequestSummary({ version, start: epoch }, () => now)
+        : short;
+    expect(measurement !== undefined).toBe(version !== 0);
     const presence = Promise.withResolvers<void>();
     const resumeDelivery = Promise.withResolvers<void>();
-    const requests: string[] = [];
-    const queries: Array<{ path: string; minT: string | null; body: string }> = [];
+    const rankArrived = Promise.withResolvers<void>();
+    const resumeRank = Promise.withResolvers<void>();
+    const requests: Array<{
+      method: string;
+      path: string;
+      authorized: boolean;
+      minT: string | null;
+      body: string;
+    }> = [];
+    const probes: number[] = [];
+    const reads: Array<[kind: string, pin: string | null]> = [];
     const provider = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       async fetch(request) {
-        const path = decodeURIComponent(new URL(request.url).pathname);
-        requests.push([request.method, path, request.headers.has("Authorization")].join(" "));
-        if (path.includes("/info/")) return Response.json({ ledger: { t: 11, "index-t": 9 } });
+        const url = new URL(request.url);
+        const path = decodeURIComponent(url.pathname);
+        const minT = request.headers.get("Fluree-Min-T");
+        const body = request.method === "POST" ? await request.text() : "";
+        requests.push({
+          method: request.method,
+          path: path + url.search,
+          authorized: request.headers.has("Authorization"),
+          minT,
+          body,
+        });
+        if (path.includes("/info/")) return Response.json({ ledger: { t: head, "index-t": 209 } });
         if (path.includes("/show/")) return Response.json({ id: "incarnation-marker" });
         if (path.endsWith("/events")) {
           return new Response(new ReadableStream(), {
@@ -357,17 +550,80 @@ test("counts real concurrent delivery and MCP paths without changing the MCP res
           await resumeDelivery.promise;
           return Response.json([]);
         }
-        if (request.method === "POST" && (path === metadata || path === snapshot)) {
-          const body = await request.text();
-          queries.push({ path, minT: request.headers.get("Fluree-Min-T"), body });
-          if (path === snapshot) return Response.json([]);
+        if (path === metadata) {
+          const probe =
+            /^SELECT \?commit FROM <txn-meta> WHERE \{ \?commit <https:\/\/ns\.flur\.ee\/db#t> (\d+) \} LIMIT 2$/.exec(
+              body
+            );
+          const t = Number(probe?.[1]);
+          if ((t !== head && t !== savedCut) || minT !== null)
+            return new Response(null, { status: 400 });
+          probes.push(t);
           return Response.json({
-            t: 11,
+            t: head,
             rowCount: 1,
             hasMore: false,
             schema: { "?commit": "uri" },
-            rows: [{ "?commit": `fluree:commit:sha256:${digest}` }],
+            rows: [{ "?commit": "fluree:commit:sha256:" + digestFor(t) }],
           });
+        }
+        if (
+          request.method === "POST" &&
+          (minT === String(head) || minT === String(savedCut)) &&
+          path === metadata + "@commit:" + digestFor(Number(minT))
+        ) {
+          // Classify provider requests by their query shape. The fixture sees no recorder labels.
+          const query = JSON.parse(body) as {
+            groupBy?: string[];
+            where?: unknown[];
+            selectDistinct?: string[];
+            orderBy?: unknown[];
+            values?: [string[], unknown[][]];
+          };
+          const [columns, bindings] = query.values ?? [[], []];
+          if (
+            query.groupBy?.join(" ") === "?t ?id" &&
+            query.where?.some(
+              (clause) => JSON.stringify(clause) === '["bind","?score","(fulltext ?text ?q)"]'
+            )
+          ) {
+            const term = bindings[0]?.[columns.indexOf("?q")];
+            if (term !== textTerm && term !== savedTerm && term !== emptyTerm)
+              return new Response(null, { status: 400 });
+            reads.push(["rank " + term, minT]);
+            if (term === textTerm) {
+              rankArrived.resolve();
+              await resumeRank.promise;
+            }
+            const selected = term === textTerm ? newestFirst : term === savedTerm ? newestPair : [];
+            return Response.json(selected.map(({ t, message, iri }) => [t, message.id, t, [iri]]));
+          }
+          const projection = query.selectDistinct?.join(" ");
+          if (projection === "?m ?t ?id ?json" && columns.join(" ") === "?m") {
+            reads.push(["selected encodings " + bindings.length, minT]);
+            return Response.json(
+              bindings.flatMap(([binding]) => {
+                const iri = (binding as { "@value": string })["@value"];
+                const entry = byIri.get(iri);
+                return entry === undefined ? [] : [[iri, ...entry.row]];
+              })
+            );
+          }
+          if (projection === "?t ?id ?json") {
+            const order = JSON.stringify(query.orderBy);
+            if (order === '[["desc","?t"],["desc","?id"]]') {
+              reads.push(["backward history", minT]);
+              return Response.json(newestPair.map((entry) => entry.row));
+            }
+            if (order === '["?t","?id"]') {
+              reads.push(["forward history", minT]);
+              return Response.json(pair.map((entry) => entry.row));
+            }
+          }
+          if (projection === "?requested ?t ?id ?json" && columns.join(" ") === "?m ?requested") {
+            reads.push(["exact message", minT]);
+            return Response.json([[pair[0]!.message.id, ...pair[0]!.row]]);
+          }
         }
         return new Response(null, { status: 404 });
       },
@@ -379,127 +635,299 @@ test("counts real concurrent delivery and MCP paths without changing the MCP res
     const state = Bus.layer("summary-fixture").pipe(
       Layer.provideMerge(
         layerFluree(
+          { url: provider.url.origin, ledger: "summary:main", token: "token-marker" },
           {
-            url: provider.url.origin,
-            ledger: "summary:main",
-            token: "token-marker",
-          },
-          { existingOnly: true, ...(enabled ? { requestSummary: measurement } : {}) }
+            existingOnly: true,
+            ...(measurement === undefined ? {} : { requestSummary: measurement }),
+          }
         )
       ),
       Layer.provide(providers)
     );
     const runtime = ManagedRuntime.make(
-      Serve.layer({
-        port,
-        version: "test",
-        codex: "/no-codex-fixture",
-      }).pipe(Layer.provide(state))
+      Serve.layer({ port, version: "test", codex: "/no-codex-fixture" }).pipe(Layer.provide(state))
     );
     const client = new Client({ name: "request-summary-control", version: "test" });
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const page = await client.callTool({ name, arguments: args }, undefined, { timeout: 3_000 });
+      expect(page.isError).not.toBe(true);
+      return page;
+    };
     try {
       await runtime.runPromise(Effect.void);
-      await presence.promise;
-      await client.connect(
-        new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`))
+      const startup = Promise.withResolvers<never>();
+      const timeout = setTimeout(
+        () => startup.reject(new Error("Delivery did not reach the provider.")),
+        3_000
       );
-      const page = await client.callTool({
-        name: "bus_run_query",
-        arguments: { name: "search", args: { text: "query-marker" }, t: 7 },
-      });
-      if (enabled === "long") {
-        const lines: string[] = [];
-        now += 2_100_000;
-        await Effect.runPromise(
-          measurement.report.pipe(
-            Effect.provideService(Console.Console, {
-              ...globalThis.console,
-              log: (line: string) => {
-                lines.push(line);
-              },
-            })
-          )
-        );
-        expect(lines).toHaveLength(2);
-        expect(lines[1]).toStartWith("fluree-request-timeline-v2 ");
-        // bus_search (12), sparql (11) and gateway_jsonld (8) in the first bin.
-        const { bins } = JSON.parse(lines[1]!.split(" ")[1]!);
-        expect(bins).toContainEqual([40180, 2, 2, 0, 0, 0, 2, 0, 0]);
-        expect(bins).toContainEqual([39760, 1, 1, 0, 0, 0, 1, 0, 0]);
-        expect(lines.join("")).not.toMatch(
-          /token-marker|query-marker|incarnation-marker|summary:main|txn-meta/
-        );
+      try {
+        await Promise.race([presence.promise, startup.promise]);
+      } finally {
+        clearTimeout(timeout);
       }
-      const { requests: rows } = summary.snapshot();
-      return { page, requests, queries, rows, timeline: summary.timeline() };
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL("http://127.0.0.1:" + port + "/mcp")),
+        { timeout: 3_000 }
+      );
+
+      const textPending = call("bus_history", { query: textTerm, participant, limit: 201 });
+      await Promise.race([
+        rankArrived.promise,
+        textPending.then(() => {
+          throw new Error("Text history returned before its ranking reached the provider.");
+        }),
+      ]);
+      now = epoch + 15_000;
+      const plain = await call("bus_history", { limit: 2 });
+      now = epoch + 30_000;
+      resumeRank.resolve();
+      const text = await textPending;
+      const history = await call("bus_run_query", {
+        name: "history",
+        t: savedCut,
+        args: { limit: 2 },
+      });
+      const searchArgs = { text: savedTerm, limit: 1 };
+      const first = await call("bus_run_query", { name: "search", t: savedCut, args: searchArgs });
+      const structured = first.structuredContent as
+        | { next?: string; selection?: { expiresAt?: string } }
+        | undefined;
+      const cursor = structured?.next;
+      const expiresAt = structured?.selection?.expiresAt;
+      if (!cursor || !expiresAt) throw new Error("Saved search did not return its continuation.");
+      now = epoch + 45_000;
+      const next = await call("bus_run_query", { name: "search", args: searchArgs, cursor });
+      now = epoch + 60_000;
+      const emptyText = await call("bus_history", { query: emptyTerm });
+      const emptySearch = await call("bus_run_query", {
+        name: "search",
+        t: savedCut,
+        args: { text: emptyTerm },
+      });
+      now = epoch + 75_000;
+      const exact = await call("bus_run_query", {
+        name: "messages",
+        t: savedCut,
+        args: { ids: [pair[0]!.message.id] },
+      });
+      expect(plain.structuredContent).toEqual({ messages: pair.map((entry) => entry.message) });
+      expect(text.structuredContent).toEqual({ messages: entries.map((entry) => entry.message) });
+      const savedRow = ({ message, t }: (typeof entries)[number]) => ({ ...message, t });
+      expect(history.structuredContent).toMatchObject({
+        t: savedCut,
+        currentHeadT: head,
+        rows: pair.map(savedRow),
+        complete: true,
+      });
+      expect(first.structuredContent).toMatchObject({
+        t: savedCut,
+        rows: [{ ...savedRow(pair[1]!), score: pair[1]!.t }],
+        selection: { entries: 2, truncated: false },
+        exhausted: false,
+      });
+      expect(next.structuredContent).toMatchObject({
+        t: savedCut,
+        rows: [{ ...savedRow(pair[0]!), score: pair[0]!.t }],
+        exhausted: true,
+      });
+      expect(emptyText.structuredContent).toEqual({ messages: [] });
+      expect(emptySearch.structuredContent).toMatchObject({
+        name: "search",
+        t: savedCut,
+        currentHeadT: head,
+        rows: [],
+        exhausted: true,
+        complete: false,
+      });
+      expect(exact.structuredContent).toMatchObject({ rows: [savedRow(pair[0]!)] });
+
+      // Compare the entire MCP result, including its text representation. Retain all cursor
+      // fields except the random handle, and remove the wall-clock expiry from comparison.
+      expect(cursor).toStartWith("bq1.");
+      const position = JSON.parse(Buffer.from(cursor.slice(4), "base64url").toString("utf8")) as {
+        s: string;
+      };
+      expect(position.s).toMatch(/^[A-Za-z0-9_-]{22}$/);
+      expect(Number.isFinite(Date.parse(expiresAt))).toBe(true);
+      const normalized =
+        "bq1." + Buffer.from(JSON.stringify({ ...position, s: "handle" })).toString("base64url");
+      const pages = [plain, text, history, first, next, emptyText, emptySearch, exact].map(
+        (page): unknown =>
+          JSON.parse(
+            JSON.stringify(page).replaceAll(cursor, normalized).replaceAll(expiresAt, "expiry")
+          )
+      );
+      const legacy = short?.snapshot().requests;
+      const legacyTimeline = short?.timeline();
+      now = epoch + 2_100_000;
+      const lines = measurement ? await captureReport(measurement) : [];
+      if (measurement) {
+        expect(lines.join("")).not.toContain(headDigest);
+        expect(lines.join("")).not.toContain(savedDigest);
+        expect(lines.join("")).not.toContain(cursor);
+        expect(lines.join("")).not.toContain(position.s);
+      }
+      return { pages, requests: [...requests], probes, reads, legacy, legacyTimeline, lines };
     } finally {
+      resumeRank.resolve();
       resumeDelivery.resolve();
-      await client.close();
-      await runtime.dispose();
-      provider.stop(true);
+      try {
+        try {
+          await client.close();
+        } finally {
+          await runtime.dispose();
+        }
+      } finally {
+        provider.stop(true);
+      }
     }
   };
-  const without = await run(false);
-  const withSummary = await run(true);
-  const longer = await run("long");
-  expect(longer.page).toEqual(without.page);
-  expect(longer.requests).toEqual(without.requests);
-  expect(longer.queries).toEqual(without.queries);
-  expect(without.page.isError).not.toBe(true);
-  expect(without.page.structuredContent).toMatchObject({
-    name: "search",
-    t: 7,
-    currentHeadT: 11,
-    rows: [],
-    exhausted: true,
-    complete: false,
-  });
-  const probe = {
-    path: metadata,
-    minT: null,
-    body: "SELECT ?commit FROM <txn-meta> WHERE { ?commit <https://ns.flur.ee/db#t> 7 } LIMIT 2",
-  };
-  expect(without.queries).toEqual([
-    probe,
-    { path: snapshot, minT: "7", body: expect.any(String) },
-    probe,
+
+  const disabled = await run(0);
+  const short = await run(1);
+  const older = await run(2);
+  const current = await run(3);
+  for (const measured of [short, older, current]) {
+    expect(measured.pages).toEqual(disabled.pages);
+    expect(measured.requests).toEqual(disabled.requests);
+  }
+  const rank = disabled.requests.find(({ body }) => body.includes(textTerm));
+  const participantValue = { "@value": participant, "@type": "xsd:string" };
+  expect(JSON.parse(rank!.body).where).toContainEqual([
+    "union",
+    { "@id": "?m", "bus:from": participantValue },
+    { "@id": "?m", "bus:to": participantValue },
   ]);
-  expect(JSON.parse(without.queries[1]!.body).values).toEqual([["?q"], [["query-marker"]]]);
-  expect(withSummary.page).toEqual(without.page);
-  expect(withSummary.requests).toEqual(without.requests);
-  expect(withSummary.queries).toEqual(without.queries);
-  expect(without.rows).toEqual([]);
-  expect(without.timeline.series).toEqual([]);
-  expect(withSummary.timeline.series.some((s) => s.kind === "events_open")).toBe(false);
-  const firstBin = (kind: "sparql" | "gateway_jsonld") =>
-    withSummary.timeline.series.find((s) => s.origin === "bus_search" && s.kind === kind)?.bins[0];
-  expect(firstBin("sparql")).toEqual([2, 2, 0, 0, 0, 2, 0, 0]);
-  expect(firstBin("gateway_jsonld")).toEqual([1, 1, 0, 0, 0, 1, 0, 0]);
-  expect(withSummary.rows).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        origin: "codex_delivery",
-        operation: "presence",
-        cut: "at_observed_head",
-      }),
-      expect.objectContaining({
-        origin: "bus_search",
-        operation: "sparql",
-        cut: "none",
-        started: 2,
-        successfulHeaders: 2,
-      }),
-      expect.objectContaining({
-        origin: "bus_search",
-        operation: "gateway_jsonld",
-        cut: "below_observed_index",
-        started: 1,
-        successfulHeaders: 1,
-      }),
-    ])
+  expect(disabled.probes).toEqual([
+    head,
+    head,
+    head,
+    head,
+    head,
+    head,
+    savedCut,
+    savedCut,
+    savedCut,
+    savedCut,
+    savedCut,
+    savedCut,
+    head,
+    head,
+    savedCut,
+    savedCut,
+    savedCut,
+    savedCut,
+  ]);
+  expect(disabled.reads).toEqual([
+    ["rank " + textTerm, String(head)],
+    ["backward history", String(head)],
+    ["selected encodings 200", String(head)],
+    ["selected encodings 1", String(head)],
+    ["forward history", String(savedCut)],
+    ["rank " + savedTerm, String(savedCut)],
+    ["selected encodings 1", String(savedCut)],
+    ["selected encodings 1", String(savedCut)],
+    ["rank " + emptyTerm, String(head)],
+    ["rank " + emptyTerm, String(savedCut)],
+    ["exact message", String(savedCut)],
+  ]);
+
+  expect(short.legacy).toContainEqual(
+    expect.objectContaining({
+      origin: "codex_delivery",
+      operation: "presence",
+      cut: "at_observed_head",
+      started: 1,
+    })
   );
-  const reported = JSON.stringify([withSummary.rows, withSummary.timeline]);
-  expect(reported).not.toMatch(/token-marker|query-marker|incarnation-marker|summary:main/);
-  expect(reported).not.toContain("txn-meta");
-  expect(reported).not.toContain(digest);
+  expect(short.legacy?.filter(({ operation }) => operation === "gateway_jsonld")).toMatchObject([
+    { origin: "bus_history", cut: "at_observed_head", started: 5, successfulHeaders: 5 },
+    { origin: "bus_saved_query", cut: "below_observed_index", started: 2, successfulHeaders: 2 },
+    { origin: "bus_search", cut: "below_observed_index", started: 4, successfulHeaders: 4 },
+  ]);
+  const historyBins = short.legacyTimeline?.series.find(
+    ({ origin, kind }) => origin === "bus_history" && kind === "gateway_jsonld"
+  )?.bins;
+  expect(historyBins?.[0]).toEqual([1, 0, 0, 0, 0, 0, 0, 0]);
+  expect(historyBins?.[3]).toEqual([1, 1, 0, 0, 0, 1, 0, 0]);
+  expect(historyBins?.[6]).toEqual([2, 3, 0, 0, 0, 3, 0, 0]);
+  expect(historyBins?.[12]).toEqual([1, 1, 0, 0, 0, 1, 0, 0]);
+  expect(short.legacyTimeline?.series.some((s) => s.kind === "events_open")).toBe(false);
+  const continuation = (kind: "sparql" | "gateway_jsonld") =>
+    short.legacyTimeline?.series.find((s) => s.origin === "bus_search" && s.kind === kind)?.bins[9];
+  expect(continuation("sparql")).toEqual([2, 2, 0, 0, 0, 2, 0, 0]);
+  expect(continuation("gateway_jsonld")).toEqual([1, 1, 0, 0, 0, 1, 0, 0]);
+
+  const v2 = readHistoryReport(older.lines, 2);
+  const v3 = readHistoryReport(current.lines, 3);
+  // Saved continuation at 45 s. It checks the commit twice and reads the page once.
+  expect(v2.bins).toContainEqual([40183, 2, 2, 0, 0, 0, 2, 0, 0]);
+  expect(v2.bins).toContainEqual([39763, 1, 1, 0, 0, 0, 1, 0, 0]);
+  const requestStride = 15 * 5;
+  const seriesStride = 23;
+  const binStride = seriesStride * 140;
+  const fromMcp =
+    (stride: number) =>
+    ([key]: WireTuple) =>
+      key >= 11 * stride;
+  expect(v2.requests.filter(fromMcp(requestStride))).toEqual(
+    foldHistoryOrigins(v3.requests.filter(fromMcp(requestStride)), requestStride)
+  );
+  expect(v2.bins.filter(fromMcp(binStride))).toEqual(
+    foldHistoryOrigins(v3.bins.filter(fromMcp(binStride)), binStride)
+  );
+  expect(v3.carry.filter(fromMcp(seriesStride))).toEqual([]);
+
+  // These ordinals are from the wire contract. The provider oracle above uses the HTTP requests.
+  const successful = (origin: number, op: number, cut: number, n: number, ms = 0): WireTuple => [
+    origin * requestStride + op * 5 + cut,
+    n,
+    n,
+    0,
+    0,
+    0,
+    ms,
+  ];
+  const metadataRows = (origin: number, pinReads: number, headReads = 0) => [
+    ...(headReads === 0 ? [] : [successful(origin, 0, 0, headReads)]),
+    successful(origin, 1, 0, pinReads),
+  ];
+  const lookup = (origin: number, count: number) => successful(origin, 13, 0, count);
+  expect(v3.requests.filter(fromMcp(requestStride))).toEqual([
+    ...metadataRows(11, 2, 1),
+    successful(11, 10, 4, 1),
+    lookup(11, 2),
+    ...metadataRows(12, 6),
+    lookup(12, 6),
+    ...metadataRows(13, 2),
+    successful(13, 10, 2, 1),
+    lookup(13, 2),
+    ...metadataRows(15, 6, 2),
+    lookup(15, 6),
+    successful(16, 10, 4, 2, 30_000),
+    successful(17, 10, 4, 2),
+    successful(18, 10, 2, 2),
+    successful(19, 10, 2, 2),
+    ...metadataRows(20, 2),
+    successful(20, 10, 2, 1),
+    lookup(20, 2),
+  ]);
+
+  const gateway = (origin: number, bin: number) => origin * binStride + 8 * 140 + bin;
+  const gatewayBins = v3.bins.filter(
+    ([key]) => key >= 11 * binStride && Math.floor(key / 140) % seriesStride === 8
+  );
+  expect(gatewayBins).toEqual([
+    [gateway(11, 1), 1, 1, 0, 0, 0, 1, 0, 0],
+    [gateway(13, 5), 1, 1, 0, 0, 0, 1, 0, 0],
+    [gateway(16, 0), 1, 0, 0, 0, 0, 0, 0, 0],
+    [gateway(16, 2), 0, 1, 0, 0, 0, 1, 0, 0],
+    [gateway(16, 4), 1, 1, 0, 0, 0, 1, 0, 0],
+    [gateway(17, 2), 2, 2, 0, 0, 0, 2, 0, 0],
+    [gateway(18, 2), 1, 1, 0, 0, 0, 1, 0, 0],
+    [gateway(18, 4), 1, 1, 0, 0, 0, 1, 0, 0],
+    [gateway(19, 2), 1, 1, 0, 0, 0, 1, 0, 0],
+    [gateway(19, 3), 1, 1, 0, 0, 0, 1, 0, 0],
+    [gateway(20, 2), 1, 1, 0, 0, 0, 1, 0, 0],
+  ]);
 });

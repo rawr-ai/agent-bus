@@ -20,6 +20,7 @@ import {
   WakeStanding,
   wakeStanding,
 } from "./domain.ts";
+import { withSearchPhase } from "./fluree-request-summary.ts";
 import {
   duplicatesProblem,
   HistoryArgs,
@@ -1437,7 +1438,7 @@ const selectRanked = (
         orderBy: [["desc", "?best"], "?t", "?id"],
         limit: policy.entries + 1,
       })
-      .pipe(Effect.flatMap(decodeRows(selectionRows(t))));
+      .pipe(withSearchPhase("rank"), Effect.flatMap(decodeRows(selectionRows(t))));
     const entries = rows
       .slice(0, policy.entries)
       .map(([entryT, id, score, subjects]): Selected => ({ t: entryT, id, score, subjects }));
@@ -1460,7 +1461,7 @@ const encodingsOf = (t: number, entries: ReadonlyArray<Selected>) =>
         values: [["?m"], subjects.map((subject) => [{ "@type": "@id", "@value": subject }])],
         where: [candidate("?m"), storedJson("?m")],
       })
-      .pipe(Effect.flatMap(decodeRows(encodingRows(t))));
+      .pipe(withSearchPhase("encodings"), Effect.flatMap(decodeRows(encodingRows(t))));
     const bySubject = new Map<string, Array<(typeof rows)[number]>>();
     for (const row of rows) bySubject.set(row[0], [...(bySubject.get(row[0]) ?? []), row]);
     const encodings: Array<ReadonlySet<string | null>> = [];
