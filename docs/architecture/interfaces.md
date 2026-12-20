@@ -687,7 +687,7 @@ Files in the state directory that the code reads:
 
 | File | Read by | Meaning |
 | --- | --- | --- |
-| `config.json` | `serve` | `{ "fluree": { "url": "...", "ledger": "..." } }`. `serve` refuses to start without the `fluree` entry. The installer writes `http://127.0.0.1:8095` and `agent-bus:main` only if the file is absent. The optional top-level `flureeRequestSummaryStart` selects [one request report](#fluree-request-reports) with either a numeric start or the object `{"version":2,"start":S}`. See [Count Fluree requests](../runbooks/operate.md#count-fluree-requests-for-one-window) |
+| `config.json` | `serve` | `{ "fluree": { "url": "...", "ledger": "..." } }`. `serve` refuses to start without the `fluree` entry. The installer writes `http://127.0.0.1:8095` and `agent-bus:main` only if the file is absent. The optional top-level `flureeRequestSummaryStart` selects [one request report](#fluree-request-reports) with a numeric start or an object specifying the version and start. See [Count Fluree requests](../runbooks/operate.md#count-fluree-requests-for-one-window) |
 | `installation-id` | `serve`, `initialize-installation` | Local native delivery identity. `serve` refuses missing or invalid state; it never creates or replaces it. See [deployment](../runbooks/deploy-transitions.md#switch-to-stable-native-delivery) and [recovery](../runbooks/recover.md#the-installation-identity-is-missing-or-invalid) |
 | `.mailbox-bootstrap-*-v1` | initialization, admission without an existing serving binding, explicit attachment | Private one-time setup and spend records. A spent or incomplete attempt with no binding requires [recovery](../runbooks/recover.md), not another create or attachment |
 | `fluree-token` | `serve` | The bearer token for the bus's Fluree server, trimmed. Absent means no `Authorization` header is sent. Never logged |
@@ -701,11 +701,29 @@ Fixed in code, with no setting: `serve` binds only `127.0.0.1`; the MCP path is 
 
 #### Fluree request reports
 
-`serve` reads `flureeRequestSummaryStart` once at startup. Omit the key to disable counting. A UTC start in epoch milliseconds selects a two-minute report with 24 five-second bins. The object `{"version":2,"start":S}`, with the integer start substituted for `S`, selects one 35-minute report with 140 fifteen-second bins. No other fields are accepted. The start must be no earlier than startup and no later than 15 minutes after it. Invalid settings leave the ordinary client running without a report. See [operation and interpretation](../runbooks/operate.md#count-fluree-requests-for-one-window).
+`serve` reads `flureeRequestSummaryStart` once at startup. Omit the key to disable counting. A UTC start in epoch milliseconds selects a two-minute report with 24 five-second bins. Use `{"version":2,"start":S}` or `{"version":3,"start":S}` with an integer start `S` for one 35-minute report with 140 fifteen-second bins. Choose v3 to distinguish history and search phases. No other fields are accepted. The start must be no earlier than startup and no later than 15 minutes after it. Invalid settings leave the ordinary client running without a report. See [operation and interpretation](../runbooks/operate.md#count-fluree-requests-for-one-window).
 
-The longer form emits `fluree-request-summary-v2` followed by `fluree-request-timeline-v2`. Each marker precedes one space and a compact JSON object. Both objects carry the same `version`, `start`, `durationMs` (2100000), `binMs` (15000), `binCount` (140), `pid`, `complete` (true) and `counts` (number of request, carry and bin tuples, in order). An invalid observation may emit `fluree-request-v2-invalid`. Reject a missing or inconsistent pair. Only a validated pair establishes zeroes for omitted rows.
+The longer forms emit `fluree-request-summary-v2` followed by `fluree-request-timeline-v2`, or `fluree-request-summary-v3` followed by `fluree-request-timeline-v3`. Each marker precedes one space and a compact JSON object. Both objects carry the same `version`, `start`, `durationMs` (2100000), `binMs` (15000), `binCount` (140), `pid`, `complete` (true) and `counts` (number of request, carry and bin tuples, in order). An invalid observation may emit `fluree-request-v2-invalid` or `fluree-request-v3-invalid`. Reject a missing or inconsistent pair. Both markers and both versions must match the selected profile, even if every key fits both formats. Only a validated pair establishes zeroes for omitted rows.
 
-Use the zero-based [ordered labels](../../src/fluree-request-window.ts) for this format. Finite kinds take operation order without `events_open` or `mailbox_history`, followed by the ten history kinds. The series number is `origin × 23 + kind`. Each array contains strictly increasing keys and omits rows with all zero values.
+Use the zero-based [ordered labels](../../src/fluree-request-window.ts) for the selected profile. The first 15 origins keep their positions. V3 separates the following requests by caller and phase. The two-minute report uses the name at the corresponding v2 index.
+
+| V3 index | Caller | Request | V2 index |
+| ---: | --- | --- | ---: |
+| 11 | `bus_history` without a query | All | 11 |
+| 15 | `bus_history` with a query | Outside ranking and entry retrieval | 11 |
+| 16 | `bus_history` with a query | Rank matches | 11 |
+| 17 | `bus_history` with a query | Retrieve selected entries | 11 |
+| 12 | `bus_run_query` with `search` | Outside ranking and entry retrieval | 12 |
+| 18 | `bus_run_query` with `search` | Rank matches | 12 |
+| 19 | `bus_run_query` with `search` | Retrieve selected entries | 12 |
+| 20 | `bus_run_query` with `history` | All | 13 |
+| 13 | Other saved queries | All | 13 |
+
+The phase labels cover only the two pinned JSON-LD reads. A retained selection skips ranking and an empty selection skips retrieval. In v3, origins 16–19 require `gateway_jsonld` (operation 10, finite kind 8) with a summary cut other than `none`. Origins 12 and 15 cannot carry that operation or kind. Reject invalid assignments before grouping. Earlier profiles combine these counts at dispatch.
+
+Use integers wide enough for all three key spaces. V2 has 1,125 request keys, 345 series and 48,300 bin keys. V3 has 1,575 request keys, 483 series and 67,620 bin keys. A 16-bit bin key can wrap.
+
+Finite kinds take operation order without `events_open` or `mailbox_history`, followed by the ten history kinds. The series number is `origin × 23 + kind`. Each array contains strictly increasing keys and omits rows with all zero values.
 
 | Record and field | Key | Remaining numbers in order |
 | --- | --- | --- |

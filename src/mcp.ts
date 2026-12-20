@@ -268,7 +268,9 @@ const BusHandlers = BusToolkit.toLayer(
         ownedAddresses(session, runtime).pipe(Effect.provideService(Bus, bus)),
       bus_peers: () => queries(peersPreset).pipe(withRequestOrigin("bus_peers")),
       bus_history: (params) =>
-        queries(historyPreset(params)).pipe(withRequestOrigin("bus_history")),
+        queries(historyPreset(params)).pipe(
+          withRequestOrigin(params.query === undefined ? "bus_history" : "bus_history_text")
+        ),
       bus_query: ({ query, t }) =>
         queries(runSparql(query, t)).pipe(withRequestOrigin("bus_sparql")),
       bus_run_query: ({ name, args, ledger, t, cursor, maxPageBytes }) => {
@@ -286,7 +288,13 @@ const BusHandlers = BusToolkit.toLayer(
           })
         );
         return query.pipe(
-          withRequestOrigin(name === "search" ? "bus_search" : "bus_saved_query"),
+          withRequestOrigin(
+            name === "search"
+              ? "bus_search"
+              : name === "history"
+                ? "bus_saved_history"
+                : "bus_saved_query"
+          ),
           Effect.timeoutOrElse({
             duration: `${SAVED_QUERY_DEADLINE_SECONDS} seconds`,
             orElse: () =>
