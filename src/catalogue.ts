@@ -1382,6 +1382,53 @@ const literalParticipantJoin = (participants: ReadonlyArray<string>) => [
   }),
 ];
 
+/** Restrict the subjects before scoring when Fluree can match the participant as a literal. */
+const rankingInput = (text: string, participants: ReadonlyArray<string> | undefined) => {
+  const term = ["?q", [text]] as const;
+  const message = [...typed("?m", ["message"]), candidate("?m")];
+  if (
+    participants !== undefined &&
+    participants.length <= 2 &&
+    participants.every((participant) => !participant.startsWith("?"))
+  ) {
+    // Several sender and recipient probes can name the same node. The subquery
+    // has its own context and supplies each matching node once, before grouping entries.
+    const members = {
+      "@context": { bus: PREFIXES.bus, xsd: PREFIXES.xsd },
+      select: ["?m"],
+      distinct: true,
+      where: [literalParticipantJoin(participants)],
+    };
+    // With subjects bound, fixed predicates let Fluree batch both lookups even at
+    // an old commit. Score the original bindings so each keeps its field statistics.
+    return {
+      ...valuesOf([term]),
+      where: [
+        ["query", members],
+        ...message,
+        ["optional", { "@id": "?m", "bus:body": "?body" }],
+        ["optional", { "@id": "?m", "bus:subject": "?subject" }],
+        ["unwind", "?score", "(list (fulltext ?body ?q) (fulltext ?subject ?q))"],
+        ["filter", "(> ?score 0)"],
+      ],
+    };
+  }
+  // Wider sets avoid expanding the union. A leading ? would be parsed as a variable
+  // in a WHERE value object, so keep those participant values in the input table.
+  return {
+    ...valuesOf([term, ["?p", participants ?? []]]),
+    where: [
+      ["values", ["?textProperty", rankedTextProperties]],
+      ...(participants ? [["values", ["?participantProperty", rankedParticipantProperties]]] : []),
+      ...message,
+      { "@id": "?m", "?textProperty": "?text" },
+      ["bind", "?score", "(fulltext ?text ?q)"],
+      ["filter", "(> ?score 0)"],
+      ...(participants ? [{ "@id": "?m", "?participantProperty": "?p" }] : []),
+    ],
+  };
+};
+
 /**
  * A search traversal's ranking, evaluated once: one row per entry (t, id), with its best score
  * and every typed node that matched as that entry, best first and ties in commit order. Matches
@@ -1394,46 +1441,10 @@ const selectRanked = (
   Effect.gen(function* () {
     const gateway = yield* QueryGateway;
     const { policy } = yield* RankedSelections;
-    const participants = args.participants;
-    // Fixed sender/recipient probes keep a small ranked scope from joining
-    // every text candidate to the participant relation. Wider scopes stay in
-    // VALUES, as do tokens Fluree would parse as WHERE variables.
-    const literalParticipants =
-      participants !== undefined &&
-      participants.length <= 2 &&
-      participants.every((participant) => !participant.startsWith("?"))
-        ? participants
-        : undefined;
-    const variableScope = participants !== undefined && literalParticipants === undefined;
     const rows = yield* gateway
       .jsonld(t, {
         select: ["?t", "?id", "(as (max ?score) ?best)", "(as (collect-distinct ?m) ?subjects)"],
-        ...valuesOf([
-          ["?q", [args.text]],
-          ["?textProperty", literalParticipants === undefined ? [] : rankedTextProperties],
-          ["?p", literalParticipants === undefined ? (participants ?? []) : []],
-        ]),
-        where: [
-          // The separate predicate relations let Fluree plan the scans together.
-          // A correlated UNION can reopen historical scans for each candidate.
-          ...(literalParticipants === undefined
-            ? [["values", ["?textProperty", rankedTextProperties]]]
-            : []),
-          ...(variableScope
-            ? [["values", ["?participantProperty", rankedParticipantProperties]]]
-            : []),
-          ...typed("?m", ["message"]),
-          candidate("?m"),
-          { "@id": "?m", "?textProperty": "?text" },
-          ["bind", "?score", "(fulltext ?text ?q)"],
-          ["filter", "(> ?score 0)"],
-          // A positive match lets Fluree plan membership with the other scans.
-          // Grouping by entry folds the multiple membership rows into it.
-          ...(variableScope ? [{ "@id": "?m", "?participantProperty": "?p" }] : []),
-          ...(literalParticipants === undefined
-            ? []
-            : [literalParticipantJoin(literalParticipants)]),
-        ],
+        ...rankingInput(args.text, args.participants),
         groupBy: ["?t", "?id"],
         orderBy: [["desc", "?best"], "?t", "?id"],
         limit: policy.entries + 1,

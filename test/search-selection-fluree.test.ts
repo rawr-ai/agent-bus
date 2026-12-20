@@ -55,10 +55,10 @@ test("one grouped evaluation keeps every node of an entry, and hydration reads e
   const insert = (node: unknown) => insertRaw(config, node);
   const context = toNode(message("unused"), "")["@context"];
   /** The entry's canonical node, and a second node of the same entry under `iri`. */
-  const twin = (m: Message, json: string | undefined, iri: string, body = m.body) => {
+  const twin = (m: Message, json: string | undefined, iri: string, other = m) => {
     stored(m, canonical(m), encodeJson(m));
     stored(m, iri, json ?? null);
-    const { "bus:json": _json, ...second } = bare(toNode(m, ""));
+    const { "bus:json": _json, ...second } = bare(toNode(other, ""));
     return insert({
       "@context": context,
       "@graph": [
@@ -67,7 +67,6 @@ test("one grouped evaluation keeps every node of an entry, and hydration reads e
           ...second,
           ...(json === undefined ? {} : { "bus:json": json }),
           "@id": iri,
-          "bus:body": body,
         },
       ],
     });
@@ -116,15 +115,21 @@ test("one grouped evaluation keeps every node of an entry, and hydration reads e
   await insert(blankNode);
   stored(blank, "_:", encodeJson(blank));
   valid.push(blank);
-  // The conflicting encoding sits only on the entry's lower-scoring node.
+  // Only the two conflicting encodings together make the split entry damaged.
   const split = message("kiwi kiwi kiwi split entry", { subject: "unrelated words" });
-  await twin(
-    split,
-    `${encodeJson(split)}  `,
-    `urn:agent-bus:alt:${split.id}`,
-    "kiwi words and more words"
-  );
+  const alias = new Message({ ...split, to: ["codex/c"], body: "kiwi words and more words" });
+  const aliasIri = `urn:agent-bus:alt:${split.id}`;
+  await twin(split, encodeJson(alias), aliasIri, alias);
   damaged.push(split);
+  // Extra graph values can repeat the same subject. Keep its best positive score once.
+  const multi = message("kiwi briefly", { subject: "kiwi in the subject" });
+  await insert({
+    ...toNode(multi, encodeJson(multi)),
+    "bus:body": [multi.body, "kiwi kiwi kiwi", "ordinary"],
+    "bus:subject": [multi.subject, "different"],
+  });
+  stored(multi, canonical(multi), encodeJson(multi));
+  valid.push(multi);
   for (const fields of [
     message("vanilla body", { subject: "kiwi subject alone" }),
     message("kiwi kiwi kiwi brief", { subject: "kiwi in longer subject text" }),
@@ -178,7 +183,7 @@ test("one grouped evaluation keeps every node of an entry, and hydration reads e
   );
   expect(subjectsOf(ranked, blank)).toEqual([expect.stringMatching(/^_:/)]);
 
-  // The split entry's alias scores lower than its canonical node, yet positively.
+  // Either copy can win as corpus statistics change. Both must score and stay in the group.
   const perNode = (await runtime.runPromise(
     gateway.jsonld(head, {
       select: ["?m", "(as (max ?score) ?best)"],
@@ -193,20 +198,19 @@ test("one grouped evaluation keeps every node of an entry, and hydration reads e
     })
   )) as Array<[string, number]>;
   const scoreOf = (iri: string) => perNode.find(([m]) => m === iri)?.[1] ?? 0;
-  expect(scoreOf(`urn:agent-bus:alt:${split.id}`)).toBeGreaterThan(0);
-  expect(scoreOf(`urn:agent-bus:alt:${split.id}`)).toBeLessThan(scoreOf(canonical(split)));
-  // The limit counts whole entries: at the cut the split entry is last with both nodes, and one
-  // more is exactly the next entry of the full ranking.
-  const cutAt = ranked.findIndex(([, id]) => id === split.id) + 1;
-  expect(cutAt).toBeLessThan(entries);
+  const scores = [scoreOf(canonical(split)), scoreOf(aliasIri)];
+  expect(Math.min(...scores)).toBeGreaterThan(0);
+  expect(new Set(scores).size).toBe(2);
+  const splitIndex = ranked.findIndex(([, id]) => id === split.id);
+  expect(ranked[splitIndex]?.[2]).toBe(Math.max(...scores));
+  // A limit ending at this entry must include every positive node even for the lower score.
+  const cutAt = splitIndex + 1;
   const sorted = (rows: ReadonlyArray<Ranked>) =>
     rows.map(([t, id, score, subjects]) => [t, id, score, [...subjects].sort()]);
   for (const limit of [cutAt, cutAt + 1]) {
     const cut = await select(head, limit);
     expect(sorted(cut)).toEqual(sorted(ranked.slice(0, limit)));
-    expect(subjectsOf(cut, split)).toEqual(
-      [`urn:agent-bus:alt:${split.id}`, canonical(split)].sort()
-    );
+    expect(subjectsOf(cut, split)).toEqual([aliasIri, canonical(split)].sort());
   }
 
   // Hydration through the captured subjects reads back exactly the stored relation: each node's
@@ -232,15 +236,40 @@ test("one grouped evaluation keeps every node of an entry, and hydration reads e
     expected.map(key).sort()
   );
 
-  // Through the operation: each valid entry is one row and each damaged one is counted once.
-  const whole = await runtime.runPromise(
-    search.run({ text: "kiwi", limit: 50 }, { t: head }, undefined)
-  );
+  // The shared sender includes every positive node, including both sides of the split entry.
   const validIds = new Set(valid.map((m) => m.id));
-  expect(whole.rows.map(({ t, id, score }) => [t, id, score])).toEqual(
-    ranked.filter(([, id]) => validIds.has(id)).map(([t, id, score]) => [t, id, score])
-  );
-  expect(whole).toMatchObject({ damaged: damaged.length, exhausted: true });
+  const expectedRanking = ranked
+    .filter(([, id]) => validIds.has(id))
+    .map(([t, id, score]) => [t, id, score]);
+  for (const scope of [{}, { participants: ["claude/a"] }]) {
+    const whole = await runtime.runPromise(
+      search.run({ text: "kiwi", limit: 50, ...scope }, { t: head }, undefined)
+    );
+    expect(whole.rows.map(({ t, id, score }) => [t, id, score])).toEqual(expectedRanking);
+    expect(whole).toMatchObject({ damaged: damaged.length, exhausted: true });
+  }
+
+  // Scope applies to each node before grouping. Only the participating twin supplies a score
+  // and an encoding. A match on the other twin alone must never qualify this one.
+  const scoped = (participant: string, text: string) =>
+    runtime.runPromise(
+      search.run({ text, participants: [participant], limit: 50 }, { t: head }, undefined)
+    );
+  for (const [recipient, iri] of [
+    ["codex/b", canonical(split)],
+    ["codex/c", aliasIri],
+  ] as const) {
+    const page = await scoped(recipient, "kiwi");
+    expect(page.rows.find((row) => row.id === split.id)).toMatchObject({
+      to: [recipient],
+      score: scoreOf(iri),
+    });
+  }
+  expect(await scoped("claude/a", "split")).toMatchObject({
+    rows: [{ id: split.id, to: ["codex/b"] }],
+    damaged: 0,
+  });
+  expect(await scoped("codex/c", "split")).toMatchObject({ rows: [], damaged: 0 });
 
   // Pages of one are the same traversal, and writes after t neither leak into nor damage it:
   // another copy of a valid entry, and a new match.
