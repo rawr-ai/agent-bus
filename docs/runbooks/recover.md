@@ -146,7 +146,7 @@ The plist holds the absolute path of the `bun` found when the installer ran. If 
 
 ## Fluree is down or unreachable
 
-`serve` stays up when Fluree doesn't answer, and its `/health` stays `ok`. Calls fail with `Transport error (POST …/v1/fluree/query)`, and the log warns every few seconds. Nothing is lost: the ledger is on disk.
+`serve` can still report `ok` at `/health` while calls fail with `Transport error (POST …/v1/fluree/query)`. [Identify the Fluree operator](operate.md#identify-the-fluree-operator) before using the default commands below. If an interruption may have damaged storage or the provider cannot read a commit, keep writers held. Verify [lineage and freshness](#the-serving-binding-is-refused) before resuming. A healthy listener alone cannot establish that every accepted write survived.
 
 1. Check Fluree, its job and the log.
 
@@ -178,6 +178,8 @@ The plist holds the absolute path of the `bun` found when the installer ran. If 
 After an outage longer than 10 minutes, Claude hooks that kept retrying have given up: those sessions wake again only after their next arming point ([a Claude session isn't woken](#a-claude-session-isnt-woken)).
 
 ## Fluree won't start, or the token isn't enforced
+
+For a [separately supervised provider](operate.md#identify-the-fluree-operator), have its operator check the service and authentication before attempting any restart or installer repair.
 
 The installer starts Fluree with data and admin authentication required, and checks that the server on the port answers 401 without the token and 200 with it. If another server holds the port, it stops with "does not enforce the bus token".
 

@@ -189,6 +189,8 @@ State lives in `~/.agent-bus`. An isolated bus for checks, which moves it with t
 
 ### Rerun the installer
 
+For an existing bus, [identify the Fluree operator](operate.md#identify-the-fluree-operator) first. Do not use the full installer to update `serve` on a host with a separately managed provider. Follow [deployment](deploy.md) for application changes.
+
 A full rerun keeps the key, token, `config.json`, `installation-id` and messages, but rewrites both plists and restarts both servers. When a same-label serve plist exists, the installer requires it to identify the exact requested state-root spelling and a valid `installation-id` in that root before initializing anything. Its format check does not prove that a valid UUID is the original: compare it with the independently retained identity before proceeding. A foreign, unreadable or differently attributed plist is a conflict, not evidence of a fresh installation; preserve it for inspection. With that attributed plist, an empty or missing root is refused rather than assigned a new identity. Restore a lost identity from that installation's backup; a nonempty pre-identity root cannot be upgraded directly by the current initializer. See [identity recovery](recover.md#the-installation-identity-is-missing-or-invalid). Inspect installer changes before choosing it: for a runtime-only change use the narrow procedure in [deploy](deploy.md), which does not restart Fluree or the tunnel. `serve`'s memory is lost on restart, which costs at most one extra wake per address ([topology](../architecture/topology.md#where-state-lives)). The retained-job and identity refusals are fixture-tested; live *Unverified*.
 
 ```sh

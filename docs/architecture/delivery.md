@@ -371,6 +371,7 @@ A loaded listing describes one daemon at one instant. A thread can change state 
 | **Each pass checks ownership, position and wake eligibility.** The change stream and 15 s tick prompt delivery and waiting `bus_wake` calls. Both can reuse [routing evidence](#reusing-a-native-mailbox-scan) under the configured history rules | Known limit |
 | **A presence read checks the first commit at its boundaries.** A temporary switch that ends between those observations can go unseen. Reuse still requires a fresh match for the exact retained commit at the observed transaction. Quiesce readers before restoring a ledger | Known limit |
 | **Native routing proof has a 512 KiB process-wide byte budget.** The budget includes encoded routing and keys. An oversized result or a provider without native commit identity requires ordinary history reads. By default a new commit clears the proof. With unrestricted history enabled, Codex and Claude share the budget. It includes the commit and subject bound for each address and the least recently used proofs give way first. Restart clears all proofs | Known limit |
+| **A retained route can disagree with a fresh scan on damaged input.** A proof keyed by commit can outlive a change in [history visibility](../platforms/fluree.md#mailbox-history-visibility) after a repeated assertion on an occupied subject. Ordinary message writes check subject vacancy. [Retire the readers](../runbooks/operate.md#identify-the-fluree-operator) before replacing a store or rebuilding its index administratively. | Known limit |
 | **One native commit has a shared 32 MiB budget for retained presence and command response bytes.** Each fresh activity response has its own 32 MiB read cap. A proof that exceeds the shared retention budget is read again on the next pass. A larger presence response can still establish ownership, and the activity fold then checks presence through its bounded query | Known limit |
 | **One `serve` per machine.** Locks, wake marks and Codex wake state are per process. A second `serve` on the same ledger and machine could add duplicate nudges. Checks run extra `serve`s only with a store of their own | Known limit |
 
@@ -439,7 +440,7 @@ Antigravity ([platforms: Antigravity](../platforms/antigravity.md)):
 - [MCP client and transport](../platforms/antigravity.md#mcp-client-and-transport): user-scope Streamable HTTP connection to loopback `serve`;
 - [plugins and hooks](../platforms/antigravity.md#plugins-and-hooks) and [session identity and waking](../platforms/antigravity.md#session-identity-and-waking): synchronous-only hooks, distinct conversation UUIDs and interactive pull-only participation.
 
-Fluree ([platforms: Fluree](../platforms/fluree.md#the-event-stream)): the event stream that signals ledger changes.
+The [Fluree event stream](../platforms/fluree.md#the-event-stream) signals ledger changes. [Mailbox history visibility](../platforms/fluree.md#mailbox-history-visibility) determines which assertions and retractions a fresh scan can see.
 
 ## History
 
