@@ -15,6 +15,14 @@ export const assertions = (field: "json" | "to") => [
   ["filter", `(= ?p <${BUS}${field}>)`],
 ];
 
+export const signedCarriers = {
+  select: ["?m", "?json", "?t", "?op"],
+  where: [
+    { "@id": "?m", "?p": { "@value": "?json", "@t": "?t", "@op": "?op" } },
+    ["filter", `(= ?p <${BUS}json>)`],
+  ],
+};
+
 export const messageTypes = { select: ["?m", "?t", "?op"], where: [event, ["filter", message]] };
 export const routingEvents = {
   select: routeColumns,
@@ -40,4 +48,24 @@ export const candidateEvents = {
     ["query", events],
     ["query", { selectDistinct: ["?m"], where: messageTypes.where }],
   ],
+};
+
+/** Each arm starts independently. The guard scans both signs even on untyped subjects. */
+export const mailboxEvents = (guardAfter?: number) => {
+  const arms: unknown[] = [candidateEvents.where, [["query", signedCarriers]]];
+  if (guardAfter !== undefined) {
+    const guard = {
+      selectDistinct: ["?guardM", "?t"],
+      where: [
+        { ...event, "@id": "?guardM" },
+        ["filter", route],
+        ["filter", `(> ?t ${guardAfter})`],
+      ],
+    };
+    arms.push([["query", guard]]);
+  }
+  return {
+    select: [...candidateEvents.select, "?json", ...(guardAfter === undefined ? [] : ["?guardM"])],
+    where: [["union", ...arms]],
+  };
 };

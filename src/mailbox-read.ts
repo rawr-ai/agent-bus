@@ -5,6 +5,7 @@ import {
   type Ledger,
   type LocatedSlice,
   type MailboxCandidate,
+  type MailboxWindow,
   messageIri,
 } from "./Ledger.ts";
 import type { Pin } from "./Query.ts";
@@ -83,13 +84,17 @@ export const readMailboxEvidence = (
   ledger: Ledger["Service"],
   from: number,
   cut: Pin,
-  subscriber: Subscriber
+  subscriber: Subscriber,
+  scan?: { readonly window: MailboxWindow | undefined; readonly signed: boolean }
 ) =>
   Effect.gen(function* () {
-    const [raw, typed] = yield* Effect.all(
-      [ledger.readAt(from, cut), ledger.mailboxCandidatesAt(from, cut)],
-      { concurrency: 2 }
-    );
+    const [raw, typed] =
+      scan?.window === undefined
+        ? yield* Effect.all(
+            [ledger.readAt(from, cut, scan?.signed), ledger.mailboxCandidatesAt(from, cut)],
+            { concurrency: 2 }
+          )
+        : ([scan.window.carriers, scan.window.candidates] as const);
     if (
       raw.next !== cut.head ||
       raw.entries.some(({ end }) => !Number.isSafeInteger(end) || end <= from || end > cut.head) ||
@@ -99,7 +104,7 @@ export const readMailboxEvidence = (
     return {
       ...reconcile(raw, typed, subscriber),
       typed,
-      borrowed: raw.borrowedPresence === true,
+      reusable: raw.assertionsOnly === true && raw.borrowedPresence !== true,
     };
   });
 

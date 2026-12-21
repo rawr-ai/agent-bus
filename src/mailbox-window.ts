@@ -7,12 +7,42 @@ import { type LocatedSlice, messageIri } from "./Ledger.ts";
 type IO<A> = Effect.Effect<A, LedgerError>;
 type Body = Record<string, unknown>;
 const Rows = Schema.Array(Schema.Tuple([Schema.String, Schema.String, Schema.Int]));
+const SignedRows = Schema.Array(
+  Schema.Tuple([Schema.String, Schema.Unknown, Schema.Int, Schema.Boolean])
+);
 const Slots = Schema.Array(Schema.Tuple([Schema.String, Schema.Int]));
 const where = assertions("json");
 const select = ["?m", "?json", "?t"];
 const invalid = () =>
   new LedgerError({ message: "The mailbox carrier inventory is inconsistent." });
 const key = (subject: string, t: number) => JSON.stringify([subject, t]);
+
+const carrier =
+  (start: number, stop: number, decodeMessage: (text: string, t: number) => IO<Message>) =>
+  ([subject, json, end]: readonly [string, unknown, number]) =>
+    end < start || end > stop || typeof json !== "string"
+      ? Effect.fail(invalid())
+      : Effect.map(decodeMessage(json, end), (message) => ({ subject, end, message }));
+
+/** Decode every positive carrier. A retraction rules out retaining the resulting evidence. */
+export const signedMailboxCarriers = (
+  raw: unknown,
+  start: number,
+  stop: number,
+  decodeMessage: (text: string, t: number) => IO<Message>
+) =>
+  Effect.gen(function* () {
+    const rows = yield* Schema.decodeUnknownEffect(SignedRows)(raw).pipe(Effect.mapError(invalid));
+    const decode = carrier(start, stop, decodeMessage);
+    const entries: Array<LocatedSlice["entries"][number]> = [];
+    let assertionsOnly = true;
+    for (const [subject, json, end, asserted] of rows) {
+      if (end < start || end > stop) return yield* invalid();
+      if (asserted) entries.push(yield* decode([subject, json, end]));
+      else assertionsOnly = false;
+    }
+    return { entries, assertionsOnly };
+  });
 
 /** Every asserted carrier in a history window, including nonmail and damaged candidates. */
 export const mailboxWindow = (
@@ -29,11 +59,7 @@ export const mailboxWindow = (
       Effect.catchTag("SchemaError", () => Effect.fail(invalid()))
     );
   const decoded = (raw: typeof Rows.Type) =>
-    Effect.forEach(raw, ([subject, json, end]) =>
-      end < start || end > stop
-        ? Effect.fail(invalid())
-        : Effect.map(decodeMessage(json, end), (message) => ({ subject, end, message }))
-    );
+    Effect.forEach(raw, carrier(start, stop, decodeMessage));
   const all = rows({ select, where }).pipe(Effect.flatMap(decoded));
   // The inventory proof belongs to a single logical window, never a speculative batch.
   if (presences === undefined) return all;

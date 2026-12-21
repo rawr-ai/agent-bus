@@ -13,8 +13,10 @@ import {
   assertions,
   candidateEvents,
   changedRoutes,
+  mailboxEvents,
   messageTypes,
   routingEvents,
+  signedCarriers,
 } from "./FlureeHistory.ts";
 import { makeFlureeMailbox } from "./FlureeMailbox.ts";
 import {
@@ -45,7 +47,9 @@ import {
   type EntryRead,
   Ledger,
   type LocatedSlice,
+  type MailboxWindow,
   messageIri,
+  type NativeIndex,
   NativePresenceRead,
   type PresenceRead,
   revisionIri,
@@ -55,7 +59,7 @@ import {
   witnessIri,
 } from "./Ledger.ts";
 import { scanMailboxCandidates } from "./mailbox-candidate-scan.ts";
-import { mailboxWindow } from "./mailbox-window.ts";
+import { mailboxWindow, signedMailboxCarriers } from "./mailbox-window.ts";
 import { ENTRY_READ_BYTES, storable } from "./message-carrier.ts";
 import { datedPresences, orderedActivity, unchangedActivity } from "./native-activity.ts";
 import { type Observation, type Pin, QueryGateway } from "./Query.ts";
@@ -164,10 +168,16 @@ export const flureeLedgerExists = (config: FlureeConfig) =>
   );
 const Info = Schema.Struct({
   // A newly created ledger has no commits until the first configuration write.
-  ledger: Schema.Struct({ t: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) }),
+  ledger: Schema.Struct({
+    t: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    "index-t": Schema.optionalKey(Schema.Unknown),
+  }),
   t: Schema.optionalKey(Schema.Unknown),
   commitId: Schema.optionalKey(Schema.Unknown),
+  indexId: Schema.optionalKey(Schema.Unknown),
 });
+const isNativeCid = (value: unknown): value is string =>
+  typeof value === "string" && /^b[a-z2-7]{1,127}$/.test(value);
 const Commit = Schema.Struct({ id: Schema.String });
 const NativeCommit = Schema.Struct({
   id: Schema.String,
@@ -206,6 +216,10 @@ const CandidateHistoryRows = Schema.Array(
     ]),
   ])
 );
+const byCarrierPosition = (
+  a: LocatedSlice["entries"][number],
+  b: LocatedSlice["entries"][number]
+) => a.end - b.end || (a.message.id < b.message.id ? -1 : a.message.id > b.message.id ? 1 : 0);
 const PointerRows = Schema.Array(Schema.Tuple([Schema.String]));
 const WitnessRows = Schema.Array(
   Schema.Tuple([
@@ -392,6 +406,7 @@ export const layerFluree = (
     Effect.gen(function* () {
       const base = noRedirects(yield* HttpClient.HttpClient);
       const summary = options?.requestSummary;
+      const unfiltered = options?.unfilteredHistory === true;
       const provider = authenticated(base, config);
       const eventsProvider = withoutEventAuthorization(base);
       const client = HttpClient.withScope(successful(provider));
@@ -529,18 +544,20 @@ export const layerFluree = (
         decode(Info)(value).pipe(
           Effect.map((info) => {
             const head = info.ledger.t;
-            if (summary !== undefined) {
-              const index = (value as { ledger: { "index-t"?: unknown } }).ledger["index-t"];
-              summary.hints(head, index);
-            }
-            const commitId = info.commitId;
+            const through = info.ledger["index-t"];
+            summary?.hints(head, through);
             return {
               head,
               nativeCommit:
-                info.t === head &&
-                typeof commitId === "string" &&
-                /^b[a-z2-7]{1,127}$/.test(commitId)
-                  ? commitId
+                info.t === head && isNativeCid(info.commitId) ? info.commitId : undefined,
+              nativeIndex:
+                unfiltered &&
+                typeof through === "number" &&
+                Number.isSafeInteger(through) &&
+                through >= 1 &&
+                through <= head &&
+                isNativeCid(info.indexId)
+                  ? ({ through, id: info.indexId } satisfies NativeIndex)
                   : undefined,
             };
           })
@@ -939,22 +956,43 @@ export const layerFluree = (
         return { entries, next: head } satisfies Slice;
       });
 
-      const checkEntryCut = (from: number, cut: Pin) =>
-        Effect.gen(function* () {
-          if (
-            cut.incarnation !== instance ||
-            !Number.isSafeInteger(cut.head) ||
-            !Number.isSafeInteger(from) ||
-            from < 0 ||
-            from > cut.head ||
-            (yield* guardedIncarnation) !== instance ||
-            (yield* guardedHead) < cut.head
-          ) {
-            return yield* new LedgerError({
-              message: "The entry snapshot is unavailable or the ledger was replaced.",
-            });
-          }
+      const nativeIndexes = new WeakMap<Pin, { acquired: NativeIndex; latest: NativeIndex }>();
+      const entryCutUnavailable = () =>
+        new LedgerError({
+          message: "The entry snapshot is unavailable or the ledger was replaced.",
         });
+      const validEntryCut = (from: number, cut: Pin) =>
+        cut.incarnation === instance &&
+        Number.isSafeInteger(cut.head) &&
+        Number.isSafeInteger(from) &&
+        from >= 0 &&
+        from <= cut.head;
+      const checkEntryCut = (from: number, cut: Pin) => {
+        if (!validEntryCut(from, cut)) return Effect.fail(entryCutUnavailable());
+        return Effect.gen(function* () {
+          if ((yield* guardedIncarnation) !== instance) return yield* entryCutUnavailable();
+          const { head, nativeIndex } = yield* guardedTip;
+          if (head < cut.head) return yield* entryCutUnavailable();
+          const recorded = nativeIndexes.get(cut);
+          if (recorded === undefined) return;
+          const prior = recorded.latest;
+          if (
+            nativeIndex === undefined ||
+            nativeIndex.through < prior.through ||
+            (nativeIndex.through === prior.through && nativeIndex.id !== prior.id)
+          ) {
+            nativeIndexes.delete(cut);
+          } else {
+            recorded.latest = nativeIndex;
+          }
+        }).pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              nativeIndexes.delete(cut);
+            })
+          )
+        );
+      };
 
       const entryHistory = (
         kind: HistoryKind,
@@ -1011,23 +1049,24 @@ export const layerFluree = (
           ? Math.min(budget, JSONLD_RESPONSE_BYTES)
           : JSONLD_RESPONSE_BYTES;
       const carrierOverflow = capacity(carrierBytes);
-      const unfiltered = options?.unfilteredHistory === true;
-      const readAt = (from: number, cut: Pin) =>
+      const readAt = (from: number, cut: Pin, signed = false) =>
         bounded(
           Effect.gen(function* () {
             yield* checkEntryCut(from, cut);
             const entries: Array<LocatedSlice["entries"][number]> = [];
             let borrowed = false;
+            let assertionsOnly = signed && unfiltered && from < cut.head;
             const carriers = historyWindows(
               cut.head,
               READ_WINDOW,
               unfiltered,
-              (start, stop, wide) =>
-                mailboxWindow(
+              (start, stop, wide) => {
+                const history = (body: Record<string, unknown>) =>
+                  entryHistory("carriers", start, stop, body, carrierBytes, carrierOverflow);
+                const unsigned = mailboxWindow(
                   start,
                   stop,
-                  (body) =>
-                    entryHistory("carriers", start, stop, body, carrierBytes, carrierOverflow),
+                  history,
                   carrierOverflow,
                   wide
                     ? undefined
@@ -1047,7 +1086,25 @@ export const layerFluree = (
                         }).pipe(Effect.flatMap((response) => presencesOf(response, cut.head)));
                       },
                   decodeMessage
-                ),
+                );
+                if (!assertionsOnly) return unsigned;
+                // Signed evidence can prove the slice only while every range is covered.
+                // Only the unsigned scan can borrow presence or read the inventory and remainder.
+                return history(signedCarriers).pipe(
+                  Effect.flatMap((raw) => signedMailboxCarriers(raw, start, stop, decodeMessage)),
+                  Effect.map((window) => {
+                    assertionsOnly = window.assertionsOnly;
+                    return window.entries;
+                  }),
+                  Effect.catchIf(
+                    (error) => error === carrierOverflow,
+                    () => {
+                      assertionsOnly = false;
+                      return unsigned;
+                    }
+                  )
+                );
+              },
               (row) => row.end,
               carrierOverflow,
               invalidResponse
@@ -1057,15 +1114,12 @@ export const layerFluree = (
               for (const entry of window) entries.push(entry);
             }
             yield* checkEntryCut(from, cut);
-            entries.sort(
-              (a, b) =>
-                a.end - b.end ||
-                (a.message.id < b.message.id ? -1 : a.message.id > b.message.id ? 1 : 0)
-            );
+            entries.sort(byCarrierPosition);
             return {
               entries,
               next: cut.head,
               ...(borrowed ? { borrowedPresence: true as const } : {}),
+              ...(assertionsOnly ? { assertionsOnly: true as const } : {}),
             } satisfies LocatedSlice;
           })
         ).pipe(Effect.withSpan("Ledger.readAt"));
@@ -1115,17 +1169,9 @@ export const layerFluree = (
             return [...new Set(changed.map(([subject]) => subject))];
           })
         ).pipe(Effect.withSpan("Ledger.mailboxRouteSubjectsAt"));
-      // In one window the two branches have identical time and visibility bounds.
-      const combinedWindow = (start: number, stop: number) =>
+      const decodeCandidateEvents = (raw: unknown, start: number, stop: number) =>
         Effect.gen(function* () {
-          const rows = yield* entryHistory(
-            "candidate_events",
-            start,
-            stop,
-            candidateEvents,
-            JSONLD_RESPONSE_BYTES,
-            routeOverflow
-          ).pipe(Effect.flatMap(decode(CandidateHistoryRows)));
+          const rows = yield* decode(CandidateHistoryRows)(raw);
           const typed: Array<typeof CandidateRow.Type> = [];
           const routing: Array<typeof RoutingRow.Type> = [];
           for (const [subject, predicate, value, t, asserted, datatype, isType] of rows) {
@@ -1135,6 +1181,103 @@ export const layerFluree = (
           }
           return { typed, routing };
         });
+      const mailboxWindowAt = (from: number, cut: Pin, guardAfter?: number) =>
+        bounded(
+          Effect.gen(function* () {
+            if (!validEntryCut(from, cut)) return yield* entryCutUnavailable();
+            if (
+              guardAfter !== undefined &&
+              (!Number.isSafeInteger(guardAfter) || guardAfter < from || guardAfter > cut.head)
+            ) {
+              return yield* new LedgerError({
+                message: "The mailbox route guard is out of range.",
+              });
+            }
+            const { head } = cut;
+            if (head === from || head - from > READ_WINDOW) return undefined;
+            const start = from + 1;
+            yield* checkEntryCut(from, cut);
+            const raw = yield* entryHistory(
+              "candidate_events",
+              start,
+              head,
+              mailboxEvents(guardAfter),
+              carrierBytes,
+              carrierOverflow
+            ).pipe(
+              Effect.catchIf(
+                (error) => error === carrierOverflow,
+                () => Effect.succeed(undefined)
+              )
+            );
+            if (raw === undefined) {
+              yield* checkEntryCut(from, cut);
+              return undefined;
+            }
+            if (!Array.isArray(raw)) return yield* invalidResponse();
+            const carrierRows: unknown[] = [];
+            const eventRows: unknown[] = [];
+            const changed = new Set<string>();
+            for (const row of raw) {
+              if (!Array.isArray(row) || row.length !== (guardAfter === undefined ? 8 : 9))
+                return yield* invalidResponse();
+              const [subject, predicate, value, t, asserted, datatype, isType, json, guardSubject] =
+                row;
+              if (guardAfter !== undefined && guardSubject !== null) {
+                if (
+                  typeof guardSubject !== "string" ||
+                  !Number.isSafeInteger(t) ||
+                  t <= guardAfter ||
+                  t > head ||
+                  [subject, predicate, value, asserted, datatype, isType, json].some(
+                    (column) => column !== null
+                  )
+                ) {
+                  return yield* invalidResponse();
+                }
+                changed.add(guardSubject);
+              } else if (predicate === null) {
+                if (value !== null || datatype !== null || isType !== null)
+                  return yield* invalidResponse();
+                carrierRows.push([subject, json, t, asserted]);
+              } else {
+                if (json !== null) return yield* invalidResponse();
+                eventRows.push(row.slice(0, 7));
+              }
+            }
+            const carriers = yield* signedMailboxCarriers(carrierRows, start, head, decodeMessage);
+            const events = yield* decodeCandidateEvents(eventRows, start, head);
+            const candidates = yield* scanMailboxCandidates(
+              from,
+              head,
+              READ_WINDOW,
+              () => Effect.succeed(events.typed),
+              () => Effect.succeed(events.routing),
+              routeOverflow,
+              invalidResponse
+            );
+            yield* checkEntryCut(from, cut);
+            return {
+              carriers: {
+                entries: carriers.entries.sort(byCarrierPosition),
+                next: head,
+                ...(carriers.assertionsOnly ? { assertionsOnly: true as const } : {}),
+              },
+              candidates,
+              ...(guardAfter === undefined ? {} : { changed: [...changed] }),
+            } satisfies MailboxWindow;
+          })
+        ).pipe(Effect.withSpan("Ledger.mailboxWindowAt"));
+      // In one window the two branches have identical time and visibility bounds.
+      const combinedWindow = (start: number, stop: number) =>
+        entryHistory(
+          "candidate_events",
+          start,
+          stop,
+          candidateEvents,
+          JSONLD_RESPONSE_BYTES,
+          routeOverflow
+        ).pipe(Effect.flatMap((raw) => decodeCandidateEvents(raw, start, stop)));
       const mailboxCandidatesAt = (from: number, cut: Pin) =>
         bounded(
           Effect.gen(function* () {
@@ -1297,8 +1440,10 @@ export const layerFluree = (
           Effect.gen(function* () {
             const id = yield* guardedIncarnation;
             if (id !== instance) return yield* replaced();
-            const { head, nativeCommit } =
-              at === undefined ? yield* guardedTip : { head: at, nativeCommit: undefined };
+            const { head, nativeCommit, nativeIndex } =
+              at === undefined
+                ? yield* guardedTip
+                : { head: at, nativeCommit: undefined, nativeIndex: undefined };
             const cut = { head, incarnation: id };
             const native =
               nativeCommit !== undefined && (yield* NativePresenceRead)
@@ -1315,7 +1460,11 @@ export const layerFluree = (
             const entries = read.map((entry) => entry.message);
             if ((yield* guardedIncarnation) !== id) return yield* replaced();
             witnesses.set(cut, read);
-            if (nativeCommit !== undefined) nativeCommits.set(cut, nativeCommit);
+            if (nativeCommit !== undefined) {
+              nativeCommits.set(cut, nativeCommit);
+              if (nativeIndex !== undefined)
+                nativeIndexes.set(cut, { acquired: nativeIndex, latest: nativeIndex });
+            }
             const latest = new Map<string, Transition>();
             for (const { t, message } of read) {
               const prior = latest.get(message.from);
@@ -1786,7 +1935,13 @@ export const layerFluree = (
           readAt,
           recentRecipients,
           mailboxCandidatesAt,
-          ...(unfiltered ? { mailboxRouteSubjectsAt } : {}),
+          ...(unfiltered
+            ? {
+                mailboxRouteSubjectsAt,
+                mailboxWindowAt,
+                nativeIndexFor: (cut: Pin) => nativeIndexes.get(cut)?.acquired,
+              }
+            : {}),
           end,
           changes,
           presenceAt,

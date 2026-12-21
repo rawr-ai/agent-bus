@@ -102,6 +102,8 @@ flowchart LR
 
 ### Processes
 
+The table shows the installer defaults. A separately supervised Fluree server can use the same loopback endpoint with a different job and storage volume. Its manager owns the process, resource limits and restart policy. [Identify the Fluree operator](../runbooks/operate.md#identify-the-fluree-operator) before changing the service.
+
 | Process | Runs on | Started by | Reached over | Log |
 | --- | --- | --- | --- | --- |
 | Fluree server | Bus host | LaunchAgent `ai.rawr.agent-bus.fluree` | HTTP, `127.0.0.1:8095` | `~/.agent-bus/fluree.log` |
@@ -121,7 +123,7 @@ Each LaunchAgent keeps its process alive (`KeepAlive`, restarted at most every 1
 
 | State | Where | Written by | What it is |
 | --- | --- | --- | --- |
-| The ledger | Bus host: `~/.agent-bus/fluree/storage`, with the Fluree project in `~/.agent-bus/fluree/.fluree` | The Fluree server, for every machine's `serve` | Every message and presence entry, append-only, in ledger `agent-bus:main`. [Messaging](messaging.md) gives its model |
+| The ledger | The server's registered storage volume. The installer defaults to `~/.agent-bus/fluree/storage` with the project in `~/.agent-bus/fluree/.fluree` | The Fluree server, for every machine's `serve` | Every message and presence entry, append-only, in ledger `agent-bus:main`. [Messaging](messaging.md) gives its model |
 | Mailbox positions | The ledger | The installation holding each address | The latest start or acknowledgement for each exact address, in the same history as its presence and mail ([messaging](messaging.md#rules)) |
 | Serving binding | Each machine: `~/.agent-bus/.serve-binding-v1` | First creation, explicit attachment, or a verified upgrade handoff | Exact identity, target, incarnation, ownership era and native history anchor for `serve`; it never advances with mailbox writes. Retained predecessor fences and transition proofs are operator evidence, not startup state |
 | Native delivery identity | Each machine: `~/.agent-bus/installation-id` | The initialization command | Random identity initialized once and retained across restarts. Keep it with that installation's state and do not copy it to another installation |

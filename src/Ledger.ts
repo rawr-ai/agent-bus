@@ -152,6 +152,22 @@ export interface LocatedSlice extends Slice {
   readonly entries: ReadonlyArray<Entry & { readonly subject: string }>;
   /** The proof used presence state at this cut. A different cut needs a fresh read. */
   readonly borrowedPresence?: true;
+  /** Both signs were requested, every carrier was asserted and none was substituted. */
+  readonly assertionsOnly?: true;
+}
+
+/** A lower bound observed with this pin, never a claim about a future history response. */
+export interface NativeIndex {
+  readonly through: number;
+  readonly id: string;
+}
+
+/** Independent projections over the same unrestricted interval. */
+export interface MailboxWindow {
+  readonly carriers: LocatedSlice;
+  readonly candidates: ReadonlyArray<MailboxCandidate>;
+  /** When requested, every subject with a routing change after the supplied boundary. */
+  readonly changed?: ReadonlyArray<string>;
 }
 
 /**
@@ -184,7 +200,11 @@ export class Ledger extends Context.Service<
      * Encoded entry assertions in (from, cut.head], at one incarnation and commit. This does not
      * discover a damaged entry with no encoding, or prove audience and served-prefix completeness.
      */
-    readonly readAt: (from: number, cut: Pin) => Effect.Effect<LocatedSlice, LedgerError>;
+    readonly readAt: (
+      from: number,
+      cut: Pin,
+      signed?: boolean
+    ) => Effect.Effect<LocatedSlice, LedgerError>;
     /**
      * Enumerate candidates in (from, cut.head] without requiring their id, routing or carrier.
      * In Fluree the type history establishes membership independently of the encoded slice.
@@ -193,6 +213,12 @@ export class Ledger extends Context.Service<
       from: number,
       cut: Pin
     ) => Effect.Effect<ReadonlyArray<MailboxCandidate>, LedgerError>;
+    /** One bounded history request. A declined window uses the independent reads above. */
+    readonly mailboxWindowAt?: (
+      from: number,
+      cut: Pin,
+      guardAfter?: number
+    ) => Effect.Effect<MailboxWindow | undefined, LedgerError>;
     /** Only for unrestricted history. All subjects of id/from/to assertions and retractions
      * in (from, cut.head], even without a type. Undefined declines the optimization. */
     readonly mailboxRouteSubjectsAt?: (
@@ -214,6 +240,8 @@ export class Ledger extends Context.Service<
     readonly sourceCommitAt: (source: Pin) => Effect.Effect<string, LedgerError>;
     /** The native identity observed with this exact current presence cut, when available. */
     readonly nativeCommitFor?: (source: Pin) => string | undefined;
+    /** Coverage at acquisition, if still valid. A later index cannot certify an earlier scan. */
+    readonly nativeIndexFor?: (source: Pin) => NativeIndex | undefined;
     /**
      * Appends an entry only if no presence for its sender was written after `basis`, the cut
      * its ownership decision read. One attempt with a fresh id, never resent: a resent id

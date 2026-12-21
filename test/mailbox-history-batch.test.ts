@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
-import { Effect, Layer } from "effect";
+import { Effect, Exit, Fiber, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { Message, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { type HistoryKind, makeRequestSummary } from "../src/fluree-request-summary.ts";
-import { Ledger, messageIri } from "../src/Ledger.ts";
+import { Ledger, messageIri, type NativeIndex } from "../src/Ledger.ts";
 import { readMailboxSlice, servedPrefix } from "../src/mailbox-read.ts";
 import { advancingWakeReader } from "../src/native-wake.ts";
+import type { Pin } from "../src/Query.ts";
 
 const from = 3;
 const incarnation = "history-fixture";
@@ -34,30 +35,50 @@ const mail = (t: number, id: string, to = address, body = id): Stored => ({
   }),
 });
 
-const carrier = ({ t, message }: Stored) => [messageIri(message.id), JSON.stringify(message), t];
+type Carrier = readonly [string, string, number];
+const carrier = ({ t, message }: Stored): Carrier => [
+  messageIri(message.id),
+  JSON.stringify(message),
+  t,
+];
 
 type Route = readonly [string, string, string, number, boolean, string];
 interface HistoryRequest {
-  readonly kind: "carrier" | "inventory" | "types" | "routes" | "candidates" | "changes";
+  readonly kind:
+    | "carrier"
+    | "signed"
+    | "inventory"
+    | "types"
+    | "routes"
+    | "candidates"
+    | "changes"
+    | "window"
+    | "guarded";
   readonly start: number;
   readonly stop: number;
   readonly values: string | undefined;
   readonly payload: string;
+  readonly guardAfter: number | undefined;
 }
 
 const historyKinds = new Map<string, HistoryRequest["kind"]>([
   ['["?m","?json","?t"]', "carrier"],
+  ['["?m","?json","?t","?op"]', "signed"],
   ['["?m","?t"]', "inventory"],
   ['["?m","?t","?op"]', "types"],
   ['["?m","?p","?value","?t","?op","?datatype"]', "routes"],
   ['["?m","?p","?value","?t","?op","?datatype","?isType"]', "candidates"],
+  ['["?m","?p","?value","?t","?op","?datatype","?isType","?json"]', "window"],
+  ['["?m","?p","?value","?t","?op","?datatype","?isType","?json","?guardM"]', "guarded"],
 ]);
 
 interface ProviderFixture {
   readonly cutAt: number;
   readonly entries: ReadonlyArray<Stored>;
   readonly routeEdits?: ReadonlyArray<Route>;
+  readonly carrierRetractions?: ReadonlyArray<Stored>;
   readonly visible?: (entry: Stored, query: HistoryRequest) => boolean;
+  readonly routeVisible?: (row: Route, query: HistoryRequest) => boolean;
   readonly override?: (
     query: HistoryRequest,
     signal: AbortSignal
@@ -73,14 +94,22 @@ const route = (id: string, value: string, t: number, asserted = true): Route => 
   "xsd:string",
 ];
 
-const fixture = ({ cutAt, entries, routeEdits = [], visible, override }: ProviderFixture) => {
+const fixture = ({
+  cutAt,
+  entries,
+  routeEdits = [],
+  carrierRetractions = [],
+  visible,
+  routeVisible,
+  override,
+}: ProviderFixture) => {
   const requests: Array<HistoryRequest> = [];
   const cut = { head: cutAt, incarnation };
   const current = { ...cut };
   const trace: Array<string> = [];
   const url = "http://mailbox-history-fixture.invalid";
   const ledgerName = "history:main";
-  const routing = entries.flatMap(({ t, message }): Array<Route> => {
+  const routes = entries.flatMap(({ t, message }): Array<Route> => {
     const subject = messageIri(message.id);
     return [
       [subject, "bus:id", message.id, t, true, "xsd:string"],
@@ -88,6 +117,7 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override }: Provide
       ...message.to.map((to) => route(message.id, to, t)),
     ];
   });
+  routes.push(...routeEdits);
   const transport = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const request =
       input instanceof Request ? new Request(input, init) : new Request(String(input), init);
@@ -124,7 +154,11 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override }: Provide
           : undefined;
     if (kind === undefined || !Number.isSafeInteger(start) || !Number.isSafeInteger(stop))
       return new Response(null, { status: 400 });
-    const query: HistoryRequest = { kind, start, stop, values, payload };
+    const guardAfter =
+      kind === "guarded" ? Number(payload.match(/\(> \?t (\d+)\)/)?.[1]) : undefined;
+    if (guardAfter !== undefined && !Number.isSafeInteger(guardAfter))
+      return new Response(null, { status: 400 });
+    const query: HistoryRequest = { kind, start, stop, values, payload, guardAfter };
     trace.push(kind);
     requests.push(query);
     const overridden = await override?.(query, init?.signal ?? request.signal);
@@ -132,31 +166,44 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override }: Provide
     const within = (t: number) => t >= start && t <= stop;
     const bound = (subject: string) =>
       values === undefined || values.includes(JSON.stringify(subject));
-    const selected = entries.filter(
-      (entry) => within(entry.t) && (visible?.(entry, query) ?? true)
-    );
+    const inRange = (entry: Stored) => within(entry.t) && (visible?.(entry, query) ?? true);
+    const selected = entries.filter(inRange);
+    const routing = () =>
+      routes.filter((row) => within(row[3]) && (routeVisible?.(row, query) ?? true));
+    const changed = (after: number) => {
+      const distinct = new Map<string, readonly [string, number]>();
+      for (const [subject, , , t] of routing()) {
+        if (t > after) distinct.set(JSON.stringify([subject, t]), [subject, t]);
+      }
+      return [...distinct.values()];
+    };
+    const signed = () =>
+      [
+        ...selected.map((entry): readonly [...Carrier, boolean] => [...carrier(entry), true]),
+        ...carrierRetractions
+          .filter(inRange)
+          .map((entry): readonly [...Carrier, boolean] => [...carrier(entry), false]),
+      ].filter(([subject]) => bound(subject));
     switch (kind) {
       case "carrier":
         return Response.json(
           selected.filter(({ message }) => bound(messageIri(message.id))).map(carrier)
         );
+      case "signed":
+        return Response.json(signed());
       case "inventory":
         return Response.json(selected.map(({ message, t }) => [messageIri(message.id), t]));
       case "types":
         return Response.json(selected.map(({ message, t }) => [messageIri(message.id), t, true]));
       case "routes":
-        return Response.json(
-          [...routing, ...routeEdits].filter(([subject, , , t]) => within(t) && bound(subject))
-        );
+        return Response.json(routing().filter(([subject]) => bound(subject)));
       case "changes":
-        return Response.json(
-          [...routing, ...routeEdits]
-            .filter(([, , , t]) => within(t))
-            .map(([subject, , , t]) => [subject, t])
-        );
-      case "candidates": {
+        return Response.json(changed(start - 1));
+      case "candidates":
+      case "window":
+      case "guarded": {
         const subjects = new Set(selected.map(({ message }) => messageIri(message.id)));
-        return Response.json([
+        const candidates = [
           ...selected.map(({ message, t }) => [
             messageIri(message.id),
             "rdf:type",
@@ -166,10 +213,42 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override }: Provide
             "@id",
             true,
           ]),
-          ...[...routing, ...routeEdits]
-            .filter(([subject, , , t]) => within(t) && subjects.has(subject))
+          ...routing()
+            .filter(([subject]) => subjects.has(subject))
             .map((row) => [...row, false]),
-        ]);
+        ];
+        if (kind === "candidates") return Response.json(candidates);
+        const rows = [
+          ...candidates.map((row) => [...row, null]),
+          ...signed().map(([subject, json, t, asserted]) => [
+            subject,
+            null,
+            null,
+            t,
+            asserted,
+            null,
+            null,
+            json,
+          ]),
+        ];
+        return Response.json(
+          guardAfter === undefined
+            ? rows
+            : [
+                ...rows.map((row) => [...row, null]),
+                ...changed(guardAfter).map(([subject, t]) => [
+                  null,
+                  null,
+                  null,
+                  t,
+                  null,
+                  null,
+                  null,
+                  null,
+                  subject,
+                ]),
+              ]
+        );
       }
     }
   };
@@ -207,6 +286,19 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override }: Provide
       requests
         .filter((request) => request.kind === kind && (request.values !== undefined) === selective)
         .map(({ start, stop }) => [start, stop]),
+    carrierRanges: () =>
+      requests
+        .filter(
+          ({ kind }) =>
+            kind === "carrier" || kind === "signed" || kind === "window" || kind === "guarded"
+        )
+        .map(({ start, stop }) => [start, stop]),
+    guardRanges: () =>
+      requests.flatMap(({ kind, start, stop, guardAfter }) => {
+        if (kind === "changes") return [[start, stop]];
+        if (guardAfter === undefined) return [];
+        return [[Math.max(start, guardAfter + 1), stop]];
+      }),
   };
 };
 
@@ -697,19 +789,27 @@ test("a fresh scan sees a malformed later batch and refuses without retrying its
 const uid = (n: number) => "00000000-0000-7000-8000-" + n.toString().padStart(12, "0");
 const wake = (service: Ledger["Service"], budget = 512 * 1024) => {
   const guard = service.mailboxRouteSubjectsAt;
-  if (guard === undefined) throw new Error("Missing route guard");
-  const control = { fork: 0, refuse: 0, noCid: 0, borrowed: 0 };
+  const window = service.mailboxWindowAt;
+  if (guard === undefined || window === undefined)
+    throw new Error("Missing unrestricted history projections");
+  const control = { fork: 0, refuse: 0, noCid: 0, borrowed: 0, indexVersion: 0 };
   const cid = (head: number) => (head === control.fork ? "fork-" : "base-") + head;
+  const indexes = new WeakMap<Pin, NativeIndex>();
   const reader = advancingWakeReader(
     Ledger.of({
       ...service,
       nativeCommitFor: ({ head }) => (head === control.noCid ? undefined : cid(head)),
-      readAt: (start, cut) =>
+      nativeIndexFor: (cut) => indexes.get(cut),
+      mailboxWindowAt: (start, cut, guardAfter) =>
+        cut.head === control.borrowed ? Effect.succeed(undefined) : window(start, cut, guardAfter),
+      readAt: (start, cut, signed) =>
         service
-          .readAt(start, cut)
+          .readAt(start, cut, signed)
           .pipe(
-            Effect.map((s) =>
-              cut.head === control.borrowed ? { ...s, borrowedPresence: true as const } : s
+            Effect.map((slice) =>
+              cut.head === control.borrowed
+                ? { entries: slice.entries, next: slice.next, borrowedPresence: true as const }
+                : slice
             )
           ),
     }),
@@ -719,17 +819,99 @@ const wake = (service: Ledger["Service"], budget = 512 * 1024) => {
   );
   return {
     control,
-    check: (head: number, target = address, key = "standing") =>
-      reader(
-        {
-          subscriber: { ...subscriber, address: target },
-          position: from,
-          cut: { incarnation, head },
-        },
+    check: (head: number, target = address, key = "standing", indexedThrough = head) => {
+      const cut = { incarnation, head };
+      indexes.set(cut, {
+        through: indexedThrough,
+        id: `index-${indexedThrough}-${control.indexVersion}`,
+      });
+      return reader.wake(
+        { subscriber: { ...subscriber, address: target }, position: from, cut },
         key
-      ),
+      );
+    },
   };
 };
+
+test.each(["assertions", "a retraction"] as const)(
+  "a short unrestricted scan uses one projection with %s",
+  async (evidence) => {
+    const retracted = evidence === "a retraction";
+    const old = mail(2, uid(1));
+    const queued = mail(503, uid(2));
+    const sibling = mail(503, uid(3), "other/sibling");
+    const f = fixture({
+      cutAt: 503,
+      entries: [old, queued, sibling],
+      carrierRetractions: retracted ? [{ ...old, t: 502 }] : [],
+    });
+    await f.run(
+      (service) =>
+        Effect.gen(function* () {
+          const { check } = wake(service);
+          const expected = [[503, queued.message.id]];
+          const scan = () =>
+            check(503).pipe(
+              Effect.map((entries) => entries.map(({ end, message }) => [end, message.id]))
+            );
+          expect(yield* scan()).toEqual(expected);
+          expect(f.requests.map(({ kind, start, stop }) => [kind, start, stop])).toEqual([
+            ["window", 4, 503],
+          ]);
+          f.requests.length = 0;
+          expect(yield* scan()).toEqual(expected);
+          expect(f.ranges("window")).toEqual(retracted ? [[4, 503]] : []);
+          expect(f.requests).toHaveLength(retracted ? 1 : 0);
+        }),
+      unfiltered
+    );
+  }
+);
+
+test("a new index root at the same commit and coverage invalidates an empty inbox", async () => {
+  let rebuilt = false;
+  const f = fixture({
+    cutAt: 503,
+    entries: [mail(9, uid(1), "other/sibling")],
+    routeVisible: ([, predicate]) => !rebuilt || predicate !== "bus:to",
+  });
+  await f.run(
+    (service) =>
+      Effect.gen(function* () {
+        const { check, control } = wake(service);
+        expect(yield* check(503)).toEqual([]);
+        f.requests.length = 0;
+        expect(yield* check(503)).toEqual([]);
+        expect(f.requests).toHaveLength(0);
+
+        rebuilt = true;
+        control.indexVersion++;
+        expect((yield* Effect.flip(check(503))).message).toContain("t=9 ");
+        expect((yield* readMailboxSlice(service, from, f.cut, subscriber)).damage).toBe(9);
+      }),
+    unfiltered
+  );
+});
+
+test("an overflowing unrestricted window uses the bounded independent projections", async () => {
+  const first = mail(5, uid(1));
+  const mailboxHistoryBytes = Buffer.byteLength(JSON.stringify([[...carrier(first), true]]));
+  const f = fixture({ cutAt: 503, entries: [first] });
+  await f.run(
+    (service) =>
+      Effect.gen(function* () {
+        const { check } = wake(service);
+        expect((yield* check(503)).map(({ end, message }) => [end, message.id])).toEqual([
+          [first.t, first.message.id],
+        ]);
+        for (const kind of ["window", "signed", "candidates"] as const)
+          expect(f.ranges(kind)).toEqual([[4, 503]]);
+        expect(f.ranges("carrier")).toEqual([]);
+        expect(f.ranges("inventory")).toEqual([]);
+      }),
+    { ...unfiltered, mailboxHistoryBytes }
+  );
+});
 
 test("an equal route on the highest sibling breaks the proof after two advances, even from an empty inbox", async () => {
   for (const withMail of [false, true]) {
@@ -747,7 +929,7 @@ test("an equal route on the highest sibling breaks the proof after two advances,
           const { check } = wake(service);
           for (const at of [502, 504, 1004])
             expect((yield* check(at)).length).toBe(Number(withMail));
-          expect(f.ranges("carrier")).toEqual([
+          expect(f.carrierRanges()).toEqual([
             [4, 502],
             [4, 504],
             [504, 1004],
@@ -755,8 +937,8 @@ test("an equal route on the highest sibling breaks the proof after two advances,
           f.requests.length = 0;
           const error = yield* Effect.flip(check(1006));
           expect(error.message).toContain("t=8 ");
-          expect(f.ranges("carrier")).toEqual([[4, 1006]]);
-          expect(f.ranges("changes")).toEqual([[1005, 1006]]);
+          expect(f.carrierRanges()).toContainEqual([4, 1006]);
+          expect(f.guardRanges()).toEqual([[1005, 1006]]);
           const oracle = yield* readMailboxSlice(service, from, f.cut, subscriber);
           expect(oracle.damage).toBe(8);
         }),
@@ -778,11 +960,12 @@ test("a lower ID in the open window replays only that window and protects it onc
         expect((yield* check(1002)).map((entry) => entry.end)).toEqual([8]);
         f.requests.length = 0;
         expect((yield* check(1003)).map((entry) => entry.end)).toEqual([8, 1003]);
-        expect(f.ranges("carrier")).toEqual([[504, 1003]]);
+        expect(f.carrierRanges()).toEqual([[504, 1003]]);
 
         f.requests.length = 0;
         expect((yield* Effect.flip(check(1004))).message).toContain("t=950 ");
-        expect(f.ranges("carrier")).toEqual([[4, 1004]]);
+        expect(f.carrierRanges()).toContainEqual([4, 1004]);
+        expect(f.guardRanges()).toEqual([[1004, 1004]]);
         expect((yield* readMailboxSlice(service, from, f.cut, subscriber)).damage).toBe(950);
       }),
     unfiltered
@@ -805,7 +988,7 @@ test("a window replay includes early stray routes and excludes closed windows fr
           if (stray === 1000)
             expect((yield* Effect.flip(check(1002))).message).toContain("t=1002 ");
           else expect((yield* check(1002)).map((entry) => entry.end)).toEqual([8, 1002]);
-          expect(f.ranges("carrier")).toEqual([[504, 1002]]);
+          expect(f.carrierRanges()).toEqual([[504, 1002]]);
           expect((yield* readMailboxSlice(service, from, f.cut, subscriber)).damage).toBe(
             stray === 1000 ? 1002 : undefined
           );
@@ -821,31 +1004,74 @@ test("a changed ancestry, missing CID, substituted carrier or large gap starts a
     (service) =>
       Effect.gen(function* () {
         const { check, control } = wake(service);
-        yield* check(504);
+        const scan = (head: number, key = "standing") =>
+          Effect.gen(function* () {
+            expect((yield* check(head, address, key)).map(({ end }) => end)).toEqual([8]);
+          });
+        const fromReceipt = (head: number, key?: string) =>
+          Effect.gen(function* () {
+            f.requests.length = 0;
+            yield* scan(head, key);
+            expect(f.carrierRanges()).toContainEqual([4, head]);
+          });
+        yield* fromReceipt(504);
+        expect(f.ranges("signed")).toEqual([[4, 504]]);
         control.fork = 504;
-        yield* check(505);
+        yield* fromReceipt(505);
         control.borrowed = 506;
-        yield* check(506);
-        yield* check(507);
+        yield* scan(506);
+        yield* fromReceipt(506);
+        control.borrowed = 0;
+        yield* fromReceipt(507);
         control.noCid = 508;
-        yield* check(508);
-        yield* check(509);
-        yield* check(1010);
-        yield* check(1011, address, "new subscription");
-        expect(f.ranges("carrier")).toEqual([
-          [4, 504],
-          [4, 505],
-          [504, 506],
-          [4, 507],
-          [4, 508],
-          [4, 509],
-          [4, 1010],
-          [4, 1011],
-        ]);
+        yield* fromReceipt(508);
+        yield* fromReceipt(509);
+        yield* fromReceipt(1010);
+        yield* fromReceipt(1011, "new subscription");
       }),
     unfiltered
   );
 });
+
+test.each(["carrier retraction", "overflow during catch-up"] as const)(
+  "%s cannot hide damage to a previously verified sibling",
+  async (fault) => {
+    const sibling = mail(9, uid(2), "other/sibling");
+    const retraction = fault === "carrier retraction";
+    let advanced = false;
+    const f = fixture({
+      cutAt: 505,
+      entries: [sibling, mail(505, uid(3))],
+      carrierRetractions: retraction ? [{ ...sibling, t: 505 }] : [],
+      // A reread after publication no longer has a carrier for the earlier type.
+      visible: ({ t }, { kind }) =>
+        !(advanced && retraction && t === 9 && (kind === "carrier" || kind === "signed")),
+      routeEdits: retraction ? [] : [route(sibling.message.id, "other/sibling", 504, false)],
+      // A separate guard could run before the edit appeared in the published view.
+      routeVisible: ([, , , t], { kind }) => t !== 504 || (advanced && kind !== "changes"),
+      override: ({ kind }) =>
+        !retraction && kind === "guarded" ? new Response(" ".repeat(4097)) : undefined,
+    });
+    await f.run(
+      (service) =>
+        Effect.gen(function* () {
+          const { check } = wake(service);
+          f.current.head = 504;
+          expect(yield* check(504, address, "standing", 503)).toEqual([]);
+          advanced = true;
+          f.current.head = 505;
+          f.requests.length = 0;
+          expect((yield* Effect.flip(check(505, address, "standing", 503))).message).toContain(
+            "t=9 "
+          );
+          expect(f.ranges("guarded")).toEqual([[504, 505]]);
+          expect(f.carrierRanges()).toContainEqual([4, 505]);
+          expect((yield* readMailboxSlice(service, from, f.cut, subscriber)).damage).toBe(9);
+        }),
+      { ...unfiltered, mailboxHistoryBytes: 4096 }
+    );
+  }
+);
 
 test("a failed final confirmation cannot install progress and eviction is bounded across inboxes", async () => {
   const second = "claude/other";
@@ -854,22 +1080,24 @@ test("a failed final confirmation cannot install progress and eviction is bounde
     (service) =>
       Effect.gen(function* () {
         const { check, control } = wake(service, 400);
-        yield* check(504);
-        yield* check(504);
+        expect((yield* check(504)).map(({ end }) => end)).toEqual([8]);
+        f.requests.length = 0;
+        expect((yield* check(504)).map(({ end }) => end)).toEqual([8]);
+        expect(f.requests).toHaveLength(0);
         control.refuse = 505;
-        yield* Effect.flip(check(505));
+        expect((yield* Effect.flip(check(505))).message).toContain("could not be confirmed");
         control.refuse = 0;
-        yield* check(505);
-        yield* check(505, second);
-        yield* check(505, second);
-        yield* check(505);
-        expect(f.ranges("carrier")).toEqual([
-          [4, 504],
-          [504, 505],
-          [504, 505],
-          [4, 505],
-          [4, 505],
-        ]);
+        expect((yield* check(505)).map(({ end }) => end)).toEqual([8]);
+        expect(f.guardRanges()).toEqual([[505, 505]]);
+        expect(f.carrierRanges()).toContainEqual([4, 505]);
+        f.requests.length = 0;
+        expect((yield* check(505, second)).map(({ end }) => end)).toEqual([9]);
+        expect(f.carrierRanges()).toEqual([[4, 505]]);
+        f.requests.length = 0;
+        expect((yield* check(505, second)).map(({ end }) => end)).toEqual([9]);
+        expect(f.requests).toHaveLength(0);
+        expect((yield* check(505)).map(({ end }) => end)).toEqual([8]);
+        expect(f.carrierRanges()).toEqual([[4, 505]]);
       }),
     unfiltered
   );
@@ -881,14 +1109,8 @@ test("a type after the boundary cannot take routing from its subject in a closed
   const f = fixture({
     cutAt: 504,
     entries: [mail(8, uid(1)), late],
-    override: ({ kind, start, stop }) => {
-      if (start !== 504 || stop !== 504) return;
-      // Preserve the late type event. Its route assertions are in the closed window.
-      if (kind === "candidates")
-        return Response.json([[subject, "rdf:type", "bus:Message", 504, true, "@id", true]]);
-      if (kind === "routes") return Response.json([]);
-      return;
-    },
+    // Preserve the late type event. Its only route assertions were in the closed window.
+    routeVisible: ([, , , t]) => t !== 504,
     routeEdits: [
       [subject, "bus:id", late.message.id, 503, true, "xsd:string"],
       [subject, "bus:from", late.message.from, 503, true, "xsd:string"],
@@ -902,42 +1124,95 @@ test("a type after the boundary cannot take routing from its subject in a closed
         yield* check(503);
         f.requests.length = 0;
         expect((yield* Effect.flip(check(504))).message).toContain("t=504 ");
-        expect(f.ranges("carrier")).toEqual([[504, 504]]);
+        expect(f.carrierRanges()).toEqual([[504, 504]]);
         expect((yield* readMailboxSlice(service, from, f.cut, subscriber)).damage).toBe(504);
       }),
     unfiltered
   );
 });
 
-test("a partial guard is a refusal and a retry checks the same old proof again", async () => {
-  let interrupted = true;
-  const requestSummary = recording();
-  const f = fixture({
-    cutAt: 505,
-    entries: [mail(8, uid(1))],
-    override: ({ kind, start }) =>
-      kind === "changes" && start === 505 && interrupted ? new Response("[[") : undefined,
-  });
-  await f.run(
-    (service) =>
-      Effect.gen(function* () {
-        const { check } = wake(service);
-        yield* check(504);
-        f.requests.length = 0;
-        expect((yield* Effect.flip(check(505))).message).toBe(
-          "Fluree returned an invalid response."
+test.each(["malformed", "interrupted"] as const)(
+  "after a %s guard the retry checks the original index boundary",
+  async (failure) => {
+    const sibling = mail(9, uid(2), "other/sibling");
+    let caughtUp = false;
+    let failGuard = true;
+    let bodyCancelled = false;
+    const stalled = Promise.withResolvers<void>();
+    const f = fixture({
+      cutAt: 505,
+      entries: [mail(8, uid(1)), sibling],
+      // The previous visit had reached t=504 with the index still through t=503.
+      // Only its closed sibling's route changes at t=504. No new type can reveal that edit.
+      routeEdits: [route(sibling.message.id, "other/sibling", 504, false)],
+      routeVisible: ([, , , t]) => t !== 504 || caughtUp,
+      override: ({ kind }) => {
+        if (!failGuard || (kind !== "changes" && kind !== "guarded")) return;
+        if (failure === "malformed") return new Response("[[");
+        let sent = false;
+        return new Response(
+          new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                if (!sent) {
+                  sent = true;
+                  controller.enqueue(new Uint8Array([91]));
+                  return;
+                }
+                stalled.resolve();
+                return new Promise<void>(() => {});
+              },
+              cancel() {
+                bodyCancelled = true;
+              },
+            },
+            { highWaterMark: 0 }
+          )
         );
-        expect(f.ranges("carrier")).toEqual([]);
-        interrupted = false;
-        expect((yield* check(505)).map((x) => x.end)).toEqual([8]);
-        expect(f.ranges("changes")).toEqual([
-          [505, 505],
-          [505, 505],
-        ]);
-        expect(f.ranges("carrier")).toEqual([[504, 505]]);
-      }),
-    { ...unfiltered, requestSummary }
-  );
-  expect(firstBin(requestSummary, "route_changes")).toEqual([2, 2, 0, 0, 0, 1, 1, 0]);
-  expect(firstBin(requestSummary, "targeted_routes")).toEqual([1, 1, 0, 0, 0, 1, 0, 0]);
-});
+      },
+    });
+    await f.run(
+      (service) =>
+        Effect.gen(function* () {
+          const { check } = wake(service);
+          f.current.head = 504;
+          expect((yield* check(504, address, "standing", 503)).map(({ end }) => end)).toEqual([8]);
+          expect(f.ranges("signed")).toEqual([[4, 504]]);
+          f.current.head = 505;
+          caughtUp = true;
+          f.requests.length = 0;
+
+          if (failure === "malformed") {
+            expect((yield* Effect.flip(check(505))).message).toBe(
+              "Fluree returned an invalid response."
+            );
+          } else {
+            const fiber = yield* Effect.forkChild(check(505));
+            const readingBody = yield* Effect.raceFirst(
+              Effect.promise(() => stalled.promise).pipe(Effect.as(true)),
+              Fiber.await(fiber).pipe(Effect.as(false))
+            ).pipe(
+              Effect.timeoutOrElse({ duration: "3 seconds", orElse: () => Effect.succeed(false) })
+            );
+            yield* Fiber.interrupt(fiber);
+            expect(readingBody).toBe(true);
+            expect(Exit.hasInterrupts(yield* Fiber.await(fiber))).toBe(true);
+            expect(bodyCancelled).toBe(true);
+          }
+          expect(f.guardRanges()).toEqual([[504, 505]]);
+          expect(f.requests).toHaveLength(1);
+
+          failGuard = false;
+          const error = yield* Effect.flip(check(505));
+          expect(error.message).toContain("t=9 ");
+          expect(f.guardRanges()).toEqual([
+            [504, 505],
+            [504, 505],
+          ]);
+          expect(f.carrierRanges()).toContainEqual([4, 505]);
+          expect((yield* readMailboxSlice(service, from, f.cut, subscriber)).damage).toBe(9);
+        }),
+      unfiltered
+    );
+  }
+);

@@ -24,17 +24,19 @@ const open = async ({
   readonly reuseUnchangedNativeActivity?: boolean;
   readonly unfilteredHistory?: boolean;
 } = {}) => {
-  const server = await startFileFlureeServer();
+  const server = await startFileFlureeServer(undefined, options.unfilteredHistory ? 1 : undefined);
   const config = server.freshLedger("native-proof");
   const transport = {
     omitCommitId: false,
+    omitIndexId: false,
     fault: "none" as
       | "none"
       | "presence_error"
       | "presence_large"
       | "command_damage"
       | "command_future"
-      | "command_error",
+      | "command_error"
+      | "mailbox_error",
     presenceBytes: undefined as number | undefined,
     commandBytes: undefined as number | undefined,
     inspect: undefined as ((url: URL) => Response | undefined) | undefined,
@@ -81,15 +83,27 @@ const open = async ({
         return Response.json([["urn:agent-bus:command:fixture", null, null]]);
       if (commands && path.includes("@commit:") && transport.fault === "command_error")
         return new Response(null, { status: 503 });
+      if (
+        Array.isArray(select) &&
+        select.includes("?isType") &&
+        select.includes("?json") &&
+        transport.fault === "mailbox_error"
+      )
+        return new Response(null, { status: 503 });
     }
     const response = await server.fetch(input, init);
     if (commands && transport.fault === "command_future" && response.ok) {
       const rows = (await response.json()) as Array<[string, string, number]>;
       return Response.json(rows.map(([subject, json]) => [subject, json, Number.MAX_SAFE_INTEGER]));
     }
-    if (transport.omitCommitId && path.startsWith("/v1/fluree/info/") && response.ok) {
+    if (
+      (transport.omitCommitId || transport.omitIndexId) &&
+      path.startsWith("/v1/fluree/info/") &&
+      response.ok
+    ) {
       const info = (await response.json()) as Record<string, unknown>;
-      delete info.commitId;
+      if (transport.omitCommitId) delete info.commitId;
+      if (transport.omitIndexId) delete info.indexId;
       return Response.json(info);
     }
     const bytes = scopedPresence
@@ -135,7 +149,13 @@ const open = async ({
   const requestSummary = makeRequestSummary(time, () => time);
   if (requestSummary === undefined) throw new Error("The history-count fixture failed to start.");
   const store = layerFluree(config, { requestSummary, ...options });
-  const faults = { log: false, position: false, seenCommit: undefined as string | undefined };
+  const faults = {
+    log: false,
+    position: false,
+    seenCommit: undefined as string | undefined,
+    closingIncarnation: false,
+    confirming: false,
+  };
   const controlled = Layer.effect(
     Ledger,
     Effect.map(Ledger, (base) =>
@@ -143,6 +163,18 @@ const open = async ({
         ...base,
         changes: changes ?? base.changes,
         nativeCommitFor: (cut) => faults.seenCommit ?? base.nativeCommitFor?.(cut),
+        sourceCommitAt: (cut) =>
+          Effect.suspend(() => {
+            if (!faults.closingIncarnation) return base.sourceCommitAt(cut);
+            faults.confirming = true;
+            return base.sourceCommitAt(cut).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  faults.confirming = false;
+                })
+              )
+            );
+          }),
         log: (t, presenceCut) =>
           faults.log
             ? Effect.fail(new LedgerError({ message: "unavailable standing" }))
@@ -195,6 +227,19 @@ const open = async ({
     );
   const read = (address: string) => bus((service) => service.take(address, session(address)));
   const run = (address: string) => runtime.runPromise(delivery(address));
+  const info = async () => {
+    const response = await server.fetch(
+      `${config.url}/v1/fluree/info/${encodeURIComponent(config.ledger)}`,
+      { headers: { authorization: `Bearer ${config.token}` } }
+    );
+    expect(response.ok).toBe(true);
+    return (await response.json()) as {
+      readonly t: number;
+      readonly commitId: string;
+      readonly indexId?: string;
+      readonly ledger: { readonly "index-t": number };
+    };
+  };
   const cut = async () => {
     const {
       cut: observed,
@@ -211,19 +256,26 @@ const open = async ({
         };
       })
     );
-    const response = await server.fetch(
-      `${config.url}/v1/fluree/info/${encodeURIComponent(config.ledger)}`,
-      {
-        headers: { authorization: `Bearer ${config.token}` },
-      }
-    );
-    expect(response.ok).toBe(true);
-    const info = (await response.json()) as { t?: number; commitId?: string };
     // Check the unmodified server separately from the evidence supplied to the reader.
-    expect(info.t).toBe(observed.head);
-    expect(info.commitId).toBe(native);
+    const tip = await info();
+    expect(tip.t).toBe(observed.head);
+    expect(tip.commitId).toBe(native);
     expect(witnessed).toBe(transport.omitCommitId ? undefined : native);
     return { ...observed, native };
+  };
+  const indexedCut = async () => {
+    let tip = await info();
+    const head = tip.t;
+    for (let n = 0; n < 100 && tip.ledger["index-t"] !== head; n++) {
+      await Bun.sleep(50);
+      tip = await info();
+    }
+    expect(tip.ledger["index-t"]).toBe(head);
+    expect(tip.indexId).toMatch(/^b[a-z2-7]+$/);
+    const observed = await cut();
+    expect(observed.head).toBe(head);
+    expect(observed.native).toBe(tip.commitId);
+    return observed;
   };
   const history = () =>
     requestSummary
@@ -245,6 +297,7 @@ const open = async ({
     run,
     read,
     cut,
+    indexedCut,
     history,
     faults,
     stop,
@@ -304,8 +357,8 @@ test("a pending wait refuses the next read after a failed provider restart", asy
   }
 }, 30_000);
 
-test("native reuse never carries an empty hint or a nonempty proof into a different native history at the same height", async () => {
-  const f = await open();
+test("indexed empty and nonempty proofs are replaced after a same-height restore", async () => {
+  const f = await open({ unfilteredHistory: true });
   try {
     const { cursor: aPosition } = await f.join(a);
     const { cursor: bPosition } = await f.join(b, ["proof"]);
@@ -321,19 +374,24 @@ test("native reuse never carries an empty hint or a nonempty proof into a differ
     await f.server.coldCopy("before-messages");
     const old = await f.send([b], "old branch");
     await f.send(["codex/proof-unrelated"], "same-height filler");
-    const original = await f.cut();
+    const original = await f.indexedCut();
+    const emptyStart = f.history();
     expect(await f.run(a)).toBeUndefined();
+    expect(f.history() - emptyStart).toBeGreaterThan(0);
+    const emptyWarm = f.history();
+    expect(await f.run(a)).toBeUndefined();
+    expect(f.history() - emptyWarm).toBe(0);
     const before = f.history();
     expect(await f.run(b)).toEqual({ eligible: [old], unread: [old], cursor: bPosition });
-    const cold = f.history() - before;
+    expect(f.history() - before).toBeGreaterThan(0);
     const warmStart = f.history();
     expect(await f.run(b)).toEqual({ eligible: [old], unread: [old], cursor: bPosition });
-    expect(f.history() - warmStart).toBeLessThan(cold);
+    expect(f.history() - warmStart).toBe(0);
 
     await f.server.openCopy("before-messages");
     const nextA = await f.send([a], "new direct");
     const nextB = await f.send(["#proof"], "new pierce", [b]);
-    const restored = await f.cut();
+    const restored = await f.indexedCut();
     expect(restored.head).toBe(original.head);
     expect(restored.incarnation).toBe(original.incarnation);
     expect(restored.native).not.toBe(original.native);
@@ -349,7 +407,7 @@ test("native reuse never carries an empty hint or a nonempty proof into a differ
     await f.send(["codex/proof-unrelated"], "unrelated advancing head");
     const beforeAdvance = f.history();
     expect(await f.run(b)).toEqual({ eligible: [nextB], unread: [nextB], cursor: bPosition });
-    expect(f.history() - beforeAdvance).toBe(cold);
+    expect(f.history() - beforeAdvance).toBeGreaterThan(0);
     expect((await f.read(a)).map(({ id }) => id)).toEqual([nextA]);
     expect((await f.read(b)).map(({ id }) => id)).toEqual([nextB]);
   } finally {
@@ -358,7 +416,7 @@ test("native reuse never carries an empty hint or a nonempty proof into a differ
 }, 30_000);
 
 test("a missing commitId after a restore forces fresh reads at the same transaction", async () => {
-  const f = await open({ reuseUnchangedNativeActivity: true });
+  const f = await open({ reuseUnchangedNativeActivity: true, unfilteredHistory: true });
   try {
     const { cursor: emptyCursor } = await f.join(a);
     const { cursor } = await f.join(b, ["proof"]);
@@ -367,18 +425,22 @@ test("a missing commitId after a restore forces fresh reads at the same transact
     const mail = async (body: string, target: string) => {
       const id = await f.send(["#proof"], body);
       const direct = await f.send([target], "direct");
-      return { expected: { eligible: [id], unread: [id], cursor }, direct, cut: await f.cut() };
+      return {
+        expected: { eligible: [id], unread: [id], cursor },
+        direct,
+        cut: await f.indexedCut(),
+      };
     };
     const visit = f.delivery(b).pipe(Effect.provideService(NativePresenceRead, true));
     const original = await mail("old", "codex/proof-unrelated");
     expect(await f.run(a)).toBeUndefined();
     const start = f.history();
     expect(await f.runtime.runPromise(visit)).toEqual(original.expected);
-    const cold = f.history() - start;
+    expect(f.history() - start).toBeGreaterThan(0);
     const warm = f.history();
     f.queries.length = 0;
     expect(await f.runtime.runPromise(visit)).toEqual(original.expected);
-    expect(f.history() - warm).toBeLessThan(cold);
+    expect(f.history() - warm).toBe(0);
     expect(f.queries.some((q) => q.presence || q.commands)).toBe(false);
 
     await f.server.openCopy("before-mail");
@@ -387,6 +449,11 @@ test("a missing commitId after a restore forces fresh reads at the same transact
     expect(restored.cut.incarnation).toBe(original.cut.incarnation);
     expect(restored.cut.head).toBe(original.cut.head);
     expect(restored.cut.native).not.toBe(original.cut.native);
+    expect(await f.run(a)).toEqual({
+      eligible: [restored.direct],
+      unread: [restored.direct],
+      cursor: emptyCursor,
+    });
     const current = expect.stringContaining(`@t:${restored.cut.head}`);
     for (let pass = 0; pass < 2; pass++) {
       f.queries.length = 0;
@@ -394,14 +461,13 @@ test("a missing commitId after a restore forces fresh reads at the same transact
       expect(await f.runtime.runPromise(visit)).toEqual(restored.expected);
       expect(f.history() - before).toBeGreaterThan(0);
       expect(f.queries.some((q) => q.path.includes("@commit:"))).toBe(false);
-      expect(f.queries.filter((q) => q.presence)).toHaveLength(2);
-      expect(f.queries.filter((q) => q.commands).map((q) => q.path)).toEqual([current]);
+      expect(f.queries.filter((q) => q.presence).map((q) => q.path)).toEqual(
+        expect.arrayContaining([current])
+      );
+      expect(f.queries.filter((q) => q.commands).map((q) => q.path)).toEqual(
+        expect.arrayContaining([current])
+      );
     }
-    expect(await f.run(a)).toEqual({
-      eligible: [restored.direct],
-      unread: [restored.direct],
-      cursor: emptyCursor,
-    });
     f.faults.position = true;
     expect((await f.runtime.runPromise(Effect.flip(visit)))._tag).toBe("LedgerError");
     f.faults.position = false;
@@ -411,23 +477,23 @@ test("a missing commitId after a restore forces fresh reads at the same transact
   }
 }, 30_000);
 
-test("native proof reuse retains routing rather than bodies and still reads eligibility and position", async () => {
-  const f = await open();
+test("an indexed routing proof still reads current eligibility and position", async () => {
+  const f = await open({ unfilteredHistory: true });
   try {
     const { cursor } = await f.join(a, ["proof"]);
     await f.join(sender);
     const ambient = await f.send(["#proof"], "a".repeat(23_000));
     const direct = [await f.send([a], "b".repeat(23_000)), await f.send([a], "c".repeat(23_000))];
     const expected = { eligible: [ambient, ...direct], unread: [ambient, ...direct], cursor };
-    const before = await f.cut();
+    const before = await f.indexedCut();
     f.faults.log = true;
     const start = f.history();
     expect(await f.run(a)).toEqual({ ...expected, eligible: direct });
-    const cold = f.history() - start;
+    expect(f.history() - start).toBeGreaterThan(0);
     const warm = f.history();
     f.faults.log = false;
     expect(await f.run(a)).toEqual(expected);
-    expect(f.history() - warm).toBeLessThan(cold);
+    expect(f.history() - warm).toBe(0);
 
     f.faults.position = true;
     expect((await f.runtime.runPromise(Effect.flip(f.delivery(a))))._tag).toBe("LedgerError");
@@ -435,17 +501,82 @@ test("native proof reuse retains routing rather than bodies and still reads elig
     expect(await f.run(a)).toEqual(expected);
     expect(await f.cut()).toEqual(before);
     await f.send(["codex/proof-unrelated"], "advance before native delivery");
+    await f.indexedCut();
     const codex = fakeCodex();
     const holds: Holds = new Map();
     const cycle = deliverOnce(codex.openQueue, codex.daemon, holds);
     const first = f.history();
     await f.runtime.runPromise(cycle);
     expect(codex.adds()).toBe(1);
-    const wakeHistory = f.history() - first;
+    expect(f.history() - first).toBeGreaterThan(0);
     const second = f.history();
     await f.runtime.runPromise(cycle);
     expect(codex.adds()).toBe(1);
-    expect(f.history() - second).toBeLessThan(wakeHistory);
+    expect(f.history() - second).toBe(0);
+  } finally {
+    await f.stop();
+  }
+}, 30_000);
+
+test("an unknown index forces a fresh wake scan and a failed scan discards the old proof", async () => {
+  const f = await open({ unfilteredHistory: true });
+  try {
+    const { cursor } = await f.join(a);
+    await f.join(sender);
+    const id = await f.send([a], "direct");
+    const at = await f.indexedCut();
+    const expected = { eligible: [id], unread: [id], cursor };
+    expect(await f.run(a)).toEqual(expected);
+    const codex = fakeCodex();
+    const holds: Holds = new Map();
+    const cycle = deliverOnce(codex.openQueue, codex.daemon, holds);
+    const warm = f.history();
+    await f.runtime.runPromise(cycle);
+    expect(f.history() - warm).toBe(0);
+    expect(codex.adds()).toBe(1);
+
+    f.transport.omitIndexId = true;
+    f.transport.fault = "mailbox_error";
+    const failed = f.history();
+    expect((await f.runtime.runPromise(Effect.flip(f.delivery(a))))._tag).toBe("LedgerError");
+    expect(f.history() - failed).toBeGreaterThan(0);
+
+    f.transport.fault = "none";
+    f.transport.omitIndexId = false;
+    const recovered = f.history();
+    expect(await f.run(a)).toEqual(expected);
+    expect(f.history() - recovered).toBeGreaterThan(0);
+
+    f.transport.omitIndexId = true;
+    for (let pass = 0; pass < 2; pass++) {
+      const start = f.history();
+      await f.runtime.runPromise(cycle);
+      expect(f.history() - start).toBeGreaterThan(0);
+      expect(codex.adds()).toBe(1);
+      expect(codex.waiting(session(a))).toHaveLength(1);
+    }
+    expect(await f.cut()).toEqual(at);
+  } finally {
+    await f.stop();
+  }
+}, 30_000);
+
+test("filtered empty reads and wakes rescan history at the same cut", async () => {
+  const f = await open();
+  try {
+    await f.join(a);
+    await f.join(sender);
+    await f.send([b], "unrelated");
+    const at = await f.cut();
+    for (let pass = 0; pass < 2; pass++) {
+      const beforeRead = f.history();
+      expect(await f.read(a)).toEqual([]);
+      expect(f.history() - beforeRead).toBeGreaterThan(0);
+      const beforeWake = f.history();
+      expect(await f.run(a)).toBeUndefined();
+      expect(f.history() - beforeWake).toBeGreaterThan(0);
+    }
+    expect(await f.cut()).toEqual(at);
   } finally {
     await f.stop();
   }
@@ -463,51 +594,44 @@ test("each warm Codex visit confirms authority before posting and removing a nud
     const prime = () =>
       f.runtime.runPromise(f.delivery(a).pipe(Effect.provideService(NativePresenceRead, true)));
     const check = async (refuse: boolean) => {
-      const before = await f.cut();
-      const trace: string[] = [];
-      const target = "t:" + before.head;
-      let confirmations = 0;
+      const before = await f.indexedCut();
+      let resolvedTip = false;
+      let replaced = false;
       const previous = structuredClone(holds);
       const opened = codex.state.opened;
+      f.faults.closingIncarnation = refuse;
       f.transport.inspect = (url) => {
-        if (url.pathname.includes("/info/")) trace.push("info");
-        if (!url.pathname.includes("/show/")) return undefined;
+        if (!f.faults.confirming || !url.pathname.includes("/show/")) return undefined;
         const at = url.searchParams.get("commit") ?? "";
-        trace.push(at);
-        if (at === target) confirmations++;
-        // Only the closing incarnation check after final confirmation sees a replacement.
-        if (refuse && confirmations === 3 && at === "t:1") return Response.json({ id: "changed" });
+        if (at === `t:${before.head}`) resolvedTip = true;
+        // The commit is correct. The provider changes before confirmation finishes.
+        if (resolvedTip && at === "t:1") {
+          replaced = true;
+          return Response.json({ id: "changed" });
+        }
         return undefined;
       };
       try {
         await f.runtime.runPromise(cycle);
       } finally {
         f.transport.inspect = undefined;
+        f.faults.closingIncarnation = false;
       }
-      const presence = ["t:1", "info", target, "t:1"];
-      expect(trace).toEqual([
-        ...presence, // discovery
-        ...presence, // locked holder
-        "t:1",
-        "info",
-        "t:1",
-        "info", // mailbox position
-        "t:1",
-        target,
-        "t:1", // final authority
-      ]);
+      expect(replaced).toBe(refuse);
       if (refuse) {
         expect(codex.state.opened).toBe(opened);
         expect(holds).toEqual(previous);
       }
       expect(await f.cut()).toEqual(before);
     };
+    await f.indexedCut();
     expect(await prime()).toEqual({ eligible: [sent], unread: [sent], cursor });
     await check(true);
     expect(codex.adds()).toBe(0);
     await check(false);
     expect(codex.waiting(session(a))).toHaveLength(1);
     expect((await f.read(a)).map(({ id }) => id)).toEqual([sent]);
+    await f.indexedCut();
     expect(await prime()).toBeUndefined();
     await check(true);
     expect(codex.waiting(session(a))).toHaveLength(1);
@@ -520,7 +644,7 @@ test("each warm Codex visit confirms authority before posting and removing a nud
 }, 30_000);
 
 test("native wake proofs share one byte budget across inboxes", async () => {
-  const f = await open();
+  const f = await open({ unfilteredHistory: true });
   try {
     const { cursor: aPosition } = await f.join(a);
     const { cursor: bPosition } = await f.join(b);
@@ -531,7 +655,7 @@ test("native wake proofs share one byte budget across inboxes", async () => {
     expect(Buffer.byteLength(JSON.stringify(moderate), "utf8")).toBeGreaterThan(64 * 1024);
     const first = await f.send([a, ...moderate], "first wide route");
     const second = await f.send([b, ...moderate], "second wide route");
-    const originalCut = await f.cut();
+    const originalCut = await f.indexedCut();
     const aReply = { eligible: [first], unread: [first], cursor: aPosition };
     const bReply = { eligible: [second], unread: [second], cursor: bPosition };
     const count = async (address: string, reply: typeof aReply) => {
@@ -539,30 +663,26 @@ test("native wake proofs share one byte budget across inboxes", async () => {
       expect(await f.run(address)).toEqual(reply);
       return f.history() - before;
     };
-    const coldA = await count(a, aReply);
-    const coldB = await count(b, bReply);
-    for (const [address, reply, cold] of [
-      [a, aReply, coldA],
-      [b, bReply, coldB],
-    ] as const) {
-      const warm = await count(address, reply);
-      expect(warm).toBeLessThan(cold);
-    }
+    expect(await count(a, aReply)).toBeGreaterThan(0);
+    expect(await count(b, bReply)).toBeGreaterThan(0);
+    expect(await count(a, aReply)).toBe(0);
+    expect(await count(b, bReply)).toBe(0);
     expect(await f.cut()).toEqual(originalCut);
 
     // Each inbox still fits individually. Together they exceed the process-wide cap.
     const wide = routes(1_100);
     const third = await f.send([a, ...wide], "advancing first route");
     const fourth = await f.send([b, ...wide], "advancing second route");
-    const nextCut = await f.cut();
+    const nextCut = await f.indexedCut();
     expect(nextCut.head).toBeGreaterThan(originalCut.head);
     const aExpanded = { eligible: [first, third], unread: [first, third], cursor: aPosition };
     const bExpanded = { eligible: [second, fourth], unread: [second, fourth], cursor: bPosition };
-    const expandedColdA = await count(a, aExpanded);
-    const expandedColdB = await count(b, bExpanded);
-    const expandedWarmA = await count(a, aExpanded);
-    expect(await count(b, bExpanded)).toBe(expandedColdB);
-    expect(expandedWarmA).toBeLessThan(expandedColdA);
+    expect(await count(a, aExpanded)).toBeGreaterThan(0);
+    expect(await count(a, aExpanded)).toBe(0);
+    expect(await count(b, bExpanded)).toBeGreaterThan(0);
+    expect(await count(b, bExpanded)).toBe(0);
+    expect(await count(a, aExpanded)).toBeGreaterThan(0);
+    expect(await count(a, aExpanded)).toBe(0);
     expect(await f.cut()).toEqual(nextCut);
   } finally {
     await f.stop();
@@ -643,8 +763,10 @@ test("native delivery reuses one CID-bound presence across peers and refreshes a
       expect.stringContaining(`@commit:${before.native}`),
     ]);
     f.queries.length = 0;
+    const warm = f.history();
     await f.runtime.runPromise(initialCycle);
     expect(first.adds()).toBe(1);
+    expect(f.history() - warm).toBeGreaterThan(0);
     expect(f.queries.filter(({ commands }) => commands)).toHaveLength(0);
     expect(f.queries.filter(({ presence }) => presence)).toEqual([]);
 
@@ -881,14 +1003,15 @@ const checkClaudeHolder = async (unfilteredHistory: boolean) => {
     );
     if (prior === undefined) throw new Error("The Claude holder was not established.");
     await f.send(["#proof"], "ambient");
-    const at = await f.cut();
+    const at = await (unfilteredHistory ? f.indexedCut() : f.cut());
     f.queries.length = 0;
     await f.runtime.runPromise(f.delivery(a).pipe(Effect.provideService(NativePresenceRead, true)));
     expect(f.queries.some((q) => q.commands)).toBe(true);
     await f.bus((bus) =>
       bus.publish({ from: a, session: session(a), to: [sender], body: "direct" })
     );
-    expect((await f.cut()).head).toBe(at.head + 1);
+    const next = await (unfilteredHistory ? f.indexedCut() : f.cut());
+    expect(next.head).toBe(at.head + 1);
     const wake = () => f.bus((bus) => bus.wake(session(sender), 3, true));
     for (let pass = 0; pass < 2; pass++) {
       f.queries.length = 0;
@@ -900,12 +1023,12 @@ const checkClaudeHolder = async (unfilteredHistory: boolean) => {
       if (unfilteredHistory) {
         // A routing hit still validates the receipt under the address lock, at this pass's cut.
         expect(f.queries.filter((q) => q.receipt).map((q) => q.path)).toEqual([
-          expect.stringMatching(new RegExp(`@t:${at.head + 1}$`)),
+          expect.stringMatching(new RegExp(`@t:${next.head}$`)),
         ]);
         expect(f.queries.some((q) => q.receiptType)).toBe(false);
         if (pass === 0) expect(f.history() - history).toBeGreaterThan(0);
         else expect(f.history() - history).toBe(0);
-      }
+      } else expect(f.history() - history).toBeGreaterThan(0);
     }
     if (unfilteredHistory) {
       f.transport.omitCommitId = true;
@@ -915,7 +1038,7 @@ const checkClaudeHolder = async (unfilteredHistory: boolean) => {
       expect(f.queries.filter((q) => q.presence)).toHaveLength(2);
       expect(f.queries.some((q) => q.path.includes("@commit:"))).toBe(false);
       expect(f.queries.filter((q) => q.receipt).map((q) => q.path)).toEqual([
-        expect.stringContaining(`@t:${at.head + 1}`),
+        expect.stringContaining(`@t:${next.head}`),
       ]);
       expect(f.history() - history).toBeGreaterThan(0);
     }

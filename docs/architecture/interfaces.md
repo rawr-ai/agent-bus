@@ -695,7 +695,7 @@ Files in the state directory that the code reads:
 | `fluree-token` | `serve` | The bearer token for the bus's Fluree server, trimmed. Absent means no `Authorization` header is sent. Never logged |
 | `.serve-binding-v1` | `serve`, `verify-serve-binding`, `bind-existing-ledger` | Immutable private record of the local installation, configured origin and ledger, genesis CID, ownership-era commit number and an exact history anchor. This is a history floor, not a mailbox position or a recovery freshness receipt. It contains no credential |
 
-`batchUnfilteredMailboxHistory` is an optional top-level Boolean in `config.json`, read by `serve` at startup. The default is `false`. Set it to `true` only when the configured Fluree ledger, credential and query path provide unrestricted mailbox history and complete JSON-LD range responses at every eligible endpoint. The setting also enables [guarded reuse of routing evidence for Codex delivery and Claude hook waits](delivery.md#reusing-a-native-mailbox-scan) and limits the shared empty-scan hint to its exact commit. The setting records the operator's assertion. `serve` trusts it and performs no policy check. Re-establish the assertion after a restore or a change to the provider, endpoint, credential or effective policy. [Mailbox reads](messaging.md#reading-and-cursors) · [Fluree history visibility](../platforms/fluree.md#mailbox-history-visibility)
+`batchUnfilteredMailboxHistory` is an optional top-level Boolean in `config.json`, read by `serve` at startup. The default is `false`. Set it to `true` only when the configured Fluree ledger, credential and query path provide unrestricted mailbox history and complete JSON-LD range responses at every eligible endpoint. The setting also enables combined mailbox projections and [guarded reuse of routing and empty-scan evidence](delivery.md#reusing-a-native-mailbox-scan). With the default setting, each Fluree visit reads the mailbox history afresh. The setting records the operator's assertion. `serve` trusts it and performs no policy check. Re-establish the assertion after a restore or a change to the provider, endpoint, credential or effective policy. [Mailbox reads](messaging.md#reading-and-cursors) · [Fluree history visibility](../platforms/fluree.md#mailbox-history-visibility)
 
 `reuseUnchangedNativeActivity` is a separate optional top-level Boolean. It defaults to `false`. At startup, `serve` treats `true` as the operator's assertion that every eligible endpoint serves a dedicated Bus ledger with a stable, unfiltered default graph, complete unfiltered commit details, and no inference, graph union or external visibility changes. Keep it off when any reader can see a filtered commit or a derived activity fact. Quiesce the service before changing the provider, ledger, credentials, policy or graph semantics and establish those guarantees again before enabling it. Matching a commit's counts alone cannot establish visibility. [Delivery](delivery.md) · [Commit details](../platforms/fluree.md#query-limits)
 
@@ -802,6 +802,8 @@ Why addresses have owners, why `session` is an argument and optional in the sche
 - [Bun: runtime and TOML](../platforms/bun.md#runtime-and-toml): exact-runtime selection and caller-directory configuration.
 
 ## History
+
+- [Checking mailbox evidence across index publication](../frames/mailbox-history-evidence.md) records the visibility and performance trade-offs.
 
 - [Conversation inbox](../frames/conversation-inbox.md): why the ordinary result omits origin and the native wake omits repeated procedure.
 

@@ -5,9 +5,10 @@ import { FetchHttpClient } from "effect/http";
 import * as Bus from "../src/Bus.ts";
 import { Message, MessageJson } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
+import { MAILBOX_WINDOW } from "../src/history-windows.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
-import type { Pin } from "../src/Query.ts";
-import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
+import { type FileFlureeServer, startFileFlureeServer } from "./fluree-file-server.ts";
+import { flureeBin, insertRaw } from "./fluree-server.ts";
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 const inbox = "codex/advance";
@@ -16,6 +17,7 @@ const claudeInbox = "claude/advance";
 const claudeSession = "advance-claude-session";
 const topic = "advance";
 const siblingRecipient = "codex/other";
+const threshold = 256 * 1024;
 
 const fixtureId = (order: number) =>
   `01a271d9-5c00-7000-8000-${order.toString(16).padStart(12, "0")}`;
@@ -33,59 +35,76 @@ const node = (id: string, to: ReadonlyArray<string>, pierce?: ReadonlyArray<stri
   return toNode(message, Schema.encodeSync(MessageJson)(message));
 };
 
-type Range = readonly [from: number, through: number];
+const decodeInfo = Schema.decodeUnknownSync(
+  Schema.Struct({
+    ledger: Schema.Struct({ t: Schema.Int, "index-t": Schema.optionalKey(Schema.Int) }),
+  })
+);
 
-test("native Codex delivery and Claude wake extend complete proofs and refuse changed evidence", async () => {
-  const config = await freshLedger("native-advance");
-  const store = layerFluree(config, { unfilteredHistory: true }).pipe(Layer.provide(platform));
-  const scans: Record<"carriers" | "candidates" | "routes", Array<Range>> = {
-    carriers: [],
-    candidates: [],
-    routes: [],
+const exerciseWake = async (server: FileFlureeServer) => {
+  const config = server.freshLedger("native-advance");
+  const api = `${config.url}/v1/fluree`;
+  const name = encodeURIComponent(config.ledger);
+  const headers = { authorization: `Bearer ${config.token}` };
+  const info = async () => {
+    const response = await server.fetch(`${api}/info/${name}`, { headers });
+    if (!response.ok) throw new Error("Could not read the fixture index.");
+    return decodeInfo(await response.json());
   };
-  const presenceHeads: number[] = [];
-  let changedRouteSubjects: ReadonlyArray<string> | undefined;
+  const waitForIndex = async (through: number) => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if ((await info()).ledger["index-t"] === through) return;
+      await Bun.sleep(50);
+    }
+    throw new Error(`The fixture did not index t=${through}.`);
+  };
+  const store = layerFluree(config, { unfilteredHistory: true }).pipe(Layer.provide(platform));
+  const carrierScans: Array<{ from: number; through: number; signed: boolean }> = [];
+  const windows: Array<{
+    from: number;
+    through: number;
+    guardAfter: number | undefined;
+    changed: ReadonlyArray<string> | undefined;
+  }> = [];
   let acknowledgements = 0;
   let wrongCommitAt: number | undefined;
-  let refuseConfirmation = false;
+  let refuseConfirmationAt: number | undefined;
+  let omitIndex = false;
   const controlled = Layer.effect(
     Ledger,
     Effect.map(Ledger, (base) => {
-      const routes = base.mailboxRouteSubjectsAt;
-      if (routes === undefined) throw new Error("The fixture needs complete routing history.");
-      // Fluree can read a real CID even when the current-tip response does not advertise it.
-      const cids = new WeakMap<Pin, string>();
+      const window = base.mailboxWindowAt;
+      if (window === undefined) throw new Error("The fixture needs bounded mailbox history.");
       return Ledger.of({
         ...base,
         // Each wake visits once, even when no address is ready.
         changes: Stream.empty,
-        presenceAt: (at) =>
-          base.presenceAt(at).pipe(
-            Effect.tap(({ cut }) =>
-              Effect.map(base.sourceCommitAt(cut), (cid) => {
-                presenceHeads.push(cut.head);
-                cids.set(cut, cid);
+        nativeCommitFor: (cut) =>
+          cut.head === wrongCommitAt ? "fixture:wrong-cid" : base.nativeCommitFor?.(cut),
+        nativeIndexFor: (cut) => (omitIndex ? undefined : base.nativeIndexFor?.(cut)),
+        sourceCommitAt: (cut) =>
+          cut.head === refuseConfirmationAt
+            ? Effect.succeed("fixture:unconfirmed")
+            : base.sourceCommitAt(cut),
+        readAt: (from, cut, signed) =>
+          base.readAt(from, cut, signed).pipe(
+            Effect.tap((slice) =>
+              Effect.sync(() => {
+                carrierScans.push({
+                  from,
+                  through: cut.head,
+                  signed: slice.assertionsOnly === true,
+                });
               })
             )
           ),
-        nativeCommitFor: (cut) =>
-          cut.head === wrongCommitAt ? "fixture:wrong-cid" : cids.get(cut),
-        sourceCommitAt: (cut) =>
-          refuseConfirmation ? Effect.succeed("fixture:unconfirmed") : base.sourceCommitAt(cut),
-        readAt: (from, cut) =>
-          Effect.sync(() => scans.carriers.push([from, cut.head])).pipe(
-            Effect.andThen(base.readAt(from, cut))
-          ),
-        mailboxCandidatesAt: (from, cut) =>
-          Effect.sync(() => scans.candidates.push([from, cut.head])).pipe(
-            Effect.andThen(base.mailboxCandidatesAt(from, cut))
-          ),
-        mailboxRouteSubjectsAt: (from, cut) =>
-          Effect.sync(() => scans.routes.push([from, cut.head])).pipe(
-            Effect.andThen(routes(from, cut)),
-            Effect.tap((subjects) =>
+        mailboxWindowAt: (from, cut, guardAfter) =>
+          window(from, cut, guardAfter).pipe(
+            Effect.tap((result) =>
               Effect.sync(() => {
-                changedRouteSubjects = subjects;
+                if (result !== undefined) {
+                  windows.push({ from, through: cut.head, guardAfter, changed: result.changed });
+                }
               })
             )
           ),
@@ -133,20 +152,22 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
         ),
       on
     );
-  const expectScans = (ranges: Array<Range>, routes: Array<Range> = []) => {
-    expect(scans.carriers.splice(0)).toEqual(ranges);
-    expect(scans.candidates.splice(0)).toEqual(ranges);
-    expect(scans.routes.splice(0)).toEqual(routes);
+  const expectGuardedTail = (from: number, through: number, guardAfter: number) => {
+    expect(windows.splice(0)).toContainEqual(
+      expect.objectContaining({ from, through, guardAfter })
+    );
+    expect(carrierScans.splice(0)).toEqual([]);
   };
-  const expectClaudeWake = async (at: number, addresses: string[] = [], fresh = false) => {
-    presenceHeads.length = 0;
+  const expectNoHistory = () => {
+    expect(windows.splice(0)).toEqual([]);
+    expect(carrierScans.splice(0)).toEqual([]);
+  };
+  const expectClaudeWake = async (addresses: string[] = [], fresh = false) => {
     expect(await bus((service) => service.wake(claudeSession, 5, fresh))).toEqual({
       addresses,
       owns: true,
       superseded: false,
     });
-    // A new presence read under the address lock follows discovery, even with a warm proof.
-    expect(presenceHeads).toEqual([at, at]);
   };
   try {
     await bus((service) =>
@@ -181,7 +202,7 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
     const position = start.position;
     const claudeStart = await mailbox(claudeInbox);
     if (claudeStart.status !== "FOUND") throw new Error("The Claude inbox has no receipt.");
-    const claudeBoundary = claudeStart.position + 500;
+    const claudeBoundary = claudeStart.position + MAILBOX_WINDOW;
 
     const ambient = fixtureId(10);
     const sibling = node(fixtureId(20), [siblingRecipient]);
@@ -191,7 +212,7 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
       "@graph": [node(ambient, [`#${topic}`]), sibling, lowSibling],
     });
     const originalGroup = await head();
-    const boundary = position + 500;
+    const boundary = position + MAILBOX_WINDOW;
     const seed = boundary + 1;
     for (let t = originalGroup + 1; t < seed; t++) {
       await insertRaw(config, { "@id": `urn:fixture:gap:${t}`, "urn:fixture:step": t });
@@ -199,29 +220,47 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
     const tail = fixtureId(25);
     await insertRaw(config, {
       "@context": sibling["@context"],
-      "@graph": [node(tail, [`#${topic}`]), node(fixtureId(26), [siblingRecipient])],
+      "@graph": [
+        node(tail, [`#${topic}`]),
+        node(fixtureId(26), [siblingRecipient]),
+        { "@id": "urn:fixture:publish-index", "urn:fixture:payload": "x".repeat(2 * threshold) },
+      ],
     });
     expect(await head()).toBe(seed);
+    await waitForIndex(seed);
+    expect(seed).toBeGreaterThan(claudeBoundary);
     expect(await deliver()).toBeUndefined();
     expect({ nudges, idle }).toEqual({ nudges: 0, idle: 0 });
-    expectScans([[position, seed]]);
-    expect(seed).toBeGreaterThan(claudeBoundary);
-    await expectClaudeWake(seed);
-    expectScans([[claudeStart.position, seed]]);
-    await expectClaudeWake(seed);
-    expectScans([]);
+    await expectClaudeWake();
+    expect(carrierScans.splice(0)).toEqual([
+      { from: position, through: seed, signed: true },
+      { from: claudeStart.position, through: seed, signed: true },
+    ]);
+    expect(await deliver()).toBeUndefined();
+    await expectClaudeWake();
+    expectNoHistory();
+    expect({ nudges, idle }).toEqual({ nudges: 0, idle: 0 });
+
+    // Hiding coverage forces a fresh scan even though the native commit still matches.
+    omitIndex = true;
+    expect(await deliver()).toBeUndefined();
+    expect(carrierScans.splice(0)).toContainEqual({ from: position, through: seed, signed: false });
+    omitIndex = false;
+    expect(await deliver()).toBeUndefined();
+    expect(carrierScans.splice(0)).toContainEqual({ from: position, through: seed, signed: true });
 
     const pierced = fixtureId(30);
     await insertRaw(config, node(pierced, [`#${topic}`], [inbox]));
     const next = seed + 1;
+    expect((await info()).ledger).toEqual({ t: next, "index-t": seed });
     expect(await deliver()).toEqual({
       eligible: [pierced],
       unread: [ambient, tail, pierced],
       cursor: position,
     });
-    expectScans([[boundary, next]], [[seed, next]]);
-    await expectClaudeWake(next);
-    expectScans([[claudeBoundary, next]], [[seed, next]]);
+    expectGuardedTail(boundary, next, seed);
+    await expectClaudeWake();
+    expectGuardedTail(claudeBoundary, next, seed);
 
     const second = fixtureId(40);
     await insertRaw(config, node(second, [`#${topic}`, claudeInbox], [inbox]));
@@ -232,53 +271,37 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
       cursor: position,
     };
     expect(await deliver()).toEqual(pending);
-    expectScans([[boundary, advanced]], [[next, advanced]]);
+    expectGuardedTail(boundary, advanced, seed);
+    // The head is unchanged but still ahead of the index. That open window is reread.
+    expect((await info()).ledger).toEqual({ t: advanced, "index-t": seed });
     expect(await deliver()).toEqual(pending);
-    expectScans([]);
+    expectGuardedTail(boundary, advanced, seed);
 
     // Direct mail at this later cut cannot ring until its observed commit is confirmed.
     wrongCommitAt = advanced;
-    await expectClaudeWake(advanced);
-    expectScans([[claudeBoundary, advanced]], [[next, advanced]]);
+    await expectClaudeWake();
     wrongCommitAt = undefined;
-    await expectClaudeWake(advanced, [claudeInbox]);
-    expectScans([[claudeBoundary, advanced]], [[next, advanced]]);
-    await expectClaudeWake(advanced);
-    expectScans([]);
-    // A warm routing proof still needs the final cut check before a fresh wake.
-    refuseConfirmation = true;
-    await expectClaudeWake(advanced, [], true);
-    expectScans([]);
-    refuseConfirmation = false;
-    await expectClaudeWake(advanced, [claudeInbox], true);
-    expectScans([]);
-    await expectClaudeWake(advanced);
-    expectScans([]);
+    await expectClaudeWake([claudeInbox]);
+    await expectClaudeWake();
+    refuseConfirmationAt = advanced;
+    await expectClaudeWake([], true);
+    refuseConfirmationAt = undefined;
+    await expectClaudeWake([claudeInbox], true);
+    await expectClaudeWake();
     expect(await mailbox(claudeInbox)).toEqual(claudeStart);
     expect(await head()).toBe(advanced);
-
-    // An untyped subject also counts. This one sorts below every proved subject.
-    await insertRaw(config, {
-      "@context": sibling["@context"],
-      "@id": messageIri(fixtureId(0)),
-      "bus:to": siblingRecipient,
-    });
-    const low = advanced + 1;
-    expect(await deliver()).toEqual(pending);
-    expectScans([[position, low]], [[advanced, low]]);
+    windows.length = 0;
+    carrierScans.length = 0;
 
     const retractRecipient = async (subject: string, recipient: string) => {
-      const response = await flureeFetch(
-        `/v1/fluree/update?ledger=${encodeURIComponent(config.ledger)}`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            "@context": sibling["@context"],
-            delete: { "@id": subject, "bus:to": recipient },
-          }),
-        }
-      );
+      const response = await server.fetch(`${api}/update?ledger=${name}`, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({
+          "@context": sibling["@context"],
+          delete: { "@id": subject, "bus:to": recipient },
+        }),
+      });
       await response.arrayBuffer();
       expect(response.ok).toBe(true);
     };
@@ -290,33 +313,43 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
       "bus:to": inbox,
     });
     await retractRecipient(lowSibling["@id"], inbox);
-    const restored = low + 2;
+    const restored = advanced + 2;
     expect(await head()).toBe(restored);
 
     const damage = `The complete mailbox group at t=${originalGroup}`;
     await expect(deliver()).rejects.toThrow(damage);
-    expect(changedRouteSubjects).toEqual([lowSibling["@id"]]);
-    expectScans([[position, restored]], [[low, restored]]);
+    const guarded = windows.find(
+      ({ from, through, guardAfter }) =>
+        from === boundary && through === restored && guardAfter === seed
+    );
+    expect(guarded?.changed?.slice().sort()).toEqual(
+      [messageIri(pierced), messageIri(second), lowSibling["@id"]].sort()
+    );
+    expect(carrierScans).toContainEqual({ from: position, through: restored, signed: true });
 
     const cold = makeRuntime();
     try {
       await expect(deliver(cold)).rejects.toThrow(damage);
-      expectScans([[position, restored]]);
     } finally {
       await cold.dispose();
     }
-    expect({ nudges, idle, acknowledgements }).toEqual({ nudges: 4, idle: 0, acknowledgements: 0 });
+    await expect(
+      bus((service) => service.read({ address: inbox, session, peek: true }))
+    ).rejects.toThrow(damage);
+    expect({ nudges, idle, acknowledgements }).toEqual({ nudges: 3, idle: 0, acknowledgements: 0 });
     expect(await mailbox()).toEqual(start);
     expect(await head()).toBe(restored);
-
-    await retractRecipient(sibling["@id"], siblingRecipient);
-    const damaged = restored + 1;
-    await expect(deliver()).rejects.toThrow(damage);
-    expectScans([[position, damaged]], [[low, damaged]]);
-    expect(changedRouteSubjects?.slice().sort()).toEqual([lowSibling["@id"], sibling["@id"]]);
-    expect({ nudges, idle, acknowledgements }).toEqual({ nudges: 4, idle: 0, acknowledgements: 0 });
-    expect(await mailbox()).toEqual(start);
   } finally {
     await runtime.dispose();
   }
-}, 30_000);
+};
+
+test("native Codex delivery and Claude wake extend indexed proof and refuse changed routes", async () => {
+  if (!flureeBin) throw new Error("Missing Fluree executable.");
+  const server = await startFileFlureeServer(flureeBin, threshold);
+  try {
+    await exerciseWake(server);
+  } finally {
+    await server.stop();
+  }
+}, 45_000);

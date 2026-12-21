@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { Message, MessageJson } from "../src/domain.ts";
+import { Message, MessageJson, Presence } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { messageTypes } from "../src/FlureeHistory.ts";
 import { ownershipEra } from "../src/FlureePresence.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
+import { readMailboxSlice } from "../src/mailbox-read.ts";
+import { advancingWakeReader } from "../src/native-wake.ts";
 import { type FileFlureeServer, startFileFlureeServer } from "./fluree-file-server.ts";
 import { flureeBin, insertRaw } from "./fluree-server.ts";
 
@@ -76,6 +78,8 @@ test("a whole message removed in one index interval stays in history after reope
     ).sort((a, b) => (a.id < b.id ? -1 : 1));
     const subjects = messages.map(({ id }) => messageIri(id));
     const nodes = messages.map((m) => toNode(m, Schema.encodeSync(MessageJson)(m)));
+    const routeOnly = { "@id": messageIri(Bun.randomUUIDv7()), "bus:to": "fixture/route-only" };
+    const expectedChanges = [...subjects, routeOnly["@id"]].sort();
     const writer = open();
     const prepare = async () => {
       const ledger = await writer.runPromise(Ledger);
@@ -85,9 +89,9 @@ test("a whole message removed in one index interval stays in history after reope
       await forceIndex("urn:earlier", (await pin()).head);
       const before = await pin();
       expect(await index()).toBe(before.head);
-      await insertRaw(config, { "@context": context, "@graph": nodes });
+      await insertRaw(config, { "@context": context, "@graph": [...nodes, routeOnly] });
       const added = await pin();
-      await remove(nodes);
+      await remove([...nodes, routeOnly]);
       const removed = await pin();
       expect([added.head, removed.head]).toEqual([before.head + 1, before.head + 2]);
       expect(await index()).toBeLessThan(added.head);
@@ -104,7 +108,9 @@ test("a whole message removed in one index interval stays in history after reope
       try {
         const ledger = await runtime.runPromise(Ledger);
         const changes = ledger.mailboxRouteSubjectsAt;
-        if (!changes || !ledger.recentRecipients) throw new Error("Missing native history.");
+        const window = ledger.mailboxWindowAt;
+        if (!changes || !window || !ledger.recentRecipients)
+          throw new Error("Missing native history.");
         expect(await runtime.runPromise(ledger.sourceCommitAt(removed))).toBe(cid);
         // The standalone type query also runs after a capacity fallback and
         // in longer scans. A bare damaged candidate does not expose its sign.
@@ -134,7 +140,7 @@ test("a whole message removed in one index interval stays in history after reope
           [added, removed],
         ] as const) {
           const changed = await runtime.runPromise(changes(from.head, cut));
-          expect(changed?.slice().sort()).toEqual(subjects);
+          expect(changed?.slice().sort()).toEqual(expectedChanges);
         }
         // Losing every routing value would still produce the damaged pairs below.
         // A read ending before the retraction must recover each original route.
@@ -162,21 +168,110 @@ test("a whole message removed in one index interval stays in history after reope
         expect(located.entries).toEqual(
           messages.map((message) => ({ message, subject: messageIri(message.id), end: added.head }))
         );
+        // The same projection must distinguish pure assertions from a transient carrier.
+        // The guard must also see an untyped subject retracted after the supplied boundary.
+        const asserted = await runtime.runPromise(window(before.head, added));
+        expect(asserted?.carriers).toEqual({
+          entries: located.entries,
+          next: added.head,
+          assertionsOnly: true,
+        });
+        expect(asserted?.candidates).toEqual(expect.arrayContaining(original));
+        expect(asserted?.candidates).toHaveLength(original.length);
+        const transient = await runtime.runPromise(window(before.head, removed, added.head));
+        expect(transient?.carriers).toEqual({ entries: located.entries, next: removed.head });
+        expect(transient?.candidates).toEqual(expect.arrayContaining(candidates));
+        expect(transient?.candidates).toHaveLength(candidates.length);
+        expect(transient?.changed?.slice().sort()).toEqual(expectedChanges);
         const plain = await runtime.runPromise(ledger.read(before.head));
         expect(plain.entries.map(({ message }) => message.id).sort()).toEqual(
           messages.map((m) => m.id)
         );
         const hints = await runtime.runPromise(ledger.recentRecipients);
-        expect(hints.slice().sort()).toEqual(messages.flatMap((m) => m.to).sort());
+        expect(hints.slice().sort()).toEqual(
+          [...messages.flatMap((m) => m.to), routeOnly["bus:to"]].sort()
+        );
       } finally {
         await runtime.dispose();
       }
     };
     await check();
     await forceIndex("urn:surviving", removed.head);
+    const published = await index();
     await check();
     await server.restart(flureeBin);
+    expect(await index()).toBe(published);
     await check();
+  } finally {
+    await server.stop();
+  }
+}, 30_000);
+
+test("a primed empty reader finds the same sibling damage as a fresh scan after publication", async () => {
+  if (!flureeBin) throw new Error("Missing Fluree executable.");
+  const server = await startFileFlureeServer(flureeBin, threshold);
+  try {
+    const { config, context, index, forceIndex, open } = fixture(server, "repeated-route");
+    const runtime = open();
+    try {
+      const ledger = await runtime.runPromise(Ledger);
+      const changes = ledger.mailboxRouteSubjectsAt;
+      if (!changes) throw new Error("Missing unrestricted history.");
+      const subscriber = {
+        address: "codex/reader",
+        joinId: "fixture",
+        presence: new Presence({ status: "joined", runtime: "codex", topics: [] }),
+      };
+      const sibling = new Message({
+        id: Bun.randomUUIDv7(),
+        ts: "2026-12-21T00:00:00.000Z",
+        from: "other/source",
+        to: ["other/recipient"],
+        kind: "message",
+        body: "sibling",
+      });
+      // Bypass the Bus vacancy guard so the later message repeats an indexed route.
+      await insertRaw(config, {
+        "@context": context,
+        "@id": messageIri(sibling.id),
+        "bus:to": sibling.to,
+      });
+      await forceIndex("urn:fixture:first", await runtime.runPromise(ledger.end));
+      const position = await index();
+      await insertRaw(config, toNode(sibling, Schema.encodeSync(MessageJson)(sibling)));
+      const { cut } = await runtime.runPromise(ledger.presenceAt());
+      const basis = { subscriber, cut, position };
+      const commit = await runtime.runPromise(ledger.sourceCommitAt(cut));
+      expect(ledger.nativeCommitFor?.(cut)).toBe(commit);
+      expect(ledger.nativeIndexFor?.(cut)?.through).toBe(position);
+      expect(position).toBeLessThan(cut.head);
+      const reader = advancingWakeReader(
+        ledger,
+        changes,
+        (p, expected) =>
+          ledger.sourceCommitAt(p).pipe(
+            Effect.map((actual) => actual === expected),
+            Effect.orElseSucceed(() => false)
+          ),
+        4096
+      );
+      expect(await runtime.runPromise(reader.pending(basis, "reader"))).toEqual({
+        entries: [],
+        damage: undefined,
+      });
+      expect(await runtime.runPromise(reader.wake(basis, "reader"))).toEqual([]);
+      expect(await index()).toBe(position);
+      await forceIndex("urn:fixture:later", cut.head);
+      expect(await runtime.runPromise(ledger.sourceCommitAt(cut))).toBe(commit);
+      const fresh = await runtime.runPromise(readMailboxSlice(ledger, position, cut, subscriber));
+      expect(fresh.damage).toBe(cut.head);
+      expect(await runtime.runPromise(reader.pending(basis, "reader"))).toEqual(fresh);
+      expect(
+        (await runtime.runPromise(Effect.flip(reader.wake(basis, "reader")))).message
+      ).toContain(`t=${cut.head} `);
+    } finally {
+      await runtime.dispose();
+    }
   } finally {
     await server.stop();
   }
