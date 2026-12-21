@@ -25,6 +25,21 @@ With 8,192 seeded messages, compare transaction 18 beneath index 276 after 256 p
 
 Times are mean first-page elapsed times over the two orders on a disposable store. The ranking includes one overflow entry. The comparison checked grouped order, scores, subject sets and page encodings. Moving a route and its stored message at transaction 277 left the old selection and original encoding visible only to the appropriate earlier query. Recheck this distinction whenever changing the planner or the index. The fixture does not establish a service latency target.
 
+## Five active participants at a historical cut
+
+The committed reader repeated the 2,560-document case on a fresh disposable store. Both query forms read the same data at transaction 11 under the same index at 14. This build of the index had a different root from the earlier timed-out trial. The expanded literal control allowed a comparison within this build. It also reproduced the earlier control's common-term ranking and first page.
+
+| Term | Matches | Ranked rows | First page | One table, ms | Expanded literals, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Common | 1,160 | 1,001 | 35 | 18.76 | 22.13 |
+| Rare | 4 | 4 | 4 | 14.51 | 14.65 |
+| Two tokens | 128 | 128 | 35 | 15.02 | 14.99 |
+| Absent | 0 | 0 | 0 | 10.48 | 10.33 |
+
+Each time is the mean of two first-page calls in opposite orders. Within each group, every ordered score, contributing subject set and page matched. The rare term selected four entries across five encodings. The common ranking included its overflow row. The reader returned in 2.46 ms when interrupted before the rank response headers. Provider CPU was 2.08 ms over the next 1.25 seconds, compared with 1.29 ms in a separate idle interval. This does not measure all work that might outlive a caller.
+
+The [ranking gateway check](../../test/search-selection.test.ts) detects the former wide fallback by checking for two named predicates on a five-participant request. The [query tests](../../test/query.test.ts) check actual answers. Recheck cost on a disposable store after a planner change. A passing query-shape check alone cannot establish performance.
+
 ## Moved into current docs
 
 - [x] The [saved query](../architecture/interfaces.md#bus_run_query) keeps its arguments and result contract. The public tool descriptions still apply.
