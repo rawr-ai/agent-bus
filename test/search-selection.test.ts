@@ -131,6 +131,34 @@ const runtimeOf = (gateway: typeof QueryGateway.Service, policy: Policy = PROCES
 
 const ids = (rows: ReadonlyArray<{ readonly id: string }>) => rows.map((row) => row.id);
 
+test("a five-participant ranking looks up named text properties", async () => {
+  const queries: Array<Json> = [];
+  const runtime = runtimeOf({
+    ...stubLedger(0).gateway,
+    jsonld: (_t, query) =>
+      Effect.sync(() => {
+        queries.push(query);
+        return [];
+      }),
+  });
+  try {
+    const participants = ["codex/a", "codex/b", "codex/c", "codex/d", "codex/e"];
+    const args = { text: "kiwi", participants, limit: 35 };
+    await runtime.runPromise(search.run(args, { t: HEAD - 3 }, undefined));
+    // A variable predicate can reopen a historical scan per subject. Only keys distinguish
+    // the two named lookups from a table that supplies the same names as values.
+    const keys = new Set<string>();
+    JSON.stringify(queries[0]?.where, (key, value: unknown) => {
+      keys.add(key);
+      return value;
+    });
+    expect(keys.has("bus:body")).toBe(true);
+    expect(keys.has("bus:subject")).toBe(true);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
 test("a traversal evaluates its ranking once, and limit-1 pages are that ranking exactly", async () => {
   const ledger = stubLedger(12);
   const runtime = ManagedRuntime.make(
