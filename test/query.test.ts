@@ -14,13 +14,12 @@ import { Clock, Context, Duration, Effect, Layer, ManagedRuntime, Schema } from 
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import * as Bus from "../src/Bus.ts";
-import { CATALOGUE_VERSION, search } from "../src/catalogue.ts";
+import { CATALOGUE_VERSION } from "../src/catalogue.ts";
 import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { operationNames } from "../src/query-contract.ts";
-import * as Selections from "../src/RankedSelections.ts";
 import * as Serve from "../src/serve.ts";
 import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
 import { READABLE_PREDICATES, runSparql } from "../src/sparql.ts";
@@ -946,7 +945,9 @@ describe("entries", () => {
     const offsetOf = (cursor: string) =>
       JSON.parse(Buffer.from(cursor.slice(4), "base64url").toString()).p.offset as number;
     for (const limit of [1, 2]) {
-      const pages = await bus.all("search", { text: "kiwi", participants: [a, b], limit }, pinned);
+      // Three absent tokens must leave the same ordered selection and damage across pages.
+      const participants = limit === 1 ? [a, b] : ["?p", "codex/absent", 'codex/"b"', a, b];
+      const pages = await bus.all("search", { text: "kiwi", participants, limit }, pinned);
       expect(rowsOf(pages)).toEqual(narrowedTo([a, b]));
       expect(ids(rowsOf(pages))).not.toContain(multi.id);
       expect(pages.map((page) => page.damaged).reduce((x: number, y: number) => x + y, 0)).toBe(3);
@@ -1040,83 +1041,6 @@ describe("entries", () => {
     ];
     const wide = await bus.run("search", { text, participants: mixed }, pin);
     expect(ids(wide.rows).sort()).toEqual([plain.id, title.id, variableLike.id].sort());
-  });
-
-  test("small literal scopes bind each node once and use fixed text predicates", async () => {
-    // A variable predicate after membership can reopen historical scans for each node.
-    // The integration cases above check scores and subjects regardless of the plan.
-    const queries: Array<Json> = [];
-    const gateway = QueryGateway.of({
-      ...ledgerReads(Effect.succeed({ head: 1, incarnation: "stub" })),
-      jsonld: (_t, query) =>
-        Effect.sync(() => {
-          queries.push(query);
-          return [];
-        }),
-      sparql: () => Effect.die("unexpected query"),
-    });
-    const plan = (participants: ReadonlyArray<string>) =>
-      Effect.runPromise(
-        search
-          .fetch({ text: "kiwi", participants, limit: 5 }, { t: 1, position: { offset: 0 } })
-          .pipe(
-            Effect.provideService(QueryGateway, gateway),
-            Effect.provideServiceEffect(
-              Selections.RankedSelections,
-              Selections.make(Selections.PROCESS_POLICY)
-            )
-          )
-      );
-    const predicates = ["bus:body", "bus:subject"].map((property) => ({
-      "@value": property,
-      "@type": "@id",
-    }));
-    const fixed = ["claude/a", 'codex/"b"'];
-    await plan(fixed);
-    const fast = queries[0];
-    const members = [
-      "union",
-      ...fixed.flatMap((token) => [
-        { "@id": "?m", "bus:from": { "@value": token, "@type": "xsd:string" } },
-        { "@id": "?m", "bus:to": { "@value": token, "@type": "xsd:string" } },
-      ]),
-    ];
-    expect(fast?.values).toEqual([["?q"], [["kiwi"]]]);
-    expect(fast?.where).toContainEqual([
-      "query",
-      expect.objectContaining({ select: ["?m"], distinct: true, where: [members] }),
-    ]);
-    for (const field of ["body", "subject"]) {
-      expect(fast?.where).toContainEqual([
-        "optional",
-        { "@id": "?m", [`bus:${field}`]: `?${field}` },
-      ]);
-    }
-    await plan(["claude/a", "?text"]);
-    const where = queries[1]?.where as Array<unknown>;
-    expect(queries[1]?.values).toEqual([
-      ["?q", "?p"],
-      [
-        ["kiwi", "claude/a"],
-        ["kiwi", "?text"],
-      ],
-    ]);
-    expect(where).toContainEqual(["values", ["?textProperty", predicates]]);
-    expect(where).toContainEqual({ "@id": "?m", "?textProperty": "?text" });
-    expect(where).not.toContainEqual([
-      "union",
-      { "@id": "?m", "bus:body": "?text" },
-      { "@id": "?m", "bus:subject": "?text" },
-    ]);
-    expect(where).toContainEqual([
-      "values",
-      [
-        "?participantProperty",
-        ["bus:from", "bus:to"].map((property) => ({ "@value": property, "@type": "@id" })),
-      ],
-    ]);
-    expect(where).toContainEqual({ "@id": "?m", "?participantProperty": "?p" });
-    expect(queries.every((query) => !JSON.stringify(query.where).includes('"exists"'))).toBe(true);
   });
 });
 

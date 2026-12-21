@@ -1366,38 +1366,23 @@ const encodingRows = (t: number) =>
   Schema.Array(
     Schema.Tuple([Schema.String, assertionAt(t), Schema.String, Schema.NullOr(Schema.String)])
   );
-const propertyValues = (properties: ReadonlyArray<string>) =>
-  properties.map((property) => ({ "@value": property, "@type": "@id" }));
-const rankedTextProperties = propertyValues(["bus:body", "bus:subject"]);
-const rankedParticipantProperties = propertyValues(["bus:from", "bus:to"]);
+const rankedTextProperties = ["bus:body", "bus:subject"].map((property) => ({
+  "@value": property,
+  "@type": "@id",
+}));
 
-const literalParticipantJoin = (participants: ReadonlyArray<string>) => [
-  "union",
-  ...participants.flatMap((participant) => {
-    const value = { "@value": participant, "@type": "xsd:string" };
-    return [
-      { "@id": "?m", "bus:from": value },
-      { "@id": "?m", "bus:to": value },
-    ];
-  }),
-];
-
-/** Restrict the subjects before scoring when Fluree can match the participant as a literal. */
 const rankingInput = (text: string, participants: ReadonlyArray<string> | undefined) => {
   const term = ["?q", [text]] as const;
   const message = [...typed("?m", ["message"]), candidate("?m")];
-  if (
-    participants !== undefined &&
-    participants.length <= 2 &&
-    participants.every((participant) => !participant.startsWith("?"))
-  ) {
-    // Several sender and recipient probes can name the same node. The subquery
-    // has its own context and supplies each matching node once, before grouping entries.
+  if (participants !== undefined) {
+    // VALUES keeps leading question marks literal. Either route can match the same
+    // node, so select it once before scoring its fields.
+    const table = ["values", ["?p", participants]];
     const members = {
       "@context": { bus: PREFIXES.bus, xsd: PREFIXES.xsd },
       select: ["?m"],
       distinct: true,
-      where: [literalParticipantJoin(participants)],
+      where: [table, ["union", { "@id": "?m", "bus:from": "?p" }, { "@id": "?m", "bus:to": "?p" }]],
     };
     // With subjects bound, fixed predicates let Fluree batch both lookups even at
     // an old commit. Score the original bindings so each keeps its field statistics.
@@ -1413,18 +1398,14 @@ const rankingInput = (text: string, participants: ReadonlyArray<string> | undefi
       ],
     };
   }
-  // Wider sets avoid expanding the union. A leading ? would be parsed as a variable
-  // in a WHERE value object, so keep those participant values in the input table.
   return {
-    ...valuesOf([term, ["?p", participants ?? []]]),
+    ...valuesOf([term]),
     where: [
       ["values", ["?textProperty", rankedTextProperties]],
-      ...(participants ? [["values", ["?participantProperty", rankedParticipantProperties]]] : []),
       ...message,
       { "@id": "?m", "?textProperty": "?text" },
       ["bind", "?score", "(fulltext ?text ?q)"],
       ["filter", "(> ?score 0)"],
-      ...(participants ? [{ "@id": "?m", "?participantProperty": "?p" }] : []),
     ],
   };
 };
