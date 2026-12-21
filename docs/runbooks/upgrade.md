@@ -102,6 +102,8 @@ The terminal CLI and the desktop app's bundled copy are separate installs.
 
 ## After upgrading Fluree
 
+[Identify the Fluree operator](operate.md#identify-the-fluree-operator) first. For a separately managed installation, qualify the actual server build and use the manager's approved upgrade and restart procedure in place of step 4.
+
 For routine checks, put the [reviewed transaction server release](../platforms/fluree.md#the-transaction-server) on `PATH`. For a new candidate, use its bundled documentation and review its [conditional update path](../platforms/fluree.md#conditional-updates) before changing the version and source revision together in [the qualifier](../../scripts/qualify-fluree.ts). Run the tests and qualification against that same candidate.
 
 1. **Read the docs for what changed,** at least on indexing, tokens and authentication, and the event stream:

@@ -4,6 +4,8 @@ Use this runbook to capture the installed Bus provider's entire store and prove 
 
 ## Before you start
 
+- [Identify the Fluree operator](operate.md#identify-the-fluree-operator). The commands here assume the named LaunchAgent and its file store. For a separately supervised service, have its operator capture the registered volume through that manager and verify the same history and recovery evidence.
+
 - Release Operations needs the human's explicit authorization to stop the dedicated Bus provider. General release approval is not permission for database downtime. Without it, do not hold writers or stop the provider. A qualified storage-level snapshot could avoid a stop; a copy of a running directory or an RDF export cannot.
 - Identify the exact native service on each machine and the existing private host. Before sampling the cut, hold every writer, prove its process exited and its listener closed, and settle outstanding operations. Leave the tunnels, other Fluree jobs and credentials alone. The helper checks the **local** writer only; it does not establish the remote or hosted holds.
 - Keep separate evidence for **H/K** (original import), **R** (the committed history in the serving binding), and **S** (the current or last-known approved recovery point). Record S, its full native commit CID and ledger incarnation independently of the backup that will be tested. R and S may coincide at handoff. After later writes, R still establishes lineage but no longer establishes freshness. Retain independent receipts for a representative pending and acknowledged message.

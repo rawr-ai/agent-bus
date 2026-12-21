@@ -18,6 +18,14 @@ The commands use the default labels, ports and state directory, and run on the m
 - **Every step's expected result ends with its mark** ([runbook shape](../../AGENTS.md#page-shapes)): *Rehearsed* on a disposable instance, *Checked read-only* on the running bus, or *Unverified*.
 - **Don't try changes out on the running bus.** Use [an isolated bus](#run-an-isolated-bus-for-checks).
 
+### Identify the Fluree operator
+
+Find the provider host in the installation record. A listener on a client machine can be a tunnel. Verify its destination. On the provider host, compare the listener owner, the registered job and its volume with that record. If the service is down, verify the job and volume before attempting a start. Resolve any disagreement with the operator first. *Checked read-only 2026-12-21* for a managed service.
+
+The Fluree commands below assume the installer's LaunchAgent. If a separate manager owns the provider, follow its operator's procedure for start, stop, resource limits, indexing, capture and recovery. An absent default job is expected in that case.
+
+Before a planned restore, store replacement or administrative index rebuild, hold all writers sharing the store and dependent hosted access. Retire the old `serve` processes and prevent automatic restarts. This clears [retained mailbox scans](../architecture/delivery.md#reusing-a-native-mailbox-scan). Before reopening, have the operator verify the [recovery point](recover.md#the-serving-binding-is-refused), accepted history and receipt chain, then check the affected reads against the resulting index. Ordinary background publication alone needs no operator restart. *Unverified* for other managers' recovery procedures.
+
 ## Check that the bus is healthy
 
 1. Ask both servers whether they answer. Fluree runs on the bus host only; on another machine its port is the tunnel to it.
@@ -241,6 +249,8 @@ Use the longer report when a two-minute count is unlikely to capture both a shor
 *Unverified on an installed service. Source controls use a disposable loopback endpoint and a simulated clock.*
 
 ## Rerun the installer instead
+
+First [identify the Fluree operator](#identify-the-fluree-operator). A full rerun also provisions the database service. Skip it on a host with a separately managed provider.
 
 For a source installation, use the full installer when service provisioning must change: `fluree` has moved, a port or flag has changed, or `bootstrap` keeps failing. It rewrites the plists from the current `PATH`, restarts both LaunchAgents, and keeps `config.json`, the key, the token and the ledger. Run it from the approved primary checkout. A source/runtime-only rebinding or packaged-release change instead follows [deploy](deploy.md); do not accidentally replace a release launcher with source or restart Fluree to repair a release binding. Full Fluree/tunnel reprovisioning on a release installation needs a separately reviewed plan that preserves its release binding.
 
