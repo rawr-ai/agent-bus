@@ -10,9 +10,9 @@ Start with [deploy's prerequisites](deploy.md#before-you-start). For an ordinary
 
 **If this change affects an installed ChatGPT Business connection,** complete the [hosted tools baseline](deploy-hosted-peer.md#accept-hosted-tools-in-work), or the [guidance-only baseline](deploy-hosted-peer.md#accept-a-guidance-only-hosted-release) when eligible, before activation in step 3 or any earlier affected binding or catalogue change.
 
-This lane needs an established installation and its valid delivery identity. First provisioning still follows [install](install.md). The release carries its own runtime, bundles and installer; the destination needs no build, dependency install or checkout change. Retain previous releases, runtimes, source dependencies and recorded launcher/viewer bindings for rollback. Never edit a sealed release or remove one named by a running process or rollback record.
+Use this procedure for an established installation with a valid delivery identity. The package carries its own runtime, bundles and installer. Keep the previous binding and everything still referenced by a live process or a recovery target. Never edit a sealed release.
 
-The binding mechanism, source/release transitions and complete rollback have been rehearsed under disposable launchd jobs. These newly written manual steps remain *Unverified as an exact operator sequence*; their individual mechanisms have qualification and rehearsal coverage. Do not equate that with live client proof. *Observed live 2026-11-11:* both installations' CLI/server/plugin bindings agreed on one release; the existing viewer on one installation agreed too. A fresh native desktop session there loaded the skill and handled an independently sent idle wake/read, and its viewer rendered six pinned rows. An existing Claude session on the other installation handled its installed-hook wake/read; a [fresh interactive CLI session](../platforms/claude-code.md#plugins) later loaded the skill and handled an idle wake/read there too; **a fresh desktop Code-tab session there remains Unverified.** This is not a claim that all release checks are complete.
+*Observed live 2026-12-22.* Package verification, binding admission, rolling server restarts, viewer activation and the private version rebind passed. Full client agreement remains *Unverified*. Source and release transitions and rollback were rehearsed on disposable launchd jobs.
 
 1. **Pin and bootstrap-check the artifact.** Build from the reviewed commit in a development worktree if needed, using the approved Bun first on `PATH`:
 
@@ -50,7 +50,7 @@ The binding mechanism, source/release transitions and complete rollback have bee
    /bin/sh "$R/app/install-launch-agents.sh" --release "$R" --expect "$D"
    ```
 
-   Expected: launcher selects R's own Bun, sealed config and `app/cli.js`; the existing owned serve plist, Fluree, tunnel, configuration, credentials and identity remain unchanged. Release mode cannot combine with `--bun`, `--remote` or `--runtime-only`. Run the restart, query-tools and end-to-end checks in [deploy checks](deploy-checks.md) before advancing guidance. If first upgrading hostname routing, use [the paired transition](deploy-transitions.md#switch-to-stable-native-delivery), not independent restarts.
+   Expected: launcher selects R's own Bun, sealed config and `app/cli.js`; the existing owned serve plist, Fluree, tunnel, configuration, credentials and identity remain unchanged. Release mode cannot combine with `--bun`, `--remote` or `--runtime-only`. Run the restart, query-tools and end-to-end checks in [deploy checks](deploy-checks.md) before advancing guidance. For an existing [private host](deploy-hosted-peer.md#when-a-hosted-peer-is-connected), verify and update its selected Bus version as part of this host’s update. If first upgrading hostname routing, use [the paired transition](deploy-transitions.md#switch-to-stable-native-delivery), not independent restarts.
 
 4. **Move an existing viewer, and update plugins when applicable:**
 
@@ -61,7 +61,7 @@ The binding mechanism, source/release transitions and complete rollback have bee
 
    Expected: an owned viewer keeps its port, environment and logs and runs R's viewer; an absent viewer stays absent.
 
-   - **When `rawr-hq` owns plugin distribution (`agent-bus@rawr-hq`):** skip `release.js plugin`. The hooks already call `~/.local/bin/agent-bus`. Keep `~/.local/share/agent-bus/marketplace` absent: a parallel standalone registration causes a conflict. Compare the admitted skill and installed manifests with the approved native selection, not just the two runtime commits. Follow [Publish the native skill](#publish-the-native-skill) if the source, content or manifests need to change. A native change does not advance `release/hosted`.
+   - **When `rawr-hq` owns plugin distribution (`agent-bus@rawr-hq`):** skip `release.js plugin`. The hooks already call `~/.local/bin/agent-bus`. A standalone marketplace alongside the managed plugin prevents default status agreement. If one remains, identify its registrations and link targets with the plugin owner before removing anything. A registered directory alone does not show which plugin ran. Compare the admitted skill and installed manifests with the approved native selection, not just the two runtime commits. Follow [Publish the native skill](#publish-the-native-skill) if the source, content or manifests need to change. A native change does not advance `release/hosted`.
    - **When the standalone release marketplace owns plugin distribution (`agent-bus@agent-bus`):** repoint `~/.local/share/agent-bus/marketplace/plugin` and refresh clients:
 
      ```sh
@@ -96,7 +96,7 @@ Verify the previous release against its retained external digest before using it
 - For `agent-bus@rawr-hq`, keep the standalone marketplace absent and follow [native guidance rollback](#roll-back-native-guidance).
 - If a [connected hosted peer](deploy-hosted-peer.md#when-a-hosted-peer-is-connected) is affected, follow the [separate hosted rollback](#advance-the-hosted-skill-branch), including the guidance-first rule. Hold only its attributed host stopped if the downgrade would break its contract.
 
-Then restore or rebind the existing viewer, and bind the launcher to the previous release. Use the ordinary installer only for same-format rollback; otherwise follow the held binding above. Repeat step 5 and all affected checks. Retain release files while a running process uses them. The source to release A to B to A to source mechanism is rehearsed for standalone plugins; live rollback remains *Unverified*.
+Then restore or rebind the existing viewer, and bind the launcher to the previous release. Use the ordinary installer only for same-format rollback; otherwise follow the applicable [transition](deploy-transitions.md) and [held binding](deploy.md#bind-a-release-while-serve-is-held). Repeat step 5 and all affected checks. Retain release files while a running process uses them. The source to release A to B to A to source mechanism is rehearsed for standalone plugins; live rollback remains *Unverified*.
 
 Run [the target's binding check](deploy.md#check-a-paired-admission-target) before the preceding guidance-first sequence, not only before rebinding the launcher. A failed or unavailable check leaves the entire cohort unchanged.
 

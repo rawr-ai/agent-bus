@@ -64,7 +64,8 @@ test("a sealed helper needs executable mode, a stable version and the installed 
   const path = join(vendor, "bin/codex");
   mutate(join(dir, "runtime"), 0o555, () => {
     mkdirSync(join(vendor, "bin"), { recursive: true });
-    writeFileSync(path, "#!/bin/sh\necho codex-cli 1.2.3\n", { mode: 0o555 });
+    writeFileSync(path, "#!/bin/sh\necho codex-cli 1.2.3\n");
+    chmodSync(path, 0o555);
     chmodSync(join(vendor, "bin"), 0o555);
     chmodSync(vendor, 0o555);
   });
