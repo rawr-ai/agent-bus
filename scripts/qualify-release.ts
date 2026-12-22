@@ -177,10 +177,6 @@ try {
 
   // The private peer is a separate review artifact, not a native release dependency or payload.
   const privateMarkers = [
-    privateArchive,
-    "mcp-openapi-1.2.0-events.5.tgz",
-    "mcp-openapi-1.2.0-events.4.tgz",
-    "mcp-openapi-1.2.0-events.3.tgz",
     "mcp-openapi",
     "agent-bus-private-peer-review-v1",
     "agent-bus-private-peer-review-v2",

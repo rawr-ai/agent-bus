@@ -1382,7 +1382,7 @@ const rankingInput = (text: string, participants: ReadonlyArray<string> | undefi
       "@context": { bus: PREFIXES.bus, xsd: PREFIXES.xsd },
       select: ["?m"],
       distinct: true,
-      where: [table, ["union", { "@id": "?m", "bus:from": "?p" }, { "@id": "?m", "bus:to": "?p" }]],
+      where: [table, participantMatch("?m")],
     };
     // With subjects bound, fixed predicates let Fluree batch both lookups even at
     // an old commit. Score the original bindings so each keeps its field statistics.

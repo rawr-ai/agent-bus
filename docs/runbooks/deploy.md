@@ -1,22 +1,48 @@
 # Deploy
 
-Use this to put a reviewed packaged release or source version into service, verify its bindings and roll back. Start with the shared prerequisites, then find your task below. Restarting alone is in [operate](operate.md). The first source install is in [install](install.md).
-
-For end-to-end release ownership, commission the native `agent-bus-release-operations-steward` as described in [stewards](stewards.md#commission-release-operations). It covers readiness, integration and distribution as well as these pages' activation, verification and recovery, through post-release communication and retirement.
+Choose how to put an application update into service. For a restart without a release, see [operate](operate.md). For a new installation, see [install](install.md).
 
 ## Before you start
 
-The primary checkout stays clean and detached at its approved retained commit, never used for development. It supplies live code only in a source installation; a packaged installation runs immutable release files and retains the checkout for source rollback. Git/Graphite synchronization activates neither. Coordinate with the deployment owner before changing any installed binding, primary or shared branch metadata. Activation is single-operator.
+Identify the deployment owner, the running launcher and services on each affected host, and the proposed change. One operator changes the bindings. Compare the candidate with the **installed** release. The retained primary stays detached at its approved commit. Only source installations run from it. Syncing Git or Graphite activates nothing.
 
-A launcher change reaches a newly started hook immediately, but reaches `serve` only on restart; an already-waiting hook retains its loaded code and runtime until it rearms. Restarting `serve` loses its in-memory wake state and held search rankings (a search in progress must start again), not the ledger. Plugin changes require a separate cache refresh ([When the plugin changed](deploy-activate.md#when-the-plugin-changed)). Never restart another owner's session to force adoption.
+Record the reviewed commit and tree, runtime, affected components, previous bindings, checks and a compatible recovery target. Keep package paths and manifest digests outside the packages. Preserve configuration, credentials, mailbox positions and [installation identity](recover.md#the-installation-identity-is-missing-or-invalid). For responsibilities across teams see [release operations](stewards.md#commission-release-operations).
 
-**Rehearsed 2026-11-02:** the source, frozen-dependency, launcher and launchd transition and complete cohort rollback passed on a disposable same-path installation, including an old waiting hook to the new server and a new waiting hook to the restored server. Configuration, credentials and the Fluree process were unchanged; all owned jobs and processes were removed. A rehearsal alone is not a release decision. The existing [end-to-end check](deploy-checks.md#check-the-bus-end-to-end) uses a stand-in hook and is not a real session wake.
+### Deploy a packaged release
 
-**Observed live 2026-11-02:** the query and viewer release was activated on both machines with clean, detached primaries and source-only `serve` restarts. The pinned runtime cohort, Fluree, configuration and credentials were preserved. The [query tools](deploy-checks.md#query-tools) check and controlled delivery checks passed on both endpoints. A real idle Claude wake passed on each host: one was independently observed, the other established by a correlated participant receipt, not independent process output. A separate fresh-session probe on the latter host ended before join because a prerequisite was unmet. The existing tunnel on one host was reconnected separately with owner approval to resolve pre-existing latency; no network configuration changed. A live rollback was not needed and remains unverified.
+**Use a rolling update when both versions can serve the same ledger, interpret each other's writes and work with the installed clients.** A compatible application change needs no host reservation, simultaneous writer hold, storage copy or Fluree restart.
 
-The activation decision must name the exact reviewed source commit and tree, candidate and previous installed bindings, runtime/dependency identities, affected services, checks and complete rollback. When guidance changes, record its vendor ref, admitted payload and client selection separately from the serving binding. For a release, record its absolute root and manifest sha256 outside the release; its source identity is not necessarily the checkout's HEAD. Review the full deployed-to-candidate delta, including whether the separate viewer entrypoint can be exposed. The [query tools' check and rollback constraint](deploy-checks.md#query-tools) applies to every server and rollback: one machine's upgrade says nothing about another's. Preserve state, credentials, cursors and `installation-id`; a release never initializes an established installation's missing identity ([recover](recover.md#the-installation-identity-is-missing-or-invalid)).
+1. Run `bun run check` with the pinned Bun and verify the changed behavior. The [managed Codex workflow](../../.github/workflows/codex.yml) checks selected paths. It does not publish or install the application.
+2. Follow [packaged activation](deploy-activate.md#deploy-a-packaged-release) to build once per target platform, verify the package and [check its binding](#check-a-paired-admission-target) on each destination. Include an affected [hosted peer](deploy-hosted-peer.md#when-a-hosted-peer-is-connected) in the baseline before changing it.
+3. Use the package installer on one host at a time. Verify the new process, a known result, refusal of a forbidden query and the changed behavior before continuing. Move an existing viewer and rebind the private host where present. Report [delivery and client checks](deploy-checks.md) separately from service health.
 
-The current runtime starts only with a proved serving binding. Established paired R1 installations use [the one-time handoff](deploy-transitions.md#retire-paired-mailbox-evidence) before their first successor. [Historical file-writer transitions](deploy-transitions.md#change-the-cursor-format) are not current deployment or rollback options.
+*Observed live 2026-12-22.* Both servers returned the same known row across a rolling application update. Scoped search and refusal checks passed. The existing viewer and private host moved with their servers. This observation excludes signed-in hosted calls and complete plugin inventory.
+
+A restart drops in-memory wake state and held rankings. Restart interrupted searches from the first page. An existing waiting hook keeps its loaded runtime until it rearms. When guidance or hooks change, follow the Native plugins row [below](#find-the-page-for-your-change) for the installed marketplace. Leave other owners' sessions running.
+
+### When versions cannot overlap
+
+If either version cannot safely read the other's writes, stop before the first replacement. Follow the applicable [transition procedure](deploy-transitions.md) for an established paired R1 retirement or first native routing cutover. Use [held binding](#bind-a-release-while-serve-is-held) only when the transition requires writers to stay stopped. A missing binding calls for [recovery](recover.md#the-serving-binding-is-refused). Historical file writers cannot serve today's ledger.
+
+## Find the page for your change
+
+| Task | When | Where to go |
+| --- | --- | --- |
+| Baseline | Before changing a binding, when the selected lane calls for a baseline on an affected machine | [Deploy checks](deploy-checks.md) |
+| Packaged activation | An established installation runs or is moving to a packaged release | [Deploy a packaged release](deploy-activate.md#deploy-a-packaged-release) |
+| Source activation | The installation is bound to the primary checkout | [Deploy a new version](deploy-activate.md#deploy-a-new-version) |
+| Verify | After activation, restart or rollback, as directed by the lane | [Query tools](deploy-checks.md#query-tools), [Check that `serve` restarted](deploy-checks.md#check-that-serve-restarted) and [Check the bus end to end](deploy-checks.md#check-the-bus-end-to-end) |
+| Hosted peer | An approved hosted peer is connected. Record its binding before activation | [When a hosted peer is connected](deploy-hosted-peer.md#when-a-hosted-peer-is-connected) |
+| Native plugins | The selected source, skill or hook manifests changed, even if the server did not | [Publish the native skill](deploy-activate.md#publish-the-native-skill) for RAWR; [When the plugin changed](deploy-activate.md#when-the-plugin-changed) for standalone |
+| Inactivity and mutes | The release introduces do-not-disturb guidance. Check every `serve` fronting the ledger before refreshing that guidance | [Inactivity and mutes: every `serve` first](deploy-activate.md#inactivity-and-mutes-every-serve-first) |
+| Hosted tools | A changed tool contract has been deployed to an existing direct connection | [Refresh directly connected MCP tools](deploy-hosted-guidance.md#refresh-directly-connected-mcp-tools) |
+| Hosted plugin | An existing workspace or Personal plugin's skill needs updating | [Update the existing hosted plugin's skill](deploy-hosted-guidance.md#update-the-existing-hosted-plugins-skill) |
+| Hosted skill branch | Create it for the first Habitat vendor lock. Advance it after the named hosted transition passes its client check and every native `serve` fronting the ledger supports the cut. Rewind it before an incompatible downgrade | [Advance the hosted skill branch](deploy-activate.md#advance-the-hosted-skill-branch) |
+| **Roll back** | A deployment step fails or the change must be undone | [Release rollback and partial failure](deploy-activate.md#release-rollback-and-partial-failure) or [Deploy a new version](deploy-activate.md#deploy-a-new-version) step 8 |
+| Primary checkout | The primary is dirty, attached, divergent or its deployed identity is uncertain | [Recover a diverged primary checkout](deploy-activate.md#recover-a-diverged-primary-checkout) |
+| Paired R1 retirement | Before an established paired R1 installation moves to its first successor | [Retire paired mailbox evidence](deploy-transitions.md#retire-paired-mailbox-evidence) |
+| Native delivery cutover | On the first upgrade from hostname-based wake routing, at the restart step | [Switch to stable native delivery](deploy-transitions.md#switch-to-stable-native-delivery) |
+| Historical file writers | When diagnosing an earlier cursor format transition or R1 import | [Change the cursor format](deploy-transitions.md#change-the-cursor-format) and [Import file positions into the ledger](deploy-transitions.md#import-file-positions-into-the-ledger) |
 
 ### Check a paired-admission target
 
@@ -80,62 +106,6 @@ check and replacement.
    launcher, unchanged plist and installation identity, and continued hold on
    every host before the operator permits any start. Preserve accepted writes
    and check delivery after resumption. *Unverified as a complete installed sequence.*
-
-## Find the page for your change
-
-**If a release affects an installed ChatGPT Business connection,** start with the [hosted tools baseline](deploy-hosted-peer.md#accept-hosted-tools-in-work). Use the separate [guidance-only check](deploy-hosted-peer.md#accept-a-guidance-only-hosted-release) only when the exact release meets its eligibility conditions.
-
-The short sections after the table keep older links to this page working.
-
-| Task | When | Where to go |
-| --- | --- | --- |
-| Baseline | Before changing a binding, when the selected lane calls for a baseline on an affected machine | [Deploy checks](deploy-checks.md) |
-| Packaged activation | An established installation runs or is moving to a packaged release | [Deploy a packaged release](deploy-activate.md#deploy-a-packaged-release) |
-| Source activation | The installation is bound to the primary checkout | [Deploy a new version](deploy-activate.md#deploy-a-new-version) |
-| Verify | After activation, restart or rollback, as directed by the lane | [Query tools](deploy-checks.md#query-tools), [Check that `serve` restarted](deploy-checks.md#check-that-serve-restarted) and [Check the bus end to end](deploy-checks.md#check-the-bus-end-to-end) |
-| Hosted peer | An approved hosted peer is connected. Record its binding before activation | [When a hosted peer is connected](deploy-hosted-peer.md#when-a-hosted-peer-is-connected) |
-| Native plugins | The selected source, skill or hook manifests changed, even if the server did not | [Publish the native skill](deploy-activate.md#publish-the-native-skill) for RAWR; [When the plugin changed](deploy-activate.md#when-the-plugin-changed) for standalone |
-| Inactivity and mutes | The release introduces do-not-disturb guidance. Check every `serve` fronting the ledger before refreshing that guidance | [Inactivity and mutes: every `serve` first](deploy-activate.md#inactivity-and-mutes-every-serve-first) |
-| Hosted tools | A changed tool contract has been deployed to an existing direct connection | [Refresh directly connected MCP tools](deploy-hosted-guidance.md#refresh-directly-connected-mcp-tools) |
-| Hosted plugin | An existing workspace or Personal plugin's skill needs updating | [Update the existing hosted plugin's skill](deploy-hosted-guidance.md#update-the-existing-hosted-plugins-skill) |
-| Hosted skill branch | Create it for the first Habitat vendor lock. Advance it after the named hosted transition passes its client check and every native `serve` fronting the ledger supports the cut. Rewind it before an incompatible downgrade | [Advance the hosted skill branch](deploy-activate.md#advance-the-hosted-skill-branch) |
-| **Roll back** | A deployment step fails or the change must be undone | [Release rollback and partial failure](deploy-activate.md#release-rollback-and-partial-failure) or [Deploy a new version](deploy-activate.md#deploy-a-new-version) step 8 |
-| Primary checkout | The primary is dirty, attached, divergent or its deployed identity is uncertain | [Recover a diverged primary checkout](deploy-activate.md#recover-a-diverged-primary-checkout) |
-| Paired R1 retirement | Before an established paired R1 installation moves to its first successor | [Retire paired mailbox evidence](deploy-transitions.md#retire-paired-mailbox-evidence) |
-| Native delivery cutover | On the first upgrade from hostname-based wake routing, at the restart step | [Switch to stable native delivery](deploy-transitions.md#switch-to-stable-native-delivery) |
-| Historical file writers | When diagnosing an earlier cursor format transition or R1 import | [Change the cursor format](deploy-transitions.md#change-the-cursor-format) and [Import file positions into the ledger](deploy-transitions.md#import-file-positions-into-the-ledger) |
-
-### Deploy a packaged release
-
-Use the [packaged release lane](deploy-activate.md#deploy-a-packaged-release) for an established installation. Its viewer step also moves an existing owned viewer with the release.
-
-### Deploy a new version
-
-Moved to [activate](deploy-activate.md#deploy-a-new-version).
-
-### Release rollback and partial failure
-
-Moved to [activate](deploy-activate.md#release-rollback-and-partial-failure).
-
-### When the plugin changed
-
-Moved to [activate](deploy-activate.md#when-the-plugin-changed).
-
-### Advance the hosted skill branch
-
-Moved to [activate](deploy-activate.md#advance-the-hosted-skill-branch).
-
-### Query tools
-
-Moved to [deploy checks](deploy-checks.md#query-tools).
-
-### When a hosted peer is connected
-
-Moved to [hosted peer](deploy-hosted-peer.md#when-a-hosted-peer-is-connected).
-
-### Switch to stable native delivery
-
-Moved to [transitions](deploy-transitions.md#switch-to-stable-native-delivery).
 
 ## If it fails
 

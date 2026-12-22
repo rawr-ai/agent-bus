@@ -715,6 +715,7 @@ test.skipIf(process.platform !== "darwin")(
       });
       await rm(f.bus, { recursive: true });
       const before = await snapshot(f.root);
+      const originalMode = (await lstat(f.plist)).mode & 0o777;
       chmodSync(f.plist, 0);
       for (const args of [
         ["--bun", f.bunA],
@@ -728,7 +729,7 @@ test.skipIf(process.platform !== "darwin")(
         expect(existsSync(f.bus)).toBe(false);
         expect(await readFile(f.toolLog, "utf8")).toBe("");
       }
-      chmodSync(f.plist, 0o644);
+      chmodSync(f.plist, originalMode);
       expect(await snapshot(f.root)).toEqual(before);
     } finally {
       await f.dispose();

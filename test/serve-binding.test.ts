@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { lstat, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -55,7 +55,8 @@ test("absent, malformed, permissive-mode and symlink evidence are not interchang
     await writeFile(path, '{"version":1', { mode: 0o600 });
     await expect(read()).rejects.toThrow();
     await rm(path);
-    await writeFile(path, JSON.stringify(original), { mode: 0o644 });
+    await writeFile(path, JSON.stringify(original), { mode: 0o600 });
+    await chmod(path, 0o644);
     await expect(read()).rejects.toThrow();
     await rm(path);
     const other = join(root, "other");
