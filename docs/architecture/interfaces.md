@@ -14,7 +14,7 @@ The contract of every way into the bus: the MCP tools and their parameters, anno
 | Plugin hook | `agent-bus claude-wake`, a CLI command that calls `bus_wake` and wakes a Claude session | Claude Code, through the agent-bus plugin |
 | Compact hook | `agent-bus compact-context --runtime`, with claude or codex, a synchronous ownership observation and guidance route | Native sessions through their plugin compact hook |
 | `GET /health` | Returns `ok`; no authentication. It reports only that `serve` answers, and stays `ok` while Fluree is down, so `agent-bus peers` is the end-to-end check ([operate](../runbooks/operate.md)) | The installer's waits, operators |
-| Optional local viewer | A separate loopback browser app and three fixed read-only RPC procedures; it does not add a browser route to `serve` | People observing public coordination; [viewer](viewer.md) and its [runbook](../runbooks/viewer.md) |
+| Optional local viewer | A separate loopback browser app and four fixed read-only RPC procedures; it does not add a browser route to `serve` | People observing public coordination; [viewer](viewer.md) and its [runbook](../runbooks/viewer.md) |
 
 `serve` is the only process that touches the store. The CLI and the hook reach it through the same tools as an agent. The server answers the MCP revisions listed in `src/mcp.ts` under the name `agent-bus`, and sends the `instructions` described under [Instructions and wake texts](#instructions-and-wake-texts). Its tool list never changes while it runs, and it offers no subscriptions.
 

@@ -18,7 +18,7 @@ Choose the path that matches the machine:
 
 1. Check the prerequisites and [verify that the fresh job is absent](#check-for-an-existing-job) before installing.
 2. [Install on the bus host](#install-on-the-bus-host), then [add another machine](#add-another-machine) if needed.
-3. [Register the MCP server](#register-the-mcp-server) with each runtime you use.
+3. [Check MCP registration](#register-the-mcp-server) for each runtime. Add missing entries manually only for standalone clients.
 4. [Choose one plugin distribution owner](#select-the-plugin-marketplace), then follow the instructions for [Claude Code](#install-the-claude-plugin), [Codex](#install-the-codex-skill-plugin), or [Antigravity](#install-the-antigravity-skill-plugin).
 5. [Check the first agent](launch-agents.md#check-the-first-agent) for registration, join, and delivery.
 
@@ -201,7 +201,11 @@ Expected: the two `loaded …` lines and no `created …` line; the same checksu
 
 ## Register the MCP server
 
-Every session on a machine shares that machine's `serve`. Register it once per runtime, with the port the installer printed (8096 by default):
+Every session on a machine shares that machine's `serve`. Check the endpoint printed by the installer (port 8096 by default).
+
+**Habitat-managed clients.** The [curated marketplace](#select-the-plugin-marketplace) declares the loopback MCP URL for Habitat to apply to each selected client home. Skip the manual additions below. Verify the configured URL against the running server. If the port differs, resolve it with the configuration owner before continuing. Do not add a second registration.
+
+**Standalone clients.** Register the endpoint once per runtime that lacks it. Substitute the actual port in these commands.
 
 ```sh
 claude mcp add --scope user --transport http agent-bus http://127.0.0.1:8096/mcp
@@ -209,7 +213,7 @@ codex mcp add agent-bus --url http://127.0.0.1:8096/mcp
 agy mcp add --type http agent-bus http://127.0.0.1:8096/mcp
 ```
 
-Check each with the runtime's read-only command:
+**Both paths.** Check each configured runtime with its read-only command.
 
 ```sh
 claude mcp get agent-bus
@@ -223,7 +227,9 @@ Expected: `Status: ✔ Connected` and the URL for Claude Code; `enabled: true` a
 
 MCP registration exposes tools and the skill resources to supporting clients; it does not install the native hooks or establish that a client loads the skill. Choose one plugin distribution owner for the machine before installing native plugins:
 
-- **Curated `rawr-hq` marketplace (recommended when Habitat manages agent plugins on the machine):** `agent-bus` ships as `agent-bus@rawr-hq` for Claude Code and Codex and as `~/.gemini/config/plugins/agent-bus` for Antigravity, converged together by `habitat agent plugins sync --channel current-main`. Do not create `~/.local/share/agent-bus/marketplace` or install `agent-bus@agent-bus` alongside it: hooks invoke the managed `~/.local/bin/agent-bus` launcher, so daemon and CLI releases do not refresh the plugin. [Publish the native skill](deploy-activate.md#publish-the-native-skill) when the RAWR source, skill or hook manifests change. To retire an existing standalone marketplace installation in favor of `rawr-hq`, remove `agent-bus@agent-bus` and the `agent-bus` marketplace from both native clients with the four removal commands below, remove `~/.local/share/agent-bus/marketplace` once neither client references it, then converge `claude`, `codex` and `agy` targets through Habitat and check Antigravity with `agy plugin list` alongside `claude plugin list` and `"$CODEX_BIN" plugin list --marketplace rawr-hq --json` (on release-bound installations, `release.js status` additionally checks Claude/Codex registration topology, not Antigravity or source-bound launchers). *Native remove command flags checked read-only 2026-11-11; full live retirement cutover remains Unverified.*
+- **Curated `rawr-hq` marketplace.** Habitat applies `agent-bus@rawr-hq` for Claude Code and Codex and `~/.gemini/config/plugins/agent-bus` for Antigravity through `habitat agent plugins sync --channel current-main`. Skip the standalone setup below. Hooks use the managed `~/.local/bin/agent-bus` launcher. [Publish the native skill](deploy-activate.md#publish-the-native-skill) when its source, skill or hook manifests change.
+
+  Set `CODEX_BIN` to the native executable for the selected Codex client. Check the applicable homes with `claude plugin list`, `"$CODEX_BIN" plugin list --marketplace rawr-hq --json` and `agy plugin list`. Release status covers Claude and Codex registration topology only. If an old standalone source remains, have the configuration owner reconcile declared sources, installed plugins, hook approvals and links before removal. Preserve referenced files and recovery material. An empty install list alone cannot establish that the directory is unused. *Checked read-only 2026-12-22* for on-disk selections. Live retirement remains *Unverified*.
 
 - **Standalone source or release marketplace (when `rawr-hq` is not used):** choose the marketplace for the installed binding. For a source bootstrap, from the approved checkout:
 
@@ -427,7 +433,7 @@ binding or regenerate the identity of an established installation.
 
    Expected: both agents `running`, `ok`, a Fluree status through the tunnel, and the same peers as on the bus host. The token check (step 6 above) works unchanged through the tunnel. *Unverified*
 
-6. **Register the MCP server and install the plugin,** with the commands above. Then [check the first agent](launch-agents.md#check-the-first-agent) on this machine.
+6. **Verify the [MCP registration](#register-the-mcp-server) and [plugin selection](#select-the-plugin-marketplace)** for the chosen installation path. Then [check the first agent](launch-agents.md#check-the-first-agent) on this machine.
 
 ### `bun` on the other machine's remote shell
 
