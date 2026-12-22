@@ -809,9 +809,6 @@ fi
 install_runtime
 wait_for "http://127.0.0.1:$bus_port" "$bus_dir/agent-bus.log"
 
-echo "Register the bus with each agent runtime on this machine:"
-echo "  claude mcp add --scope user --transport http agent-bus http://127.0.0.1:$bus_port/mcp"
-echo "  claude plugin marketplace add '$repo_dir' && claude plugin install agent-bus@agent-bus"
-echo "  (after a change to plugin/: claude plugin marketplace update agent-bus && claude plugin update agent-bus@agent-bus)"
-echo "  codex mcp add agent-bus --url http://127.0.0.1:$bus_port/mcp"
-echo "  Codex skill plugin (separate from MCP): follow docs/runbooks/install.md#install-the-codex-skill-plugin"
+echo "Local MCP endpoint: http://127.0.0.1:$bus_port/mcp"
+echo "Habitat-managed clients use rawr-hq for MCP registration and plugins. Do not add a second marketplace."
+echo "For standalone setup or to verify a managed client, see docs/runbooks/install.md#register-the-mcp-server"
