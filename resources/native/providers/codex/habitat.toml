@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "provider-native-codex"
+ownerProject = "provider-native-codex"
+blueprint = "provider"
+blueprintVersion = 1
+
+[roots]
+project = "resources/native/providers/codex"
+
+[selections]

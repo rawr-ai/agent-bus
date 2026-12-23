@@ -34,7 +34,7 @@ export const busMcp = defineServerMcpPlugin({
     const handlers = tools.toLayer({
       bus_read: (args) =>
         Effect.suspend(() =>
-          clients.bus.withInvocation({ invocation: {} }).mailbox.read(args)
+          clients.bus.withInvocation({ invocation: { actor: "interactive" } }).mailbox.read(args)
         ).pipe(Effect.catch((error) => readFailure(error, args.address))),
     });
     return McpServer.toolkit(tools).pipe(Layer.provide(handlers));

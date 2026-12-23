@@ -1056,17 +1056,19 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
   Effect.provideService(NativePresenceRead, true)
 );
 
+/** One borrower per writer. The queue effect opens a short-lived client on demand. */
+export const codexConnections = (codex: string | undefined, scope: Scope.Scope) => ({
+  daemon: daemonBorrower({ socket: defaultSocket, start: startDaemon(codex), scope }),
+  openQueue: appServerQueue(codex),
+});
+
 /** Long-running deliverer: wakes now, then whenever the ledger changes, and on its 15 s tick. */
 export const runDeliverer = (codex: string | undefined) =>
   Effect.gen(function* () {
     const ledger = yield* Ledger;
     const holds: Holds = new Map();
-    const daemon = daemonBorrower({
-      socket: defaultSocket,
-      start: startDaemon(codex),
-      scope: yield* Effect.scope,
-    });
-    const attempt = deliverOnce(appServerQueue(codex), daemon, holds, ledger.recentRecipients).pipe(
+    const { openQueue, daemon } = codexConnections(codex, yield* Effect.scope);
+    const attempt = deliverOnce(openQueue, daemon, holds, ledger.recentRecipients).pipe(
       Effect.provideService(RequestOrigin, "codex_delivery"),
       Effect.catchCause((cause) => Effect.logWarning("Delivery cycle failed", cause))
     );

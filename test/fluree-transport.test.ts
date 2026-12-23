@@ -302,6 +302,7 @@ test.each([200, 307, 308])(
     const released = new Promise<void>((resolve) => {
       releaseResponse = resolve;
     });
+    let sendEvent = () => {};
     let eventsHadAuthorization = false;
     let eventsHadCallerHeader = false;
     let showHadProviderToken = false;
@@ -322,7 +323,9 @@ test.each([200, 307, 308])(
           await released;
           const body = new ReadableStream<Uint8Array>({
             start(controller) {
-              controller.enqueue(new TextEncoder().encode("data: unwanted\n\n"));
+              // Flush headers with an SSE comment. No event until the test sends one.
+              controller.enqueue(new TextEncoder().encode(": connected\n\n"));
+              sendEvent = () => controller.enqueue(new TextEncoder().encode("data: message\n\n"));
             },
             cancel() {
               bodyCancelled = true;
@@ -371,23 +374,38 @@ test.each([200, 307, 308])(
       )
     );
     let wakes = 0;
+    let next = Promise.withResolvers<void>();
+    const waitForWake = () =>
+      Effect.runPromise(Effect.promise(() => next.promise).pipe(Effect.timeout("2 seconds")));
     const consumer = runtime.runFork(
       Effect.flatMap(Ledger, (store) =>
         Stream.runForEach(store.changes, () =>
           Effect.sync(() => {
             wakes++;
+            next.resolve();
           })
         )
       )
     );
     try {
       await Effect.runPromise(Effect.promise(() => requested).pipe(Effect.timeout("2 seconds")));
-      await Bun.sleep(100);
+      await waitForWake();
       const initialWakes = wakes;
+      next = Promise.withResolvers<void>();
       releaseResponse();
-      await Bun.sleep(200);
-      if (status === 200) expect(wakes).toBeGreaterThan(initialWakes);
-      else expect(wakes).toBe(initialWakes);
+      if (status === 200) {
+        // A commit during connection setup needs a catch-up even without a later event.
+        await waitForWake();
+        expect(wakes).toBeGreaterThan(initialWakes);
+        const connected = wakes;
+        next = Promise.withResolvers<void>();
+        sendEvent();
+        await waitForWake();
+        expect(wakes).toBeGreaterThan(connected);
+      } else {
+        await Bun.sleep(200);
+        expect(wakes).toBe(initialWakes);
+      }
       expect(eventsHadAuthorization).toBe(false);
       expect(eventsHadCallerHeader).toBe(true);
       expect(showHadProviderToken).toBe(true);

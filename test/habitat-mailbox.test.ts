@@ -7,20 +7,35 @@ import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
 import { createMcpHarness } from "@habitat-ai/sdk/runtime/harnesses/mcp";
 import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
-import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Queue, Schema } from "effect";
+import {
+  Cause,
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Queue,
+  Schema,
+  Stream,
+} from "effect";
 import { McpProtocol } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
+import { reconcile } from "../plugins/server/local/reconcile/src/index.ts";
 import { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
 import { memoryProvider } from "../resources/coordination/providers/memory/index.ts";
 import { coordinationResource } from "../resources/coordination/runtime.ts";
+import { codexProvider } from "../resources/native/providers/codex/index.ts";
 import { flureeProvider } from "../resources/store/providers/fluree/index.ts";
 import { storeResource } from "../resources/store/runtime.ts";
 import { modernHttp } from "../scripts/private-modern-http.ts";
+import { formatNudge } from "../src/codex.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { RequestOrigin } from "../src/fluree-request-summary.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { ReadResult } from "../src/mcp-tools.ts";
 import type { ServeBinding } from "../src/serve-binding.ts";
+import { fakeCodex } from "./activity-support.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import { createFixtureLedger } from "./serve-binding-fixture.ts";
 
@@ -50,6 +65,40 @@ async function fixture() {
   const release = Deferred.makeUnsafe<void>();
   const done = Promise.withResolvers<Exit.Exit<void, unknown>>();
   let appends = 0;
+  const signals = await Effect.runPromise(Queue.unbounded<void>());
+  const initial = Deferred.makeUnsafe<void>();
+  const attempted = Deferred.makeUnsafe<void>();
+  const retracted = Deferred.makeUnsafe<void>();
+  const stopping = Deferred.makeUnsafe<void>();
+  const codex = fakeCodex();
+  let blockQueue = false;
+  const native = codexProvider(undefined, () => ({
+    daemon: codex.daemon,
+    openQueue: codex.openQueue.pipe(
+      Effect.map((queue) => ({
+        ...queue,
+        remove: (thread, id) =>
+          queue
+            .remove(thread, id)
+            .pipe(
+              Effect.tap((removed) =>
+                removed ? Deferred.succeed(retracted, undefined) : Effect.void
+              )
+            ),
+        list: (thread) =>
+          blockQueue
+            ? Deferred.succeed(stopping, undefined).pipe(
+                Effect.andThen(Effect.never),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    events.push("queue-closed");
+                  })
+                )
+              )
+            : queue.list(thread),
+      }))
+    ),
+  }));
   const existing = layerFluree(config, { existingOnly: true }).pipe(
     Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer))
   );
@@ -64,6 +113,27 @@ async function fixture() {
       );
       return Ledger.of({
         ...ledger,
+        // Control the first two signals. Only the actual change feed can trigger the last pass.
+        changes: Stream.merge(
+          Stream.fromQueue(signals),
+          ledger.changes.pipe(Stream.filter(() => blockQueue))
+        ).pipe(
+          Stream.prepend([undefined]),
+          Stream.ensuring(
+            Effect.sync(() => {
+              events.push("unsubscribed");
+            })
+          )
+        ),
+        presenceAt: (at) =>
+          ledger.presenceAt(at).pipe(
+            Effect.tap(() =>
+              Effect.gen(function* () {
+                if ((yield* RequestOrigin) === "codex_delivery")
+                  yield* Deferred.succeed(initial, undefined);
+              })
+            )
+          ),
         appendMailboxAck: (record, basis) =>
           Effect.gen(function* () {
             if (record.address === inbox && ++appends === 1) {
@@ -88,10 +158,32 @@ async function fixture() {
         events.push("entered");
         const { bus } = resources.get(writer);
         const ledger = Context.get(resources.get(store).context, Ledger);
-        for (const address of [sender, inbox, neighbor]) {
+        yield* Deferred.await(initial);
+        // Observe the attempt before the real lock and the idle decision inside it.
+        const deliver = bus.deliverWake;
+        let inboxIdle = 0;
+        const caughtUp = Deferred.makeUnsafe<void>();
+        const observed: typeof deliver = (address, post, options) =>
+          Effect.gen(function* () {
+            if (address === inbox) yield* Deferred.succeed(attempted, undefined);
+            return yield* deliver(address, post, {
+              ...options,
+              idle: (peer) =>
+                Effect.gen(function* () {
+                  if (address === inbox && ++inboxIdle === 2)
+                    yield* Deferred.succeed(caughtUp, undefined);
+                  if (options?.idle) yield* options.idle(peer);
+                }),
+            });
+          });
+        Object.assign(bus, { deliverWake: observed });
+        // The sweep visits peers serially in join order.
+        for (const address of [sender, neighbor, inbox]) {
           yield* bus.join({
             address,
-            runtime: "other",
+            ...(address === sender
+              ? { runtime: "other" as const }
+              : { runtime: "codex" as const, codexThreadId: sessionFor(address) }),
             session: sessionFor(address),
             cwd: process.cwd(),
           });
@@ -104,15 +196,8 @@ async function fixture() {
             body,
           });
         const first = yield* publish("first");
-        const queued: Array<{ address: string; messageIds: readonly string[] }> = [];
-        const owner = clients.bus.withInvocation({ invocation: {} });
-        const delivery = clients.bus.withInvocation({
-          invocation: {
-            enqueue: (entry) => {
-              queued.push(entry);
-            },
-          },
-        });
+        const owner = clients.bus.withInvocation({ invocation: { actor: "interactive" } });
+        expect(yield* Effect.flip(owner.wake.reconcile({}))).toMatchObject({ code: "FORBIDDEN" });
         const input = { address: inbox, session: sessionFor(inbox), readId: Bun.randomUUIDv7() };
         const url = yield* Effect.promise(() => listening.promise);
         const client = modernHttp(url, "mailbox-test", {}, server);
@@ -135,14 +220,19 @@ async function fixture() {
             Effect.andThen(Effect.die(new Error("MCP read ended before the acknowledgement")))
           )
         );
-        const waiting = yield* delivery.mailbox
-          .deliver({ address: inbox })
-          .pipe(Effect.forkChild({ startImmediately: true }));
-        expect(yield* delivery.mailbox.deliver({ address: neighbor })).toEqual({
-          status: "enqueued",
+        yield* Queue.offer(signals, undefined);
+        yield* Deferred.await(attempted);
+        expect(codex.waiting(sessionFor(neighbor))).toEqual([formatNudge(neighbor)]);
+        expect(codex.waiting(sessionFor(inbox))).toEqual([]);
+        const other = yield* owner.mailbox.read({
+          address: neighbor,
+          session: sessionFor(neighbor),
+          readId: Bun.randomUUIDv7(),
         });
-        expect(queued).toEqual([{ address: neighbor, messageIds: [first.message.id] }]);
-        expect(waiting.pollUnsafe()).toBeUndefined();
+        expect(other.messages.map(({ id }) => id)).toEqual([first.message.id]);
+        expect(inboxIdle).toBe(0);
+        // A signal arriving during the blocked pass must survive until that pass finishes.
+        yield* Queue.offer(signals, undefined);
         yield* Deferred.succeed(release, undefined);
         const reply = yield* Fiber.join(reading);
         expect(reply.isError).not.toBe(true);
@@ -151,10 +241,16 @@ async function fixture() {
         expect(batch.messages.map(({ id }) => id)).toEqual([first.message.id]);
         if (!batch.receipt) throw new Error("Missing read receipt");
         expect(batch.receipt.replayed).toBe(false);
-        expect(yield* Fiber.join(waiting)).toEqual({ status: "idle" });
+        yield* Deferred.await(retracted);
+        yield* Deferred.await(caughtUp);
+        expect(codex.waiting(sessionFor(neighbor))).toEqual([]);
+        expect(codex.waiting(sessionFor(inbox))).toEqual([]);
+        expect(codex.adds()).toBe(1);
         const state = yield* ledger.mailboxAt(inbox, (yield* ledger.presenceAt()).cut);
         expect(state.status === "FOUND" && state.position).toBe(batch.receipt.through);
+        blockQueue = true;
         const next = yield* publish("second");
+        yield* Deferred.await(stopping).pipe(Effect.timeout("4 seconds"));
         const before = yield* ledger.end;
         const replay = yield* owner.mailbox.read(input);
         expect(replay.messages).toEqual([...batch.messages]);
@@ -167,19 +263,22 @@ async function fixture() {
           peek: true,
         });
         expect(fresh.messages.map(({ id }) => id)).toEqual([next.message.id]);
-        expect(queued).toHaveLength(1);
       }).pipe(
         Effect.timeout("15 seconds"),
         Effect.exit,
         Effect.tap((exit) => Effect.sync(() => done.resolve(exit)))
       ),
   });
-  const app = defineApp({ id: "agent-bus", plugins: [local, busMcp] });
+  const app = defineApp({ id: "agent-bus", plugins: [local, reconcile, busMcp] });
   const { writer: processDefinition } = defineProcessCatalog({
     writer: {
       id: "writer",
       roles: ["server"],
-      pluginIdentities: [{ pluginId: local.id }, { pluginId: busMcp.id }],
+      pluginIdentities: [
+        { pluginId: local.id },
+        { pluginId: reconcile.id },
+        { pluginId: busMcp.id },
+      ],
     },
   });
   const start = (saved: ServeBinding) =>
@@ -194,6 +293,7 @@ async function fixture() {
           providers: [
             providerSelection({ provider: flureeProvider(saved, instrumented) }),
             providerSelection({ provider: memoryProvider }),
+            providerSelection({ provider: native }),
           ],
         }),
         identity: {
@@ -231,11 +331,11 @@ async function fixture() {
         finalization: { policy: "waitForNativeStop", deadlineMs: 5000 },
       }
     );
-  return { events, binding, config, start, done: done.promise, release };
+  return { events, binding, config, start, done: done.promise, release, codex };
 }
 
 test("Habitat shares one verified writer across owner reads and delivery", async () => {
-  const { events, binding, start, done, release } = await fixture();
+  const { events, binding, start, done, release, codex } = await fixture();
   const started = await start(binding);
   try {
     const outcome = await Effect.runPromise(
@@ -248,7 +348,8 @@ test("Habitat shares one verified writer across owner reads and delivery", async
     await Effect.runPromise(Deferred.succeed(release, undefined));
     await started.stop();
   }
-  expect(events.slice(3)).toEqual(["released"]);
+  expect(events.slice(3)).toEqual(["queue-closed", "unsubscribed", "released"]);
+  expect(codex.adds()).toBe(1);
 }, 30_000);
 
 test("a wrong commit in the same ledger prevents both callers from starting", async () => {

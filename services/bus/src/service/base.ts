@@ -1,22 +1,23 @@
 import { coordinationResource } from "@agent-bus/coordination/runtime";
+import { nativeResource } from "@agent-bus/native/runtime";
+import { storeResource } from "@agent-bus/store/runtime";
 import { RuntimeSchema } from "@habitat-ai/sdk/runtime/schema";
 import { defineService, resourceDep, type ServiceConstructorInput } from "@habitat-ai/sdk/service";
 import { Type } from "typebox";
 
-const enqueueBatch = Type.Object({
-  address: Type.String(),
-  messageIds: Type.Array(Type.String()),
-});
-
 const invocation = Type.Object(
-  { enqueue: Type.Optional(Type.Function([enqueueBatch], Type.Undefined())) },
+  { actor: Type.Union([Type.Literal("interactive"), Type.Literal("reconcile")]) },
   { additionalProperties: false }
 );
 
 export const definition = defineService({
   id: "bus",
   invocation: RuntimeSchema.fromTypeBox(invocation),
-  deps: { coordination: resourceDep(coordinationResource) },
+  deps: {
+    coordination: resourceDep(coordinationResource),
+    native: resourceDep(nativeResource),
+    store: resourceDep(storeResource),
+  },
 });
 
 type Empty = Readonly<Record<PropertyKey, never>>;

@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "server.local.reconcile"
+ownerProject = "@agent-bus/plugin-reconcile-local"
+blueprint = "plugin"
+blueprintVersion = 1
+
+[roots]
+project = "plugins/server/local/reconcile"
+
+[selections]
