@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { run as runWriter } from "@agent-bus/app/server";
 import { busService } from "@agent-bus/bus/client";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "@habitat-ai/sdk/app";
@@ -491,7 +492,17 @@ async function fixture(scenario?: Scenario) {
         finalization: { policy: "waitForNativeStop", deadlineMs: 5000 },
       }
     );
-  return { events, binding, config, start, done: done.promise, release, codex };
+  return {
+    events,
+    binding,
+    config,
+    start,
+    done: done.promise,
+    release,
+    codex,
+    instrumented,
+    initial,
+  };
 }
 
 async function exercise(scenario?: Scenario) {
@@ -540,4 +551,49 @@ test("a wrong commit in the same ledger prevents both callers from starting", as
     "Cannot verify the serving binding"
   );
   expect(events).toEqual(["acquired", "released"]);
+}, 30_000);
+
+test("writer shutdown waits for store release and distinguishes cleanup failure from interruption", async () => {
+  for (const fail of [false, true]) {
+    const { binding, instrumented, initial, events } = await fixture();
+    const closing = Deferred.makeUnsafe<void>();
+    const resume = Deferred.makeUnsafe<void>();
+    const marker = "private store failure";
+    const cleanup = Layer.effectDiscard(
+      Effect.addFinalizer(() =>
+        Deferred.succeed(closing, undefined).pipe(
+          Effect.andThen(Deferred.await(resume)),
+          Effect.andThen(fail ? Effect.die(new Error(marker)) : Effect.void)
+        )
+      )
+    );
+    const program = runWriter(0, "/usr/bin/false", [
+      binding,
+      Layer.merge(instrumented, cleanup),
+      verifyServeHistory(binding),
+    ]);
+    const writer = Effect.runFork(program);
+    const awaitSignal = (signal: Deferred.Deferred<void>) =>
+      Effect.runPromise(Deferred.await(signal).pipe(Effect.timeout("5 seconds")));
+    try {
+      await awaitSignal(initial);
+      const stopping = Effect.runPromise(Fiber.interrupt(writer));
+      await awaitSignal(closing);
+      expect(writer.pollUnsafe()).toBeUndefined();
+      await Effect.runPromise(Deferred.succeed(resume, undefined));
+      await stopping;
+      const exit = await Effect.runPromise(Fiber.await(writer));
+      if (Exit.isSuccess(exit)) throw new Error("Writer stopped before interruption");
+      expect(events.filter((event) => event === "released")).toHaveLength(1);
+      expect(Cause.hasInterruptsOnly(exit.cause)).toBe(!fail);
+      if (fail) {
+        const detail = Cause.pretty(exit.cause);
+        expect(detail).toContain("Writer resource cleanup failed");
+        expect(detail).not.toContain(marker);
+      }
+    } finally {
+      await Effect.runPromise(Deferred.succeed(resume, undefined));
+      await Effect.runPromise(Fiber.interrupt(writer));
+    }
+  }
 }, 30_000);

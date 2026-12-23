@@ -16,7 +16,7 @@ The [writer process](../../apps/agent-bus/server.ts) starts the [MCP endpoint](.
 
 Reconciliation subscribes before its first pass. One queued signal covers changes during a pass because the next scan reads the ledger. A failed scan retries on a later signal. The process checks its own liveness every polling interval and exits if the listener or local driver has terminated. The HTTP health response only confirms listener availability.
 
-On shutdown the application closes admission and stops reconciliation. Ending the notification source lets idle waits finish without canceling a read that is already acknowledging mail. The host awaits admitted work before releasing shared resources. A disconnected client can still need [read recovery](interfaces.md#bus_read).
+On shutdown the application closes admission and stops reconciliation. Ending the notification source lets idle waits finish without canceling a read that is already acknowledging mail. The host awaits admitted work before releasing shared resources. The writer then checks the provider outcomes. A failed release adds a generic cleanup failure to the shutdown result without exposing the provider cause. A disconnected client can still need [read recovery](interfaces.md#bus_read).
 
 ### Will a session be woken?
 
@@ -452,6 +452,7 @@ The [Fluree event stream](../platforms/fluree.md#the-event-stream) signals ledge
 
 ## History
 
+- [Habitat launch and shutdown](../frames/habitat-launch.md) records the relocated observation and provider failure checks.
 - [Habitat writer](../frames/habitat-writer.md) records installation checks, the shared listener and shutdown behavior.
 
 - [Sharing a verified wake scan](../frames/native-wake-scans.md) records the Claude wait path and the bound on skipped history.
