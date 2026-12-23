@@ -8,8 +8,8 @@
     "./providers/memory": "./providers/memory/index.ts"
   },
   "dependencies": {
-    "@habitat-ai/sdk": "0.24.0",
-    "effect": "4.2.1",
+    "@habitat-ai/sdk": "0.26.0",
+    "effect": "4.2.2",
     "@agent-bus/store": "workspace:*"
   }
 }
