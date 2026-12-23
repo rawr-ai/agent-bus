@@ -1,15 +1,16 @@
 import { Effect } from "effect";
-import type { Bus, ReadOutcome } from "./Bus.ts";
-import { withRequestOrigin } from "./fluree-request-summary.ts";
+import type { Bus, ReadOutcome } from "../../../../../../../../src/Bus.ts";
+import { withRequestOrigin } from "../../../../../../../../src/fluree-request-summary.ts";
 import type {
   AckInput,
   AttentionInput,
   ReadInput,
   ReadResult,
   WaitInput,
-} from "./mailbox-contract.ts";
-import { inboxResult } from "./message-carrier.ts";
-import { MAX_WAIT_SECONDS } from "./timing.ts";
+} from "../../../../../../../../src/mailbox-contract.ts";
+import { inboxResult } from "../../../../../../../../src/message-carrier.ts";
+import { MAX_WAIT_SECONDS } from "../../../../../../../../src/timing.ts";
+import { readAttention } from "./attention";
 
 // Render only after the Bus admits the batch using its durable v1 carrier.
 const readResult: (outcome: ReadOutcome) => typeof ReadResult.Type = ({
@@ -20,7 +21,11 @@ const readResult: (outcome: ReadOutcome) => typeof ReadResult.Type = ({
 
 export const mailboxOperations = (bus: Bus["Service"]) => ({
   attention: (params: typeof AttentionInput.Type) =>
-    bus.attention({ ...params, session: params.session }).pipe(withRequestOrigin("bus_attention")),
+    bus
+      .inspectMailbox(params.address, params.session, (ledger, basis, key) =>
+        readAttention(ledger, basis, key, params.before)
+      )
+      .pipe(Effect.withSpan("Bus.attention"), withRequestOrigin("bus_attention")),
   read: (params: typeof ReadInput.Type) =>
     bus
       .read({ ...params, session: params.session })

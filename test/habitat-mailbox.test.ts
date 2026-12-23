@@ -50,7 +50,10 @@ const inbox = "fixture/inbox";
 const neighbor = "fixture/neighbor";
 const sender = "fixture/sender";
 const sessionFor = (address: string) => "owner-" + address;
-const writer = requireResource({ resource: coordinationResource, reason: "Seed disposable mail" });
+const writer = requireResource({
+  resource: coordinationResource,
+  reason: "Observe shared writer permits",
+});
 const store = requireResource({ resource: storeResource, reason: "Check durable position" });
 
 type Scenario = ReturnType<typeof queryProof> | "participant";
@@ -75,6 +78,8 @@ async function fixture(scenario?: Scenario) {
   const release = Deferred.makeUnsafe<void>();
   const done = Promise.withResolvers<Exit.Exit<void, unknown>>();
   let appends = 0;
+  let firstAppendFinished = false;
+  const observedPositions: number[] = [];
   const signals = await Effect.runPromise(Queue.unbounded<void>());
   const initial = Deferred.makeUnsafe<void>();
   const waiting = Deferred.makeUnsafe<void>();
@@ -158,6 +163,17 @@ async function fixture(scenario?: Scenario) {
               })
             )
           ),
+        mailboxAt: (address, cut) =>
+          Effect.gen(function* () {
+            const state = yield* ledger.mailboxAt(address, cut);
+            if (
+              address === inbox &&
+              (yield* RequestOrigin) === "codex_delivery" &&
+              state.status === "FOUND"
+            )
+              observedPositions.push(state.position);
+            return state;
+          }),
         appendMailboxAck: (record, basis) =>
           Effect.gen(function* () {
             if (record.address === inbox && ++appends === 1) {
@@ -166,7 +182,9 @@ async function fixture(scenario?: Scenario) {
               yield* Deferred.succeed(held, undefined);
               yield* Deferred.await(release);
             }
-            return yield* ledger.appendMailboxAck(record, basis);
+            const status = yield* ledger.appendMailboxAck(record, basis);
+            if (record.address === inbox) firstAppendFinished = true;
+            return status;
           }),
       });
     })
@@ -181,12 +199,12 @@ async function fixture(scenario?: Scenario) {
     run: ({ clients, resources }) =>
       Effect.gen(function* () {
         events.push("entered");
-        const { bus } = resources.get(writer);
+        const { permits, pool } = resources.get(writer);
+        const owner = clients.bus.withInvocation({ invocation: { actor: "interactive" } });
         const ledger = Context.get(resources.get(store).context, Ledger);
         yield* Deferred.await(initial);
         if (scenario === "participant") {
           const url = yield* Effect.promise(() => listening.promise);
-          const owner = clients.bus.withInvocation({ invocation: { actor: "interactive" } });
           const before = yield* ledger.end;
           const injected = {
             address: "fixture/reader",
@@ -220,37 +238,57 @@ async function fixture(scenario?: Scenario) {
         }
         if (query) {
           const url = yield* Effect.promise(() => listening.promise);
+          const sender = { address: "fixture/author", session: "query-session" };
+          yield* owner.membership.join({ ...sender, runtime: "other", cwd: process.cwd() });
           return yield* query.run(
-            resources.get(writer),
+            pool,
+            sender.address,
+            (to) =>
+              owner.messaging.publish({
+                from: sender.address,
+                session: sender.session,
+                to: [to],
+                body: "kiwi",
+              }),
             ledger,
             (name) => modernHttp(url, name, { connection: "close" }, server),
-            (input) =>
-              clients.bus
-                .withInvocation({ invocation: { actor: "interactive" } })
-                .queries.run(input)
+            (input) => owner.queries.run(input)
           );
         }
-        // Observe the attempt before the real lock and the idle decision inside it.
-        const deliver = bus.deliverWake;
-        let inboxIdle = 0;
+        // Observe the real permit before and after acquisition. An ACK is paused
+        // under the inbox permit while a second address can still make progress.
+        const exclusive = permits.exclusive;
+        const observing = Deferred.makeUnsafe<void>();
         const caughtUp = Deferred.makeUnsafe<void>();
-        const observed: typeof deliver = (address, post, options) =>
-          Effect.gen(function* () {
-            if (address === inbox) yield* Deferred.succeed(attempted, undefined);
-            return yield* deliver(address, post, {
-              ...options,
-              idle: (peer) =>
-                Effect.gen(function* () {
-                  if (address === inbox && ++inboxIdle === 2)
-                    yield* Deferred.succeed(caughtUp, undefined);
-                  if (options?.idle) yield* options.idle(peer);
-                }),
+        let deliveries = 0;
+        const earlyEntries: string[] = [];
+        const observed: typeof exclusive = (address) => {
+          const enter = exclusive(address);
+          return <A, E, R>(work: Effect.Effect<A, E, R>) =>
+            Effect.gen(function* () {
+              if (address !== inbox) return yield* enter(work);
+              const origin = yield* RequestOrigin;
+              if (origin !== "bus_attention" && origin !== "codex_delivery")
+                return yield* enter(work);
+              yield* Deferred.succeed(
+                origin === "bus_attention" ? observing : attempted,
+                undefined
+              );
+              const result = yield* enter(
+                Effect.suspend(() => {
+                  if (!firstAppendFinished) earlyEntries.push(origin);
+                  return work;
+                })
+              );
+              if (origin === "codex_delivery" && ++deliveries === 2)
+                yield* Deferred.succeed(caughtUp, undefined);
+              return result;
             });
-          });
-        Object.assign(bus, { deliverWake: observed });
+        };
+        Object.assign(permits, { exclusive: observed });
         // The sweep visits peers serially in join order.
         for (const address of [sender, neighbor, inbox]) {
-          yield* bus.join({
+          yield* owner.membership.join({
             address,
             ...(address === sender
               ? { runtime: "other" as const }
@@ -260,14 +298,14 @@ async function fixture(scenario?: Scenario) {
           });
         }
         const publish = (body: string) =>
-          bus.publish({
+          owner.messaging.publish({
             from: sender,
             session: sessionFor(sender),
             to: [inbox, neighbor],
             body,
           });
         const first = yield* publish("first");
-        const owner = clients.bus.withInvocation({ invocation: { actor: "interactive" } });
+        if (!first.id) throw new Error("Missing first publish id");
         expect(yield* Effect.flip(owner.wake.reconcile({}))).toMatchObject({ code: "FORBIDDEN" });
         const input = { address: inbox, session: sessionFor(inbox), readId: Bun.randomUUIDv7() };
         const url = yield* Effect.promise(() => listening.promise);
@@ -319,6 +357,10 @@ async function fixture(scenario?: Scenario) {
         );
         yield* Queue.offer(signals, undefined);
         yield* Deferred.await(attempted);
+        const focus = yield* owner.mailbox
+          .attention({ address: inbox, session: input.session })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(observing);
         expect(codex.waiting(sessionFor(neighbor))).toEqual([formatNudge(neighbor)]);
         expect(codex.waiting(sessionFor(inbox))).toEqual([]);
         const other = yield* owner.mailbox.read({
@@ -326,20 +368,24 @@ async function fixture(scenario?: Scenario) {
           session: sessionFor(neighbor),
           readId: Bun.randomUUIDv7(),
         });
-        expect(other.messages.map(({ id }) => id)).toEqual([first.message.id]);
-        expect(inboxIdle).toBe(0);
+        expect(other.messages.map(({ id }) => id)).toEqual([first.id]);
+        expect(deliveries).toBe(0);
+        expect(focus.pollUnsafe()).toBeUndefined();
         // A signal arriving during the blocked pass must survive until that pass finishes.
         yield* Queue.offer(signals, undefined);
         yield* Deferred.succeed(release, undefined);
         const reply = yield* Fiber.join(reading);
+        expect((yield* Fiber.join(focus)).items).toEqual([]);
         expect(reply.isError).not.toBe(true);
         const batch = yield* Schema.decodeUnknownEffect(ReadResult)(reply.structuredContent);
         expect(reply.structuredContent).toEqual(batch);
-        expect(batch.messages.map(({ id }) => id)).toEqual([first.message.id]);
+        expect(batch.messages.map(({ id }) => id)).toEqual([first.id]);
         if (!batch.receipt) throw new Error("Missing read receipt");
         expect(batch.receipt.replayed).toBe(false);
         yield* Deferred.await(retracted);
         yield* Deferred.await(caughtUp);
+        expect(earlyEntries).toEqual([]);
+        expect(observedPositions).toEqual([batch.receipt.through, batch.receipt.through]);
         expect(codex.waiting(sessionFor(neighbor))).toEqual([]);
         expect(codex.waiting(sessionFor(inbox))).toEqual([]);
         expect(codex.adds()).toBe(1);
@@ -371,6 +417,7 @@ async function fixture(scenario?: Scenario) {
         expect(yield* ledger.end).toBe(emptyHead);
         blockQueue = true;
         const next = yield* publish("second");
+        if (!next.id) throw new Error("Missing second publish id");
         yield* Deferred.await(stopping).pipe(Effect.timeout("4 seconds"));
         const before = yield* ledger.end;
         const replay = yield* owner.mailbox.read(input);
@@ -383,12 +430,12 @@ async function fixture(scenario?: Scenario) {
           readId: replay.nextReadId,
           peek: true,
         });
-        expect(fresh.messages.map(({ id }) => id)).toEqual([next.message.id]);
+        expect(fresh.messages.map(({ id }) => id)).toEqual([next.id]);
         const call = (name: string, args: object) =>
           Effect.promise(() => client.callTool({ name, arguments: args }));
         const attention = yield* call("bus_attention", address);
         expect(attention.structuredContent).toMatchObject({
-          items: [{ reason: "direct", message: { id: next.message.id } }],
+          items: [{ reason: "direct", message: { id: next.id } }],
         });
         const ack = yield* Schema.decodeUnknownEffect(AckInput)({
           ...address,

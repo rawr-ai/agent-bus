@@ -18,9 +18,9 @@ import { updateBulletin, updateDirectory } from "../src/Orientation.ts";
 import { orient } from "../src/OrientationView.ts";
 import { bulletinAt, directoryAt } from "../src/orientation-read.ts";
 import { QueryGateway } from "../src/Query.ts";
-import * as Serve from "../src/serve.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
+import * as Serve from "./serve.ts";
 
 let server: ReturnType<typeof startFileFlureeServer> | undefined;
 const fileServer = () => (server ??= startFileFlureeServer());

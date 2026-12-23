@@ -7,7 +7,7 @@ import * as Bus from "../src/Bus.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import { mailboxFactOf } from "../src/mailbox-model.ts";
-import { ownedAddresses } from "../src/mcp.ts";
+import { ownedAddresses } from "../src/participant-operations.ts";
 
 const valid = (id: string, to = ["codex/a"]) =>
   JSON.stringify({

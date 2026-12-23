@@ -1,13 +1,23 @@
 import { Effect } from "effect";
-import { InvalidQuery, isFor, LedgerError, type Message, type Subscriber } from "./domain.ts";
-import { HISTORY_DEADLINE } from "./history-windows.ts";
-import { type Entry, type Ledger, type LocatedSlice, messageIri } from "./Ledger.ts";
-import { ATTENTION_BYTES, ATTENTION_ITEMS } from "./mailbox-contract.ts";
-import { expired } from "./mailbox-deadline.ts";
-import { incompleteMailbox, readMailboxSlice } from "./mailbox-read.ts";
-import { carrierBytes, conversationMessage } from "./message-carrier.ts";
-import { pairedScan, type Route } from "./native-wake.ts";
-import type { Pin } from "./Query.ts";
+import {
+  InvalidQuery,
+  isFor,
+  LedgerError,
+  type Message,
+  type Subscriber,
+} from "../../../../../../../../src/domain.ts";
+import { HISTORY_DEADLINE } from "../../../../../../../../src/history-windows.ts";
+import { type Entry, type LocatedSlice, messageIri } from "../../../../../../../../src/Ledger.ts";
+import { ATTENTION_BYTES, ATTENTION_ITEMS } from "../../../../../../../../src/mailbox-contract.ts";
+import { expired } from "../../../../../../../../src/mailbox-deadline.ts";
+import {
+  incompleteMailbox,
+  type MailboxReader,
+  readMailboxSlice,
+} from "../../../../../../../../src/mailbox-read.ts";
+import { carrierBytes, conversationMessage } from "../../../../../../../../src/message-carrier.ts";
+import { pairedScan, type Route } from "../../../../../../../../src/native-wake.ts";
+import type { Pin } from "../../../../../../../../src/Query.ts";
 
 interface Item {
   readonly reason: "direct" | "pierce";
@@ -91,7 +101,7 @@ const routing = ({ id, ts, to, pierce }: Route["message"]) => JSON.stringify([id
 /** Check the whole unread range afresh. Read all carriers at each selected transaction once.
  * Like the full history reader, this requires one stable append-only lineage throughout the call. */
 export const readAttention = (
-  ledger: Ledger["Service"],
+  ledger: MailboxReader,
   { subscriber, position, cut }: { subscriber: Subscriber; position: number; cut: Pin },
   basis: string,
   before: string | undefined

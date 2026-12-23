@@ -5,11 +5,11 @@
   "exports": {
     "./contract": "./contract.ts",
     "./runtime": "./runtime.ts",
-    "./providers/memory": "./providers/memory/index.ts"
+    "./providers/memory": "./providers/memory/index.ts",
+    "./providers/memory/permits": "./providers/memory/permits.ts"
   },
   "dependencies": {
     "@habitat-ai/sdk": "0.26.0",
-    "effect": "4.2.2",
-    "@agent-bus/store": "workspace:*"
+    "effect": "4.2.2"
   }
 }

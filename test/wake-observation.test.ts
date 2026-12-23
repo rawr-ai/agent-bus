@@ -13,7 +13,6 @@ import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { peerTools } from "../src/private-web/peer.ts";
 import { QueryGateway } from "../src/Query.ts";
-import * as Serve from "../src/serve.ts";
 import {
   MAX_WAKE_COVERAGE_IDS,
   MAX_WAKE_OBSERVATION_BYTES,
@@ -23,6 +22,7 @@ import {
 } from "../src/wake-observation.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
+import * as Serve from "./serve.ts";
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 const address = "fixture/observer";

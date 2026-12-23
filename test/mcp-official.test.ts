@@ -17,8 +17,8 @@ import { Ledger } from "../src/Ledger.ts";
 import { mailboxIri } from "../src/mailbox-model.ts";
 import { Messages } from "../src/mcp-tools.ts";
 import { WAKE_LISTED_BYTES } from "../src/message-carrier.ts";
-import * as Serve from "../src/serve.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
+import * as Serve from "./serve.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "agent-bus-official-"));
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);

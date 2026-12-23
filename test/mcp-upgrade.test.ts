@@ -13,9 +13,9 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import * as Bus from "../src/Bus.ts";
-import * as Serve from "../src/serve.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
+import * as Serve from "./serve.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "agent-bus-mcp-upgrade-"));
 const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });

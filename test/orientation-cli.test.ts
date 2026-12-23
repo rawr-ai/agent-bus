@@ -6,9 +6,9 @@ import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import * as Bus from "../src/Bus.ts";
 import * as Ledger from "../src/Ledger.ts";
-import * as Serve from "../src/serve.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
+import * as Serve from "./serve.ts";
 
 const associations = '[{"directory":"bus","concerns":["orientation"]}]';
 const joinCli = async (

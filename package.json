@@ -49,6 +49,7 @@
   "dependencies": {
     "@agent-bus/app": "workspace:*",
     "@agent-bus/bus": "workspace:*",
+    "@agent-bus/coordination": "workspace:*",
     "@agent-bus/private-peer": "workspace:*",
     "@agent-bus/pages": "workspace:*",
     "@agent-bus/viewer": "workspace:*",

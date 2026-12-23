@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
+import type { AddressPermits } from "@agent-bus/coordination/contract";
+import { addressPermits } from "@agent-bus/coordination/providers/memory/permits";
 import {
   Clock,
   Context,
@@ -10,7 +12,6 @@ import {
   Layer,
   Option,
   Schema,
-  Semaphore,
   Stream,
 } from "effect";
 import {
@@ -58,7 +59,6 @@ import {
   NativePresenceRead,
   validEntryId,
 } from "./Ledger.ts";
-import { type AttentionWindow, readAttention } from "./mailbox-attention.ts";
 import {
   canStartVacancy,
   encodeMailboxFact,
@@ -76,6 +76,7 @@ import {
 import {
   incompleteMailbox,
   longestPrefix,
+  type MailboxReader,
   type Prefix,
   readMailboxSlice,
   servedPrefix,
@@ -458,12 +459,12 @@ export class Bus extends Context.Service<
     readonly read: (
       input: ReadInput
     ) => Effect.Effect<ReadOutcome, LedgerError | NotJoined | NotOwner | InvalidQuery>;
-    /** Observe direct or pierced unread mail for this owner without changing any mailbox state. */
-    readonly attention: (input: {
-      readonly address: string;
-      readonly session: string | undefined;
-      readonly before?: string | undefined;
-    }) => Effect.Effect<AttentionWindow, LedgerError | NotJoined | NotOwner | InvalidQuery>;
+    /** Inspect a fresh, authorized mailbox under the same permit as delivery and reads. */
+    readonly inspectMailbox: <A, E>(
+      address: string,
+      session: string | undefined,
+      inspect: (ledger: MailboxReader, basis: MailboxBasis, key: string) => Effect.Effect<A, E>
+    ) => Effect.Effect<A, E | LedgerError | NotJoined | NotOwner>;
     /** An un-keyed read's messages alone. */
     readonly take: (
       address: string,
@@ -674,15 +675,9 @@ type Concerns = Map<
   ReadonlyArray<{ readonly id: string; readonly topic: string }> | undefined
 >;
 
-export const makeBus = (
-  installation: string,
-  hostOf = hostname,
-  storedEntryBytes = MAX_STORED_ENTRY_BYTES
-) =>
-  Effect.gen(function* () {
-    const ledger = yield* Ledger;
-    const gateway = yield* QueryGateway;
-
+export const makeBus =
+  (installation: string, hostOf = hostname, storedEntryBytes = MAX_STORED_ENTRY_BYTES) =>
+  (ledger: Ledger["Service"], gateway: QueryGateway["Service"], permits: AddressPermits) => {
     const now = Effect.map(Clock.currentTimeMillis, (millis) => new Date(millis).toISOString());
 
     /** Each address's latest presence, joined or left. */
@@ -694,23 +689,6 @@ export const makeBus = (
 
     const local = (peer: Subscriber) => peer.presence.installation === installation;
     const localPeers = Effect.map(peers, (all) => all.filter(local));
-
-    const lockFor = (locks: Map<string, Semaphore.Semaphore>) => (address: string) => {
-      let lock = locks.get(address);
-      if (lock === undefined) {
-        lock = Semaphore.makeUnsafe(1);
-        locks.set(address, lock);
-      }
-      return Semaphore.withPermit(lock);
-    };
-    /** Serializes reads, deliveries and anything that moves an address's cursor. */
-    const exclusive = lockFor(new Map());
-    /**
-     * Serializes changes of ownership with sends, so a session that loses an
-     * address can't send after it, without sends waiting on a slow delivery.
-     * Taken before `exclusive` whenever both are held.
-     */
-    const claiming = lockFor(new Map());
 
     /** Sessions whose wake hook has called this bus since it started. */
     const hooked = new Set<string>();
@@ -1032,7 +1010,11 @@ export const makeBus = (
           ...(input.runtime === "claude" && hooked.has(session) ? { hooked: true as const } : {}),
           nextReadId: Bun.randomUUIDv7(),
         };
-      }).pipe(exclusive(input.address), claiming(input.address), Effect.withSpan("Bus.join"));
+      }).pipe(
+        permits.exclusive(input.address),
+        permits.claiming(input.address),
+        Effect.withSpan("Bus.join")
+      );
 
     const leave = (address: string, session: string | undefined) =>
       Effect.gen(function* () {
@@ -1054,7 +1036,7 @@ export const makeBus = (
           return yield* conflict(address);
         }
         yield* touch(address);
-      }).pipe(exclusive(address), claiming(address), Effect.withSpan("Bus.leave"));
+      }).pipe(permits.exclusive(address), permits.claiming(address), Effect.withSpan("Bus.leave"));
 
     /** An address's standing and activity at commit `t`, from the one indexed basis. */
     const standingAt = (address: string, t: number, presenceCut?: Pin) =>
@@ -1351,7 +1333,7 @@ export const makeBus = (
           pierce = namedPierce(input.pierce, draft.to);
         }
         return yield* store(pierce.length === 0 ? draft : new Message({ ...draft, pierce }));
-      }).pipe(claiming(input.from), Effect.withSpan("Bus.publish"));
+      }).pipe(permits.claiming(input.from), Effect.withSpan("Bus.publish"));
     }
 
     /** The receipt a recorded command earns at its own commit; any failure to read it is UNKNOWN. */
@@ -1455,7 +1437,7 @@ export const makeBus = (
         return written.status === "FOUND"
           ? yield* receiptOf(written, input.address, operation, intent)
           : unknown;
-      }).pipe(claiming(input.address), Effect.withSpan("Bus.activity"));
+      }).pipe(permits.claiming(input.address), Effect.withSpan("Bus.activity"));
 
     const withOwner = <A, E>(
       address: string,
@@ -1464,7 +1446,7 @@ export const makeBus = (
     ) =>
       owned(address, session).pipe(
         Effect.flatMap(action),
-        claiming(address),
+        permits.claiming(address),
         Effect.withSpan("Bus.withOwner")
       );
 
@@ -1970,7 +1952,7 @@ export const makeBus = (
               })
           )
         );
-      }).pipe(exclusive(checked.address));
+      }).pipe(permits.exclusive(checked.address));
     });
 
     const observeOnce = (input: ObserveWakeRequest, bind?: (binding: WakeBinding) => void) =>
@@ -2068,7 +2050,7 @@ export const makeBus = (
         );
         if (entries.length === 0) yield* rememberEmpty(basis);
         return observation;
-      }).pipe(exclusive(input.address), Effect.withSpan("Bus.observeWake.snapshot"));
+      }).pipe(permits.exclusive(input.address), Effect.withSpan("Bus.observeWake.snapshot"));
 
     const observeWake = Effect.fn("Bus.observeWake")(function* (input: ObserveWakeRequest) {
       const checked = yield* Schema.decodeUnknownEffect(ObserveWakeRequest, {
@@ -2163,7 +2145,7 @@ export const makeBus = (
           if (shareEmpty) yield* rememberEmpty(basis);
           if (idle !== undefined) yield* idle(subscriber);
           return undefined;
-        }).pipe(exclusive(address), Effect.withSpan("Bus.deliver"));
+        }).pipe(permits.exclusive(address), Effect.withSpan("Bus.deliver"));
     const deliver = deliverWith(wholeRead);
     const deliverWake = deliverWith(wakeEntries, confirmNativeCut, advancing === undefined);
     const deliverClaude: typeof deliverWake =
@@ -2174,14 +2156,14 @@ export const makeBus = (
               Effect.provideService(NativePresenceRead, true)
             );
 
-    const attention: Bus["Service"]["attention"] = ({ address, session, before }) =>
+    const inspectMailbox: Bus["Service"]["inspectMailbox"] = (address, session, inspect) =>
       Effect.gen(function* () {
         if (!validSession(session)) return yield* noSession(address);
         const { entries: presence, cut } = yield* ledger.presenceAt();
         const subscriber = yield* ownedIn(latestPresences(presence), address, session);
         const basis = yield* mailboxBasis(subscriber, cut, true);
-        return yield* readAttention(ledger, basis, hintBasis(basis), before);
-      }).pipe(exclusive(address), Effect.withSpan("Bus.attention"));
+        return yield* inspect(ledger, basis, hintBasis(basis));
+      }).pipe(permits.exclusive(address));
 
     const unconfirmedRead = (operation: string) =>
       new LedgerError({
@@ -2279,7 +2261,10 @@ export const makeBus = (
       });
 
     const read = (input: ReadInput, onAcknowledge?: (operation: string) => void) =>
-      readOnce(input, onAcknowledge).pipe(exclusive(input.address), Effect.withSpan("Bus.read"));
+      readOnce(input, onAcknowledge).pipe(
+        permits.exclusive(input.address),
+        Effect.withSpan("Bus.read")
+      );
 
     const take = (address: string, session: string | undefined, limit?: number) =>
       Effect.map(read({ address, session, limit }), ({ messages }) => messages);
@@ -2425,7 +2410,7 @@ export const makeBus = (
       });
 
     const ack = (input: AckInput) =>
-      ackOnce(input).pipe(exclusive(input.address), Effect.withSpan("Bus.ack"));
+      ackOnce(input).pipe(permits.exclusive(input.address), Effect.withSpan("Bus.ack"));
 
     /** Per address, the join and the unread mail (first to newest) its owner was last woken for. */
     const woken = new Map<string, Mark>();
@@ -2558,7 +2543,7 @@ export const makeBus = (
       peers,
       localPeers,
       checkWakeBinding,
-      attention,
+      inspectMailbox,
       observeWake,
       deliver,
       deliverWake,
@@ -2568,7 +2553,7 @@ export const makeBus = (
       ack,
       wake,
     });
-  });
+  };
 
 /**
  * `storedEntryBytes` is the stored-entry budget a new send is sized against; only tests lower it,
@@ -2578,4 +2563,12 @@ export const layer = (
   installation: string,
   hostOf = hostname,
   storedEntryBytes = MAX_STORED_ENTRY_BYTES
-) => Layer.effect(Bus, makeBus(installation, hostOf, storedEntryBytes));
+) =>
+  Layer.effect(
+    Bus,
+    Effect.gen(function* () {
+      const ledger = yield* Ledger;
+      const gateway = yield* QueryGateway;
+      return makeBus(installation, hostOf, storedEntryBytes)(ledger, gateway, addressPermits());
+    })
+  );

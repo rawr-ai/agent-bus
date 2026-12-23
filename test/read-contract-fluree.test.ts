@@ -16,7 +16,6 @@ import { Message, Origin } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { MIN_READ_RESULT_BYTES, ReadResult } from "../src/mcp-tools.ts";
-import * as Serve from "../src/serve.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import {
   ack,
@@ -47,6 +46,7 @@ import {
   sender,
 } from "./read-contract-support.ts";
 import { carrierWidth, compactRow, incumbentWidth, readFixtureId } from "./read-wire-fixture.ts";
+import * as Serve from "./serve.ts";
 
 const TIMEOUT = 120_000;
 const roots: Array<string> = [];

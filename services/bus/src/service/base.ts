@@ -5,6 +5,9 @@ import { RuntimeSchema } from "@habitat-ai/sdk/runtime/schema";
 import { defineService, resourceDep, type ServiceConstructorInput } from "@habitat-ai/sdk/service";
 import { TelemetryRuntimeResource } from "@habitat-ai/sdk/telemetry";
 import { Type } from "typebox";
+import type { Bus } from "../../../../src/Bus.ts";
+import type { Holds } from "../../../../src/codex.ts";
+import type { makeQueryExecution } from "../../../../src/query-execution.ts";
 
 const invocation = Type.Object(
   { actor: Type.Union([Type.Literal("interactive"), Type.Literal("reconcile")]) },
@@ -25,7 +28,11 @@ export const definition = defineService({
 type Empty = Readonly<Record<PropertyKey, never>>;
 export type Context = {
   readonly deps: ServiceConstructorInput<typeof definition>["deps"];
-  readonly scope: Empty;
+  readonly scope: {
+    readonly bus: Bus["Service"];
+    readonly queries: ReturnType<typeof makeQueryExecution>;
+    readonly holds: Holds;
+  };
   readonly config: Empty;
   readonly invocation: Type.Static<typeof invocation>;
   readonly provided: Empty;

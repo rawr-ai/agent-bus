@@ -128,54 +128,55 @@ export const checkBounds = (policy: Policy, entries: ReadonlyArray<Selected>) =>
 };
 
 /** A store of selections under one policy. Expiry is checked when a store is used. */
-export const make = (policy: Policy) =>
-  Effect.sync(() => {
-    const held = new Map<string, Retained>();
-    let total = 0;
-    const sweep = (now: number) => {
-      for (const [handle, record] of held) {
-        if (record.expiresAt <= now) {
-          held.delete(handle);
-          total -= descriptorBytes(record.entries);
-        }
+export const createSelections = (policy: Policy) => {
+  const held = new Map<string, Retained>();
+  let total = 0;
+  const sweep = (now: number) => {
+    for (const [handle, record] of held) {
+      if (record.expiresAt <= now) {
+        held.delete(handle);
+        total -= descriptorBytes(record.entries);
       }
-    };
-    return RankedSelections.of({
-      policy,
-      admit: (selection, binding) =>
-        // Within its own bounds first, so the room check below always has a record to name.
-        Effect.andThen(checkBounds(policy, selection.entries), Clock.currentTimeMillis).pipe(
-          Effect.flatMap((now) =>
-            Effect.suspend(() => {
-              sweep(now);
-              const bytes = descriptorBytes(selection.entries);
-              if (held.size >= policy.records || total + bytes > policy.totalBytes) {
-                const earliest = Math.min(...[...held.values()].map((record) => record.expiresAt));
-                return Effect.fail(
-                  new QueryCapacity({
-                    message: `The bus is holding as many ranked searches as it can; this search needs more than one page. Retry after ${new Date(earliest).toISOString()}, or narrow the search.`,
-                  })
-                );
-              }
-              const record: Retained = {
-                ...selection,
-                ...binding,
-                handle: randomBytes(16).toString("base64url"),
-                expiresAt: now + policy.ttlMillis,
-              };
-              held.set(record.handle, record);
-              total += bytes;
-              return Effect.succeed(record);
-            })
-          )
-        ),
-      lookup: (handle) =>
-        Effect.map(Clock.currentTimeMillis, (now) => {
-          sweep(now);
-          return Option.fromUndefinedOr(held.get(handle));
-        }),
-    });
+    }
+  };
+  return RankedSelections.of({
+    policy,
+    admit: (selection, binding) =>
+      // Within its own bounds first, so the room check below always has a record to name.
+      Effect.andThen(checkBounds(policy, selection.entries), Clock.currentTimeMillis).pipe(
+        Effect.flatMap((now) =>
+          Effect.suspend(() => {
+            sweep(now);
+            const bytes = descriptorBytes(selection.entries);
+            if (held.size >= policy.records || total + bytes > policy.totalBytes) {
+              const earliest = Math.min(...[...held.values()].map((record) => record.expiresAt));
+              return Effect.fail(
+                new QueryCapacity({
+                  message: `The bus is holding as many ranked searches as it can; this search needs more than one page. Retry after ${new Date(earliest).toISOString()}, or narrow the search.`,
+                })
+              );
+            }
+            const record: Retained = {
+              ...selection,
+              ...binding,
+              handle: randomBytes(16).toString("base64url"),
+              expiresAt: now + policy.ttlMillis,
+            };
+            held.set(record.handle, record);
+            total += bytes;
+            return Effect.succeed(record);
+          })
+        )
+      ),
+    lookup: (handle) =>
+      Effect.map(Clock.currentTimeMillis, (now) => {
+        sweep(now);
+        return Option.fromUndefinedOr(held.get(handle));
+      }),
   });
+};
+
+export const make = (policy: Policy) => Effect.sync(() => createSelections(policy));
 
 /**
  * The most entries one call-scoped selection keeps, however many a call wants: the ranking query

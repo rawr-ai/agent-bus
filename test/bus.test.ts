@@ -35,8 +35,8 @@ import {
 import { LedgerError, Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import * as Fluree from "../src/Fluree.ts";
 import * as Ledger from "../src/Ledger.ts";
-import { ownedAddresses } from "../src/mcp.ts";
 import * as Mcp from "../src/mcp-tools.ts";
+import { ownedAddresses } from "../src/participant-operations.ts";
 import { QueryGateway } from "../src/Query.ts";
 import {
   eligibility,
@@ -45,12 +45,12 @@ import {
   type Settings,
   type Stored,
 } from "../src/rollout.ts";
-import * as Serve from "../src/serve.ts";
 import { MAX_PAGES } from "../src/timing.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { legacyTopicServer } from "./legacy-topic-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
+import * as Serve from "./serve.ts";
 import { spawnSupervised } from "./supervised.ts";
 
 const tempDir = () => mkdtempSync(join(tmpdir(), "agent-bus-test-"));

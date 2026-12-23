@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
-import * as Serve from "../src/serve.ts";
 import { WakeObservation } from "../src/wake-observation.ts";
 import { busOn, flureeStore, freshFluree, sid } from "./activity-support.ts";
+import * as Serve from "./serve.ts";
 
 test("one named topic pierce changes who can wake, not what subscribers can read", async () => {
   const store = flureeStore(await freshFluree("quiet-topic"));

@@ -93,7 +93,7 @@ export const scanWake = Effect.fn("scanWake")(function* (
 
 /** Only the paired unrestricted requester can move a long reconciliation beside Fluree. */
 export const pairedScan = (
-  ledger: Ledger["Service"],
+  ledger: Pick<Ledger["Service"], "remoteWakeScan">,
   cut: Pin,
   from: number,
   commit: string | undefined

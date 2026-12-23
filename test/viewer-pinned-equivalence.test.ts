@@ -18,7 +18,6 @@ import * as Bus from "../src/Bus.ts";
 import { Message, MessageJson, Origin } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
-import * as Serve from "../src/serve.ts";
 import type { ViewerClient } from "../viewer/shared/client-types.ts";
 import { checkReference, type InvestigationReference } from "../viewer/shared/public.ts";
 import {
@@ -26,6 +25,7 @@ import {
   type TraversalSnapshot,
 } from "../viewer/src/features/pinned/traversal.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
+import * as Serve from "./serve.ts";
 
 type Row = Record<string, unknown> & { readonly t: number; readonly id: string };
 type Envelope = {

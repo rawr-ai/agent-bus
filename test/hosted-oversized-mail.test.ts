@@ -31,11 +31,11 @@ import {
 import type { PeerActor } from "../src/private-web/identity.ts";
 import { busPeer, peerTools } from "../src/private-web/peer.ts";
 import type { QueryGateway } from "../src/Query.ts";
-import * as Serve from "../src/serve.ts";
 import { flureeFetch, freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 import { carrierWidth, compactRow, incumbentWidth, readFixtureId } from "./read-wire-fixture.ts";
+import * as Serve from "./serve.ts";
 
 /** The complete hosted result ceiling the peer promises, measured as HTTP response-body bytes. */
 const HOSTED_RESULT_BYTES = 4 * 1024 * 1024;

@@ -22,7 +22,7 @@ The host announces readiness after the layer builds. Only the outer owner
 stops the application and awaits the serving callback.
 
 The [local trigger](../../plugins/server/local/reconcile/src/index.ts)
-runs reconciliation. The direct [fixture layer](../../src/serve.ts) remains
+runs reconciliation. The direct [fixture layer](../../test/serve.ts) remains
 for tests that inject a Bus. Starting both would create competing delivery
 loops. No extra listener or forwarding service is needed.
 
