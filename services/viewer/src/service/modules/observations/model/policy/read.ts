@@ -1,5 +1,5 @@
 import type { Pages } from "@agent-bus/pages/contract";
-import { Effect, type Scope } from "effect";
+import { Cause, Effect, type Scope } from "effect";
 import {
   type HistoryInput,
   type HistoryObservation,
@@ -83,15 +83,30 @@ export const makeObservations = ({ permits, timeout, runQuery }: Pages): Observa
 
   /** One observation: one permit and one deadline, however many pages it reads. */
   const observe = <A>(read: Effect.Effect<A, unknown, Scope.Scope>) =>
-    read.pipe(
-      Effect.scoped,
-      Effect.mapError(() => new ObservationUnavailable()),
-      permits.withPermits(1),
-      Effect.timeoutOrElse({
-        duration: timeout,
-        orElse: () => Effect.fail(new ObservationTimeout()),
-      })
-    );
+    Effect.suspend(() => {
+      // timeoutOrElse waits for the losing read but discards its exit. A failed
+      // finalizer must still reach the caller when cancellation or timeout wins.
+      let defect = false;
+      return read.pipe(
+        Effect.scoped,
+        Effect.mapError(() => new ObservationUnavailable()),
+        permits.withPermits(1),
+        Effect.onError((cause) =>
+          Effect.sync(() => {
+            defect = Cause.hasDies(cause);
+          })
+        ),
+        Effect.timeoutOrElse({
+          duration: timeout,
+          orElse: () => Effect.fail(new ObservationTimeout()),
+        }),
+        Effect.onError((cause) =>
+          defect && !Cause.hasDies(cause)
+            ? Effect.die(new Error("Observation failed"))
+            : Effect.void
+        )
+      );
+    });
   const projected = <A>(project: () => A) =>
     Effect.try({ try: project, catch: () => new ObservationUnavailable() });
 
