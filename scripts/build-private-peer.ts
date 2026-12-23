@@ -132,7 +132,16 @@ async function bundle(root: string, out: string, isolated: boolean): Promise<Bui
     [...emitted.values()].some((bytes) => !Number.isSafeInteger(bytes) || bytes < 0)
   )
     throw new Error("Private peer bundle output metadata is unrecognizable.");
-  for (const path of ["src/mcp.ts", "src/Bus.ts", "src/catalogue.ts", "src/sparql.ts"]) {
+  for (const path of [
+    "src/mcp.ts",
+    "src/mcp-toolkit.ts",
+    "src/participant-operations.ts",
+    "src/mailbox-operations.ts",
+    "src/query-execution.ts",
+    "src/Bus.ts",
+    "src/catalogue.ts",
+    "src/sparql.ts",
+  ]) {
     if ((emitted.get(join(root, path)) ?? 0) > 0)
       throw new Error(`Private peer bundle contains native implementation from ${path}.`);
   }

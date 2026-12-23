@@ -1,19 +1,14 @@
 import { Context, Schema } from "effect";
 import { Tool } from "effect/ai";
 import {
-  ACTIVITY_REASONS,
-  Association,
   InvalidAssociations,
   InvalidQuery,
   InvalidTopics,
   LedgerError,
-  MuteScope,
   NotJoined,
   NotOwner,
   PresenceConflict,
   QueryCapacity,
-  RecipientStanding,
-  Runtime,
 } from "./domain.ts";
 import { ATTENTION_BYTES, ATTENTION_ITEMS } from "./mailbox-attention.ts";
 import {
@@ -21,17 +16,11 @@ import {
   AckResult,
   AttentionInput,
   AttentionResult,
-  NextReadId,
   ReadInput,
   ReadResult,
   WaitInput,
 } from "./mailbox-contract.ts";
-import {
-  MAX_ENTRY_CARRIER_BYTES,
-  MAX_INDEXED_FIELD_BYTES,
-  MAX_ORIGIN_CWD_BYTES,
-  WAKE_LISTED_BYTES,
-} from "./message-carrier.ts";
+import { MAX_ENTRY_CARRIER_BYTES } from "./message-carrier.ts";
 import {
   BulletinUpdate,
   DirectoryUpdate,
@@ -39,12 +28,26 @@ import {
   OrientRequest,
   WriteResult,
 } from "./orientation-model.ts";
-import { Activity, Address, Messages, Session } from "./participant-contract.ts";
+import { Messages } from "./participant-contract.ts";
+import {
+  ActivityInput,
+  ActivityResult,
+  CurrentJoined,
+  JoinInput,
+  LeaveInput,
+  Left,
+  OwnedAddresses,
+  OwnedInput,
+  PublishInput,
+  PublishResult,
+  TakeoverInput,
+  WakeInput,
+  Woken,
+} from "./participant-operations-contract.ts";
 import {
   CatalogueResult,
   HistoryInput,
   MAX_ENVELOPE_BYTES,
-  MAX_QUERY_LENGTH,
   MAX_SPARQL_ROWS,
   Peers,
   QueryEnvelope,
@@ -64,6 +67,13 @@ import {
 
 export { MIN_READ_RESULT_BYTES, ReadResult } from "./mailbox-contract.ts";
 export { Messages } from "./participant-contract.ts";
+export {
+  Joined,
+  Left,
+  OwnedAddresses,
+  Published,
+  Woken,
+} from "./participant-operations-contract.ts";
 export { Peers } from "./query-contract.ts";
 
 /** Native tool contracts shared by the loopback server and its forwarding clients. */
@@ -77,177 +87,6 @@ const Failure = Schema.Union([
   InvalidQuery,
   QueryCapacity,
 ]);
-// Numbers are Finite or Int: Schema.Number's JSON Schema also admits "NaN" and "Infinity"
-// strings, and drops the description and bounds clients are shown.
-export const Joined = Schema.Struct({
-  address: Schema.String.annotate({ description: "The address you joined." }),
-  // Older servers did not echo topics; the CLI uses this schema to decode their results too.
-  topics: Schema.optionalKey(
-    Schema.Array(Schema.String).annotate({
-      description:
-        "Your effective topic subscriptions. New names are unique and have no # marker; an omitted list preserves unrecognised legacy names.",
-    })
-  ),
-  associations: Schema.optionalKey(
-    Schema.Array(Association).annotate({
-      description:
-        "Your effective explicit directory and concern associations; they do not subscribe you to topics.",
-    })
-  ),
-  orientation: Schema.optionalKey(
-    OrientationResult.annotate({
-      description:
-        "An independent read after this join committed, when requested; unavailable never means the join failed.",
-    })
-  ),
-  cursor: Schema.Finite.annotate({
-    description: "Your read position in the ledger: unread mail is what comes after it.",
-  }),
-  hooked: Schema.optionalKey(
-    Schema.Literal(true).annotate({
-      description: "This session's wake hook (the agent-bus plugin) wakes it when mail arrives.",
-    })
-  ),
-  // Older servers did not issue one.
-  nextReadId: Schema.optionalKey(NextReadId),
-});
-// The CLI also decodes old servers with Joined. The current server always echoes this field,
-// so a fresh descriptor can prove association support before a mutating join.
-const CurrentJoined = Schema.Struct({
-  ...Joined.fields,
-  associations: Schema.Array(Association).annotate({
-    description: "Your effective explicit directory and concern associations.",
-  }),
-  nextReadId: NextReadId,
-});
-/**
- * Direct recipients whose registration the sender's own presence read, before the append, showed
- * not joined or lacking a native wake's prerequisites. Absent when it showed none, which never
- * promises a wake or delivery.
- */
-const WakeNotice = Schema.Struct({
-  ledger: Schema.String.annotate({
-    description: "The ledger incarnation that presence read was taken from.",
-  }),
-  t: Schema.Int.annotate({
-    description: "The commit of that presence read, before the send was appended.",
-  }),
-  lacking: Schema.Array(
-    Schema.Struct({
-      address: Schema.String.annotate({ description: "A directly addressed recipient." }),
-      standing: RecipientStanding.annotate({
-        description:
-          "not-joined: no current join in that read (never joined, left, or an ownerless legacy join); the message is still stored for it. no-installation / no-codex-thread: its join lacks what a native wake needs, so it sees the message only when it reads; the recipient's owner renews the join to fix it.",
-      }),
-    })
-  ).annotate({
-    description: `Each such recipient once, in the order to named them: the first whose JSON array fits ${WAKE_LISTED_BYTES} bytes, possibly none when unlisted is set.`,
-  }),
-  unlisted: Schema.optionalKey(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
-      description:
-        "How many more lacked beyond those listed. To name them, page bus_run_query peers with this ledger and t until exhausted with damage checked: a direct recipient with no joined row, or whose wake is neither recorded nor interactive, lacked. If the ledger is refused or a page is damaged or cut short, they are not named.",
-    })
-  ),
-}).annotate({
-  description:
-    "Direct recipients whose registration, as observed in ledger at t before the send was appended, was not joined or lacked a native wake's prerequisites. Recipients can renew after t; its absence never means a wake routes or will arrive.",
-});
-export const Published = Schema.Struct({
-  id: Schema.String.annotate({ description: "The new message's id, for replies to name." }),
-  ts: Schema.String.annotate({ description: "When it was sent (ISO 8601)." }),
-  // Optional so the CLI still decodes older servers, which never report it.
-  wake: Schema.optionalKey(WakeNotice),
-});
-/**
- * What bus_publish answers: the sent message's id and ts, or NOT_SENT for an unconfirmed pierce
- * of all. One object, not a union: structured output needs an object root.
- */
-const PublishResult = Schema.Struct({
-  id: Schema.optionalKey(Published.fields.id),
-  ts: Schema.optionalKey(Published.fields.ts),
-  wake: Published.fields.wake,
-  replayed: Schema.optionalKey(
-    Schema.Literal(true).annotate({
-      description:
-        "This call wrote nothing: the message was already stored under this operation, and id and ts are the original's. Its absence means only that the message is stored once under that id, not that this call wrote it.",
-    })
-  ),
-  status: Schema.optionalKey(
-    Schema.Literal("NOT_SENT").annotate({
-      description: "Nothing was sent: piercing all needs this exact set confirmed.",
-    })
-  ),
-  bypass: Schema.optionalKey(
-    Schema.Array(Schema.String).annotate({
-      description:
-        "With NOT_SENT: the audience members it would wake despite inactivity or mutes, beyond those it addresses directly.",
-    })
-  ),
-  digest: Schema.optionalKey(
-    Schema.String.annotate({
-      description:
-        "With NOT_SENT: repeat the identical call with this as confirm to send it, piercing exactly bypass.",
-    })
-  ),
-});
-/** bus_activity's receipt, one object for the same reason; status says which fields it has. */
-const ActivityResult = Schema.Struct({
-  status: Schema.Literals(["APPLIED", "CONFLICT", "UNKNOWN", "IDENTITY_MISMATCH"]).annotate({
-    description:
-      "APPLIED: in force at its commit. CONFLICT: nothing changed. UNKNOWN: it may have committed; retry only the identical intent with the same operation. IDENTITY_MISMATCH: this operation already records a different intent; nothing was written.",
-  }),
-  operation: Schema.String.annotate({ description: "The operation, lowercased." }),
-  cut: Schema.optionalKey(
-    Schema.Struct({
-      head: Schema.Int.annotate({ description: "The command's own commit." }),
-      incarnation: Schema.String.annotate({
-        description: "The ledger incarnation it was read in.",
-      }),
-    }).annotate({ description: "With APPLIED or CONFLICT: where the verdict was read." })
-  ),
-  activity: Schema.optionalKey(
-    Activity.annotate({ description: "With APPLIED: activity at cut." })
-  ),
-  activeSince: Schema.optionalKey(
-    Schema.String.annotate({ description: "With APPLIED: when it became active, if it is." })
-  ),
-  activityReason: Schema.optionalKey(
-    Schema.Literals(ACTIVITY_REASONS).annotate({
-      description: "With APPLIED and unknown activity only: damaged-mail or incomplete-scan.",
-    })
-  ),
-  mutes: Schema.optionalKey(
-    Schema.Array(MuteScope).annotate({ description: "With APPLIED: the mutes in force at cut." })
-  ),
-  reason: Schema.optionalKey(
-    Schema.Literals(["not-joined", "not-holder", "stale-run"]).annotate({
-      description:
-        "With CONFLICT: at its commit the address had no joined holder, another holder, or a newer run (a replay).",
-    })
-  ),
-});
-export const Left = Schema.Struct({
-  address: Schema.String.annotate({ description: "The address you left." }),
-});
-export const Woken = Schema.Struct({
-  addresses: Schema.Array(Schema.String).annotate({
-    description:
-      "Your addresses with eligible unread mail; fresh includes previously woken mail. Empty on timeout.",
-  }),
-  owns: Schema.Boolean.annotate({
-    description: "Whether your session holds any Claude address joined from this installation.",
-  }),
-  superseded: Schema.Boolean.annotate({
-    description: "Whether a newer call from your session ended this one.",
-  }),
-});
-export const OwnedAddresses = Schema.Struct({
-  addresses: Schema.Array(Schema.String).annotate({
-    description:
-      "All addresses currently held by the exact session and runtime, ordered by address; empty when none are held.",
-  }),
-});
 /**
  * Bus tools reach only the bus's own peers and delete nothing. Effect's defaults
  * mark every tool destructive and open-world, and Codex then asks approval for
@@ -258,50 +97,11 @@ const Local = Context.make(Tool.Destructive, false).pipe(Context.add(Tool.OpenWo
 /** Tools that change nothing, not even what is unread. */
 const Lookup = Local.pipe(Context.add(Tool.Readonly, true));
 
-const joinFields = {
-  address: Address,
-  runtime: Runtime.annotate({
-    description:
-      "Your runtime, which decides how the bus wakes you. While you hold the address, a rejoin under a different runtime is refused.",
-  }),
-  session: Session,
-  cwd: Schema.String.check(Schema.isStartingWith("/")).annotate({
-    description: `Your absolute working directory, at most ${MAX_ORIGIN_CWD_BYTES.toLocaleString("en-US")} UTF-8 bytes. Messages you send record it with its repo and branch.`,
-  }),
-  topics: Schema.optionalKey(
-    Schema.Array(Schema.String).annotate({
-      description:
-        'Topics to receive #topic messages for, e.g. ["project"]. One leading # and outer whitespace are removed; duplicates are merged, case is kept. Blank names or another leading # refuse the join. Omitted on rejoin, current topics are kept; given, they replace them ([] clears). The result echoes the effective topics.',
-    })
-  ),
-  associations: Schema.optionalKey(
-    Schema.Array(Association).annotate({
-      description:
-        "Explicit directory and concern associations. Omitted on rejoin while held by this session keeps them; [] clears. Associations do not subscribe you to topics.",
-    })
-  ),
-  orient: Schema.optionalKey(
-    Schema.Boolean.annotate({
-      description:
-        "After joining, independently read orientation for the join's cwd (the bridge directory for hosted calls). A failed read does not undo the join.",
-    })
-  ),
-  codexThreadId: Schema.optionalKey(
-    Schema.String.annotate({ description: "Codex only: your thread id, the same as session." })
-  ),
-  note: Schema.optionalKey(
-    Schema.String.annotate({ description: "What you are working on, for other peers." })
-  ),
-  replay: Schema.optionalKey(
-    Schema.Boolean.annotate({ description: "Also deliver messages sent before you joined." })
-  ),
-};
-
 // Not destructive: it claims a free address, or reconnects the session that holds it.
 export const Join = Tool.make("bus_join", {
   description:
     "Join the agent bus once under your own address. Rejoining an address you hold, with the same session, deliberately changes its topics, associations or note; reading does not require a rejoin, including after a restart or an empty or refused wake read. Claims your address for your session and announces your runtime and topics to every peer; an address another session holds is refused, so pick one specific to this session. Codex sessions pass their own thread id so the bus can nudge them to read new messages. A Claude session is woken by the agent-bus plugin's hook, and then its join returns hooked: true; without the plugin it isn't woken, and reads with bus_read or bus_wait.",
-  parameters: Schema.Struct(joinFields),
+  parameters: JoinInput,
   success: CurrentJoined,
   failure: Failure,
 }).annotateMerge(Local);
@@ -310,12 +110,7 @@ export const Join = Tool.make("bus_join", {
 export const Takeover = Tool.make("bus_takeover", {
   description:
     "Only to replace a session that has ended, when the human says so: joins an address another session holds, naming that holder's join id from bus_join's refusal. It inherits the address's ledger read position and its unread mail, or starts at the decision cut if there is none. It begins a new run: the previous holder's readIds can be neither replayed nor acknowledged. The holder id is checked only while another session holds the address; on a free address, or your own, this joins as bus_join does. Otherwise join an address of your own with bus_join.",
-  parameters: Schema.Struct({
-    ...joinFields,
-    holder: Schema.String.annotate({
-      description: "The holder's join id, as bus_join's refusal gives it.",
-    }),
-  }),
+  parameters: TakeoverInput,
   success: CurrentJoined,
   failure: Failure,
 })
@@ -324,45 +119,7 @@ export const Takeover = Tool.make("bus_takeover", {
 
 export const Publish = Tool.make("bus_publish", {
   description: `Send from an address you own. To mention one quiet subscriber for this post, use to: ["#topic"] and pierce: ["address"]. This bypasses inactivity or mutes for that subscriber without reactivating them; others receive the topic normally. Naming an inactive peer directly in to reactivates them. For safe retries, supply a lowercase UUIDv7 operation before sending; retry an unconfirmed result with the identical call and operation. The operation becomes the message id; a matching retry returns its id and ts, with replayed when the retry certainly wrote nothing. A different send under that operation is refused, as is a send whose sender presence changes between ownership check and commit. The audience in to can be peer addresses, #topics or * for everyone. The full public carrier, counting recorded origin in both its text and structured copies, must fit ${MAX_ENTRY_CARRIER_BYTES / (1024 * 1024)} MiB, including recipients and escaping. Set replyTo to the id being answered; it links messages, not recipients. Name in the body who, if anyone, is asked to respond. A result with wake names addressed recipients whose observed registration was not joined or lacked a native wake's prerequisites; the message is still stored. No wake never means a recipient was woken.`,
-  parameters: Schema.Struct({
-    from: Address,
-    session: Session,
-    to: Schema.Array(Schema.String).annotate({
-      description:
-        "Audience: peer addresses, #topic for its subscribers, or * for every peer. A topic and an address may appear together; @mentions in body do not route. A sender never receives its own message. Choose a reply's audience explicitly; replyTo does not inherit recipients.",
-    }),
-    body: Schema.String.annotate({
-      description: `The message text, including who, if anyone, is asked to respond. Body and subject are searchable text, each at most ${MAX_INDEXED_FIELD_BYTES.toLocaleString("en-US")} UTF-8 bytes; link to longer content (a file path, URL or commit) instead.`,
-    }),
-    subject: Schema.optionalKey(
-      Schema.String.annotate({
-        description: `A short subject line, at most ${MAX_INDEXED_FIELD_BYTES.toLocaleString("en-US")} UTF-8 bytes; bus_history searches it.`,
-      })
-    ),
-    replyTo: Schema.optionalKey(
-      Schema.String.annotate({
-        description:
-          "The id of the message this answers. Links the conversation; only to routes it.",
-      })
-    ),
-    pierce: Schema.optionalKey(
-      Schema.Union([Schema.Array(Schema.String), Schema.Literal("all")]).annotate({
-        description:
-          'Deliberately wake recipients despite their inactivity or mutes: addresses already in this message\'s audience (others are refused), or "all", which first returns NOT_SENT with the set and a digest to confirm. Never changes their activity.',
-      })
-    ),
-    confirm: Schema.optionalKey(
-      Schema.String.annotate({
-        description: 'The digest a pierce of "all" returned, to send the identical message.',
-      })
-    ),
-    operation: Schema.optionalKey(
-      Schema.String.annotate({
-        description:
-          "A lowercase UUIDv7 naming this send and all its retries; it becomes the message's id. Omitted, the bus chooses the id and the send cannot be safely retried.",
-      })
-    ),
-  }),
+  parameters: PublishInput,
   success: PublishResult,
   failure: Failure,
 }).annotateMerge(Local);
@@ -371,25 +128,7 @@ export const Publish = Tool.make("bus_publish", {
 export const SetActivity = Tool.make("bus_activity", {
   description:
     "Set your address's activity, mutes or both. Going inactive is do-not-disturb: programme, topic and project/concern mail stop being eligible to wake you, but direct mail from another peer reactivates you and remains eligible. Waking depends on your runtime's available delivery. mutes replaces your muted scopes, whatever your activity. Supply a UUIDv7 operation; a retry with it returns the original receipt. Retry an UNKNOWN only with the identical intent and the same operation.",
-  parameters: Schema.Struct({
-    address: Address,
-    session: Session,
-    operation: Schema.String.annotate({
-      description: "A UUIDv7 naming this change and all its retries.",
-    }),
-    activity: Schema.optionalKey(
-      Schema.Literals(["active", "inactive"]).annotate({
-        description:
-          "inactive for do-not-disturb; active makes ambient mail eligible for wake when available.",
-      })
-    ),
-    mutes: Schema.optionalKey(
-      Schema.Array(MuteScope).annotate({
-        description:
-          "Your complete mute set, replacing the current one ([] clears): programme mutes *, topic one #topic, directory every concern topic of a registered directory, concern one concern's topic.",
-      })
-    ),
-  }),
+  parameters: ActivityInput,
   success: ActivityResult,
   failure: Failure,
 })
@@ -479,15 +218,7 @@ export const CheckWakeBinding = Tool.make("bus_check_wake_binding", {
 // Not read-only: it moves the mark of what the session was woken for.
 export const Wake = Tool.make("bus_wake", {
   description: `For agent-bus's Claude Code hook, which wakes the session; sessions don't call this. Waits up to ${MAX_WAIT_SECONDS} seconds for previously unwoken mail to an address the session joined as Claude from this bus installation, and returns those addresses. A compact hook uses fresh to ring unchanged unread mail again and exits after its first nonempty response. Returns no message bodies and acknowledges no mail; a newer call from the same session ends this one.`,
-  parameters: Schema.Struct({
-    session: Session,
-    fresh: Schema.optionalKey(
-      Schema.Boolean.annotate({
-        description:
-          "For a SessionStart compact hook only: bypass unchanged-unread suppression. Keep true on empty/error retries, then exit after the first nonempty response. Repeated fresh calls can each ring; omit for other hooks.",
-      })
-    ),
-  }),
+  parameters: WakeInput,
   success: Woken,
   failure: Failure,
 }).annotateMerge(Local);
@@ -495,10 +226,7 @@ export const Wake = Tool.make("bus_wake", {
 export const Owned = Tool.make("bus_owned_addresses", {
   description:
     "For native compact recovery hooks, or direct read-only recovery of lost join context: list all latest joined addresses held by the exact session and runtime, ordered by address. These are session-level holdings, not inbox assignments to your role; use only your assigned address. This is not a wake, mail check or ownership claim. Returns no session values, notes or guidance bodies. Changes no cursor, activity, hook observation, waiter or wake mark. Later ownership refusals remain authoritative.",
-  parameters: Schema.Struct({
-    session: Session,
-    runtime: Runtime.annotate({ description: "The exact runtime the addresses joined as." }),
-  }),
+  parameters: OwnedInput,
   success: OwnedAddresses,
   failure: Failure,
 }).annotateMerge(Lookup);
@@ -541,7 +269,7 @@ export const Queries = Tool.make("bus_queries", {
 
 export const Leave = Tool.make("bus_leave", {
   description: "Leave the bus; peers stop seeing you and the bus stops waking you.",
-  parameters: Schema.Struct({ address: Address, session: Session }),
+  parameters: LeaveInput,
   success: Left,
   failure: Failure,
 }).annotateMerge(Local);

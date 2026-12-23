@@ -103,7 +103,8 @@ const resultNames = new Set(tools.flatMap(resultFieldsOf));
 const SOURCES = (() => {
   const files = [
     "Bus",
-    "mcp",
+    "participant-operations",
+    "query-execution",
     "mcp-tools",
     "Ledger",
     "Fluree",
