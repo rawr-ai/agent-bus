@@ -10,10 +10,11 @@ import {
   PresenceConflict,
   QueryCapacity,
 } from "./domain.ts";
-import { ATTENTION_BYTES, ATTENTION_ITEMS } from "./mailbox-attention.ts";
 import {
   AckInput,
   AckResult,
+  ATTENTION_BYTES,
+  ATTENTION_ITEMS,
   AttentionInput,
   AttentionResult,
   ReadInput,

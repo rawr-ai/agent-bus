@@ -76,6 +76,9 @@ const readFields = {
   ),
 };
 
+export const ATTENTION_ITEMS = 5;
+export const ATTENTION_BYTES = 2 * 1024 * 1024;
+
 export const AttentionInput = Schema.Struct({
   address: Address,
   session: Session,
