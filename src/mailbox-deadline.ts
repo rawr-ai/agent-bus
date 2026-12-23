@@ -9,6 +9,7 @@ export const deadlineStages = [
   "candidates",
   "guard",
   "wake",
+  "attention",
 ] as const;
 export type DeadlineStage = (typeof deadlineStages)[number];
 

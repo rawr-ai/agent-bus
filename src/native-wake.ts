@@ -91,6 +91,17 @@ export const scanWake = Effect.fn("scanWake")(function* (
   return { routes, upper };
 });
 
+/** Only the paired unrestricted requester can move a long reconciliation beside Fluree. */
+export const pairedScan = (
+  ledger: Ledger["Service"],
+  cut: Pin,
+  from: number,
+  commit: string | undefined
+) =>
+  ledger.remoteWakeScan !== undefined && commit !== undefined && cut.head - from > 4000
+    ? { scan: ledger.remoteWakeScan, commit }
+    : undefined;
+
 /** One serving process, one explicitly unrestricted provider. The address lock serializes
  * updates for each inbox. Everything retained here is lost on restart. */
 export const advancingWakeReader = (
@@ -145,9 +156,9 @@ export const advancingWakeReader = (
         }
       }
       const input: WakeScanInput = { from, cut, address, topics: subscriber.presence.topics };
-      const remote = ledger.remoteWakeScan;
-      const scanned = yield* remote !== undefined && commit !== undefined && cut.head - from > 4000
-        ? remote(input, commit, basis)
+      const remote = pairedScan(ledger, cut, from, commit);
+      const scanned = yield* remote !== undefined
+        ? remote.scan(input, remote.commit, basis)
         : scanWake(ledger, input);
       const routing = prefix === undefined ? scanned.routes : prefix.concat(scanned.routes);
       const upper =
