@@ -54,6 +54,12 @@ export const run = (port: number, codex: string | undefined, store: WriterStore)
         })
       ),
       supervise,
-      (started) => Effect.promise(() => started.stop())
+      (started) =>
+        Effect.promise(async () => {
+          await started.stop();
+          // Habitat records failed provider releases even when stop resolves.
+          if (started.catalog().providers.some((provider) => provider.releaseStatus === "failed"))
+            throw new Error("Writer resource cleanup failed.");
+        })
     );
   });

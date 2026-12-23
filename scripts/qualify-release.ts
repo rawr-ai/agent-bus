@@ -15,8 +15,8 @@
  *   release contains its package, metadata, entry or dependency files.
  * - Relocatable: a copy elsewhere, with the original gone, verifies against the
  *   original digest and reports its id under an empty environment from a decoy
- *   directory; the relocated viewer serves every asset byte for byte, and is gone
- *   once stopped.
+ *   directory; the relocated viewer reads the same ledger through that writer,
+ *   serves every asset byte for byte after the writer stops, and exits on stop.
  * - Isolated from the caller: a bunfig.toml whose preload a bare release run
  *   would load (positive control) does not reach a run through the launcher.
  *
@@ -37,10 +37,13 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { createORPCClient } from "@orpc/client";
+import { RPCLink } from "@orpc/client/fetch";
 import { freshLedger, stopFlureeServer } from "../test/fluree-server.ts";
 import { createFixtureLedger, fixtureAttach } from "../test/serve-binding-fixture.ts";
 import { sourceIsolated, sourceIsolationRefusesRead } from "../test/source-isolation.ts";
 import { spawnSupervised } from "../test/supervised.ts";
+import type { ViewerClient } from "../viewer/shared/client-types.ts";
 import { modernHttp } from "./private-modern-http.ts";
 import {
   build,
@@ -48,6 +51,7 @@ import {
   externalImports,
   fileSha256,
   type Manifest,
+  RELEASE_BUNFIG,
   releaseLauncher,
   removeOwned,
   sha256,
@@ -388,7 +392,12 @@ try {
     bound.status === 0 && bound.stdout === "serve-binding-v1\n"
   );
   const deniedSources = [clone, join(rel, "plugin")];
+  const deniedClientPaths = [...deniedSources, state];
   if (process.platform === "darwin") {
+    check(
+      "relocatedClientStateDenied",
+      sourceIsolationRefusesRead(repo, deniedClientPaths, [identity])
+    );
     check(
       "relocatedSkillSourceDenied",
       sourceIsolationRefusesRead(repo, deniedSources, [
@@ -405,7 +414,8 @@ try {
       [
         join(rel, "runtime/bun"),
         "--no-env-file",
-        "--config=/dev/null",
+        "--no-install",
+        `--config=${join(rel, RELEASE_BUNFIG)}`,
         join(rel, "app/cli.js"),
         "serve",
         "--codex",
@@ -447,7 +457,7 @@ try {
   const [clientExe, ...clientArgs] = sourceIsolated(
     [launcher, "orient", "--t", String(pin.head)],
     repo,
-    [...deniedSources, state]
+    deniedClientPaths
   );
   const orientation = spawnSync(clientExe!, clientArgs, {
     cwd: decoy,
@@ -465,20 +475,27 @@ try {
       !existsSync(noStore) &&
       !existsSync(preloadMark)
   );
-  releaseServer.kill();
-  await releaseServer.exited;
-  releaseServer = null;
 
-  // 6. The relocated viewer, from its own app directory, serves every asset as shipped.
+  // 6. The relocated viewer observes the fixture only through the relocated writer.
   const viewerPort = freePort();
   viewer = spawnSupervised(
-    [join(rel, "runtime/bun"), "--no-env-file", join(rel, "app/dist/viewer/main.js")],
+    sourceIsolated(
+      [
+        join(rel, "runtime/bun"),
+        "--no-env-file",
+        "--no-install",
+        `--config=${join(rel, RELEASE_BUNFIG)}`,
+        join(rel, "app/dist/viewer/main.js"),
+      ],
+      repo,
+      deniedClientPaths
+    ),
     {
       cwd: join(rel, "app"),
       env: {
         ...empty,
         AGENT_BUS_VIEWER_PORT: String(viewerPort),
-        AGENT_BUS_PORT: String(freePort()),
+        AGENT_BUS_PORT: String(serverPort),
       },
       stdout: "ignore",
       stderr: "ignore",
@@ -489,12 +506,32 @@ try {
   let up = false;
   for (let attempt = 0; attempt < 100 && !up; attempt++) {
     up = await fetch(`${base}/`).then(
-      (response) => response.ok,
+      async (response) => {
+        await response.arrayBuffer();
+        return response.ok;
+      },
       () => false
     );
     if (!up) await Bun.sleep(100);
   }
   check("relocatedViewerServesRoot", up);
+  if (!up) throw new Error("Relocated viewer did not become ready.");
+  const client: ViewerClient = createORPCClient(new RPCLink({ origin: base, url: "/rpc" }));
+  const roster = await client.peers({}, { signal: AbortSignal.timeout(15_000) });
+  check(
+    "relocatedViewerReadsWriterCut",
+    roster.snapshot.ledger === pin.incarnation &&
+      roster.snapshot.t === pin.head &&
+      roster.complete === true &&
+      roster.omitted === 0 &&
+      roster.damaged === 0 &&
+      roster.peers.length === 0
+  );
+
+  // Static assets remain available without an upstream.
+  releaseServer.kill();
+  await releaseServer.exited;
+  releaseServer = null;
   const publicDir = join(rel, "app/dist/viewer/public");
   const manifest = JSON.parse(readFileSync(join(publicDir, "manifest.json"), "utf8")) as Array<{
     path: string;
