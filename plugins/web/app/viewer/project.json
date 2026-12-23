@@ -1,0 +1,6 @@
+{
+  "$schema": "../../../../node_modules/nx/schemas/project-schema.json",
+  "name": "@agent-bus/plugin-viewer-web",
+  "projectType": "library",
+  "tags": ["type:plugin"]
+}

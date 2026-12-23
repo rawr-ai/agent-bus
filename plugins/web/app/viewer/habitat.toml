@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "web.app.viewer"
+ownerProject = "@agent-bus/plugin-viewer-web"
+blueprint = "plugin"
+blueprintVersion = 1
+
+[roots]
+project = "plugins/web/app/viewer"
+
+[selections]

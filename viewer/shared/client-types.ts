@@ -1,5 +1,4 @@
-import type { RouterClient } from "@orpc/server";
-import type { ViewerRouter } from "../server/router.ts";
+import type { Client } from "@agent-bus/viewer/client";
 
-/** Type-only projection: browser bundles must never import the server router value. */
-export type ViewerClient = RouterClient<ViewerRouter>;
+/** The four flat observations exposed on the viewer's RPC endpoint. */
+export type ViewerClient = Client["observations"];

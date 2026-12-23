@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { createViewer, type ViewerAssets } from "./host.ts";
+import { createViewer } from "../../apps/viewer/web.ts";
 import { ViewerPortInUse } from "./port.ts";
 
 const Manifest = Schema.Array(
@@ -35,15 +35,18 @@ const start = async () => {
       contentType: entry.contentType,
     });
   }
-  const viewer = createViewer({
+  const viewer = await createViewer({
     port: port(process.env.AGENT_BUS_VIEWER_PORT, 4317),
     busPort: port(process.env.AGENT_BUS_PORT, 8096),
-    assets: assets satisfies ViewerAssets,
+    assets,
   });
   console.log(`Agent Bus viewer: ${viewer.url.href}`);
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => {
-      void viewer.close();
+      void viewer.close().catch(() => {
+        console.error("Viewer cleanup failed.");
+        process.exitCode = 1;
+      });
     });
   }
 };

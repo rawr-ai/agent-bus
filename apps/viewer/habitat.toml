@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "viewer"
+ownerProject = "@agent-bus/viewer-host"
+blueprint = "app"
+blueprintVersion = 2
+
+[roots]
+project = "apps/viewer"
+
+[selections]

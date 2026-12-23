@@ -1,16 +1,10 @@
-import { RPCHandler } from "@orpc/server/fetch";
-import { ManagedRuntime } from "effect";
-import { MAX_REQUEST_BYTES } from "../shared/limits.ts";
-import { assertPortFree, isAddressInUse, ViewerPortInUse } from "./port.ts";
-import { MAX_CONCURRENT_READS, OPERATION_TIMEOUT_MILLIS, readerLayer } from "./reader.ts";
-import { createRouter, type ViewerRuntime } from "./router.ts";
-
-export { MAX_REQUEST_BYTES };
-export interface ViewerAsset {
-  readonly body: Uint8Array;
-  readonly contentType: string;
-}
-export type ViewerAssets = ReadonlyMap<string, ViewerAsset>;
+import {
+  MAX_CONCURRENT_READS,
+  OPERATION_TIMEOUT_MILLIS,
+} from "@agent-bus/pages/providers/loopback";
+import type { ServerMountRecord } from "@habitat-ai/sdk/runtime/harnesses";
+import { assertPortFree, isAddressInUse, ViewerPortInUse } from "../../../viewer/server/port.ts";
+import { MAX_REQUEST_BYTES } from "../../../viewer/shared/limits.ts";
 
 const error = (status: number, message: string) =>
   new Response(message, {
@@ -30,16 +24,13 @@ const secure = (response: Response) => {
 };
 
 /** A single guarded request path serves both exact assets and the fixed RPC leaves. */
-export const createViewer = (options: {
+export const listen = (options: {
   readonly port: number;
-  readonly busPort: number;
-  readonly assets: ViewerAssets;
+  readonly assets: ReadonlyMap<string, (request: Request) => Promise<Response>>;
+  readonly rpc: ServerMountRecord["payload"];
   readonly timeoutMillis?: number;
-  readonly runtime?: ViewerRuntime;
 }) => {
   assertPortFree(options.port);
-  const runtime = options.runtime ?? ManagedRuntime.make(readerLayer(options));
-  const handler = new RPCHandler(createRouter(runtime));
   const active = new Set<AbortController>();
   // At most one investigation page is in flight in this viewer, so live reads keep the rest.
   let investigating = false;
@@ -72,9 +63,7 @@ export const createViewer = (options: {
       if (asset === undefined) return error(404, "Not Found");
       if (request.method !== "GET" && request.method !== "HEAD")
         return error(405, "Method refused");
-      return new Response(request.method === "HEAD" ? null : new Uint8Array(asset.body), {
-        headers: { "content-type": asset.contentType, "cache-control": "no-store" },
-      });
+      return asset(request);
     }
     if (request.method !== "POST") return error(405, "Method refused");
     if (
@@ -148,9 +137,9 @@ export const createViewer = (options: {
         body,
         signal: controller.signal,
       });
-      const result = await handler.handle(forwarded, { prefix: "/rpc" });
-      if (timedOut) return error(504, "Observation timed out");
-      const response = result.response ?? error(404, "Not Found");
+      const result = await options.rpc.handle(forwarded);
+      const response = result.matched ? result.response : error(404, "Not Found");
+      if (timedOut && response.status !== 500) return error(504, "Observation timed out");
       response.headers.set("cache-control", "no-store");
       return response;
     } catch {
@@ -179,7 +168,6 @@ export const createViewer = (options: {
       error: () => secure(error(500, "Viewer unavailable")),
     });
   } catch (cause) {
-    void runtime.dispose();
     throw isAddressInUse(cause) ? new ViewerPortInUse(options.port) : cause;
   }
   boundPort = server.port ?? options.port;
@@ -190,10 +178,7 @@ export const createViewer = (options: {
       if (closed !== undefined) return closed;
       closing = true;
       for (const controller of active) controller.abort();
-      closed = (async () => {
-        await server.stop(true);
-        await runtime.dispose();
-      })();
+      closed = server.stop(true);
       return closed;
     },
   };

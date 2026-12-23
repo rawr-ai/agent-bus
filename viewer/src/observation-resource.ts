@@ -1,3 +1,5 @@
+import { rpcStatus } from "./rpc-error";
+
 export type ObservationFailure = "unavailable" | "timeout";
 
 export interface ObservationSnapshot<I, T> {
@@ -19,9 +21,7 @@ export interface ObservationResource<I, T> {
 
 /** A rejection carrying HTTP status 504 is a timeout; any other rejection is unavailability. */
 export const failureFromStatus = (cause: unknown): ObservationFailure =>
-  typeof cause === "object" && cause !== null && Reflect.get(cause, "status") === 504
-    ? "timeout"
-    : "unavailable";
+  rpcStatus(cause) === 504 ? "timeout" : "unavailable";
 
 const scheduleDeadline = (run: () => void, millis: number): (() => void) => {
   const timer = setTimeout(run, millis);

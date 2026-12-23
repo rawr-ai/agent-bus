@@ -2,6 +2,14 @@
 // page faults, transport stops, busy retries, deadlines and cancellation. The server keeps no
 // traversal state, so these rules are only here. Expected ends are written from the frame.
 import { expect, test } from "bun:test";
+import {
+  createORPCClient,
+  createORPCErrorFromJson,
+  ResponseError,
+  RPCSerializer,
+} from "@orpc/client";
+import { RPCLink } from "@orpc/client/fetch";
+import type { ViewerClient } from "../viewer/shared/client-types";
 import { MAX_CONTINUATION_LENGTH } from "../viewer/shared/limits";
 import type {
   InvestigationPage,
@@ -165,31 +173,67 @@ test("a late continuation outside the supported subset stops as transport, keepi
   expect(read([more(entries(2), "A".repeat(MAX_CONTINUATION_LENGTH))]).end).toBeUndefined();
 });
 
-test("rejections are named from status and code, never from their text", () => {
-  const named = (cause: unknown) => classifyRejection(cause);
-  expect(named({ status: 429, code: "TOO_MANY_REQUESTS" })).toEqual({ kind: "busy" });
-  expect(named({ status: 429, code: "ANYTHING" })).toEqual({ kind: "busy" });
-  expect(named({ status: 504, code: "GATEWAY_TIMEOUT" })).toEqual({ kind: "deadline" });
-  expect(named({ status: 413 })).toEqual({ kind: "transport" });
-  expect(named({ status: 502, code: "BUS_ERROR" })).toEqual({ kind: "bus-error" });
-  expect(named({ status: 502, code: "PAGE_REJECTED" })).toEqual({ kind: "rejected" });
-  expect(named({ status: 502, code: "IDENTITY_MISMATCH", data: { field: "ledger" } })).toEqual({
-    kind: "identity",
-    field: "ledger",
-  });
-  expect(named({ status: 502, code: "IDENTITY_MISMATCH", data: { field: "other" } })).toEqual({
-    kind: "identity",
-    field: undefined,
-  });
-  for (const cause of [
-    { status: 503, code: "SERVICE_UNAVAILABLE", message: "Viewer busy" },
-    { status: 503, code: "UPSTREAM_UNAVAILABLE" },
-    { status: 499, code: "OBSERVATION_CANCELLED" },
-    { status: 500, code: "INTERNAL_SERVER_ERROR", message: "Investigation busy" },
-    new TypeError("fetch failed"),
-    undefined,
-  ]) {
-    expect(named(cause)).toEqual({ kind: "unavailable" });
+const responseError = (status: number) =>
+  new ResponseError({ response: { status, headers: {}, body: "Synthetic refusal" } });
+
+const declaredError = (status: number, code: string) =>
+  createORPCErrorFromJson(
+    { code, defined: true, data: undefined, message: "Synthetic refusal" },
+    { cause: responseError(status) }
+  );
+
+test("the v2 link supplies statuses and declared codes to the traversal", async () => {
+  const serializer = new RPCSerializer();
+  const input = {
+    reference: {
+      ...reference,
+      criteria: { ...reference.criteria, participants: ['agent/"élan"'] },
+    },
+    cursor: "bq1.test",
+  };
+  const named = async (response: Response) => {
+    let request: Request | undefined;
+    const client: ViewerClient = createORPCClient(
+      new RPCLink({
+        origin: "http://viewer.test",
+        url: "/rpc",
+        fetch: async (url, init) => {
+          request = new Request(url, init);
+          return response;
+        },
+      })
+    );
+    const end = await client.investigationPage(input).catch(classifyRejection);
+    expect(request?.url).toBe("http://viewer.test/rpc/investigationPage");
+    expect(request?.method).toBe("POST");
+    expect((await request?.arrayBuffer())?.byteLength).toBe(requestBytes(input));
+    return end;
+  };
+  const rpc = (status: number, code: string, data?: unknown, defined = true) =>
+    Response.json(serializer.serialize({ defined, code, data, message: "Viewer busy" }), {
+      status,
+    });
+  const plain = (status: number) => new Response("Viewer busy", { status });
+
+  for (const [response, end] of [
+    [plain(429), { kind: "busy" }],
+    [rpc(429, "TOO_MANY_REQUESTS", undefined, false), { kind: "busy" }],
+    [plain(504), { kind: "deadline" }],
+    [rpc(504, "OBSERVATION_TIMEOUT"), { kind: "deadline" }],
+    [plain(413), { kind: "transport" }],
+    [rpc(502, "BUS_ERROR"), { kind: "bus-error" }],
+    [rpc(502, "PAGE_REJECTED"), { kind: "rejected" }],
+    [rpc(502, "IDENTITY_MISMATCH", { field: "ledger" }), { kind: "identity", field: "ledger" }],
+    [rpc(502, "IDENTITY_MISMATCH", { field: "other" }), { kind: "identity", field: undefined }],
+    [rpc(502, "BUS_ERROR", undefined, false), { kind: "unavailable" }],
+    [rpc(503, "UPSTREAM_UNAVAILABLE"), { kind: "unavailable" }],
+    [rpc(499, "OBSERVATION_CANCELLED"), { kind: "unavailable" }],
+    [plain(500), { kind: "unavailable" }],
+  ] as const) {
+    expect(await named(response)).toEqual(end);
+  }
+  for (const cause of [new TypeError("fetch failed"), undefined, { status: 429 }]) {
+    expect(classifyRejection(cause)).toEqual({ kind: "unavailable" });
   }
 });
 
@@ -284,7 +328,7 @@ test("busy is retried after its pause, with the same page, and never counts as a
   const cursor = run.requests.at(-1)?.input.cursor;
   for (let attempt = 0; attempt < 2; attempt++) {
     const sent = run.requests.length;
-    await run.refuse({ status: 429, code: "TOO_MANY_REQUESTS" });
+    await run.refuse(responseError(429));
     expect(run.traversal.getSnapshot().phase).toEqual({ kind: "busy" });
     // Nothing is sent before the pause ends.
     await run.settle();
@@ -306,7 +350,7 @@ test("a bus error is a terminal failed page, never retried", async () => {
   const run = driven();
   await run.start();
   await run.answer(more(entries(4)));
-  await run.refuse({ status: 502, code: "BUS_ERROR" });
+  await run.refuse(declaredError(502, "BUS_ERROR"));
   expect(run.pending(750)).toBe(0);
   const snapshot = run.traversal.getSnapshot();
   expect([snapshot.phase, snapshot.progress.entries.length, run.requests.length]).toEqual([
@@ -343,7 +387,7 @@ test("cancelling during page k aborts it, page k+1 never starts, and the entries
     expect(pending?.signal.aborted).toBe(true);
     // The page settles anyway: nothing is joined and nothing more is sent.
     if (late === "answer") await run.answer(more(entries(5)));
-    else await run.refuse({ status: 499, code: "OBSERVATION_CANCELLED" });
+    else await run.refuse(declaredError(499, "OBSERVATION_CANCELLED"));
     const snapshot = run.traversal.getSnapshot();
     expect([snapshot.phase, snapshot.progress.entries.length, run.requests.length]).toEqual([
       ended({ kind: "cancelled" }),
@@ -356,14 +400,14 @@ test("cancelling during page k aborts it, page k+1 never starts, and the entries
 test("a page aborted without the reader cancelling is unavailable, not cancelled", async () => {
   const run = driven();
   await run.start();
-  await run.refuse({ status: 499, code: "OBSERVATION_CANCELLED" });
+  await run.refuse(declaredError(499, "OBSERVATION_CANCELLED"));
   expect(run.traversal.getSnapshot().phase).toEqual(ended({ kind: "unavailable" }));
 });
 
 test("cancelling while busy clears the retry; disposing stops notifications", async () => {
   const run = driven();
   await run.start();
-  await run.refuse({ status: 429 });
+  await run.refuse(responseError(429));
   run.traversal.cancel();
   await run.retry();
   expect([run.traversal.getSnapshot().phase, run.requests.length]).toEqual([
@@ -429,7 +473,7 @@ test("a listener that cancels or disposes as reading or busy is published stops 
     if (busy.traversal.getSnapshot().phase.kind === "busy") busy.traversal.cancel();
   });
   await busy.start();
-  await busy.refuse({ status: 429 });
+  await busy.refuse(responseError(429));
   expect([
     busy.timers.filter((timer) => timer.millis === 750).length,
     busy.pending(12_000),

@@ -1,0 +1,13 @@
+{
+  "name": "@agent-bus/viewer-host",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./web": "./web.ts"
+  },
+  "dependencies": {
+    "@habitat-ai/sdk": "0.24.0",
+    "effect": "4.2.1",
+    "@agent-bus/pages": "workspace:*"
+  }
+}
