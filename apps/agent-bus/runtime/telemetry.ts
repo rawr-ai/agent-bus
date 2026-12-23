@@ -1,4 +1,5 @@
 import type { OpenTelemetryNodeConfig } from "@habitat-ai/sdk/telemetry";
+import { deadlineStages } from "../../../src/mailbox-deadline.ts";
 import { BUILD } from "../../../src/version.ts";
 
 // Only the local writer can select an OTLP port. The service never receives
@@ -18,10 +19,37 @@ export function writerTelemetry(port: unknown): OpenTelemetryNodeConfig {
     enabled: true,
     processIdentity,
     traces: { url: `http://127.0.0.1:${port}/v1/traces`, headers: {}, timeoutMilliseconds: 500 },
+    logs: { url: `http://127.0.0.1:${port}/v1/logs`, headers: {}, timeoutMilliseconds: 500 },
     constructionCleanupTimeoutMilliseconds: 500,
     defaultAttributes: {},
-    exportedAttributePaths: ["rpc.method"],
+    exportedAttributePaths: [
+      "rpc.method",
+      "mailbox.deadline",
+      "mailbox.origin",
+      "mailbox.interrupted",
+      "mailbox.phase",
+    ],
     exportedAttributeValues: {
+      "mailbox.deadline": [...deadlineStages],
+      "mailbox.origin": [
+        "bus_attention",
+        "bus_read",
+        "bus_wait",
+        "bus_wake",
+        "bus_observe_wake",
+        "codex_delivery",
+      ],
+      "mailbox.phase": ["headers", "body"],
+      "mailbox.interrupted": [
+        "carriers",
+        "candidate_routes",
+        "targeted_routes",
+        "candidate_types",
+        "candidate_events",
+        "route_changes",
+        "presence",
+        "presence_witness",
+      ],
       "rpc.method": [
         "membership.join",
         "membership.leave",
@@ -48,6 +76,7 @@ export function writerTelemetry(port: unknown): OpenTelemetryNodeConfig {
       ],
     },
     exportedNames: [
+      "mailbox.deadline",
       "Bus.ack",
       "Bus.activity",
       "Bus.attention",
@@ -79,6 +108,7 @@ export function writerTelemetry(port: unknown): OpenTelemetryNodeConfig {
       "Ledger.direct",
       "Ledger.end",
       "Ledger.log",
+      "Ledger.mailboxAt",
       "Ledger.mailboxCandidatesAt",
       "Ledger.mailboxRouteSubjectsAt",
       "Ledger.ownershipEraAt",

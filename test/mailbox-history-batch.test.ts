@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
-import { Effect, Layer } from "effect";
+import { Effect, Fiber, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { TestClock } from "effect/testing";
 import { Message, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { type HistoryKind, makeRequestSummary } from "../src/fluree-request-summary.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
+import { DeadlineLog } from "../src/mailbox-deadline.ts";
 import { readMailboxSlice, servedPrefix } from "../src/mailbox-read.ts";
 import { advancingWakeReader } from "../src/native-wake.ts";
 
@@ -307,6 +309,7 @@ test.each(["carrier", "candidates"])(
     const started = Promise.withResolvers<void>();
     const held = Promise.withResolvers<Response>();
     let cancelled = false;
+    const deadlines: string[] = [];
     const f = fixture({
       cutAt: 5,
       entries: [mail(5, "visible")],
@@ -331,8 +334,15 @@ test.each(["carrier", "candidates"])(
           expect(failure.message).toContain("HTTP 503");
           // The sibling must be gone before the enclosing service is released.
           expect(cancelled).toBe(true);
-        })
+        }).pipe(
+          Effect.provideService(DeadlineLog, (stage) =>
+            Effect.sync(() => {
+              deadlines.push(stage);
+            })
+          )
+        )
       );
+      expect(deadlines).toEqual([]);
       expect(f.requests.map((request) => request.kind).sort()).toEqual(["candidates", "carrier"]);
       expect(f.trace.filter((name) => name === "info")).toHaveLength(2);
     } finally {
@@ -730,6 +740,62 @@ const wake = (service: Ledger["Service"], budget = 512 * 1024) => {
       ),
   };
 };
+
+test.each(["carrier", "routes", "changes"] as const)(
+  "only the owning deadline reports a stalled %s request",
+  async (stalled) => {
+    const entered = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<Response>();
+    const deadlines: string[] = [];
+    const f = fixture({
+      cutAt: 504,
+      entries: [mail(4, uid(4))],
+      override: ({ kind }, signal) => {
+        if (kind !== stalled) return undefined;
+        signal.addEventListener("abort", () => held.resolve(Response.json([])), { once: true });
+        entered.resolve();
+        return held.promise;
+      },
+    });
+    try {
+      await f.run(
+        (service) =>
+          Effect.gen(function* () {
+            const guard = service.mailboxRouteSubjectsAt;
+            if (!guard) throw new Error("Missing route guard");
+            // Start the guard after the wake timer to avoid a tie between deadlines.
+            const reader = wake({
+              ...service,
+              mailboxRouteSubjectsAt: (start, cut) => Effect.delay(guard(start, cut), "1 second"),
+            });
+            if (stalled === "changes") yield* reader.check(503);
+            const reading =
+              stalled === "changes"
+                ? reader.check(504).pipe(Effect.asVoid)
+                : readMailboxSlice(service, from, f.cut, subscriber).pipe(Effect.asVoid);
+            const fiber = yield* Effect.forkChild(Effect.flip(reading));
+            if (stalled === "changes") yield* TestClock.adjust("1 second");
+            yield* Effect.promise(() => entered.promise);
+            yield* TestClock.adjust("10 seconds");
+            expect((yield* Fiber.join(fiber)).message).toBe("Fluree request timed out.");
+          }).pipe(
+            Effect.provideService(DeadlineLog, (stage) =>
+              Effect.sync(() => {
+                deadlines.push(stage);
+              })
+            ),
+            Effect.provide(TestClock.layer())
+          ),
+        unfiltered
+      );
+      expect(deadlines).toEqual([
+        stalled === "changes" ? "wake" : stalled === "carrier" ? "carriers" : "candidates",
+      ]);
+    } finally {
+      held.resolve(Response.json([]));
+    }
+  }
+);
 
 test("an equal route on the highest sibling breaks the proof after two advances, even from an empty inbox", async () => {
   for (const withMail of [false, true]) {

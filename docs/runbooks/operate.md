@@ -212,11 +212,12 @@ A job stopped with `bootout` should load again at your next login, since its pli
 
 ## Trace the local writer
 
-Use a trusted loopback collector. It can see operation timing and failures. Keep its listener and storage private. The writer sends traces only. *Rehearsed 2026-12-23* with a disposable writer and HTTP collector, including an unresponsive collector at shutdown.
+Use a trusted loopback collector. It can see operation timing and failures. Keep its listener and storage private. The writer sends traces and a technical warning when a mailbox or wake read reaches its deadline. *Rehearsed 2026-12-23* with a disposable writer and HTTP collector, including an unresponsive collector at shutdown.
 
-1. Confirm that the local collector accepts OTLP/HTTP JSON at `/v1/traces`. For example, with a listener on port 14318, run `curl -fsS -H 'Content-Type: application/json' -d '{"resourceSpans":[]}' http://127.0.0.1:14318/v1/traces`. Expect HTTP success. This empty request checks admission only.
+1. Confirm that the local collector accepts OTLP/HTTP JSON at `/v1/traces`. For example, with a listener on port 14318, run `curl -fsS -H 'Content-Type: application/json' -d '{"resourceSpans":[]}' http://127.0.0.1:14318/v1/traces`. Repeat with `{"resourceLogs":[]}` and `/v1/logs`. Expect HTTP success from both. Empty requests check admission only.
 2. Set the top-level [writerTracePort](../architecture/interfaces.md) in the installation's `config.json` to the numeric listener port, preserving other fields and file permissions. Follow the restart procedure above or apply it with the next writer deployment. Remove the field and restart to disable.
 3. After ordinary traffic, filter stored traces by `service.name=agent-bus`, the active build in `service.version` and `habitat.process.role=writer`. Check a recent `service.operation` span with an expected `rpc.method`, duration and status. A new writer gets a fresh `service.instance.id`. Verify Bus health separately. A trace cannot establish that a mailbox receipt committed.
+4. For a timeout, find the `mailbox.deadline` warning and open its trace. The `mailbox.origin` field distinguishes `bus_attention` from `codex_delivery`. The span with `mailbox.deadline` identifies the timer and gives its elapsed time. If the value is `wake`, check the child spans to see where the outer budget went. On interrupted history calls, `mailbox.interrupted` identifies the projection and `mailbox.phase` distinguishes waiting for headers from reading the response body. A sibling failure can also interrupt a call. Keep unread state intact when a read fails.
 
 ## Count Fluree requests for one window
 

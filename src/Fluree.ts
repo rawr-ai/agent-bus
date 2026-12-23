@@ -55,6 +55,7 @@ import {
   witnessIri,
 } from "./Ledger.ts";
 import { scanMailboxCandidates } from "./mailbox-candidate-scan.ts";
+import { type DeadlineStage, expired } from "./mailbox-deadline.ts";
 import { mailboxWindow } from "./mailbox-window.ts";
 import { ENTRY_READ_BYTES, storable } from "./message-carrier.ts";
 import { datedPresences, orderedActivity, unchangedActivity } from "./native-activity.ts";
@@ -460,7 +461,14 @@ export const layerFluree = (
         inspectBody?: (bytes: Uint8Array) => void
       ) =>
         Effect.gen(function* () {
-          const response = yield* execute(operation, request, cut);
+          const interrupted = (phase: "headers" | "body") =>
+            Effect.annotateCurrentSpan({
+              "mailbox.interrupted": operation,
+              "mailbox.phase": phase,
+            });
+          const response = yield* execute(operation, request, cut).pipe(
+            Effect.onInterrupt(() => interrupted("headers"))
+          );
           const chunks = yield* response.stream.pipe(
             Stream.runFoldEffect(
               () => ({ parts: [] as Array<Uint8Array>, size: 0 }),
@@ -471,7 +479,8 @@ export const layerFluree = (
                   ? Effect.fail(overflow ?? capacity(maxBytes))
                   : Effect.succeed(acc);
               }
-            )
+            ),
+            Effect.onInterrupt(() => interrupted("body"))
           );
           const bytes = Buffer.concat(chunks.parts);
           const value = yield* decodeJsonBody(bytes);
@@ -695,11 +704,14 @@ export const layerFluree = (
           } satisfies WitnessRead;
         });
 
-      const bounded = <A, E>(effect: Effect.Effect<A, E>) =>
+      const bounded = <A, E>(effect: Effect.Effect<A, E>, stage?: DeadlineStage) =>
         effect.pipe(
           Effect.timeoutOrElse({
             duration: QUERY_TIMEOUT,
-            orElse: () => Effect.fail(new LedgerError({ message: "Fluree request timed out." })),
+            orElse: () =>
+              stage
+                ? expired(stage)
+                : Effect.fail(new LedgerError({ message: "Fluree request timed out." })),
           })
         );
 
@@ -1063,7 +1075,8 @@ export const layerFluree = (
               next: cut.head,
               ...(borrowed ? { borrowedPresence: true as const } : {}),
             } satisfies LocatedSlice;
-          })
+          }),
+          "carriers"
         ).pipe(Effect.withSpan("Ledger.readAt"));
 
       const routeOverflow = capacity(JSONLD_RESPONSE_BYTES);
@@ -1109,7 +1122,8 @@ export const layerFluree = (
             if (changed.some(([, t]) => t <= from || t > cut.head)) return yield* invalidResponse();
             yield* checkEntryCut(from, cut);
             return [...new Set(changed.map(([subject]) => subject))];
-          })
+          }),
+          "guard"
         ).pipe(Effect.withSpan("Ledger.mailboxRouteSubjectsAt"));
       // In one window the two branches have identical time and visibility bounds.
       const combinedWindow = (start: number, stop: number) =>
@@ -1188,7 +1202,8 @@ export const layerFluree = (
             );
             yield* checkEntryCut(from, cut);
             return candidates;
-          })
+          }),
+          "candidates"
         ).pipe(Effect.withSpan("Ledger.mailboxCandidatesAt"));
 
       const replaced = () =>
@@ -1346,7 +1361,8 @@ export const layerFluree = (
               }
             }
             return { entries, cut } satisfies PresenceRead;
-          }).pipe(Effect.scoped)
+          }).pipe(Effect.scoped),
+          "presence"
         ).pipe(Effect.withSpan("Ledger.presenceAt"));
 
       /** The commit of the attempted entry at `head`, if it is there. */

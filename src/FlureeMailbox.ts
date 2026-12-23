@@ -2,6 +2,7 @@ import { type Duration, Effect, Option, Schema } from "effect";
 import { LedgerError, type Message, MessageJson } from "./domain.ts";
 import { type Ownership, predecessor, successor, vacantSuccessor } from "./FlureePresence.ts";
 import type { Admission, MailboxReceiptRead, MailboxWrite } from "./Ledger.ts";
+import { expired } from "./mailbox-deadline.ts";
 import {
   admitsMailboxStart,
   decodeMailboxFact,
@@ -145,7 +146,7 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
     effect.pipe(
       Effect.timeoutOrElse({
         duration: transport.timeout,
-        orElse: () => Effect.fail(new LedgerError({ message: "The mailbox read timed out." })),
+        orElse: () => expired("state", "The mailbox read timed out."),
       })
     );
   const present = (cut: Pin) =>
@@ -543,7 +544,7 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
         yield* present(cut);
         return head.state;
       })
-    );
+    ).pipe(Effect.withSpan("Ledger.mailboxAt"));
 
   // To report absence we must still validate the current mailbox. A writer can use
   // that head within this attempt, after the final check that the cut is present.
