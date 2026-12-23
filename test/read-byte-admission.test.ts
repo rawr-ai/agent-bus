@@ -83,6 +83,166 @@ const joining = (address: string) => ({
 const send = (from: string, to: string, body: string) =>
   success("bus_publish", { from, session: from, to: [to], body });
 
+test("work references round-trip through Fluree and MCP without changing v1 receipt evidence", async () => {
+  const address = "fixture/reference-reader";
+  const sender = "fixture/reference-sender";
+  await success("bus_join", joining(address));
+  await success("bus_join", joining(sender));
+  const unreadFrom = await cursor(address);
+  const input = { from: sender, session: sender, to: [address] };
+  const issueRef = {
+    namespace: "linear/acme",
+    id: "API-42",
+    url: "https://linear.app/acme/issue/API-42",
+  };
+  const prRef = { namespace: "github/acme/api", id: "42" };
+  const legacy = {
+    id: Bun.randomUUIDv7(),
+    ts: "2026-01-01T00:00:00.000Z",
+    from: sender,
+    to: [address],
+    kind: "message" as const,
+    body: "A plain old message mentioning https://github.com/acme/api/pull/42",
+  };
+  await insertRaw(config, toNode(new Message(legacy), JSON.stringify(legacy)));
+  const expected = [legacy];
+  const operation = Bun.randomUUIDv7();
+  const both = { ...input, body: "both", operation, issueRef, prRef };
+  const postReceipt = Schema.decodeUnknownSync(
+    Schema.Struct({ id: Schema.String, ts: Schema.String })
+  );
+  for (const { fields, key } of [
+    { fields: { body: "issue only", issueRef: { namespace: "jira/acme", id: "OPS-42" } } },
+    { fields: { body: "pull request only", prRef } },
+    { fields: { body: "both", issueRef, prRef }, key: operation },
+  ]) {
+    const { structuredContent } = await success("bus_publish", {
+      ...input,
+      ...fields,
+      ...(key === undefined ? {} : { operation: key }),
+    });
+    expected.push({
+      ...fields,
+      from: sender,
+      to: [address],
+      kind: "message",
+      ...postReceipt(structuredContent),
+    });
+  }
+  const original = expected.at(-1);
+  expect(original?.id).toBe(operation);
+  const publishedAt = await head();
+  const retry = await success("bus_publish", {
+    ...both,
+    issueRef: { id: issueRef.id, url: issueRef.url, namespace: issueRef.namespace },
+  });
+  expect(retry.structuredContent).toEqual({ id: operation, ts: original?.ts, replayed: true });
+  for (const changed of [
+    { issueRef: { ...issueRef, namespace: "linear/another-workspace" } },
+    { prRef: { ...prRef, id: "43" } },
+    { issueRef: { ...issueRef, url: "https://linear.app/acme/issue/API-43" } },
+  ]) {
+    const result = await call("bus_publish", { ...both, ...changed });
+    expect(result.isError).toBe(true);
+    expect(result.content).toEqual([
+      { type: "text", text: expect.stringContaining("already names another entry") },
+    ]);
+  }
+  const legacySend = { ...input, body: legacy.body, operation: legacy.id };
+  const legacyRetry = await success("bus_publish", legacySend);
+  expect(legacyRetry.structuredContent).toEqual({ id: legacy.id, ts: legacy.ts, replayed: true });
+  expect((await call("bus_publish", { ...legacySend, prRef })).isError).toBe(true);
+  for (const malformed of [
+    { namespace: "linear", id: issueRef.id },
+    { namespace: issueRef.namespace, id: " " },
+    { ...issueRef, url: "https://user:secret@example.test/42" },
+    { ...issueRef, url: "https://example.test/42?token=synthetic" },
+    null,
+  ]) {
+    expect(
+      (await call("bus_publish", { ...input, body: "invalid", issueRef: malformed })).isError
+    ).toBe(true);
+  }
+  expect(await head()).toBe(publishedAt);
+  expect((await success("bus_history", { participant: sender })).structuredContent).toEqual({
+    messages: expected,
+  });
+  const attention = await success("bus_attention", { address, session: address });
+  expect(attention.structuredContent).toEqual({
+    items: [...expected].reverse().map((message) => ({ reason: "direct", message })),
+  });
+
+  const stored = (
+    await server.runPromise(Effect.flatMap(Ledger, (ledger) => ledger.read(unreadFrom)))
+  ).entries
+    .map(({ message }) => message)
+    .filter((message) => message.from === sender && message.kind === "message");
+  expect(stored.map(({ id }) => id)).toEqual(expected.map(({ id }) => id));
+  const readId = Bun.randomUUIDv7();
+  const receipt = { readId, from: unreadFrom, through: publishedAt, replayed: false };
+  const oldWidth = incumbentWidth(stored, receipt);
+  const currentWidth = carrierWidth({
+    messages: expected.map((row, index) =>
+      stored[index]?.origin === undefined ? row : { ...row, origin: stored[index].origin }
+    ),
+    receipt,
+    nextReadId: readFixtureId,
+  });
+  expect(currentWidth).toBeGreaterThan(oldWidth);
+  const read = { address, session: address, limit: expected.length, readId };
+  // The full batch at one byte over the cap is not admitted; no reference is clipped.
+  const smaller = await success("bus_read", {
+    ...read,
+    peek: false,
+    maxResultBytes: currentWidth - 1,
+  });
+  expect(messages(smaller.structuredContent)).toEqual(expected.slice(0, -1));
+  const remainingFrom = await cursor(address);
+  const last = stored.at(-1);
+  if (last === undefined || original === undefined) throw new Error("Missing reference message");
+  const finalReadId = Bun.randomUUIDv7();
+  const finalRead = { address, session: address, readId: finalReadId };
+  const finalReceipt = {
+    readId: finalReadId,
+    from: remainingFrom,
+    through: await head(),
+    replayed: false,
+  };
+  const finalWidth = carrierWidth({
+    messages: [{ ...original, origin: last.origin }],
+    nextReadId: readFixtureId,
+    receipt: finalReceipt,
+  });
+  expect((await call("bus_read", { ...finalRead, maxResultBytes: finalWidth - 1 })).isError).toBe(
+    true
+  );
+  expect(await cursor(address)).toBe(remainingFrom);
+  const exact = await success("bus_read", { ...finalRead, maxResultBytes: finalWidth });
+  expect(messages(exact.structuredContent)).toEqual([original]);
+  const ack = await server.runPromise(
+    Effect.gen(function* () {
+      const ledger = yield* Ledger;
+      const { cut } = yield* ledger.presenceAt();
+      return yield* ledger.mailboxReceiptAt(address, finalReadId, cut);
+    })
+  );
+  expect(ack).toMatchObject({
+    status: "FOUND",
+    record: { carrierBytes: incumbentWidth([last], finalReceipt) },
+  });
+  const after = await head();
+  const replay = await success("bus_wait", {
+    ...finalRead,
+    maxResultBytes: finalWidth,
+    timeoutSeconds: 0,
+  });
+  expect(replay.structuredContent).toMatchObject({
+    messages: [original],
+    receipt: { ...finalReceipt, replayed: true },
+  });
+  expect(await head()).toBe(after);
+});
+
 test("byte admission takes only a whole prefix and never moves past an oversized oldest message", async () => {
   const address = "fixture/byte-reader";
   const sender = "fixture/byte-sender";
