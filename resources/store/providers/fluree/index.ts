@@ -4,14 +4,18 @@ import { Effect, Exit, Layer, Scope } from "effect";
 import type { Ledger } from "../../../../src/Ledger.ts";
 import type { QueryGateway } from "../../../../src/Query.ts";
 import type { ServeBinding } from "../../../../src/serve-binding.ts";
+import { StoreReleaseFailure } from "../../contract.ts";
 import { storeResource } from "../../runtime.ts";
 
 /** The installation owner supplies an existing-only layer and its saved binding.
  * Keep the layer alive until Habitat releases the last borrower. */
 export const flureeProvider = <E, F>(
-  binding: ServeBinding,
-  existing: Layer.Layer<Ledger | QueryGateway, E>,
-  verify: Effect.Effect<void, F, Ledger | QueryGateway>
+  [binding, existing, verify]: readonly [
+    binding: ServeBinding,
+    existing: Layer.Layer<Ledger | QueryGateway, E>,
+    verify: Effect.Effect<void, F, Ledger | QueryGateway>,
+  ],
+  draining: Effect.Effect<void>
 ) =>
   defineRuntimeProvider({
     id: "bus.store.fluree",
@@ -28,7 +32,15 @@ export const flureeProvider = <E, F>(
               Effect.as({ installation: binding.installation, context })
             )
           ),
-          Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause)))
+          // Provider acquisition is masked by Habitat. Interrupt only the
+          // existing-store reads and wait for them before closing their scope.
+          Effect.raceFirst(Effect.andThen(draining, Effect.interrupt)),
+          Effect.interruptible,
+          Effect.onError((cause) =>
+            Scope.close(scope, Exit.failCause(cause)).pipe(
+              Effect.catchCause(() => Effect.die(new StoreReleaseFailure()))
+            )
+          )
         ),
         release: () => Scope.close(scope, Exit.void),
       });

@@ -556,16 +556,6 @@ export const layerFluree = (
         // A creator that stopped before writing the config leaves an empty ledger; finish it.
         if ((yield* end) === 0) yield* writeConfig;
       }
-      // The first commit's id names this incarnation of the ledger.
-      const incarnation = send(
-        "show",
-        HttpClientRequest.get(`${api}/show/${ledger}?commit=${encodeURIComponent("t:1")}`)
-      ).pipe(
-        Effect.flatMap(decode(Commit)),
-        Effect.map((commit) => commit.id)
-      );
-      const instance = yield* incarnation;
-
       const encode = Schema.encodeEffect(MessageJson);
       const decodeMessage = (text: string, t: number) =>
         Schema.decodeUnknownEffect(MessageJson)(text).pipe(
@@ -709,6 +699,9 @@ export const layerFluree = (
             orElse: () => Effect.fail(new LedgerError({ message: "Fluree request timed out." })),
           })
         );
+
+      // Opening the ledger needs the same bounded first-commit read as revalidation.
+      const instance = yield* bounded(guardedIncarnation);
 
       const latestPoint = <A>(read: (cut: Pin) => Effect.Effect<A, LedgerError>) =>
         bounded(

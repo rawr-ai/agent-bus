@@ -7,3 +7,11 @@ export interface Store {
   readonly installation: string;
   readonly context: Context.Context<Ledger | QueryGateway>;
 }
+
+// No provider catalogue exists when startup fails. Preserve a failed close
+// across startApp's promise boundary without exposing the underlying cause.
+export class StoreReleaseFailure extends Error {
+  constructor() {
+    super("Writer resource cleanup failed.");
+  }
+}

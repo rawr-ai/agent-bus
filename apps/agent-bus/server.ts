@@ -1,3 +1,4 @@
+import { StoreReleaseFailure } from "@agent-bus/store/contract";
 import { defineEntrypoint, type StartedProcess, startApp } from "@habitat-ai/sdk/app";
 import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
 import { Deferred, Effect } from "effect";
@@ -26,40 +27,51 @@ const supervise = (started: StartedProcess) =>
     })
   );
 
-export const run = (port: number, codex: string | undefined, store: WriterStore) =>
-  Effect.suspend(() => {
-    const drain = Deferred.makeUnsafe<void>();
-    const entrypoint = defineEntrypoint({
-      id: "server",
-      app,
-      process: processes.writer,
-      profile: writerProfile(store, codex, Deferred.await(drain)),
-      identity: {
-        app: app.id,
-        process: processes.writer.id,
-        entrypoint: "server",
-        deployment: "local",
-        source: RELEASE,
-      },
-    });
-    return Effect.acquireUseRelease(
-      Effect.tryPromise(() =>
-        startApp(entrypoint, {
-          sources: { appRoot: import.meta.dir },
-          integrations: [
-            { surface: "server/mcp", harness: localHost(port, drain) },
-            { surface: "server/local", harness: createLocalHarness({ id: "local" }) },
-          ],
-          finalization: { policy: "waitForNativeStop", deadlineMs: 25000 },
-        })
-      ),
-      supervise,
-      (started) =>
-        Effect.promise(async () => {
-          await started.stop();
-          // Habitat records failed provider releases even when stop resolves.
-          if (started.catalog().providers.some((provider) => provider.releaseStatus === "failed"))
-            throw new Error("Writer resource cleanup failed.");
-        })
-    );
+// Habitat has no start signal. Own the pending launch and its drain signal
+// together so cancellation also stops a process that finishes mounting late.
+const launch = (port: number, codex: string | undefined, store: WriterStore) => {
+  const drain = Deferred.makeUnsafe<void>();
+  const entrypoint = defineEntrypoint({
+    id: "server",
+    app,
+    process: processes.writer,
+    profile: writerProfile(store, codex, Deferred.await(drain)),
+    identity: {
+      app: app.id,
+      process: processes.writer.id,
+      entrypoint: "server",
+      deployment: "local",
+      source: RELEASE,
+    },
   });
+  const pending = startApp(entrypoint, {
+    sources: { appRoot: import.meta.dir },
+    integrations: [
+      { surface: "server/mcp", harness: localHost(port, drain) },
+      { surface: "server/local", harness: createLocalHarness({ id: "local" }) },
+    ],
+    finalization: { policy: "waitForNativeStop", deadlineMs: 25000 },
+  });
+  return { pending, drain };
+};
+
+export const run = (port: number, codex: string | undefined, store: WriterStore) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => launch(port, codex, store)),
+    ({ pending }) => Effect.tryPromise(() => pending).pipe(Effect.flatMap(supervise)),
+    ({ pending, drain }) =>
+      Effect.promise(async () => {
+        Deferred.doneUnsafe(drain, Effect.void);
+        // The use phase reports startup errors. An interrupted caller still
+        // needs to know if cleanup of a partially acquired store failed.
+        const started = await pending.catch((error: unknown) => {
+          if (error instanceof StoreReleaseFailure) throw error;
+          return undefined;
+        });
+        if (!started) return;
+        await started.stop();
+        // Habitat records failed provider releases even when stop resolves.
+        if (started.catalog().providers.some((provider) => provider.releaseStatus === "failed"))
+          throw new Error("Writer resource cleanup failed.");
+      })
+  );
