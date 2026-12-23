@@ -5,8 +5,8 @@ import { Clock, Deferred, Effect, Exit, Fiber, Layer, ManagedRuntime, Schema } f
 import { TestClock } from "effect/testing";
 import { history, search } from "../src/catalogue.ts";
 import { LedgerError, Message, MessageJson } from "../src/domain.ts";
-import { historyPreset } from "../src/mcp.ts";
 import { QueryGateway } from "../src/Query.ts";
+import { historyPreset } from "../src/query-execution.ts";
 import {
   CALL_ENTRIES,
   callScoped,

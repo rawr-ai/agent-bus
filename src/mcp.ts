@@ -1,41 +1,20 @@
-import { Context, Effect, Layer, Semaphore } from "effect";
+import { Context, Effect, Layer } from "effect";
 import { McpProtocol, McpServer, Toolkit } from "effect/ai";
-import { Bus, ORIENTATION_JOIN_TOO_LARGE, type ReadOutcome } from "./Bus.ts";
-import {
-  byName,
-  type EntryRow,
-  history as historyQuery,
-  listing,
-  peers as peersQuery,
-  search as searchQuery,
-} from "./catalogue.ts";
-import { InvalidQuery, LedgerError, QueryCapacity, type Runtime, validSession } from "./domain.ts";
+import { Bus, ORIENTATION_JOIN_TOO_LARGE } from "./Bus.ts";
+import { InvalidQuery, type Runtime, validSession } from "./domain.ts";
 import { withRequestOrigin } from "./fluree-request-summary.ts";
 import { Ledger } from "./Ledger.ts";
 import { mailGuidance } from "./mail-guidance.ts";
+import { mailboxOperations } from "./mailbox-operations.ts";
 import * as Tools from "./mcp-tools.ts";
-import { conversationMessage, inboxResult } from "./message-carrier.ts";
 import { updateBulletin, updateDirectory } from "./Orientation.ts";
 import { orient } from "./OrientationView.ts";
 import { type OrientRequest } from "./orientation-model.ts";
 import { QueryGateway } from "./Query.ts";
 import { MAX_ENVELOPE_BYTES } from "./query-contract.ts";
-import {
-  callScoped,
-  PROCESS_POLICY,
-  RankedSelections,
-  make as selectionStore,
-} from "./RankedSelections.ts";
+import { makeQueryExecution } from "./query-execution.ts";
 import { busSkill } from "./skill.ts";
-import { runSparql } from "./sparql.ts";
-import { DEFAULT_HISTORY_LIMIT, MAX_WAIT_SECONDS, SAVED_QUERY_DEADLINE_SECONDS } from "./timing.ts";
-
-// Render only after the Bus admits the batch using its durable v1 carrier.
-const readResult: (outcome: ReadOutcome) => typeof Tools.ReadResult.Type = ({
-  messages,
-  receipt,
-  nextReadId,
-}) => inboxResult(messages, receipt, nextReadId);
+import { MAX_WAIT_SECONDS } from "./timing.ts";
 
 /** Ownership observation deliberately bypasses Bus.owned, which records activity. */
 export const ownedAddresses = Effect.fn("Mcp.ownedAddresses")(function* (
@@ -81,87 +60,6 @@ const BusToolkit = Toolkit.make(
   Tools.Leave
 );
 
-/** Concurrent query operations per server, presets included. */
-const QUERY_PERMITS = 4;
-const PRESET_PAGE = 200;
-
-/**
- * bus_history: without query, history backward from head (the newest window);
- * with query, search's best matches. Either pages at one t until limit, then
- * shows the messages newest last. A search pages one ranking of its own, held only for this
- * call and sized to the limit; when that ranking was cut and still yields fewer readable messages
- * than the limit, the call fails rather than return a short answer as if it were complete.
- */
-export const historyPreset = (input: {
-  readonly query?: string | undefined;
-  readonly participant?: string | undefined;
-  readonly limit?: number | undefined;
-}) =>
-  Effect.gen(function* () {
-    const wanted = input.limit ?? DEFAULT_HISTORY_LIMIT;
-    const limit = Math.min(wanted, PRESET_PAGE);
-    const participants =
-      input.participant === undefined ? {} : { participants: [input.participant] };
-    const rows: Array<EntryRow> = [];
-    let cursor: string | undefined;
-    do {
-      const page =
-        input.query === undefined
-          ? yield* historyQuery.run(
-              { ...participants, direction: "backward", limit },
-              { cursor },
-              undefined
-            )
-          : yield* searchQuery.run(
-              { ...participants, text: input.query, limit },
-              { cursor },
-              undefined
-            );
-      rows.push(...page.rows);
-      cursor = page.next;
-      if (cursor === undefined && rows.length < wanted && page.selection?.truncated === true) {
-        return yield* new QueryCapacity({
-          message: `The search ranked ${page.selection.entries} matches, the most one call holds, and fewer than ${wanted} of them could be read. Narrow the search or lower limit.`,
-        });
-      }
-    } while (cursor !== undefined && rows.length < wanted);
-    const kept = rows.slice(0, wanted);
-    const ordered =
-      input.query === undefined
-        ? kept.reverse()
-        : // Ids break ties between messages sent in the same millisecond. A caller's operation id
-          // carries its own clock, so such a tie follows the ids, not the order of sending.
-          kept.sort((a, b) => a.ts.localeCompare(b.ts) || a.id.localeCompare(b.id));
-    return { messages: ordered.map(conversationMessage) };
-  }).pipe(
-    Effect.provideServiceEffect(RankedSelections, callScoped(input.limit ?? DEFAULT_HISTORY_LIMIT))
-  );
-
-/** bus_peers: every page of peers at head, joined addresses only. */
-const peersPreset = Effect.gen(function* () {
-  const peers: Array<(typeof Tools.Peers.Type)["peers"][number]> = [];
-  let cursor: string | undefined;
-  do {
-    const page = yield* peersQuery.run({ limit: 500 }, { cursor }, undefined);
-    for (const row of page.rows) {
-      peers.push({
-        address: row.address,
-        runtime: row.runtime,
-        topics: row.topics,
-        ...(row.host === undefined ? {} : { host: row.host }),
-        ...(row.note === undefined ? {} : { note: row.note }),
-        ...(row.wake === undefined ? {} : { wake: row.wake }),
-        activity: row.activity,
-        ...(row.activeSince === undefined ? {} : { activeSince: row.activeSince }),
-        ...(row.activityReason === undefined ? {} : { activityReason: row.activityReason }),
-        mutes: row.mutes,
-      });
-    }
-    cursor = page.next;
-  } while (cursor !== undefined);
-  return { peers };
-});
-
 const BusHandlers = BusToolkit.toLayer(
   Effect.gen(function* () {
     const bus = yield* Bus;
@@ -171,16 +69,8 @@ const BusHandlers = BusToolkit.toLayer(
       Context.add(Ledger, ledger),
       Context.add(QueryGateway, gateway)
     );
-    // One pool for every query operation, presets included.
-    const pool = yield* Semaphore.make(QUERY_PERMITS);
-    // The rankings that searches page across calls, shared by every session this server serves.
-    const selections = yield* selectionStore(PROCESS_POLICY);
-    const queries = <A, E>(effect: Effect.Effect<A, E, QueryGateway | RankedSelections>) =>
-      effect.pipe(
-        Effect.provideService(QueryGateway, gateway),
-        Effect.provideService(RankedSelections, selections),
-        pool.withPermits(1)
-      );
+    const mailbox = mailboxOperations(bus);
+    const { pool, operations } = yield* makeQueryExecution;
     const timedOrient = (input: typeof OrientRequest.Type, budget?: number) =>
       orient(input, budget, pool).pipe(Effect.provideService(QueryGateway, gateway));
     const withOrientation = <T extends object>(joined: T, cwd: string) => {
@@ -241,24 +131,10 @@ const BusHandlers = BusToolkit.toLayer(
       bus_bulletin: (params) =>
         updateBulletin(params).pipe(Effect.provide(environment), withRequestOrigin("bus_write")),
       bus_orient: (params) => timedOrient(params).pipe(withRequestOrigin("bus_orientation")),
-      bus_attention: (params) =>
-        bus
-          .attention({ ...params, session: params.session })
-          .pipe(withRequestOrigin("bus_attention")),
-      bus_read: (params) =>
-        bus
-          .read({ ...params, session: params.session })
-          .pipe(Effect.map(readResult), withRequestOrigin("bus_read")),
-      bus_wait: ({ timeoutSeconds, ...params }) =>
-        bus
-          .wait({
-            ...params,
-            session: params.session,
-            timeoutSeconds: timeoutSeconds ?? MAX_WAIT_SECONDS,
-          })
-          .pipe(Effect.map(readResult), withRequestOrigin("bus_wait")),
-      bus_ack: (params) =>
-        bus.ack({ ...params, session: params.session }).pipe(withRequestOrigin("bus_write")),
+      bus_attention: mailbox.attention,
+      bus_read: mailbox.read,
+      bus_wait: mailbox.wait,
+      bus_ack: mailbox.ack,
       bus_wake: ({ session, fresh }) =>
         bus.wake(session, MAX_WAIT_SECONDS, fresh).pipe(withRequestOrigin("bus_wake")),
       bus_observe_wake: (params) =>
@@ -266,53 +142,11 @@ const BusHandlers = BusToolkit.toLayer(
       bus_check_wake_binding: (params) => bus.checkWakeBinding(params),
       bus_owned_addresses: ({ session, runtime }) =>
         ownedAddresses(session, runtime).pipe(Effect.provideService(Bus, bus)),
-      bus_peers: () => queries(peersPreset).pipe(withRequestOrigin("bus_peers")),
-      bus_history: (params) =>
-        queries(historyPreset(params)).pipe(
-          withRequestOrigin(params.query === undefined ? "bus_history" : "bus_history_text")
-        ),
-      bus_query: ({ query, t }) =>
-        queries(runSparql(query, t)).pipe(withRequestOrigin("bus_sparql")),
-      bus_run_query: ({ name, args, ledger, t, cursor, maxPageBytes }) => {
-        const query = queries(
-          Effect.suspend(() => {
-            const operation = byName(name);
-            if (operation === undefined) {
-              return Effect.fail(new InvalidQuery({ message: `No saved query is named ${name}.` }));
-            }
-            return operation.invoke(
-              args ?? {},
-              { ledger, t, cursor },
-              maxPageBytes ?? MAX_ENVELOPE_BYTES
-            );
-          })
-        );
-        return query.pipe(
-          withRequestOrigin(
-            name === "search"
-              ? "bus_search"
-              : name === "history"
-                ? "bus_saved_history"
-                : "bus_saved_query"
-          ),
-          Effect.timeoutOrElse({
-            duration: `${SAVED_QUERY_DEADLINE_SECONDS} seconds`,
-            orElse: () =>
-              Effect.fail(
-                new LedgerError({
-                  message: `The saved query did not finish within ${SAVED_QUERY_DEADLINE_SECONDS} seconds.`,
-                })
-              ),
-          })
-        );
-      },
-      bus_queries: () =>
-        queries(
-          Effect.map(
-            Effect.flatMap(QueryGateway, (gateway) => gateway.pin),
-            listing
-          )
-        ),
+      bus_peers: operations.peers,
+      bus_history: operations.history,
+      bus_query: operations.sparql,
+      bus_run_query: operations.run,
+      bus_queries: operations.list,
       bus_leave: ({ address, session }) =>
         bus.leave(address, session).pipe(Effect.as({ address }), withRequestOrigin("bus_write")),
     };
