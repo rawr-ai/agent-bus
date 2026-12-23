@@ -11,7 +11,10 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime, Option } from "effect";
 import { TestClock } from "effect/testing";
-import { mailboxOperations } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
+import {
+  mailboxOperations,
+  makeMailboxReader,
+} from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import * as Bus from "../src/Bus.ts";
 import { deliverOnce, type Holds } from "../src/codex.ts";
 import { activityAt, type Standing } from "../src/domain.ts";
@@ -41,6 +44,7 @@ import {
   withSentinel,
 } from "./activity-support.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
+import { takeMail } from "./mailbox-reader.ts";
 import * as ServeHttp from "./serve.ts";
 
 const x = "claude/x";
@@ -622,7 +626,7 @@ describe("reachable inactivity: Codex delivery", () => {
       Effect.gen(function* () {
         const { waiting, holds, deliver } = yield* setup;
         applied(yield* act(codexAddress, { activity: "inactive", session: thread }));
-        yield* Effect.flatMap(Bus.Bus, (bus) => bus.take(codexAddress, thread));
+        yield* Effect.flatMap(Bus.Bus, (bus) => takeMail(bus, codexAddress, thread));
         const before = yield* mailboxPosition(codexAddress);
         yield* say(sender, ["*"], "programme");
         yield* say(sender, ["#t"], "topic");
@@ -703,9 +707,9 @@ describe("reachable inactivity: Codex delivery", () => {
         expect(yield* nudged(codex, codex.deliver)).toBe(false);
         yield* say(sender, [codexAddress], "request");
         expect(yield* nudged(codex, codex.deliver)).toBe(true);
-        expect(bodies(yield* bus.take(codexAddress, thread, 1))).toEqual(["older"]);
+        expect(bodies(yield* takeMail(bus, codexAddress, thread, 1))).toEqual(["older"]);
         const position = yield* mailboxPosition(codexAddress);
-        const focus = yield* mailboxOperations(bus).attention(owner);
+        const focus = yield* mailboxOperations(makeMailboxReader(bus.mailbox)).attention(owner);
         expect(focus.items.map(({ message }) => message.body)).toEqual(["request"]);
         yield* bus.publish({
           from: codexAddress,
@@ -720,7 +724,9 @@ describe("reachable inactivity: Codex delivery", () => {
         // A changed position can prompt again even after a linked reply.
         expect(yield* nudged(codex, codex.deliver)).toBe(true);
         expect(yield* nudged(codex, codex.deliver)).toBe(false);
-        expect(yield* mailboxOperations(bus).attention(owner)).toEqual(focus);
+        expect(yield* mailboxOperations(makeMailboxReader(bus.mailbox)).attention(owner)).toEqual(
+          focus
+        );
         yield* say(sender, [codexAddress], "new work");
         expect(yield* nudged(codex, codex.deliver)).toBe(true);
         expect(yield* mailboxPosition(codexAddress)).toEqual(position);
@@ -820,7 +826,7 @@ describe("reachable inactivity: Codex delivery", () => {
         yield* pierced("D");
         expect(yield* nudged(codex, codex.deliver)).toBe(true);
         // A partial read leaving eligible mail it was already nudged for (C, D) nudges again.
-        expect(bodies(yield* bus.take(codexAddress, thread, 1))).toEqual(["A"]);
+        expect(bodies(yield* takeMail(bus, codexAddress, thread, 1))).toEqual(["A"]);
         expect(yield* nudged(codex, codex.deliver)).toBe(true);
         expect(yield* nudged(codex, codex.deliver)).toBe(false);
         // A takeover starts a new run, woken afresh in the successor's thread.
@@ -1088,7 +1094,7 @@ for (const backend of backends) {
           Effect.gen(function* () {
             const bus = yield* Bus.Bus;
             yield* heldBetweenPierces;
-            expect(bodies(yield* bus.take(x, sid(x), 1))).toEqual(["A"]);
+            expect(bodies(yield* takeMail(bus, x, sid(x), 1))).toEqual(["A"]);
             // C was rung for, but the owner has read since.
             expect(yield* rung(x, y)).toContain(x);
             expect(yield* rung(x, y)).not.toContain(x);
@@ -1104,10 +1110,10 @@ for (const backend of backends) {
           Effect.gen(function* () {
             const bus = yield* Bus.Bus;
             yield* heldBetweenPierces;
-            expect(bodies(yield* bus.take(x, sid(x), 1))).toEqual(["A"]);
+            expect(bodies(yield* takeMail(bus, x, sid(x), 1))).toEqual(["A"]);
             expect(yield* rung(x, y)).toContain(x);
             // B was held back and never rung for; reading it leaves C, already rung for.
-            expect(bodies(yield* bus.take(x, sid(x), 1))).toEqual(["B"]);
+            expect(bodies(yield* takeMail(bus, x, sid(x), 1))).toEqual(["B"]);
             expect(yield* rung(x, y)).toContain(x);
             expect(yield* rung(x, y)).not.toContain(x);
           })

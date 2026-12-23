@@ -7,6 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Result, Stream } from "effect";
 import { TestClock } from "effect/testing";
+import {
+  type AckInput,
+  makeMailboxReader,
+  type ReadOutcome,
+} from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import * as Bus from "../src/Bus.ts";
 import { Message, Presence, runOf } from "../src/domain.ts";
 import { Ledger } from "../src/Ledger.ts";
@@ -80,10 +85,10 @@ const fixture = async (
 };
 
 /** The exact public result size of an outcome, as the MCP carrier counts it. */
-const bytesOf = (outcome: Bus.ReadOutcome) =>
+const bytesOf = (outcome: ReadOutcome) =>
   incumbentWidth(outcome.messages, outcome.receipt, outcome.nextReadId);
 
-const peekReceipt = (outcome: Bus.ReadOutcome): Bus.AckInput["receipt"] => {
+const peekReceipt = (outcome: ReadOutcome): AckInput["receipt"] => {
   const receipt = outcome.receipt;
   if (receipt?.basis === undefined || receipt.served === undefined)
     throw new Error("The peek returned no peek receipt.");
@@ -356,7 +361,11 @@ test(
       const othersRead = Bun.randomUUIDv7();
       const secret = await send(a, other, "SECRET-BODY-of-another-address");
       await bus(a, (service) =>
-        service.read({ address: other, session: "session:other", readId: othersRead })
+        makeMailboxReader(service.mailbox).read({
+          address: other,
+          session: "session:other",
+          readId: othersRead,
+        })
       );
 
       await send(a, inbox, "acknowledged before the checkpoint");
@@ -595,7 +604,7 @@ test.each([
       const { messageId, operation } = await waiter.runPromise(
         Effect.gen(function* () {
           const service = yield* Bus.Bus;
-          const waiting = yield* service
+          const waiting = yield* makeMailboxReader(service.mailbox)
             .wait({ address: inbox, session: owner, readId, timeoutSeconds: 1 })
             .pipe(Effect.result, Effect.forkChild);
           yield* Deferred.await(notification.reached);
@@ -663,7 +672,7 @@ test.each(["while idle", "during a read before acknowledgement"] as const)(
       await waiter.runPromise(
         Effect.gen(function* () {
           const service = yield* Bus.Bus;
-          const waiting = yield* service
+          const waiting = yield* makeMailboxReader(service.mailbox)
             .wait({ address: inbox, session: owner, readId, timeoutSeconds: 1 })
             .pipe(Effect.forkChild);
           yield* Deferred.await(notification.reached);
@@ -705,7 +714,7 @@ test.each([0, 1])(
       const returned = await waiter.runPromise(
         Effect.gen(function* () {
           const service = yield* Bus.Bus;
-          const waiting = yield* service
+          const waiting = yield* makeMailboxReader(service.mailbox)
             .wait({ address: inbox, session: owner, readId, timeoutSeconds })
             .pipe(Effect.forkChild);
           yield* Deferred.await(lookup.reached);

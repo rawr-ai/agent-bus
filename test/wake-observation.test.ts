@@ -22,6 +22,7 @@ import {
 } from "../src/wake-observation.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
+import { takeMail } from "./mailbox-reader.ts";
 import * as Serve from "./serve.ts";
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
@@ -465,7 +466,7 @@ test("unavailable standing preserves direct-only capture but refuses ambient-onl
   expect((await only.check(captured.binding)).binding).toEqual(captured.binding);
   expect(await f.durable()).toEqual(before);
 
-  expect((await f.run(f.bus.take(address, session, 1))).map(({ id }) => id)).toEqual([
+  expect((await f.run(takeMail(f.bus, address, session, 1))).map(({ id }) => id)).toEqual([
     "direct-valid",
   ]);
   before = await f.durable();
@@ -604,10 +605,9 @@ for (const kind of ["jsonl", "fluree"])
       expect(f.state.fired.fail).toBeGreaterThan(failedBefore);
       delete f.state.failRead;
       expect(await f.durable()).toEqual(stable);
-      expect((await f.run(f.bus.take(address, session))).map((message) => message.id)).toEqual([
-        a.id,
-        b.id,
-      ]);
+      expect((await f.run(takeMail(f.bus, address, session))).map((message) => message.id)).toEqual(
+        [a.id, b.id]
+      );
       const consumed = await f.durable();
       expect(await f.observe({ previousCoverage: covered })).toMatchObject({
         ready: false,
@@ -762,7 +762,7 @@ for (const kind of ["jsonl", "fluree"])
       const both = await f.observe({ previousCoverage: first.nextCoverage });
       if (both.nextCoverage === undefined) throw new Error("Missing coverage.");
       expect(both).toMatchObject({ ready: true, news: true, nextCoverage: { rung: [a.id, b.id] } });
-      await f.run(f.bus.take(address, session, 1));
+      await f.run(takeMail(f.bus, address, session, 1));
       expect(await f.observe({ previousCoverage: both.nextCoverage })).toMatchObject({
         ready: true,
         news: true,
@@ -912,7 +912,7 @@ test("bounded expiry freshly observes cursor-only progress and cancellation rele
         );
         yield* Deferred.await(entered);
         expect(f.state.fired.after).toBe(1);
-        const taken = yield* f.bus.take(address, session, 1);
+        const taken = yield* takeMail(f.bus, address, session, 1);
         expect(taken.map((message) => message.id)).toEqual([a.id]);
         expect(yield* Fiber.join(waiting)).toMatchObject({
           ready: true,
@@ -1166,7 +1166,7 @@ test("captured authority survives reads, mutes, inactivity and oversized new cap
   const captured = await f.observe();
   const checkpoint = JSON.stringify(captured.nextCoverage);
   const only = await bindingOnly(f);
-  await f.run(f.bus.take(address, session));
+  await f.run(takeMail(f.bus, address, session));
   expect((await only.check(captured.binding)).binding).toEqual(captured.binding);
   await f.run(
     f.bus.activity({

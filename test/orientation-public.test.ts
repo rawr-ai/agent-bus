@@ -20,6 +20,7 @@ import { bulletinAt, directoryAt } from "../src/orientation-read.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
+import { takeMail } from "./mailbox-reader.ts";
 import * as Serve from "./serve.ts";
 
 let server: ReturnType<typeof startFileFlureeServer> | undefined;
@@ -496,7 +497,7 @@ test("semantic retries preserve original receipt across later revision and rejec
         expect(applied.status).toBe("APPLIED");
         if (applied.status !== "APPLIED") throw new Error("first directory was not applied");
         expect(applied.notification.to).toEqual(["reader"]);
-        expect((yield* bus.take("reader", "reader")).map(({ id }) => id)).toEqual([
+        expect((yield* takeMail(bus, "reader", "reader")).map(({ id }) => id)).toEqual([
           applied.notification.id,
         ]);
         const end = yield* ledger.end;
@@ -522,7 +523,7 @@ test("semantic retries preserve original receipt across later revision and rejec
           notification: applied.notification,
         });
         expect(yield* ledger.end).toBe(end);
-        expect(yield* bus.take("reader", "reader")).toEqual([]);
+        expect(yield* takeMail(bus, "reader", "reader")).toEqual([]);
         const superseding = yield* updateDirectory({
           ...first,
           operation: Bun.randomUUIDv7(),
@@ -707,7 +708,7 @@ test("bulletin notifications address their declared audience and withdrawal reta
         if (programme.status !== "APPLIED") throw new Error("programme not applied");
         expect(programme.notification.to).toEqual(["*"]);
         for (const address of ["old-reader", "new-reader", "direct", "associated"]) {
-          expect((yield* bus.take(address, address)).map(({ id }) => id)).toEqual([
+          expect((yield* takeMail(bus, address, address)).map(({ id }) => id)).toEqual([
             programme.notification.id,
           ]);
         }
@@ -770,12 +771,12 @@ test("bulletin notifications address their declared audience and withdrawal reta
           expect(yield* ledger.end).toBe(headBeforeMismatch);
         }
         for (const address of ["old-reader", "direct"]) {
-          expect((yield* bus.take(address, address)).map(({ id }) => id)).toEqual([
+          expect((yield* takeMail(bus, address, address)).map(({ id }) => id)).toEqual([
             published.notification.id,
           ]);
         }
-        expect(yield* bus.take("new-reader", "new-reader")).toEqual([]);
-        expect(yield* bus.take("associated", "associated")).toEqual([]);
+        expect(yield* takeMail(bus, "new-reader", "new-reader")).toEqual([]);
+        expect(yield* takeMail(bus, "associated", "associated")).toEqual([]);
         const changedDirectory = yield* updateDirectory({
           from: "publisher",
           session: "publisher",
@@ -800,12 +801,12 @@ test("bulletin notifications address their declared audience and withdrawal reta
         if (withdrawn.status !== "APPLIED") throw new Error("withdrawal not applied");
         expect(withdrawn.notification.to).toEqual(["#old-topic", "direct"]);
         for (const address of ["old-reader", "direct"]) {
-          expect((yield* bus.take(address, address)).map(({ id }) => id)).toEqual([
+          expect((yield* takeMail(bus, address, address)).map(({ id }) => id)).toEqual([
             withdrawn.notification.id,
           ]);
         }
-        expect(yield* bus.take("new-reader", "new-reader")).toEqual([]);
-        expect(yield* bus.take("associated", "associated")).toEqual([]);
+        expect(yield* takeMail(bus, "new-reader", "new-reader")).toEqual([]);
+        expect(yield* takeMail(bus, "associated", "associated")).toEqual([]);
         const gateway = yield* QueryGateway;
         const pin = yield* gateway.pin;
         const current = yield* bulletinAt(gateway, pin.head, scope);
@@ -1077,7 +1078,7 @@ test("withdrawal validates revision scope and survives concern removal and re-re
         expect(wrongScope).toBeInstanceOf(InvalidQuery);
         expect(wrongScope.message).toContain("not a published bulletin");
         expect(yield* ledger.end).toBe(beforeWrongScope);
-        yield* bus.take("reader", "reader");
+        yield* takeMail(bus, "reader", "reader");
         const withoutConcern = Bun.randomUUIDv7();
         yield* updateDirectory({
           from: "publisher",
@@ -1107,7 +1108,7 @@ test("withdrawal validates revision scope and survives concern removal and re-re
             },
           },
         });
-        expect(yield* bus.take("reader", "reader")).toEqual([]);
+        expect(yield* takeMail(bus, "reader", "reader")).toEqual([]);
         const removedAgain = Bun.randomUUIDv7();
         yield* updateDirectory({
           from: "publisher",
@@ -1144,7 +1145,7 @@ test("withdrawal validates revision scope and survives concern removal and re-re
         if (withdrawn.status !== "APPLIED") throw new Error("removed concern withdrawal failed");
         expect(directoryReads).toBe(0);
         expect(withdrawn.notification.to).toEqual(published.notification.to);
-        expect((yield* bus.take("reader", "reader")).map(({ id }) => id)).toEqual([
+        expect((yield* takeMail(bus, "reader", "reader")).map(({ id }) => id)).toEqual([
           withdrawn.notification.id,
         ]);
         yield* updateDirectory({

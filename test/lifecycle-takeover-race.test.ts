@@ -28,6 +28,7 @@ import { QueryGateway } from "../src/Query.ts";
 import { historyPreset } from "../src/query-execution.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
+import { takeMail } from "./mailbox-reader.ts";
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 const address = "claude/held";
@@ -96,13 +97,11 @@ const machine = async (config: Config, url: string) => {
     takeMessageIds: (inbox = recipient) =>
       runtime.runPromise(
         Effect.flatMap(Bus.Bus, (bus) =>
-          bus
-            .take(inbox, reader)
-            .pipe(
-              Effect.map((entries) =>
-                entries.filter((entry) => entry.kind === "message").map((entry) => entry.id)
-              )
+          takeMail(bus, inbox, reader).pipe(
+            Effect.map((entries) =>
+              entries.filter((entry) => entry.kind === "message").map((entry) => entry.id)
             )
+          )
         )
       ),
     /** The address's current joined peer, as this serve reads it. */

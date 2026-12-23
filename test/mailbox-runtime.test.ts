@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Deferred, Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
+import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import * as Bus from "../src/Bus.ts";
 import { Message, MessageJson, Origin, Presence, runOf } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
@@ -14,6 +15,7 @@ import { servedCarrierBytes } from "../src/message-carrier.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
+import { takeMail } from "./mailbox-reader.ts";
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 const cwd = process.cwd();
@@ -131,7 +133,7 @@ const send = (runtime: Machine, to: string, body: string) =>
   );
 
 const take = (runtime: Machine, session = owner, limit?: number) =>
-  runtime.runPromise(Effect.flatMap(Bus.Bus, (bus) => bus.take(inbox, session, limit)));
+  runtime.runPromise(Effect.flatMap(Bus.Bus, (bus) => takeMail(bus, inbox, session, limit)));
 
 test(
   "a bounded mailbox reads past a proved large registration but not an unwitnessed carrier",
@@ -261,7 +263,7 @@ test(
       carrierRanges.length = 0;
       const readId = Bun.randomUUIDv7();
       const operation = Effect.flatMap(Bus.Bus, (bus) =>
-        bus.read({ address: inbox, session: owner, readId })
+        makeMailboxReader(bus.mailbox).read({ address: inbox, session: owner, readId })
       );
       const first = await a.runPromise(operation);
       const at = (t: number) => `${config.ledger}@t:${t}`;
@@ -410,7 +412,7 @@ test(
       expect(afterJoin.current).toEqual(afterAck.current);
 
       const rejected = await a.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) => Effect.flip(bus.take(inbox, owner)))
+        Effect.flatMap(Bus.Bus, (bus) => Effect.flip(takeMail(bus, inbox, owner)))
       );
       expect(rejected._tag).toBe("NotOwner");
       expect((await mailbox(b)).current).toEqual(afterAck.current);
@@ -554,7 +556,7 @@ test(
       if (next === undefined) throw new Error("The rejoined holding was not observed.");
       expect(runOf(next)).not.toBe(runOf(initial));
       const rejected = await a.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) => Effect.flip(bus.take(inbox, owner)))
+        Effect.flatMap(Bus.Bus, (bus) => Effect.flip(takeMail(bus, inbox, owner)))
       );
       expect(rejected._tag).toBe("NotJoined");
       expect((await mailbox(b)).current).toEqual(beforeLeave.current);
@@ -726,7 +728,11 @@ test(
         await a.runPromise(
           Effect.flatMap(Bus.Bus, (bus) =>
             Effect.map(
-              bus.wait({ address: inbox, session: owner, timeoutSeconds: 0 }),
+              makeMailboxReader(bus.mailbox).wait({
+                address: inbox,
+                session: owner,
+                timeoutSeconds: 0,
+              }),
               ({ messages }) => messages
             )
           )
@@ -816,7 +822,7 @@ test(
       const before = await mailbox(a);
       const beforeHead = await head(a);
       const error = await a.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) => Effect.flip(bus.take(inbox, owner)))
+        Effect.flatMap(Bus.Bus, (bus) => Effect.flip(takeMail(bus, inbox, owner)))
       );
       expect(["LedgerError", "InvalidQuery"]).toContain(error._tag);
       expect((await mailbox(a)).current).toEqual(before.current);
@@ -871,7 +877,7 @@ for (const indexed of [true, false]) {
         const beforeRead = await head(a);
         for (const limit of [1, undefined]) {
           const error = await a.runPromise(
-            Effect.flatMap(Bus.Bus, (bus) => Effect.flip(bus.take(inbox, owner, limit)))
+            Effect.flatMap(Bus.Bus, (bus) => Effect.flip(takeMail(bus, inbox, owner, limit)))
           );
           expect(["LedgerError", "InvalidQuery"]).toContain(error._tag);
           expect((await mailbox(a)).current).toEqual(before.current);

@@ -2,6 +2,12 @@ import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Deferred, Effect, Layer, ManagedRuntime, type Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
+import {
+  type AckInput,
+  makeMailboxReader,
+  type ReadInput,
+  type WaitInput,
+} from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import * as Bus from "../src/Bus.ts";
 import { Ledger, type MailboxReceiptRead, type PresenceRead } from "../src/Ledger.ts";
 import type { MailboxFact, MailboxState } from "../src/mailbox-model.ts";
@@ -146,12 +152,18 @@ export const bus = <A, E>(
   f: (service: Bus.Bus["Service"]) => Effect.Effect<A, E>
 ) => runtime.runPromise(Effect.flatMap(Bus.Bus, f));
 
-export const read = (runtime: Machine, input: Partial<Bus.ReadInput> = {}) =>
-  bus(runtime, (service) => service.read({ address: inbox, session: owner, ...input }));
-export const wait = (runtime: Machine, input: Partial<Bus.WaitInput> = {}) =>
-  bus(runtime, (service) => service.wait({ address: inbox, session: owner, ...input }));
-export const ack = (runtime: Machine, receipt: Bus.AckInput["receipt"], session = owner) =>
-  bus(runtime, (service) => service.ack({ address: inbox, session, receipt }));
+export const read = (runtime: Machine, input: Partial<ReadInput> = {}) =>
+  bus(runtime, (service) =>
+    makeMailboxReader(service.mailbox).read({ address: inbox, session: owner, ...input })
+  );
+export const wait = (runtime: Machine, input: Partial<WaitInput> = {}) =>
+  bus(runtime, (service) =>
+    makeMailboxReader(service.mailbox).wait({ address: inbox, session: owner, ...input })
+  );
+export const ack = (runtime: Machine, receipt: AckInput["receipt"], session = owner) =>
+  bus(runtime, (service) =>
+    makeMailboxReader(service.mailbox).ack({ address: inbox, session, receipt })
+  );
 export const joinInbox = (runtime: Machine, input: Partial<Bus.JoinInput> = {}) =>
   bus(runtime, (service) =>
     service.join({ address: inbox, runtime: "other", session: owner, cwd, ...input })

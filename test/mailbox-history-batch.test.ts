@@ -2,7 +2,11 @@ import { expect, test } from "bun:test";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
-import { mailboxOperations } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
+import {
+  mailboxOperations,
+  makeMailboxReader,
+  servedPrefix,
+} from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { Bus, layer as layerBus } from "../src/Bus.ts";
 import { Message, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
@@ -10,7 +14,7 @@ import { type HistoryKind, makeRequestSummary } from "../src/fluree-request-summ
 import { type Entry, Ledger, messageIri } from "../src/Ledger.ts";
 import { DeadlineLog } from "../src/mailbox-deadline.ts";
 import { mailboxFactOf } from "../src/mailbox-model.ts";
-import { readMailboxSlice, servedPrefix } from "../src/mailbox-read.ts";
+import { readMailboxSlice } from "../src/mailbox-read.ts";
 import { advancingWakeReader, scanWake, type WakeScanInput } from "../src/native-wake.ts";
 import { type Pin, QueryGateway } from "../src/Query.ts";
 
@@ -967,7 +971,9 @@ test("remote attention returns the same paged attention as complete history usin
       Effect.gen(function* () {
         const pages = (bus: Bus["Service"]) =>
           Effect.gen(function* () {
-            const first = yield* mailboxOperations(bus).attention(attentionOwner);
+            const first = yield* mailboxOperations(makeMailboxReader(bus.mailbox)).attention(
+              attentionOwner
+            );
             expect(first.items.map(({ reason, message }) => [reason, message.id])).toEqual([
               ["pierce", uid(8)],
               ["direct", uid(7)],
@@ -976,13 +982,15 @@ test("remote attention returns the same paged attention as complete history usin
               ["direct", uid(3)],
             ]);
             expect(first.nextBefore).toBe(uid(3));
-            const second = yield* mailboxOperations(bus).attention({
+            const second = yield* mailboxOperations(makeMailboxReader(bus.mailbox)).attention({
               ...attentionOwner,
               before: uid(3),
             });
             expect(second.items.map(({ message }) => message.id)).toEqual([uid(2), uid(1)]);
             expect(second.nextBefore).toBeUndefined();
-            expect(yield* mailboxOperations(bus).attention(attentionOwner)).toEqual(first);
+            expect(
+              yield* mailboxOperations(makeMailboxReader(bus.mailbox)).attention(attentionOwner)
+            ).toEqual(first);
             return [first, second];
           });
         const direct = yield* withAttentionBus(service, f.cut, pages);
@@ -1073,7 +1081,9 @@ test("remote attention retries fresh after cancellation or unconfirmed evidence"
 
         yield* withAttentionBus(guarded, f.cut, (bus) =>
           Effect.gen(function* () {
-            const focus = mailboxOperations(bus).attention(attentionOwner);
+            const focus = mailboxOperations(makeMailboxReader(bus.mailbox)).attention(
+              attentionOwner
+            );
             const pending = yield* Effect.forkChild(focus);
             yield* Deferred.await(entered);
             yield* Fiber.interrupt(pending);
