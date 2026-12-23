@@ -1150,7 +1150,7 @@ const runSmoke = async (fixture: Fixture): Promise<void> => {
   const mcpUrl = `http://127.0.0.1:${fixture.fakePort}/mcp`;
   const json = { "content-type": "application/json" };
   const client: ViewerClient = createORPCClient(
-    new RPCLink({ url: new URL("rpc", fixture.url).href })
+    new RPCLink({ origin: new URL(fixture.url).origin, url: "/rpc" })
   );
   const post = (body: unknown, headers: Record<string, string> = {}) =>
     fetch(controlUrl, {

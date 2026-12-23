@@ -7,7 +7,7 @@ import { ViewerErrorBoundary } from "./ViewerErrorBoundary";
 import { ViewerRoute } from "./ViewerRoute";
 
 const client: ViewerClient = createORPCClient(
-  new RPCLink({ url: new URL("/rpc", location.origin) })
+  new RPCLink({ origin: location.origin, url: "/rpc" })
 );
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

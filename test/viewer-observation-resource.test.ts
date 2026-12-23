@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createORPCErrorFromJson, ResponseError } from "@orpc/client";
 import {
   createObservationResource,
   failureFromStatus,
@@ -237,8 +238,22 @@ test("two independent resources do not share freshness, errors or cancellation",
 });
 
 test("a classifier names server timeouts apart from other failures, and its own failure is unavailability", async () => {
-  expect(failureFromStatus({ status: 504 })).toBe("timeout");
-  expect(failureFromStatus({ status: 503 })).toBe("unavailable");
+  const responseError = (status: number) =>
+    new ResponseError({ response: { status, headers: {}, body: "Synthetic refusal" } });
+  const deadline = responseError(504);
+  const timeout = createORPCErrorFromJson(
+    {
+      code: "OBSERVATION_TIMEOUT",
+      defined: true,
+      data: undefined,
+      message: "Observation timed out",
+    },
+    { cause: deadline }
+  );
+  expect(failureFromStatus(deadline)).toBe("timeout");
+  expect(failureFromStatus(timeout)).toBe("timeout");
+  expect(failureFromStatus(responseError(503))).toBe("unavailable");
+  expect(failureFromStatus({ status: 504 })).toBe("unavailable");
   expect(failureFromStatus(new Error("private diagnostic"))).toBe("unavailable");
   expect(failureFromStatus(null)).toBe("unavailable");
   const rejections: unknown[] = [];
@@ -253,8 +268,9 @@ test("a classifier names server timeouts apart from other failures, and its own 
     },
   });
   for (const [cause, error] of [
-    [{ status: 504 }, "timeout"],
-    [{ status: 503 }, "unavailable"],
+    [deadline, "timeout"],
+    [timeout, "timeout"],
+    [responseError(503), "unavailable"],
     ["defect", "unavailable"],
   ] as const) {
     rejections.push(cause);

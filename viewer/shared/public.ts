@@ -200,7 +200,8 @@ export type InvestigationReference = typeof InvestigationReferenceSchema.Type;
  * as `bq1.` and base64url. Only that alphabet is sent, so each character is one serialized
  * byte and the reserved length is the reserved size.
  */
-const CONTINUATION = /^[A-Za-z0-9._-]+$/;
+// Effect exports the pattern to JSON Schema only with the Unicode flag.
+const CONTINUATION = /^[A-Za-z0-9._-]+$/u;
 export const isSupportedContinuation = (value: string) =>
   value.length <= MAX_CONTINUATION_LENGTH && CONTINUATION.test(value);
 

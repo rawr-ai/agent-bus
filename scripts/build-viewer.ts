@@ -16,10 +16,10 @@ const browser = await Bun.build({
   define: { "process.env.NODE_ENV": JSON.stringify("production") },
   metafile: true,
 });
-if (!browser.success) throw new Error("Viewer browser build failed");
+if (!browser.success || !browser.metafile) throw new Error("Viewer browser build failed");
 const browserGraph = JSON.stringify(browser.metafile);
 if (
-  /viewer\/server\/|(?:services|resources)\/|src\/(?:Bus|Ledger|mcp|client)\.ts|(?:^|[/\\])(?:stories|\.storybook|test|tests)[/\\]|@storybook|stagehand/.test(
+  /viewer\/server\/|(?:apps|plugins|services|resources)\/|src\/(?:Bus|Ledger|mcp|client)\.ts|(?:^|[/\\])(?:stories|\.storybook|test|tests)[/\\]|@storybook|stagehand/.test(
     browserGraph
   )
 ) {
@@ -43,6 +43,27 @@ const server = await Bun.build({
   minify: true,
   sourcemap: "none",
   env: "disable",
+  metafile: true,
 });
-if (!server.success) throw new Error("Viewer server build failed");
+if (!server.success || !server.metafile) throw new Error("Viewer server build failed");
+for (const artifact of Object.values(server.metafile.outputs)) {
+  for (const [path, input] of Object.entries(artifact.inputs)) {
+    if (!input.bytesInOutput || path.includes("node_modules/")) continue;
+    const allowed = [
+      "viewer/",
+      "apps/viewer/",
+      "services/viewer/",
+      "resources/pages/",
+      "plugins/server/internal/viewer/",
+      "plugins/web/app/viewer/",
+    ];
+    if (
+      path !== "src/service-wire.ts" &&
+      path !== "src/history-args.ts" &&
+      !allowed.some((root) => path.startsWith(root))
+    ) {
+      throw new Error(`Unexpected implementation in the viewer server: ${path}`);
+    }
+  }
+}
 console.log("Viewer production build complete; browser graph contains no server/core modules.");

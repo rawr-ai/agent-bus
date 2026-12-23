@@ -1,24 +1,21 @@
-// The browser traversal against the viewer's real host and RPC client, with an injected reader:
+// The browser traversal against the viewer's real host and RPC client, with injected pages:
 // what RPCLink actually raises reaches the traversal's classifier, and the fit reservation holds
 // on the path the traversal sends.
 import { expect, test } from "bun:test";
+import type { Pages } from "@agent-bus/pages/contract";
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
-import { Deferred, Effect, Layer, ManagedRuntime } from "effect";
-import { createViewer } from "../viewer/server/host.ts";
-import { ObservationReader } from "../viewer/server/reader.ts";
+import { Deferred, Effect, Semaphore } from "effect";
+import { createViewer } from "../apps/viewer/web.ts";
 import type { ViewerClient } from "../viewer/shared/client-types.ts";
 import { MAX_CONTINUATION_LENGTH, MAX_REQUEST_BYTES } from "../viewer/shared/limits.ts";
-import type {
-  InvestigationPage,
-  InvestigationPageInput,
-  InvestigationReference,
-} from "../viewer/shared/public.ts";
+import type { InvestigationReference } from "../viewer/shared/public.ts";
 import { requestBytes } from "../viewer/shared/request-size.ts";
 import {
   createPinnedTraversal,
   type TraversalSnapshot,
 } from "../viewer/src/features/pinned/traversal.ts";
+import { borrowed } from "./viewer-pages.ts";
 
 const reference: InvestigationReference = {
   name: "history",
@@ -27,41 +24,44 @@ const reference: InvestigationReference = {
   t: 9,
   criteria: { kinds: ["message"], direction: "forward" },
 };
-const row = (id: string) => ({
-  t: 5,
-  message: {
-    id,
-    ts: "2026-11-01T12:00:00.000Z",
-    from: "fixture/a",
-    to: ["#review"],
-    kind: "message" as const,
-    body: id,
-  },
-});
-const finalPage = (id: string): InvestigationPage => ({
-  entries: [row(id)],
-  omitted: 0,
+const historyPage = (call: Parameters<Pages["runQuery"]>[0], id: string, next?: string) => ({
+  name: call.name,
+  catalogueVersion: 1,
+  ledger: reference.ledger,
+  t: call.t,
+  args: call.args,
+  unit: "entry",
+  rows: [
+    {
+      t: call.cursor === undefined ? 5 : 6,
+      id,
+      ts: "2026-11-01T12:00:00.000Z",
+      from: "fixture/a",
+      to: ["#review"],
+      kind: "message",
+      body: id,
+    },
+  ],
+  damage: "checked",
   damaged: 0,
   damagedTotal: 0,
-  exhausted: true,
-  complete: true,
+  exhausted: next === undefined,
+  complete: next === undefined,
+  ...(next === undefined ? {} : { next }),
+  note: "note",
 });
 
-/** A viewer whose reader is `page`, and a traversal factory reading through its RPC client. */
-const hosted = (page: (input: InvestigationPageInput) => Effect.Effect<InvestigationPage>) => {
-  const runtime = ManagedRuntime.make(
-    Layer.succeed(
-      ObservationReader,
-      ObservationReader.of({
-        history: () => Effect.die("unused"),
-        peers: () => Effect.die("unused"),
-        thread: () => Effect.die("unused"),
-        investigationPage: page,
-      })
-    )
+/** The normal projection and RPC client run against the supplied history pages. */
+const hosted = async (runQuery: Pages["runQuery"]) => {
+  const viewer = await createViewer({
+    port: 0,
+    busPort: 1,
+    assets: new Map(),
+    pages: borrowed({ permits: Semaphore.makeUnsafe(1), timeout: 5000, runQuery }),
+  });
+  const client: ViewerClient = createORPCClient(
+    new RPCLink({ origin: viewer.url.origin, url: "/rpc" })
   );
-  const viewer = createViewer({ port: 0, busPort: 1, assets: new Map(), runtime });
-  const client: ViewerClient = createORPCClient(new RPCLink({ url: new URL("/rpc", viewer.url) }));
   const traversal = (value: InvestigationReference) =>
     createPinnedTraversal({
       reference: value,
@@ -71,7 +71,7 @@ const hosted = (page: (input: InvestigationPageInput) => Effect.Effect<Investiga
   return { viewer, traversal };
 };
 const until = async (
-  traversal: ReturnType<ReturnType<typeof hosted>["traversal"]>,
+  traversal: ReturnType<typeof createPinnedTraversal>,
   done: (snapshot: TraversalSnapshot) => boolean
 ) => {
   while (!done(traversal.getSnapshot())) await Bun.sleep(2);
@@ -81,12 +81,14 @@ const until = async (
 test("a rerun after a cancel waits as busy, uncounted, until the cancelled page settles", async () => {
   const gate = Effect.runSync(Deferred.make<void>());
   let reads = 0;
-  const { viewer, traversal } = hosted(() => {
-    reads++;
-    return reads === 1
-      ? Effect.never.pipe(Effect.onInterrupt(() => Deferred.await(gate)))
-      : Effect.succeed(finalPage("rerun"));
-  });
+  const { viewer, traversal } = await hosted((call) =>
+    Effect.suspend(() => {
+      reads++;
+      return reads === 1
+        ? Effect.never.pipe(Effect.onInterrupt(() => Deferred.await(gate)))
+        : Effect.succeed(historyPage(call, "rerun"));
+    })
+  );
   try {
     const first = traversal(reference);
     first.start();
@@ -135,20 +137,10 @@ test("a reference at exactly the fit sends its longest continuation, and the hos
   const exact = at(padding);
   expect(requestBytes({ reference: exact, cursor: longest })).toBe(MAX_REQUEST_BYTES);
   const cursors: Array<string | undefined> = [];
-  const { viewer, traversal } = hosted((input) => {
-    cursors.push(input.cursor);
+  const { viewer, traversal } = await hosted((call) => {
+    cursors.push(call.cursor);
     return Effect.succeed(
-      input.cursor === undefined
-        ? {
-            entries: [row("first")],
-            omitted: 0,
-            damaged: 0,
-            damagedTotal: 0,
-            exhausted: false,
-            complete: false,
-            next: longest,
-          }
-        : finalPage("second")
+      call.cursor === undefined ? historyPage(call, "first", longest) : historyPage(call, "second")
     );
   });
   try {
@@ -157,6 +149,7 @@ test("a reference at exactly the fit sends its longest continuation, and the hos
     const done = await until(reading, (snapshot) => snapshot.phase.kind === "ended");
     expect([done.phase, done.calls]).toEqual([{ kind: "ended", end: { kind: "complete" } }, 2]);
     expect(cursors).toEqual([undefined, longest]);
+    expect(done.progress.entries.map((entry) => entry.message.id)).toEqual(["first", "second"]);
   } finally {
     await viewer.close();
   }

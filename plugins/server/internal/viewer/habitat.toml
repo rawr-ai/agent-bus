@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "server.internal.viewer"
+ownerProject = "@agent-bus/plugin-viewer-server"
+blueprint = "plugin"
+blueprintVersion = 1
+
+[roots]
+project = "plugins/server/internal/viewer"
+
+[selections]

@@ -2,11 +2,10 @@
 // upstream that echoes the arguments it was sent: admission, cancellation, typed failures and
 // the request-size boundary. The real bus is covered in viewer-investigation-bus.test.ts.
 import { expect, test } from "bun:test";
-import { createORPCClient, isDefinedError, ORPCError } from "@orpc/client";
+import { createORPCClient, isDefinedError, ORPCError, ResponseError } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
-import { Deferred, Effect, Layer, ManagedRuntime, Schema } from "effect";
-import { createViewer } from "../viewer/server/host.ts";
-import { ObservationReader } from "../viewer/server/reader.ts";
+import { Deferred, Effect, Schema, Semaphore } from "effect";
+import { createViewer } from "../apps/viewer/web.ts";
 import type { ViewerClient } from "../viewer/shared/client-types.ts";
 import { MAX_REQUEST_BYTES } from "../viewer/shared/limits.ts";
 import {
@@ -15,6 +14,7 @@ import {
   MAX_CONTINUATION_LENGTH,
 } from "../viewer/shared/public.ts";
 import { referenceFits, requestBytes } from "../viewer/shared/request-size.ts";
+import { borrowed } from "./viewer-pages.ts";
 
 const marker = "private-fixture-value-never-disclosed";
 const LEDGER = "fixture-ledger";
@@ -61,7 +61,7 @@ type Mode =
   | "outage";
 
 /** A viewer whose upstream answers each call as the bus would, at the arguments it was sent. */
-const setup = (timeoutMillis = 2_000) => {
+const setup = async (timeoutMillis = 2_000) => {
   let mode: Mode = "normal";
   const calls: Array<typeof CallSchema.Type.arguments> = [];
   const held = new Set<() => void>();
@@ -139,13 +139,18 @@ const setup = (timeoutMillis = 2_000) => {
       });
     },
   });
-  const viewer = createViewer({
+  const viewer = await createViewer({
     port: 0,
     busPort: upstream.port ?? 0,
     timeoutMillis,
     assets: new Map(),
+  }).catch(async (error: unknown) => {
+    await upstream.stop(true);
+    throw error;
   });
-  const client: ViewerClient = createORPCClient(new RPCLink({ url: new URL("/rpc", viewer.url) }));
+  const client: ViewerClient = createORPCClient(
+    new RPCLink({ origin: viewer.url.origin, url: "/rpc" })
+  );
   return {
     viewer,
     client,
@@ -162,27 +167,46 @@ const setup = (timeoutMillis = 2_000) => {
       while (calls.length < count) await Bun.sleep(5);
     },
     close: async () => {
-      await viewer.close();
-      for (const finish of held) finish();
-      await upstream.stop(true);
+      try {
+        await viewer.close();
+      } finally {
+        for (const finish of held) finish();
+        await upstream.stop(true);
+      }
     },
   };
 };
 
+/** RPCLink decodes procedure errors, but host refusals arrive as plain HTTP responses. */
 const failure = async (promise: Promise<unknown>) => {
   try {
     await promise;
   } catch (error) {
-    if (error instanceof ORPCError) return error;
+    if (error instanceof ORPCError || error instanceof ResponseError) return error;
     throw error;
   }
   throw new Error("expected a failure");
+};
+const statusOf = (error: unknown) => {
+  const reply = error instanceof ORPCError ? error.cause : error;
+  if (!(reply instanceof ResponseError)) throw error;
+  return reply.response.status;
+};
+const procedureFailure = async (promise: Promise<unknown>) => {
+  const error = await failure(promise);
+  if (!(error instanceof ORPCError)) throw error;
+  return error;
+};
+const hostFailure = async (promise: Promise<unknown>) => {
+  const error = await failure(promise);
+  if (!(error instanceof ResponseError)) throw error;
+  return error;
 };
 /** A live read that the "hold" upstream keeps open. */
 const liveRead = (client: ViewerClient) => client.history({ limit: 50 }).catch(() => undefined);
 
 test("one page reads the reference's criteria at its commit, and its continuation", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   try {
     const first = await fixture.client.investigationPage({ reference });
     expect(first).toEqual({
@@ -217,7 +241,7 @@ test("one page reads the reference's criteria at its commit, and its continuatio
 });
 
 test("a reference not in the bus's echoed form is refused before any upstream call", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   const criteria = (changes: Record<string, unknown>) => ({
     reference: { ...reference, criteria: { ...reference.criteria, ...changes } },
   });
@@ -229,10 +253,10 @@ test("a reference not in the bus's echoed form is refused before any upstream ca
       criteria({ fromTs: "2026-11-02T00:00:00Z", toTs: "2026-11-01T00:00:00Z" }),
       criteria({ fromTs: "2026-02-30T00:00:00Z" }),
     ]) {
-      const error = await failure(
+      const error = await procedureFailure(
         fixture.client.investigationPage(input as InvestigationPageInput)
       );
-      expect([error.status, error.code, error.message, isDefinedError(error)]).toEqual([
+      expect([statusOf(error), error.code, error.message, isDefinedError(error)]).toEqual([
         400,
         "BAD_REQUEST",
         "Not a pinned history reference",
@@ -247,10 +271,10 @@ test("a reference not in the bus's echoed form is refused before any upstream ca
       { reference, cursor: 'bq1."' },
       { reference, cursor: "A".repeat(MAX_CONTINUATION_LENGTH + 1) },
     ]) {
-      const error = await failure(
+      const error = await procedureFailure(
         fixture.client.investigationPage(input as InvestigationPageInput)
       );
-      expect([error.status, error.code, error.message]).toEqual([
+      expect([statusOf(error), error.code, error.message]).toEqual([
         400,
         "BAD_REQUEST",
         "Input validation failed",
@@ -263,7 +287,7 @@ test("a reference not in the bus's echoed form is refused before any upstream ca
 });
 
 test("upstream answers become typed failures that never carry bus text", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   try {
     const expectations: Array<[Mode, string, number, unknown]> = [
       ["other-ledger", "IDENTITY_MISMATCH", 502, { field: "ledger" }],
@@ -273,8 +297,8 @@ test("upstream answers become typed failures that never carry bus text", async (
     ];
     for (const [mode, code, status, data] of expectations) {
       fixture.mode(mode);
-      const error = await failure(fixture.client.investigationPage({ reference }));
-      expect([error.code, error.status, error.data, isDefinedError(error)]).toEqual([
+      const error = await procedureFailure(fixture.client.investigationPage({ reference }));
+      expect([error.code, statusOf(error), error.data, isDefinedError(error)]).toEqual([
         code,
         status,
         data,
@@ -285,7 +309,7 @@ test("upstream answers become typed failures that never carry bus text", async (
     // Every page is checked, the continued ones included.
     fixture.mode("short-limit-after-cursor");
     await fixture.client.investigationPage({ reference });
-    const later = await failure(
+    const later = await procedureFailure(
       fixture.client.investigationPage({ reference, cursor: "bq1.page-2" })
     );
     expect([later.code, later.data]).toEqual(["IDENTITY_MISMATCH", { field: "limit" }]);
@@ -295,27 +319,23 @@ test("upstream answers become typed failures that never carry bus text", async (
 });
 
 test("one investigation page leaves seven reads for live observations", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   try {
     fixture.mode("hold");
     const investigation = fixture.client.investigationPage({ reference }).catch(() => undefined);
     await fixture.reached(1);
-    const busy = await failure(fixture.client.investigationPage({ reference }));
-    expect([busy.status, busy.code, isDefinedError(busy)]).toEqual([
-      429,
-      "TOO_MANY_REQUESTS",
-      false,
-    ]);
+    const busy = await hostFailure(fixture.client.investigationPage({ reference }));
+    expect(statusOf(busy)).toBe(429);
     const live = Array.from({ length: 6 }, () => liveRead(fixture.client));
     await fixture.reached(7);
     // The seventh live read is admitted alongside the investigation page.
     live.push(liveRead(fixture.client));
     await fixture.reached(8);
     // Full: another investigation page is investigation-busy, before host admission.
-    const full = await failure(fixture.client.investigationPage({ reference }));
-    expect(full.status).toBe(429);
-    const overflow = await failure(fixture.client.history({ limit: 50 }));
-    expect([overflow.status, isDefinedError(overflow)]).toEqual([503, false]);
+    const full = await hostFailure(fixture.client.investigationPage({ reference }));
+    expect(statusOf(full)).toBe(429);
+    const overflow = await hostFailure(fixture.client.history({ limit: 50 }));
+    expect([statusOf(overflow), isDefinedError(overflow)]).toEqual([503, false]);
     expect(fixture.calls).toHaveLength(8);
     fixture.release();
     await Promise.all([investigation, ...live]);
@@ -325,20 +345,16 @@ test("one investigation page leaves seven reads for live observations", async ()
 });
 
 test("a full host refuses an investigation page as busy, not unavailable, and keeps the flag clear", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   try {
     fixture.mode("hold");
     const live = Array.from({ length: 8 }, () => liveRead(fixture.client));
     await fixture.reached(8);
-    const busy = await failure(fixture.client.investigationPage({ reference }));
-    expect([busy.status, busy.code, isDefinedError(busy)]).toEqual([
-      429,
-      "TOO_MANY_REQUESTS",
-      false,
-    ]);
+    const busy = await hostFailure(fixture.client.investigationPage({ reference }));
+    expect(statusOf(busy)).toBe(429);
     // A live read at the same occupancy keeps its existing 503.
-    const live503 = await failure(fixture.client.history({ limit: 50 }));
-    expect(live503.status).toBe(503);
+    const live503 = await hostFailure(fixture.client.history({ limit: 50 }));
+    expect(statusOf(live503)).toBe(503);
     expect(fixture.calls).toHaveLength(8);
     fixture.release();
     await Promise.all(live);
@@ -350,36 +366,40 @@ test("a full host refuses an investigation page as busy, not unavailable, and ke
 });
 
 test("busy, a closing viewer and an upstream outage stay three distinct client failures", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   // Calls the host directly, so a request after close() meets the closing viewer, not a socket.
   const direct: ViewerClient = createORPCClient(
-    new RPCLink({ url: new URL("/rpc", fixture.viewer.url), fetch: fixture.viewer.fetch })
+    new RPCLink({
+      origin: fixture.viewer.url.origin,
+      url: "/rpc",
+      fetch: (url, init) => fixture.viewer.fetch(new Request(url, init)),
+    })
   );
   try {
     fixture.mode("hold");
     const held = fixture.client.investigationPage({ reference }).catch(() => undefined);
     await fixture.reached(1);
-    const busy = await failure(fixture.client.investigationPage({ reference }));
+    const busy = await hostFailure(fixture.client.investigationPage({ reference }));
     fixture.release();
     await held;
     fixture.mode("outage");
-    const outage = await failure(fixture.client.investigationPage({ reference }));
+    const outage = await procedureFailure(fixture.client.investigationPage({ reference }));
     await fixture.viewer.close();
-    const unavailable = await failure(direct.investigationPage({ reference }));
-    expect(
-      [busy, unavailable, outage].map((error) => [error.status, error.code, isDefinedError(error)])
-    ).toEqual([
-      [429, "TOO_MANY_REQUESTS", false],
-      [503, "SERVICE_UNAVAILABLE", false],
-      [503, "UPSTREAM_UNAVAILABLE", true],
+    const unavailable = await hostFailure(direct.investigationPage({ reference }));
+    expect([statusOf(busy), statusOf(unavailable), statusOf(outage)]).toEqual([429, 503, 503]);
+    expect([isDefinedError(busy), isDefinedError(unavailable), isDefinedError(outage)]).toEqual([
+      false,
+      false,
+      true,
     ]);
+    expect(outage.code).toBe("UPSTREAM_UNAVAILABLE");
   } finally {
     await fixture.close();
   }
 });
 
 test("every way an investigation page ends releases admission for the next", async () => {
-  const fixture = setup(300);
+  const fixture = await setup(300);
   const admitted = async () => {
     fixture.mode("normal");
     expect((await fixture.client.investigationPage({ reference })).entries).toHaveLength(1);
@@ -401,7 +421,7 @@ test("every way an investigation page ends releases admission for the next", asy
       ["hold", 504],
     ] as const) {
       fixture.mode(mode);
-      expect((await failure(fixture.client.investigationPage({ reference }))).status).toBe(status);
+      expect(statusOf(await failure(fixture.client.investigationPage({ reference })))).toBe(status);
       await admitted();
     }
     expect((await post(JSON.stringify({ json: { reference, extra: 1 } }))).status).toBe(400);
@@ -434,33 +454,48 @@ test("every way an investigation page ends releases admission for the next", asy
 
 test("a cancelled page keeps its admission until its handler settles, then a rerun is admitted", async () => {
   // A reader whose cancelled page settles only when the test opens the gate.
-  const gate = Effect.runSync(Deferred.make<void>());
+  const gate = Deferred.makeUnsafe<void>();
+  const interrupted = Deferred.makeUnsafe<void>();
   let reads = 0;
-  const runtime = ManagedRuntime.make(
-    Layer.succeed(
-      ObservationReader,
-      ObservationReader.of({
-        history: () => Effect.die("unused"),
-        peers: () => Effect.die("unused"),
-        thread: () => Effect.die("unused"),
-        investigationPage: () => {
+  const viewer = await createViewer({
+    port: 0,
+    busPort: 1,
+    assets: new Map(),
+    pages: borrowed({
+      permits: Semaphore.makeUnsafe(1),
+      timeout: 5000,
+      runQuery: ({ name, t, args }) =>
+        Effect.suspend(() => {
           reads++;
           return reads === 1
-            ? Effect.never.pipe(Effect.onInterrupt(() => Deferred.await(gate)))
+            ? Effect.never.pipe(
+                Effect.onInterrupt(() =>
+                  Deferred.succeed(interrupted, undefined).pipe(
+                    Effect.andThen(Deferred.await(gate))
+                  )
+                )
+              )
             : Effect.succeed({
-                entries: [],
-                omitted: 0,
+                name,
+                catalogueVersion: 1,
+                ledger: LEDGER,
+                t,
+                args,
+                unit: "entry",
+                rows: [],
+                damage: "checked",
                 damaged: 0,
                 damagedTotal: 0,
                 exhausted: true,
                 complete: true,
+                note: "note",
               });
-        },
-      })
-    )
+        }),
+    }),
+  });
+  const client: ViewerClient = createORPCClient(
+    new RPCLink({ origin: viewer.url.origin, url: "/rpc" })
   );
-  const viewer = createViewer({ port: 0, busPort: 1, assets: new Map(), runtime });
-  const client: ViewerClient = createORPCClient(new RPCLink({ url: new URL("/rpc", viewer.url) }));
   try {
     const controller = new AbortController();
     const cancelled = client.investigationPage({ reference }, { signal: controller.signal });
@@ -472,15 +507,16 @@ test("a cancelled page keeps its admission until its handler settles, then a rer
         () => "rejected"
       )
     ).toBe("rejected");
-    // The client has given up, but the handler has not settled: a rerun is still busy.
-    const busy = await failure(client.investigationPage({ reference }));
-    expect(busy.status).toBe(429);
+    // Wait for the server to start unwinding, while its cleanup is still held.
+    await Effect.runPromise(Deferred.await(interrupted).pipe(Effect.timeout("2 seconds")));
+    const busy = await hostFailure(client.investigationPage({ reference }));
+    expect(statusOf(busy)).toBe(429);
     expect(reads).toBe(1);
     Effect.runSync(Deferred.succeed(gate, undefined));
     let rerun: Awaited<ReturnType<ViewerClient["investigationPage"]>> | undefined;
     while (rerun === undefined) {
       rerun = await client.investigationPage({ reference }).catch((error: unknown) => {
-        if (error instanceof ORPCError && error.status === 429) return undefined;
+        if (error instanceof ResponseError && statusOf(error) === 429) return undefined;
         throw error;
       });
     }
@@ -494,14 +530,16 @@ test("a cancelled page keeps its admission until its handler settles, then a rer
 });
 
 test("a page request of exactly the host's byte limit is admitted, and one byte more is refused", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   const sent: number[] = [];
   const recording: ViewerClient = createORPCClient(
     new RPCLink({
-      url: new URL("/rpc", fixture.viewer.url),
-      fetch: async (request, init) => {
+      origin: fixture.viewer.url.origin,
+      url: "/rpc",
+      fetch: async (url, init) => {
+        const request = new Request(url, init);
         sent.push((await request.clone().arrayBuffer()).byteLength);
-        return fetch(request, init);
+        return fetch(request);
       },
     })
   );
@@ -540,8 +578,8 @@ test("a page request of exactly the host's byte limit is admitted, and one byte 
     const page = await recording.investigationPage(exact);
     expect(page.entries).toHaveLength(1);
     expect(fixture.calls).toHaveLength(1);
-    const refused = await failure(recording.investigationPage(over));
-    expect(refused.status).toBe(413);
+    const refused = await hostFailure(recording.investigationPage(over));
+    expect(statusOf(refused)).toBe(413);
     expect(fixture.calls).toHaveLength(1);
     // The recorded bodies, not a recomputation, are the oracle for requestBytes.
     expect(sent).toEqual([MAX_REQUEST_BYTES, MAX_REQUEST_BYTES + 1]);
@@ -553,15 +591,15 @@ test("a page request of exactly the host's byte limit is admitted, and one byte 
 });
 
 test("live history still refuses investigation fields", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   try {
     for (const input of [
       { limit: 50, cursor: "bq1.x" },
       { limit: 50, t: 3 },
       { limit: 50, reference },
     ]) {
-      const error = await failure(fixture.client.history(input as { limit: number }));
-      expect(error.status).toBe(400);
+      const error = await procedureFailure(fixture.client.history(input as { limit: number }));
+      expect(statusOf(error)).toBe(400);
     }
     const query = await fetch(new URL("/rpc/investigationPage?x=1", fixture.viewer.url), {
       method: "POST",

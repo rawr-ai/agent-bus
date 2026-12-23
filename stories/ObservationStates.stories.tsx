@@ -1,3 +1,4 @@
+import { ResponseError } from "@orpc/client";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, userEvent, waitFor, within } from "storybook/test";
 import { projectThread } from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
@@ -13,9 +14,9 @@ import type {
 import { App } from "../viewer/src/App";
 import { formatTime } from "../viewer/src/Text";
 import { enterValue } from "./enter-value";
-import { historyOf, peersOf, resetStoryBus, StatusError, threadOf } from "./story-bus";
+import { historyOf, peersOf, resetStoryBus, responseError, threadOf } from "./story-bus";
 
-type Reply<T> = T | StatusError;
+type Reply<T> = T | ResponseError;
 
 // Each story sets the replies before it renders; a play changes them before a manual refresh.
 // Replies stay until changed, so a repeated or automatic read observes the same state.
@@ -26,13 +27,13 @@ const script: {
   thread: (input: ThreadInput) => Reply<ThreadObservation>;
   historyCalls: number;
 } = {
-  history: new StatusError(503),
-  peers: new StatusError(503),
+  history: responseError(503),
+  peers: responseError(503),
   thread: threadOf,
   historyCalls: 0,
 };
 const reply = async <T,>(value: Reply<T>): Promise<T> => {
-  if (value instanceof StatusError) throw value;
+  if (value instanceof ResponseError) throw value;
   return value;
 };
 const client: ViewerClient = {
@@ -148,7 +149,7 @@ export const EmptyAndAllOmitted: Story = {
 
 export const UnavailableThenObserved: Story = {
   beforeEach: () => {
-    script.history = new StatusError(503);
+    script.history = responseError(503);
     script.peers = peersOf(["agent/lead"]);
   },
   play: async ({ canvasElement }) => {
@@ -159,7 +160,7 @@ export const UnavailableThenObserved: Story = {
     await expect(canvasElement.querySelector(".conversation-scroll .empty")).toHaveTextContent(
       "History unavailable."
     );
-    script.history = new StatusError(504);
+    script.history = responseError(504);
     await userEvent.click(canvas.getByRole("button", { name: "Refresh activity" }));
     await waitFor(() => expect(live.history).toHaveTextContent("History timed out."));
     await expect(observationLines(canvasElement)).toContain("Observation timed out");
@@ -181,7 +182,7 @@ export const FailedRefreshKeepsLastGood: Story = {
     const canvas = within(canvasElement);
     const live = announcements(canvasElement);
     await waitFor(() => expect(live.history).toHaveTextContent("History observed: 3 messages."));
-    script.history = new StatusError(503);
+    script.history = responseError(503);
     await userEvent.click(canvas.getByRole("button", { name: "Refresh activity" }));
     await waitFor(() =>
       expect(live.history).toHaveTextContent(
@@ -207,7 +208,7 @@ export const FailedRefreshKeepsLastGood: Story = {
       ).toBe(true)
     );
     await expect(live.history.firstElementChild).toBe(spoken);
-    script.history = new StatusError(504);
+    script.history = responseError(504);
     await userEvent.click(canvas.getByRole("button", { name: "Refresh activity" }));
     await waitFor(() =>
       expect(live.history).toHaveTextContent(
@@ -408,7 +409,7 @@ export const ThreadRetriedAtSameCommit: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     const reads: Array<readonly [string, number]> = [];
-    let failure: StatusError | null = new StatusError(504);
+    let failure: ResponseError | null = responseError(504);
     script.thread = (input) => {
       reads.push([input.id, input.t]);
       return failure ?? threadOf(input);
@@ -419,7 +420,7 @@ export const ThreadRetriedAtSameCommit: Story = {
       await canvas.findByRole("button", { name: /Review request.*3 observed messages/ })
     );
     await expect(await canvas.findByText("Conversation timed out.")).toBeVisible();
-    failure = new StatusError(503);
+    failure = responseError(503);
     await userEvent.click(canvas.getByRole("button", { name: "Retry conversation" }));
     await expect(await canvas.findByText("Conversation unavailable.")).toBeVisible();
     // Service returns while the bus stays at commit 1: the retry reads that commit again.
@@ -433,7 +434,7 @@ export const ThreadRetriedAtSameCommit: Story = {
       ["a", 1],
     ]);
     // Resuming reads at once: it retries a failed read at the unchanged commit.
-    failure = new StatusError(503);
+    failure = responseError(503);
     await userEvent.click(canvas.getByRole("button", { name: /Status update/ }));
     await expect(await canvas.findByText("Conversation unavailable.")).toBeVisible();
     failure = null;
@@ -607,7 +608,7 @@ export const TreeKeepsItsCriteria: Story = {
       criteria,
       observedAt: "2026-01-01T12:07:00Z",
     });
-    script.thread = () => new StatusError(503);
+    script.thread = () => responseError(503);
     const participant = canvas.getByRole("textbox", { name: "Exact participant/address" });
     enterValue(participant, "#alpha");
     await userEvent.click(canvas.getByRole("button", { name: "Apply search" }));

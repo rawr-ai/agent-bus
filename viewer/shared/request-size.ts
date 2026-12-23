@@ -1,8 +1,8 @@
-import { StandardRPCJsonSerializer, StandardRPCSerializer } from "@orpc/client/standard";
+import { RPCSerializer } from "@orpc/client";
 import { MAX_CONTINUATION_LENGTH, MAX_REQUEST_BYTES } from "./limits.ts";
 import type { InvestigationPageInput, InvestigationReference } from "./public.ts";
 
-const serializer = new StandardRPCSerializer(new StandardRPCJsonSerializer());
+const serializer = new RPCSerializer();
 const encoder = new TextEncoder();
 
 /**

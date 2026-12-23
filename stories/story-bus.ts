@@ -1,3 +1,4 @@
+import { ResponseError } from "@orpc/client";
 import {
   projectHistory,
   projectPeers,
@@ -22,12 +23,9 @@ import {
  * is fetched or stored.
  */
 
-/** A rejection shaped like the oRPC client's: only the HTTP status is read. */
-export class StatusError extends Error {
-  constructor(readonly status: number) {
-    super(`Synthetic ${status}`);
-  }
-}
+/** A plain HTTP refusal as exposed by the RPC link. */
+export const responseError = (status: number) =>
+  new ResponseError({ response: { status, headers: {}, body: "Synthetic refusal" } });
 
 export const STORY_LEDGER = "story-ledger";
 
@@ -200,7 +198,7 @@ export const threadOf = (request: ThreadInput, readLimit?: number): ThreadObserv
     if (commit.ledger === request.ledger && commit.t <= request.t)
       for (const message of commit.messages)
         if (!entries.has(message.id)) entries.set(message.id, { message, t: commit.t });
-  if (!entries.has(request.id)) throw new StatusError(503);
+  if (!entries.has(request.id)) throw responseError(503);
   const reach = (id: string) => {
     const seen = new Set<string>();
     for (let node: string | undefined = id; node !== undefined && !seen.has(node); ) {

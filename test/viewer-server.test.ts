@@ -3,29 +3,15 @@ import { expect, test } from "bun:test";
 import type { Pages } from "@agent-bus/pages/contract";
 import { connect } from "@agent-bus/pages/providers/loopback";
 import { createClient } from "@agent-bus/viewer/client";
-import { createORPCClient } from "@orpc/client";
+import { createORPCClient, ORPCError, ResponseError } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
-import {
-  Context,
-  Effect,
-  Exit,
-  Layer,
-  ManagedRuntime,
-  Option,
-  Schema,
-  Scope,
-  Semaphore,
-} from "effect";
-import { createViewer } from "../viewer/server/host.ts";
+import { Context, Effect, Exit, Layer, Option, Schema, Scope, Semaphore } from "effect";
+import { createViewer } from "../apps/viewer/web.ts";
 import { ViewerPortInUse } from "../viewer/server/port.ts";
-import {
-  MAX_MESSAGE_BYTES,
-  makeObservations,
-  ObservationReader,
-  readerLayer,
-} from "../viewer/server/reader.ts";
 import type { ViewerClient } from "../viewer/shared/client-types.ts";
 import { failureFromStatus } from "../viewer/src/observation-resource.ts";
+import { borrowed } from "./viewer-pages.ts";
+import { MAX_MESSAGE_BYTES, ObservationReader, readerLayer } from "./viewer-reader.ts";
 
 const marker = "private-fixture-value-never-disclosed";
 const LEDGER = "fixture-ledger";
@@ -83,7 +69,7 @@ const CallSchema = Schema.Struct({
   arguments: Schema.Record(Schema.String, Schema.Unknown),
 });
 
-const setup = (timeoutMillis = 1_000) => {
+const setup = async (timeoutMillis = 1_000) => {
   const methods: string[] = [];
   const calls: Array<{ name: string; arguments: Record<string, unknown> }> = [];
   const capturedHeaders: Array<Headers> = [];
@@ -243,7 +229,7 @@ const setup = (timeoutMillis = 1_000) => {
       return respond({ content: [], structuredContent: data });
     },
   });
-  const viewer = createViewer({
+  const viewer = await createViewer({
     port: 0,
     busPort: upstream.port ?? 0,
     timeoutMillis,
@@ -256,8 +242,13 @@ const setup = (timeoutMillis = 1_000) => {
         },
       ],
     ]),
+  }).catch(async (error: unknown) => {
+    await upstream.stop(true);
+    throw error;
   });
-  const client: ViewerClient = createORPCClient(new RPCLink({ url: new URL("/rpc", viewer.url) }));
+  const client: ViewerClient = createORPCClient(
+    new RPCLink({ origin: viewer.url.origin, url: "/rpc" })
+  );
   const direct = (path: string, options: RequestInit = {}) => {
     const headers = new Headers(options.headers);
     if (!headers.has("host")) headers.set("host", viewer.url.host);
@@ -285,9 +276,12 @@ const setup = (timeoutMillis = 1_000) => {
       for (const finish of release) finish();
     },
     close: async () => {
-      await viewer.close();
-      for (const finish of release) finish();
-      await upstream.stop(true);
+      try {
+        await viewer.close();
+      } finally {
+        for (const finish of release) finish();
+        await upstream.stop(true);
+      }
     },
   };
 };
@@ -299,7 +293,7 @@ const post = (input: unknown): RequestInit => ({
 });
 
 test("viewer calls only fixed modern public tools and explicitly projects nested fields", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   try {
     const history = await fixture.client.history({ limit: 50 });
     const peers = await fixture.client.peers({});
@@ -340,7 +334,7 @@ test("viewer calls only fixed modern public tools and explicitly projects nested
 });
 
 test("exact submitted criteria are forwarded without inbox/topic expansion", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   try {
     await fixture.client.history({ limit: 200, query: "adapter", participant: "#Exact" });
     await fixture.client.history({ limit: 7, participant: "#Exact" });
@@ -366,7 +360,7 @@ test("exact submitted criteria are forwarded without inbox/topic expansion", asy
 });
 
 test("a window follows next with the same args at one commit, and stops at the page bound", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   try {
     fixture.mode("paged");
     const paged = await fixture.client.history({ limit: 50 });
@@ -392,7 +386,7 @@ test("a window follows next with the same args at one commit, and stops at the p
 });
 
 test("a thread is read at the requested commit and refused from another ledger", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   try {
     const tree = await fixture.client.thread({ id: message.id, ledger: LEDGER, t: 7 });
     expect(tree.snapshot).toEqual({ ledger: LEDGER, t: 7 });
@@ -418,7 +412,7 @@ test("a thread is read at the requested commit and refused from another ledger",
 });
 
 test("all duplicate IDs and invalid kinds are visibly quarantined", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   fixture.mode("quarantine");
   try {
     const observation = await fixture.client.history({ limit: 50 });
@@ -430,7 +424,7 @@ test("all duplicate IDs and invalid kinds are visibly quarantined", async () => 
 });
 
 test("host, origin, paths, methods, media, bytes and schema bounds refuse before upstream", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   try {
     expect((await fixture.direct("/", { headers: { host: "rebound.invalid" } })).status).toBe(403);
     for (const origin of ["null", "http://hostile.invalid", "http://localhost:4317"]) {
@@ -489,6 +483,7 @@ test("host, origin, paths, methods, media, bytes and schema bounds refuse before
     expect(fixture.methods).toEqual([]);
     const asset = await fixture.direct("/", { headers: { origin: fixture.viewer.url.origin } });
     expect(asset.status).toBe(200);
+    expect(await asset.text()).toContain("<title>Fixture</title>");
     expect(asset.headers.has("access-control-allow-origin")).toBe(false);
     expect(asset.headers.get("content-security-policy")).toContain("form-action 'none'");
   } finally {
@@ -497,7 +492,7 @@ test("host, origin, paths, methods, media, bytes and schema bounds refuse before
 });
 
 test("tool, transport, invalid-root and byte-cap failures are safe and independently recoverable", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   try {
     for (const mode of ["tool-error", "outage", "malformed", "oversized"] as const) {
       fixture.mode(mode);
@@ -515,16 +510,22 @@ test("tool, transport, invalid-root and byte-cap failures are safe and independe
 });
 
 test("a failed discovery is not kept, and a missing tool is discovered again", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   try {
     fixture.mode("outage");
     const outage = fixture.client.history({ limit: 50 });
-    await expect(outage).rejects.toMatchObject({ status: 503 });
+    await expect(outage).rejects.toMatchObject({
+      code: "UPSTREAM_UNAVAILABLE",
+      cause: { response: { status: 503 } },
+    });
     // The browser labels this rejection as unavailability, not a timeout.
     expect(await outage.catch(failureFromStatus)).toBe("unavailable");
     // A bus without bus_run_query (an older deployment) is unavailable, not called another way.
     fixture.mode("no-query-tool");
-    await expect(fixture.client.peers({})).rejects.toMatchObject({ status: 503 });
+    await expect(fixture.client.peers({})).rejects.toMatchObject({
+      code: "UPSTREAM_UNAVAILABLE",
+      cause: { response: { status: 503 } },
+    });
     fixture.mode("normal");
     expect((await fixture.client.peers({})).peers).toHaveLength(1);
     expect(fixture.calls).toHaveLength(1);
@@ -549,7 +550,7 @@ const liveObjects = () => {
 };
 
 test("a client without the query tool is released, and the next read discovers again", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   const scope = Scope.makeUnsafe();
   try {
     const reader = await Effect.runPromise(
@@ -588,11 +589,14 @@ test("a client without the query tool is released, and the next read discovers a
 });
 
 test("whole-operation deadline and real client cancellation close upstream work", async () => {
-  const fixture = setup(100);
+  const fixture = await setup(100);
   fixture.mode("hang");
   try {
     const deadline = fixture.client.history({ limit: 50 });
-    await expect(deadline).rejects.toMatchObject({ status: 504 });
+    const error = await deadline.catch((cause: unknown) => cause);
+    const reply = error instanceof ORPCError ? error.cause : error;
+    expect(reply).toBeInstanceOf(ResponseError);
+    expect(reply).toMatchObject({ response: { status: 504 } });
     // The browser labels this rejection as a timeout, not as unavailability.
     expect(await deadline.catch(failureFromStatus)).toBe("timeout");
     const controller = new AbortController();
@@ -610,7 +614,7 @@ test("whole-operation deadline and real client cancellation close upstream work"
 });
 
 /** Waits, within a bound, until the upstream has received `count` tool calls. */
-const callsReach = async (fixture: ReturnType<typeof setup>, count: number) => {
+const callsReach = async (fixture: Awaited<ReturnType<typeof setup>>, count: number) => {
   for (let attempt = 0; attempt < 500 && fixture.calls.length < count; attempt++)
     await Bun.sleep(2);
   return fixture.calls.length;
@@ -621,7 +625,7 @@ const callsReach = async (fixture: ReturnType<typeof setup>, count: number) => {
  * (and, through the host, its active-request slot).
  */
 const permitsReturned = async (
-  fixture: ReturnType<typeof setup>,
+  fixture: Awaited<ReturnType<typeof setup>>,
   read: () => Promise<unknown> = () => fixture.client.history({ limit: 50 })
 ) => {
   const before = fixture.calls.length;
@@ -635,7 +639,7 @@ const permitsReturned = async (
 
 /** The reader alone, without the host's own request deadline in front of it. */
 const readerFor = (
-  fixture: ReturnType<typeof setup>,
+  fixture: Awaited<ReturnType<typeof setup>>,
   scope: Scope.Closeable,
   timeoutMillis?: number
 ) =>
@@ -651,7 +655,7 @@ const readerFor = (
 
 test("the deadline covers the whole traversal: two pages each within it fail together", async () => {
   // Each page is answered well inside the 600 ms deadline; only their sum crosses it.
-  const fixture = setup();
+  const fixture = await setup();
   const scope = Scope.makeUnsafe();
   try {
     const reader = await readerFor(fixture, scope, 600);
@@ -689,7 +693,7 @@ test("the deadline covers the whole traversal: two pages each within it fail tog
 });
 
 test("cancelling a read during its second page aborts that page, starts no third and frees its permit", async () => {
-  const fixture = setup(5_000);
+  const fixture = await setup(5_000);
   fixture.mode("gated");
   try {
     const controller = new AbortController();
@@ -758,24 +762,59 @@ test("the viewer service distinguishes cancellation and timeout from failed clea
   }
 });
 
+test("the mounted viewer reports a pure interruption as 499 and failed cleanup as a safe 500", async () => {
+  let failCleanup = false;
+  const viewer = await createViewer({
+    port: 0,
+    busPort: 1,
+    assets: new Map(),
+    pages: borrowed({
+      permits: Semaphore.makeUnsafe(1),
+      timeout: 5000,
+      runQuery: () =>
+        Effect.gen(function* () {
+          if (failCleanup) yield* Effect.addFinalizer(() => Effect.die(new Error(marker)));
+          return yield* Effect.interrupt;
+        }),
+    }),
+  });
+  try {
+    // Keep the browser connected to see what the server returns after the read interrupts.
+    const client: ViewerClient = createORPCClient(
+      new RPCLink({ origin: viewer.url.origin, url: "/rpc" })
+    );
+    const cancelled = await client.peers({}).catch((error: unknown) => error);
+    expect(cancelled).toMatchObject({ code: "OBSERVATION_CANCELLED", defined: true });
+    failCleanup = true;
+    const response = await fetch(new URL("/rpc/peers", viewer.url), post({}));
+    const body = await response.text();
+    expect(response.status).toBe(500);
+    expect(body).not.toContain(marker);
+    expect(body).not.toContain("OBSERVATION_CANCELLED");
+    expect(cancelled).toMatchObject({ cause: { response: { status: 499 } } });
+  } finally {
+    await viewer.close();
+  }
+});
+
 test("cancelling page two frees a shared viewer permit for a direct Habitat read", async () => {
-  const fixture = setup(5000);
+  const fixture = await setup(5000);
   const scope = await Effect.runPromise(Scope.make());
-  let viewer: ReturnType<typeof createViewer> | undefined;
+  let viewer: Awaited<ReturnType<typeof createViewer>> | undefined;
   const controller = new AbortController();
   try {
     const options = { busPort: fixture.busPort, timeoutMillis: 5000 };
     const pages = await Effect.runPromise(
       connect(options).pipe(Effect.provideService(Scope.Scope, scope))
     );
-    viewer = createViewer({
+    viewer = await createViewer({
       ...options,
       port: 0,
       assets: new Map(),
-      runtime: ManagedRuntime.make(Layer.succeed(ObservationReader, makeObservations(pages))),
+      pages: borrowed(pages),
     });
     const browser: ViewerClient = createORPCClient(
-      new RPCLink({ url: new URL("/rpc", viewer.url) })
+      new RPCLink({ origin: viewer.url.origin, url: "/rpc" })
     );
 
     fixture.mode("gated");
@@ -841,7 +880,7 @@ test("cancelling page two frees a shared viewer permit for a direct Habitat read
 }, 10_000);
 
 test("a response body of exactly the byte cap is read, and one byte more is refused", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   const scope = Scope.makeUnsafe();
   try {
     const reader = await readerFor(fixture, scope);
@@ -861,7 +900,7 @@ test("a response body of exactly the byte cap is read, and one byte more is refu
 });
 
 test("eight active reads bound load and overflow fails without another upstream call", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   fixture.mode("hang");
   try {
     const pending = Array.from({ length: 8 }, () => fixture.client.history({ limit: 50 }));
@@ -877,7 +916,7 @@ test("eight active reads bound load and overflow fails without another upstream 
 });
 
 test("stalled chunked input is cancelled by deadline, releasing intake slots", async () => {
-  const fixture = setup(40);
+  const fixture = await setup(40);
   let cancelled = 0;
   const stream = () =>
     new ReadableStream<Uint8Array>({
@@ -908,7 +947,7 @@ test("stalled chunked input is cancelled by deadline, releasing intake slots", a
 });
 
 test("close cancels stalled intake and active calls, is idempotent and prevents later work", async () => {
-  const fixture = setup();
+  const fixture = await setup();
   let cancelled = 0;
   const input = fixture.direct("/rpc/history", {
     method: "POST",
@@ -937,7 +976,7 @@ test("a port another owner holds on any interface is refused, leaving that owner
     const holder = Bun.serve({ hostname, port: 0, fetch: () => new Response("holder") });
     const port = holder.port ?? 0;
     try {
-      expect(() => createViewer({ port, busPort: 1, assets })).toThrow(ViewerPortInUse);
+      await expect(createViewer({ port, busPort: 1, assets })).rejects.toThrow(ViewerPortInUse);
       const answer = await fetch(`http://127.0.0.1:${port}/`, { headers: { host: "holder" } });
       expect(await answer.text()).toBe("holder");
     } finally {
@@ -948,7 +987,7 @@ test("a port another owner holds on any interface is refused, leaving that owner
   const released = Bun.serve({ hostname: "0.0.0.0", port: 0, fetch: () => new Response() });
   const port = released.port ?? 0;
   await released.stop(true);
-  const viewer = createViewer({ port, busPort: 1, assets });
+  const viewer = await createViewer({ port, busPort: 1, assets });
   expect(viewer.url.port).toBe(String(port));
   await viewer.close();
 });

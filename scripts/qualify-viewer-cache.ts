@@ -1,6 +1,6 @@
-import { cp, mkdtemp, readdir, rm, symlink } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { localToolEnvironment } from "./tool-environment.ts";
 
 // Mutation experiments run on disposable source, never the live checkout.
@@ -62,6 +62,9 @@ try {
     ...rootFiles,
     "src",
     "viewer",
+    "apps/viewer",
+    "plugins/web/app/viewer",
+    "plugins/server/internal/viewer",
     "services/viewer",
     "resources/pages",
     "test",
@@ -75,7 +78,24 @@ try {
       filter: (path) => !path.endsWith("/node_modules"),
     });
   }
-  await symlink(join(source, "node_modules"), join(sandbox, "node_modules"), "dir");
+  // Keep workspace resolution inside the sandbox. A shared node_modules root
+  // would quietly compile the original viewer and pages instead of the copies.
+  const modules = join(sandbox, "node_modules");
+  await mkdir(join(modules, "@agent-bus"), { recursive: true });
+  for (const name of await readdir(join(source, "node_modules"))) {
+    if (name === "@agent-bus" || (name.startsWith(".") && name !== ".bin")) continue;
+    await symlink(join(source, "node_modules", name), join(modules, name), "dir");
+  }
+  for (const workspace of ["services/viewer", "resources/pages"]) {
+    await symlink(
+      join(sandbox, workspace),
+      join(modules, "@agent-bus", basename(workspace)),
+      "dir"
+    );
+  }
+  const viewerModules = "services/viewer/node_modules";
+  await mkdir(join(sandbox, viewerModules), { recursive: true });
+  await symlink(join(source, viewerModules, "@orpc"), join(sandbox, viewerModules, "@orpc"), "dir");
   const target = ["run", "agent-bus:viewer-build", "--output-style=static"];
   await expectRun("viewer cold miss", target, "miss");
   await expectRun("viewer warm hit", target, "hit");

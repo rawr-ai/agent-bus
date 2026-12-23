@@ -13,12 +13,12 @@ import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { createViewer } from "../apps/viewer/web.ts";
 import * as Bus from "../src/Bus.ts";
 import { Message, MessageJson, Origin } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import * as Serve from "../src/serve.ts";
-import { createViewer } from "../viewer/server/host.ts";
 import type { ViewerClient } from "../viewer/shared/client-types.ts";
 import { checkReference, type InvestigationReference } from "../viewer/shared/public.ts";
 import {
@@ -58,8 +58,10 @@ const bus = ManagedRuntime.make(
   )
 );
 const sdk = new Client({ name: "viewer-equivalence-test", version: "1" });
-const viewer = createViewer({ port: 0, busPort, assets: new Map() });
-const client: ViewerClient = createORPCClient(new RPCLink({ url: new URL("/rpc", viewer.url) }));
+const viewer = await createViewer({ port: 0, busPort, assets: new Map() });
+const client: ViewerClient = createORPCClient(
+  new RPCLink({ origin: viewer.url.origin, url: "/rpc" })
+);
 
 const FROM = "2026-11-01T10:00:00.000Z";
 const TO = "2026-11-01T11:00:00.000Z";

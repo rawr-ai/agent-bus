@@ -1,3 +1,4 @@
+import { ORPCError } from "@orpc/client";
 import { MAX_INVESTIGATION_ENTRIES } from "../../../shared/limits";
 import {
   IDENTITY_FIELDS,
@@ -9,6 +10,7 @@ import {
   isSupportedContinuation,
 } from "../../../shared/public";
 import { pageFits, referenceFits } from "../../../shared/request-size";
+import { rpcStatus } from "../../rpc-error";
 
 /** A page shape the bus never returns for a forward history reading; its rows are not kept. */
 export type Fault =
@@ -143,17 +145,15 @@ export const acceptPage = (progress: Progress, page: InvestigationPage): Step =>
 export type Rejection = { readonly kind: "busy" } | TraversalEnd;
 
 export const classifyRejection = (cause: unknown): Rejection => {
-  const field = (key: string): unknown =>
-    typeof cause === "object" && cause !== null ? Reflect.get(cause, key) : undefined;
-  const status = field("status");
-  const code = field("code");
+  const status = rpcStatus(cause);
   if (status === 429) return { kind: "busy" };
   if (status === 504) return { kind: "deadline" };
   if (status === 413) return { kind: "transport" };
-  if (code === "BUS_ERROR") return { kind: "bus-error" };
-  if (code === "PAGE_REJECTED") return { kind: "rejected" };
-  if (code === "IDENTITY_MISMATCH") {
-    const data = field("data");
+  if (!(cause instanceof ORPCError) || !cause.defined) return { kind: "unavailable" };
+  if (cause.code === "BUS_ERROR") return { kind: "bus-error" };
+  if (cause.code === "PAGE_REJECTED") return { kind: "rejected" };
+  if (cause.code === "IDENTITY_MISMATCH") {
+    const data: unknown = cause.data;
     const named =
       typeof data === "object" && data !== null ? Reflect.get(data, "field") : undefined;
     return {

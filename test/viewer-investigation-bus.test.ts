@@ -12,14 +12,14 @@ import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { createViewer } from "../apps/viewer/web.ts";
 import * as Bus from "../src/Bus.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import * as Serve from "../src/serve.ts";
-import { createViewer } from "../viewer/server/host.ts";
-import { ObservationReader, readerLayer } from "../viewer/server/reader.ts";
 import type { ViewerClient } from "../viewer/shared/client-types.ts";
 import { checkReference, type InvestigationReference } from "../viewer/shared/public.ts";
 import { freshLedger } from "./fluree-server.ts";
+import { ObservationReader, readerLayer } from "./viewer-reader.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "agent-bus-viewer-investigation-"));
 const cwd = mkdtempSync(join(tmpdir(), "agent-bus-viewer-investigation-cwd-"));
@@ -152,10 +152,10 @@ test("the SDK's echoed envelope is a reference, and its page reads the same rows
   expect(JSON.stringify(investigation)).not.toContain(marker);
 
   // The same page through the viewer's own host and RPC client.
-  const viewer = createViewer({ port: 0, busPort, assets: new Map() });
+  const viewer = await createViewer({ port: 0, busPort, assets: new Map() });
   try {
     const client: ViewerClient = createORPCClient(
-      new RPCLink({ url: new URL("/rpc", viewer.url) })
+      new RPCLink({ origin: viewer.url.origin, url: "/rpc" })
     );
     expect(await client.investigationPage({ reference })).toEqual(investigation);
   } finally {

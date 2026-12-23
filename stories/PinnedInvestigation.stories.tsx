@@ -1,4 +1,4 @@
-import { ORPCError } from "@orpc/client";
+import { createORPCErrorFromJson } from "@orpc/client";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, userEvent, waitFor, within } from "storybook/test";
 import { projectInvestigationPage } from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
@@ -16,11 +16,17 @@ import {
 import { investigationHash } from "../viewer/src/features/pinned/reference";
 import { ViewerRoute } from "../viewer/src/ViewerRoute";
 import { enterValue } from "./enter-value";
-import { StatusError } from "./story-bus";
+import { responseError } from "./story-bus";
 
 // Every reading here is the real traversal over a scripted page reader. Each page is built as
 // the bus sends it and checked by the viewer's own projection, so no story can show a page
 // the server would refuse. Expected words are written out by hand, never imported.
+
+const investigationError = (code: string, data?: unknown) =>
+  createORPCErrorFromJson(
+    { code, data, defined: true, message: "Investigation failed" },
+    { cause: responseError(502) }
+  );
 
 const REFERENCE: InvestigationReference = {
   name: "history",
@@ -348,7 +354,7 @@ export const TransportStop: Story = {
   },
 };
 export const DeadlineStop: Story = {
-  beforeEach: () => script(firstPage(), new ORPCError("GATEWAY_TIMEOUT", { status: 504 })),
+  beforeEach: () => script(firstPage(), responseError(504)),
   play: stoppedAfterFirstPage("Stopped: a page did not answer in time."),
 };
 export const FaultStop: Story = {
@@ -356,22 +362,19 @@ export const FaultStop: Story = {
   play: stoppedAfterFirstPage("Stopped: the bus returned a continuation it had already returned."),
 };
 export const BusErrorStop: Story = {
-  beforeEach: () => script(firstPage(), new ORPCError("BUS_ERROR", { status: 502, defined: true })),
+  beforeEach: () => script(firstPage(), investigationError("BUS_ERROR")),
   play: stoppedAfterFirstPage("Stopped: the bus refused the page."),
 };
 export const UnavailableStop: Story = {
-  beforeEach: () => script(firstPage(), new ORPCError("SERVICE_UNAVAILABLE", { status: 503 })),
+  beforeEach: () => script(firstPage(), responseError(503)),
   play: stoppedAfterFirstPage("Stopped: the viewer could not reach the bus."),
 };
 export const IdentityStop: Story = {
-  beforeEach: () =>
-    script(
-      new ORPCError("IDENTITY_MISMATCH", { status: 502, defined: true, data: { field: "ledger" } })
-    ),
+  beforeEach: () => script(investigationError("IDENTITY_MISMATCH", { field: "ledger" })),
   play: stoppedOnFirstPage("Stopped: the bus answered for a different ledger than this reference."),
 };
 export const RejectedStop: Story = {
-  beforeEach: () => script(new ORPCError("PAGE_REJECTED", { status: 502, defined: true })),
+  beforeEach: () => script(investigationError("PAGE_REJECTED")),
   play: stoppedOnFirstPage("Stopped: the bus returned a page the viewer cannot read."),
 };
 
@@ -426,8 +429,7 @@ export const CancelledThenReadAgain: Story = {
 };
 
 export const BusyThenComplete: Story = {
-  beforeEach: () =>
-    script(new ORPCError("TOO_MANY_REQUESTS", { status: 429 }), page(entries(1, 2))),
+  beforeEach: () => script(responseError(429), page(entries(1, 2))),
   play: async ({ canvasElement }) => {
     // Busy is not a stop: no partial label, counts unchanged, Cancel still offered.
     await expectScreen(canvasElement, {
@@ -482,9 +484,9 @@ export const TooLarge: Story = {
 
 // The connected screens: the fragment chooses the screen, and a window opens as a new link.
 const live: ViewerClient = {
-  history: () => Promise.reject(new StatusError(503)),
-  peers: () => Promise.reject(new StatusError(503)),
-  thread: () => Promise.reject(new StatusError(503)),
+  history: () => Promise.reject(responseError(503)),
+  peers: () => Promise.reject(responseError(503)),
+  thread: () => Promise.reject(responseError(503)),
   investigationPage: (input, options) =>
     readPage(input, options?.signal ?? new AbortController().signal),
 };

@@ -14,17 +14,17 @@ import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { createViewer } from "../apps/viewer/web.ts";
 import * as Bus from "../src/Bus.ts";
 import { CATALOGUE_VERSION } from "../src/catalogue.ts";
 import { Message, MessageJson } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { PROCESS_POLICY } from "../src/RankedSelections.ts";
 import * as Serve from "../src/serve.ts";
-import { createViewer } from "../viewer/server/host.ts";
-import { ObservationReader, ObservationUnavailable, readerLayer } from "../viewer/server/reader.ts";
 import type { ViewerClient } from "../viewer/shared/client-types.ts";
 import { MAX_PAGES, MAX_THREAD_MESSAGES } from "../viewer/shared/public.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
+import { ObservationReader, ObservationUnavailable, readerLayer } from "./viewer-reader.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "agent-bus-viewer-reader-"));
 const cwd = mkdtempSync(join(tmpdir(), "agent-bus-viewer-cwd-"));
@@ -300,10 +300,10 @@ test("unreadable entries are counted apart from projection omissions, across pag
 });
 
 test("the whole viewer serves the real bus's observations to a browser client", async () => {
-  const viewer = createViewer({ port: 0, busPort, assets: new Map() });
+  const viewer = await createViewer({ port: 0, busPort, assets: new Map() });
   try {
     const client: ViewerClient = createORPCClient(
-      new RPCLink({ url: new URL("/rpc", viewer.url) })
+      new RPCLink({ origin: viewer.url.origin, url: "/rpc" })
     );
     const [history, peers] = await Promise.all([client.history({ limit: 200 }), client.peers({})]);
     expect(history.messages.map((message) => message.id).slice(0, 3)).toEqual([
