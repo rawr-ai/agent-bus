@@ -9,7 +9,7 @@
     "@agent-bus/native": "workspace:*",
     "@agent-bus/store": "workspace:*",
     "@agent-bus/coordination": "workspace:*",
-    "@habitat-ai/sdk": "0.22.1",
+    "@habitat-ai/sdk": "0.23.0",
     "@orpc/client": "2.0.0-beta.54",
     "@orpc/contract": "2.0.0-beta.54",
     "@orpc/effect": "2.0.0-beta.54",

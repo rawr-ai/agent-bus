@@ -6,8 +6,8 @@ import { publish } from "./commands/publish";
 import { services } from "./services";
 
 export type { Commands } from "./services";
-export const participantTopic = defineCliTopicPlugin.factory()({
+export const participantTopic = defineCliTopicPlugin({
   capability: "bus",
   services,
   commands: [join, orient, publish, peers],
-})();
+});
