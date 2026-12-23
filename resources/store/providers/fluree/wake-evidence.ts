@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, lstatSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { Effect, Schema, type Scope } from "effect";
+import { Effect, Schema, type Scope, Semaphore } from "effect";
 import { LedgerError } from "../../../../src/domain.ts";
 import { HISTORY_DEADLINE } from "../../../../src/history-windows.ts";
 import { Ledger } from "../../../../src/Ledger.ts";
@@ -218,8 +218,17 @@ export const attachWakeEvidence = (
       try: () => channel(binding, options),
       catch: refused,
     });
-    if (options.role === "request")
-      return Ledger.of({ ...ledger, remoteWakeScan: request(endpoint) });
+    if (options.role === "request") {
+      // Attention and wake share the peer's single scan slot. Waiting counts
+      // against the caller's deadline and cancellation drops a queued request.
+      const slot = yield* Semaphore.make(1);
+      const scan = request(endpoint);
+      return Ledger.of({
+        ...ledger,
+        remoteWakeScan: (range, commit, basis) =>
+          scan(range, commit, basis).pipe(slot.withPermits(1)),
+      });
+    }
     yield* Effect.acquireRelease(
       Effect.try({ try: () => serve(ledger, endpoint), catch: refused }),
       (stop) => Effect.promise(stop)
