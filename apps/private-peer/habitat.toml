@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "private-peer"
+ownerProject = "@agent-bus/private-peer"
+blueprint = "app"
+blueprintVersion = 2
+
+[roots]
+project = "apps/private-peer"
+
+[selections]

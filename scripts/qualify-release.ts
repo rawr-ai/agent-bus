@@ -178,6 +178,13 @@ try {
   // The private peer is a separate review artifact, not a native release dependency or payload.
   const privateMarkers = [
     "mcp-openapi",
+    // The peer and its providers can be emitted without the optional host or Events.
+    "private.http",
+    "bus.forwarding.loopback",
+    "bus.identity.clerk",
+    "bus.watches.sqlite",
+    "agent-bus-hosted-peer",
+    "agent-bus/hosted-peer/session/v1",
     "agent-bus-private-peer-review-v1",
     "agent-bus-private-peer-review-v2",
     "agent-bus-private-peer-source-v1",

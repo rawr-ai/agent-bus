@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "provider-watches-sqlite"
+ownerProject = "provider-watches-sqlite"
+blueprint = "provider"
+blueprintVersion = 1
+
+[roots]
+project = "resources/watches/providers/sqlite"
+
+[selections]

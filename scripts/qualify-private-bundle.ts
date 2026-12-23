@@ -112,8 +112,9 @@ try {
     ],
     { cwd: dir, env: { HOME: dir, PATH: "/usr/bin:/bin" }, stdout: "pipe", stderr: "pipe" }
   );
+  const startupFailure = "Private peer could not start or complete.";
   assert(!smoke.success);
-  assert(smoke.stderr.toString().includes("Private peer could not start or complete."));
+  assert(smoke.stderr.toString().includes(startupFailure));
   const built = await Bun.build({
     entrypoints: ["./scripts/fixtures/private-peer-relocated.ts"],
     outdir: dir,
@@ -358,12 +359,8 @@ try {
       reader.releaseLock();
     }
   };
-  const probeStartup = async (
-    configPath: string,
-    expected: { readonly host: boolean; readonly consumer: boolean }
-  ) => {
-    const owned = ownership();
-    const launched = owned.supervisor(
+  const launch = (configPath: string, owned: ReturnType<typeof ownership>) =>
+    owned.supervisor(
       spawnSupervised(
         sourceIsolated(
           [
@@ -385,6 +382,12 @@ try {
         }
       )
     );
+  const probeStartup = async (
+    configPath: string,
+    expected: { readonly host: boolean; readonly consumer: boolean }
+  ) => {
+    const owned = ownership();
+    const launched = launch(configPath, owned);
     const children = new Map<string, Identity>();
     let supervisorIdentity: Identity | undefined;
     const registerChildren = () => {
@@ -528,13 +531,42 @@ try {
   await probeStartup(startupConfig, { host: false, consumer: false });
   await probeStartup(falseConfig, { host: false, consumer: false });
   await probeStartup(diagnosticConfig, { host: true, consumer: true });
-  const watchPath = `${eventsPath}.watch.sqlite`;
-  const parkedWatchPath = `${watchPath}.parked`;
-  renameSync(watchPath, parkedWatchPath);
+  const parkedWatchPath = `${watchState}.parked`;
+  const assertNoWatchState = () => {
+    for (const suffix of ["", "-journal", "-wal", "-shm"])
+      assert(!existsSync(watchState + suffix), "Startup created watch state.");
+  };
+  renameSync(watchState, parkedWatchPath);
   try {
+    // The same Events configuration must refuse before discovery without its authority.
+    const before = discoveryRequests;
+    const owned = ownership();
+    const denied = launch(startupConfig, owned);
+    try {
+      const result = await within(
+        Promise.all([denied.exited, drainStderr(denied.stderr.getReader())]),
+        2_000
+      );
+      assert(result, "Events startup did not promptly refuse missing watch authority.");
+      const [code, diagnostic] = result;
+      assert.equal(code, 1);
+      assert(
+        !diagnostic.failed && !diagnostic.overflow && diagnostic.text.trim() === startupFailure,
+        "Events startup did not report the expected private refusal."
+      );
+      assert.equal(
+        discoveryRequests,
+        before,
+        "Events attempted discovery without watch authority."
+      );
+    } finally {
+      await owned.stop();
+    }
+    assertNoWatchState();
     await probeStartup(toolsDiagnosticConfig, { host: true, consumer: false });
+    assertNoWatchState();
   } finally {
-    renameSync(parkedWatchPath, watchPath);
+    renameSync(parkedWatchPath, watchState);
   }
   writeFileSync(privateConfig, JSON.stringify({ ...startup, requestDiagnostics: true }), {
     mode: 0o600,

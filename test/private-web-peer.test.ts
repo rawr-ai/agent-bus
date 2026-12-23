@@ -2,8 +2,9 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type PeerEvents, type PeerOptions, servePeer } from "@agent-bus/private-peer/server";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
-import { Effect, Layer, ManagedRuntime, Schema } from "effect";
+import { Effect, Layer, ManagedRuntime, Schema, Scope } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { type DirectTool, type EventsProgram, type StaticSkill, serveTools } from "mcp-openapi";
 import { hostedTools } from "../scripts/fixtures/hosted-tools.ts";
@@ -25,8 +26,7 @@ import {
   type PeerActor,
   peerSession,
 } from "../src/private-web/identity.ts";
-import { busPeer, peerTools, type wakePort } from "../src/private-web/peer.ts";
-import { servePeer } from "../src/private-web/program.ts";
+import { busPeer, peerTools } from "../src/private-web/peer.ts";
 import { decodeServiceConfig, hostConfig } from "../src/private-web/service.ts";
 import { initializeWatchAuthority, WatchAuthority } from "../src/private-web/watch-authority.ts";
 import * as Serve from "../src/serve.ts";
@@ -1023,37 +1023,118 @@ const wireSurface = async (client: ModernHttp) => {
   return structuredClone({ discovered, tools: tools.tools, resources });
 };
 
+const identityService = clerkPeerIdentity({
+  issuer,
+  resource,
+  key,
+  principals: [{ subject, grantFile: "/first" }],
+  identify: async () => subject,
+  readGrant: async () => grant,
+});
+
+const trackedPeer = (
+  order: string[]
+): Pick<PeerOptions, "busPort" | "expectedBusVersion" | "cwd" | "identity"> => ({
+  busPort: port,
+  expectedBusVersion: "hosted-fixture",
+  cwd: process.cwd(),
+  identity: async (http) => {
+    await Effect.runPromise(
+      Scope.addFinalizer(
+        http.scope,
+        Effect.sync(() => order.push("released"))
+      )
+    );
+    return identityService;
+  },
+});
+
+test("unexpected private host exit or failure rejects before and after readiness and releases identity", async () => {
+  for (const ready of [false, true]) {
+    for (const fails of [false, true]) {
+      const order: string[] = [];
+      const serving = servePeer({
+        ...trackedPeer(order),
+        runHost: async (_, lifecycle) => {
+          if (ready) lifecycle.onReady();
+          order.push("ended");
+          if (fails) throw new Error("Synthetic host failure");
+        },
+      });
+      await expect(serving).rejects.toThrow();
+      expect(order).toEqual(["ended", "released"]);
+    }
+  }
+});
+
+test("private shutdown reports a provider close failure without exposing the cause", async () => {
+  const shutdown = new AbortController();
+  const serving = servePeer({
+    ...trackedPeer([]),
+    identity: async (http) => {
+      await Effect.runPromise(Scope.addFinalizer(http.scope, Effect.die("sensitive detail")));
+      return identityService;
+    },
+    signal: shutdown.signal,
+    runHost: async (_, lifecycle) => {
+      lifecycle.onReady();
+      shutdown.abort();
+    },
+  });
+  await expect(serving).rejects.toThrow(/^Private peer resource cleanup failed\.$/);
+});
+
+test("private shutdown joins host cleanup before releasing identity", async () => {
+  const order: string[] = [];
+  const shutdown = new AbortController();
+  const ready = Promise.withResolvers<void>();
+  const draining = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const serving = servePeer({
+    ...trackedPeer(order),
+    signal: shutdown.signal,
+    runHost: async (_, lifecycle) => {
+      lifecycle.signal.addEventListener("abort", () => draining.resolve(), { once: true });
+      lifecycle.onReady();
+      ready.resolve();
+      await draining.promise;
+      await release.promise;
+      order.push("stopped");
+    },
+  });
+  try {
+    await Promise.race([ready.promise, serving]);
+    shutdown.abort();
+    await Promise.race([draining.promise, serving]);
+    expect(order).toEqual([]);
+  } finally {
+    release.resolve();
+    await serving;
+  }
+  expect(order).toEqual(["stopped", "released"]);
+});
+
 test("each hosted profile's catalogue is identical across ordinary mail and a fresh rediscovery", async () => {
   const eventsPath = join(dir, "catalogue-events.sqlite");
   writeFileSync(eventsPath, "", { mode: 0o600, flag: "wx" });
   initializeWatchAuthority({ eventsPath, resource });
-  const authority = new WatchAuthority({ eventsPath, resource });
-  const identityService = clerkPeerIdentity({
-    issuer,
+  const events: PeerEvents = {
+    eventsPath,
     resource,
-    key,
-    principals: [{ subject, grantFile: "/first" }],
-    identify: async () => subject,
-    readGrant: async () => grant,
-  });
-  const profiles = {
-    tools: {},
-    events: {
-      prepareWatch: (wake: ReturnType<typeof wakePort>) =>
-        prepareWatchTool({ identity: identityService, wake, authority }),
-      events: (wake: ReturnType<typeof wakePort>) =>
-        eventsProgram({
-          identity: identityService,
-          wake,
-          authority,
-          resource,
-          storage: {
-            path: join(dir, "catalogue-events-host.sqlite"),
-            maxBytes: 1_048_576,
-            encryptionKey: Buffer.alloc(32, 1).toString("base64"),
-          },
-        }),
-    },
+    configure: ({ wake, identity, authority }) => ({
+      prepareWatch: prepareWatchTool({ identity, wake, authority }),
+      events: eventsProgram({
+        identity,
+        wake,
+        authority,
+        resource,
+        storage: {
+          path: eventsPath,
+          maxBytes: 1_048_576,
+          encryptionKey: Buffer.alloc(32, 1).toString("base64"),
+        },
+      }),
+    }),
   };
   const apiKey = Buffer.alloc(32, 5).toString("hex");
   type HostInput = Parameters<Parameters<typeof servePeer>[0]["runHost"]>;
@@ -1064,27 +1145,30 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
    * The host refuses Events without native OAuth HTTP, so that profile is held open at the
    * host boundary instead and its mail goes through the handed tools.
    */
-  const discover = async (profile: keyof typeof profiles) => {
+  const discover = async (profile: "tools" | "events") => {
     const hostPort = freePort();
     const shutdown = new AbortController();
-    let handed: ((value: HostInput) => void) | undefined;
-    const ready = new Promise<HostInput>((settle) => {
-      handed = settle;
-    });
+    const ready = Promise.withResolvers<HostInput>();
     const base = fixtureHost(hostPort);
-    const held = new Promise<void>((settle) =>
-      shutdown.signal.addEventListener("abort", () => settle(), { once: true })
-    );
     const serving = servePeer({
       busPort: port,
       expectedBusVersion: "hosted-fixture",
       cwd: process.cwd(),
-      resolveContext: resolve,
+      identity: async () => identityService,
       signal: shutdown.signal,
-      ...profiles[profile],
+      ...(profile === "events" ? { events } : {}),
       runHost: async (tools, lifecycle) => {
-        handed?.([tools, lifecycle]);
-        if (profile !== "tools") return held;
+        const onReady = () => {
+          lifecycle.onReady();
+          ready.resolve([tools, lifecycle]);
+        };
+        if (profile === "events") {
+          const held = new Promise<void>((settle) =>
+            lifecycle.signal.addEventListener("abort", () => settle(), { once: true })
+          );
+          onReady();
+          return held;
+        }
         return serveTools(
           {
             ...base,
@@ -1094,6 +1178,7 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
           tools,
           {
             ...lifecycle,
+            onReady,
             resolveContext: (invocation) =>
               lifecycle.resolveContext({
                 ...invocation,
@@ -1108,27 +1193,16 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
     });
     // After a deliberate close the peer ends normally; only an early end is a failure.
     ended.catch(() => undefined);
-    const [tools, lifecycle] = await Promise.race([ready, ended]);
-    const connect = async () => {
-      let last: unknown;
-      for (let attempt = 0; attempt < 50; attempt++) {
-        const client = modernHttp(
-          `http://127.0.0.1:${hostPort}/mcp`,
-          "catalogue-stability",
-          { "x-api-key": apiKey },
-          { name: base.name, version: base.version }
-        );
-        try {
-          await client.discover();
-          return client;
-        } catch (error) {
-          last = error;
-          await Bun.sleep(100);
-        }
-      }
-      throw last;
-    };
-    const client = profile === "tools" ? await Promise.race([connect(), ended]) : undefined;
+    const [tools, lifecycle] = await Promise.race([ready.promise, ended]);
+    const client =
+      profile === "tools"
+        ? modernHttp(
+            `http://127.0.0.1:${hostPort}/mcp`,
+            "catalogue-stability",
+            { "x-api-key": apiKey },
+            { name: base.name, version: base.version }
+          )
+        : undefined;
     return {
       client,
       tools,
@@ -1145,9 +1219,11 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
   try {
     for (const profile of ["tools", "events"] as const) {
       const first = await discover(profile);
+      let before: ReturnType<typeof first.surface>;
+      let wireBefore: Awaited<ReturnType<typeof first.wire>>;
       try {
-        const before = first.surface();
-        const wireBefore = await first.wire();
+        before = first.surface();
+        wireBefore = await first.wire();
         // The in-process host must not take over this process's signal handling.
         expect(handlers()).toEqual(handlersBefore);
         expect(before.tools.map(({ name }) => name)).toEqual(
@@ -1195,7 +1271,7 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
           const tool = first.tools.find((candidate) => candidate.name === name);
           if (!tool) throw new Error(`missing ${name}`);
           const result = await tool.execute(args, {
-            actor: await resolve(identity(correlation)),
+            actor: await identityService.resolvePeer(identity(correlation)),
             signal,
             auth: undefined,
             client: { version: undefined },
@@ -1275,19 +1351,18 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
 
         expect(first.surface()).toEqual(before);
         expect(await first.wire()).toEqual(wireBefore);
-        const fresh = await discover(profile);
-        try {
-          expect(fresh.surface()).toEqual(before);
-          expect(await fresh.wire()).toEqual(wireBefore);
-        } finally {
-          await fresh.close();
-        }
       } finally {
         await first.close();
       }
+      const fresh = await discover(profile);
+      try {
+        expect(fresh.surface()).toEqual(before);
+        expect(await fresh.wire()).toEqual(wireBefore);
+      } finally {
+        await fresh.close();
+      }
     }
-    expect(handlers()).toEqual(handlersBefore);
   } finally {
-    await authority.close();
+    expect(handlers()).toEqual(handlersBefore);
   }
 }, 60_000);

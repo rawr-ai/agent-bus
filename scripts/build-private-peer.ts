@@ -139,11 +139,21 @@ async function bundle(root: string, out: string, isolated: boolean): Promise<Bui
     "src/mailbox-operations.ts",
     "src/query-execution.ts",
     "src/Bus.ts",
+    "src/Fluree.ts",
     "src/catalogue.ts",
     "src/sparql.ts",
   ]) {
     if ((emitted.get(join(root, path)) ?? 0) > 0)
       throw new Error(`Private peer bundle contains native implementation from ${path}.`);
+  }
+  for (const [path, bytes] of emitted) {
+    if (
+      bytes > 0 &&
+      /^(?:apps\/agent-bus|resources\/(?:coordination|store|native)|services\/bus|plugins\/server\/(?:local|mcp))\//.test(
+        relative(root, path)
+      )
+    )
+      throw new Error("Private peer bundle contains local writer code.");
   }
   return {
     host: {

@@ -6,7 +6,6 @@ import { authorizationDiagnostics } from "../../src/private-web/events.ts";
 import type * as PeerBundle from "../../src/private-web/main.ts";
 import type { wakePort } from "../../src/private-web/peer.ts";
 import { readPrivateJson } from "../../src/private-web/service.ts";
-import { WatchAuthority } from "../../src/private-web/watch-authority.ts";
 
 const config = JSON.parse(readFileSync(process.argv.at(-1) ?? "", "utf8")) as {
   readonly entry: string;
@@ -101,80 +100,80 @@ const traceWake = (wake: ReturnType<typeof wakePort>) => ({
 const shutdown = new AbortController();
 process.once("SIGTERM", () => shutdown.abort());
 process.once("SIGINT", () => shutdown.abort());
-let authority: WatchAuthority | undefined;
-try {
-  authority = new WatchAuthority({ eventsPath: config.eventsPath, resource });
-  const activeAuthority = authority;
-  await candidate.servePeer({
-    busPort: config.busPort,
-    expectedBusVersion: "events-fixture",
-    cwd: process.cwd(),
-    resolveContext: identity.resolvePeer,
-    signal: shutdown.signal,
-    prepareWatch: (wake) =>
-      candidate.prepareWatchTool({ identity, wake: traceWake(wake), authority: activeAuthority }),
-    events: (wake) =>
-      candidate.eventsProgram({
-        identity,
-        wake: traceWake(wake),
-        authority: activeAuthority,
-        resource,
-        diagnostics: authorizationDiagnostics(true, (line) =>
-          appendFileSync(config.authorizationTrace, `${line}\n`)
-        ),
-        storage: {
-          path: config.eventsPath,
-          maxBytes: 16 * 1024 * 1024,
-          encryptionKey: config.eventsKey,
-        },
-      }),
-    runHost: (tools, lifecycle) =>
-      host.serveTools(
-        {
-          name: "Agent Bus Events qualification",
-          version: "1.0.0",
-          transport: "httpStream",
-          host: "127.0.0.1",
-          port: config.hostPort,
-          endpoint: "/mcp",
-          serverAuth: {
-            type: "oauth",
-            baseUrl: base,
-            resource,
-            authorizationEndpoint: `${upstream}/authorize`,
-            tokenEndpoint: `${upstream}/token`,
-            clientId: "fixture-client",
-            clientSecret: "fixture-secret",
-            tokenEndpointAuthMethod: "client_secret_post",
-            allowedRedirectUris: ["http://127.0.0.1:49171/callback"],
-            scopes: ["read"],
-            jwtSigningKey: "fixture-signing-key-only",
-            encryptionKey: "fixture-oauth-key-only",
-            tokenStorageDir: config.oauthDir,
+await candidate.servePeer({
+  busPort: config.busPort,
+  expectedBusVersion: "events-fixture",
+  cwd: process.cwd(),
+  signal: shutdown.signal,
+  identity: async () => identity,
+  events: {
+    eventsPath: config.eventsPath,
+    resource,
+    configure: ({ wake, identity, authority }) => {
+      const tracedWake = traceWake(wake);
+      return {
+        prepareWatch: candidate.prepareWatchTool({ identity, wake: tracedWake, authority }),
+        events: candidate.eventsProgram({
+          identity,
+          wake: tracedWake,
+          authority,
+          resource,
+          diagnostics: authorizationDiagnostics(true, (line) =>
+            appendFileSync(config.authorizationTrace, `${line}\n`)
+          ),
+          storage: {
+            path: config.eventsPath,
+            maxBytes: 16 * 1024 * 1024,
+            encryptionKey: config.eventsKey,
           },
-          httpLimits: {
-            maxHeaderSize: 16_384,
-            headersTimeout: 5_000,
-            requestTimeout: 10_000,
-            connectionsCheckingInterval: 1_000,
-            keepAliveTimeout: 5_000,
-            maxConnections: 16,
-            maxBodyBytes: 1_048_576,
-            maxInflightRequests: 16,
-            maxConcurrentWork: 8,
-            rate: { requestsPerSecond: 100, burst: 100 },
-            oauth: {
-              maxConcurrentWork: 2,
-              maxTransactions: 32,
-              maxAuthorizationCodes: 32,
-              upstreamTimeoutMs: 5_000,
-            },
+        }),
+      };
+    },
+  },
+  runHost: (tools, lifecycle) =>
+    host.serveTools(
+      {
+        name: "Agent Bus Events qualification",
+        version: "1.0.0",
+        transport: "httpStream",
+        host: "127.0.0.1",
+        port: config.hostPort,
+        endpoint: "/mcp",
+        serverAuth: {
+          type: "oauth",
+          baseUrl: base,
+          resource,
+          authorizationEndpoint: `${upstream}/authorize`,
+          tokenEndpoint: `${upstream}/token`,
+          clientId: "fixture-client",
+          clientSecret: "fixture-secret",
+          tokenEndpointAuthMethod: "client_secret_post",
+          allowedRedirectUris: ["http://127.0.0.1:49171/callback"],
+          scopes: ["read"],
+          jwtSigningKey: "fixture-signing-key-only",
+          encryptionKey: "fixture-oauth-key-only",
+          tokenStorageDir: config.oauthDir,
+        },
+        httpLimits: {
+          maxHeaderSize: 16_384,
+          headersTimeout: 5_000,
+          requestTimeout: 10_000,
+          connectionsCheckingInterval: 1_000,
+          keepAliveTimeout: 5_000,
+          maxConnections: 16,
+          maxBodyBytes: 1_048_576,
+          maxInflightRequests: 16,
+          maxConcurrentWork: 8,
+          rate: { requestsPerSecond: 100, burst: 100 },
+          oauth: {
+            maxConcurrentWork: 2,
+            maxTransactions: 32,
+            maxAuthorizationCodes: 32,
+            upstreamTimeoutMs: 5_000,
           },
         },
-        tools,
-        lifecycle
-      ),
-  });
-} finally {
-  await authority?.close();
-}
+      },
+      tools,
+      lifecycle
+    ),
+});
