@@ -1,0 +1,15 @@
+{
+  "name": "@agent-bus/private-peer",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./server": "./server.ts"
+  },
+  "dependencies": {
+    "@habitat-ai/sdk": "0.23.0",
+    "effect": "4.2.1",
+    "@agent-bus/forwarding": "workspace:*",
+    "@agent-bus/identity": "workspace:*",
+    "@agent-bus/watches": "workspace:*"
+  }
+}

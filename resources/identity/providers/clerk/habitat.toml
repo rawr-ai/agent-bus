@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "provider-identity-clerk"
+ownerProject = "provider-identity-clerk"
+blueprint = "provider"
+blueprintVersion = 1
+
+[roots]
+project = "resources/identity/providers/clerk"
+
+[selections]

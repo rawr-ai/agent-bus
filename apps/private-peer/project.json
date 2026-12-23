@@ -1,0 +1,5 @@
+{
+  "name": "@agent-bus/private-peer",
+  "projectType": "application",
+  "tags": ["type:app", "role:server"]
+}

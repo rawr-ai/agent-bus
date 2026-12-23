@@ -6,6 +6,7 @@ import { request as httpRequest, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
+import { servePeer } from "@agent-bus/private-peer/server";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -14,12 +15,11 @@ import { FetchHttpClient } from "effect/http";
 import * as Bus from "../src/Bus.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import {
-  clerkPeerResolver,
+  clerkPeerIdentity,
   PEER_PERMISSION,
   type PeerInvocation,
   peerSession,
 } from "../src/private-web/identity.ts";
-import { servePeer } from "../src/private-web/program.ts";
 import { decodeServiceConfig, hostConfig } from "../src/private-web/service.ts";
 import * as Serve from "../src/serve.ts";
 import { freshLedger, stopFlureeServer } from "../test/fluree-server.ts";
@@ -150,7 +150,7 @@ try {
   const slowEntered = new Promise<void>((resolve) => {
     reportSlow = resolve;
   });
-  const resolve = clerkPeerResolver({
+  const identity = clerkPeerIdentity({
     issuer,
     principals: [{ subject, grantFile: join(dir, "grant") }],
     resource,
@@ -196,7 +196,7 @@ try {
       busPort,
       expectedBusVersion: "peer-http-fixture",
       cwd: process.cwd(),
-      resolveContext: resolve,
+      identity: async () => identity,
       signal: shutdown.signal,
       runHost: (tools, lifecycle) =>
         serveTools(

@@ -8,6 +8,7 @@
         "@agent-bus/app": "workspace:*",
         "@agent-bus/bus": "workspace:*",
         "@agent-bus/pages": "workspace:*",
+        "@agent-bus/private-peer": "workspace:*",
         "@agent-bus/store": "workspace:*",
         "@agent-bus/viewer": "workspace:*",
         "@effect/platform-bun": "4.2.1",
@@ -55,6 +56,16 @@
         "effect": "4.2.1",
       },
     },
+    "apps/private-peer": {
+      "name": "@agent-bus/private-peer",
+      "dependencies": {
+        "@agent-bus/forwarding": "workspace:*",
+        "@agent-bus/identity": "workspace:*",
+        "@agent-bus/watches": "workspace:*",
+        "@habitat-ai/sdk": "0.23.0",
+        "effect": "4.2.1",
+      },
+    },
     "plugins/cli/topics/bus": {
       "name": "@agent-bus/plugin-participant",
       "dependencies": {
@@ -69,6 +80,20 @@
       "name": "@agent-bus/coordination",
       "dependencies": {
         "@agent-bus/store": "workspace:*",
+        "@habitat-ai/sdk": "0.23.0",
+        "effect": "4.2.1",
+      },
+    },
+    "resources/forwarding": {
+      "name": "@agent-bus/forwarding",
+      "dependencies": {
+        "@habitat-ai/sdk": "0.23.0",
+        "effect": "4.2.1",
+      },
+    },
+    "resources/identity": {
+      "name": "@agent-bus/identity",
+      "dependencies": {
         "@habitat-ai/sdk": "0.23.0",
         "effect": "4.2.1",
       },
@@ -96,6 +121,13 @@
     },
     "resources/upstream": {
       "name": "@agent-bus/upstream",
+      "dependencies": {
+        "@habitat-ai/sdk": "0.23.0",
+        "effect": "4.2.1",
+      },
+    },
+    "resources/watches": {
+      "name": "@agent-bus/watches",
       "dependencies": {
         "@habitat-ai/sdk": "0.23.0",
         "effect": "4.2.1",
@@ -158,6 +190,10 @@
 
     "@agent-bus/coordination": ["@agent-bus/coordination@workspace:resources/coordination"],
 
+    "@agent-bus/forwarding": ["@agent-bus/forwarding@workspace:resources/forwarding"],
+
+    "@agent-bus/identity": ["@agent-bus/identity@workspace:resources/identity"],
+
     "@agent-bus/native": ["@agent-bus/native@workspace:resources/native"],
 
     "@agent-bus/pages": ["@agent-bus/pages@workspace:resources/pages"],
@@ -166,11 +202,15 @@
 
     "@agent-bus/plugin-participant": ["@agent-bus/plugin-participant@workspace:plugins/cli/topics/bus"],
 
+    "@agent-bus/private-peer": ["@agent-bus/private-peer@workspace:apps/private-peer"],
+
     "@agent-bus/store": ["@agent-bus/store@workspace:resources/store"],
 
     "@agent-bus/upstream": ["@agent-bus/upstream@workspace:resources/upstream"],
 
     "@agent-bus/viewer": ["@agent-bus/viewer@workspace:services/viewer"],
+
+    "@agent-bus/watches": ["@agent-bus/watches@workspace:resources/watches"],
 
     "@babel/code-frame": ["@babel/code-frame@7.29.7", "", { "dependencies": { "@babel/helper-validator-identifier": "^7.29.7", "js-tokens": "^4.0.0", "picocolors": "^1.1.1" } }, "sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm/malLQFN/YQgO48wCj0Kxa3sEHJvPVFg7siR+qRInwXd2qhQKw=="],
 

@@ -1,14 +1,12 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { Effect, ManagedRuntime, Schema } from "effect";
-import { FetchHttpClient } from "effect/http";
+import { type PeerEvents, servePeer } from "@agent-bus/private-peer/server";
+import { Schema } from "effect";
 import { mailGuidance } from "../mail-guidance.ts";
 import { authorizationDiagnostics, eventsProgram, prepareWatchTool } from "./events.ts";
 import { clerkPeerIdentity, discoverProvider, identifyOwner, Provider } from "./identity.ts";
-import { servePeer } from "./program.ts";
 import {
   initializeWatchAuthority as initializeAuthority,
-  WatchAuthority,
   watchAuthorityPath,
 } from "./watch-authority.ts";
 
@@ -260,8 +258,6 @@ export const runPrivatePeer = async (options: {
   readonly runHost: RunHost;
   readonly signal?: AbortSignal;
 }) => {
-  const runtime = ManagedRuntime.make(FetchHttpClient.layer);
-  let authority: WatchAuthority | undefined;
   try {
     const config = decodeServiceConfig(readPrivateJson(options.configFile));
     const sessionKey = decodeSessionKey(readPrivateJson(config.sessionKeyFile, 4096));
@@ -280,59 +276,53 @@ export const runPrivatePeer = async (options: {
         eventsKey === undefined)
     )
       throw invalid();
-    if (config.events !== undefined) {
-      authority = new WatchAuthority(watchOptions(config, options.configFile));
-    }
-    const provider = await runtime.runPromise(discoverProvider(config.provider), {
-      signal: options.signal,
-    });
+
     const selected = config.sources[config.binding];
-    const identity = clerkPeerIdentity({
-      issuer: provider.issuer,
-      principals: config.principals,
-      resource: config.resource,
-      key: sessionKey,
-      identify: (token, signal) => runtime.runPromise(identifyOwner(provider, token), { signal }),
-      readGrant: async (grantFile) => readPrivateJson(grantFile, 4096),
-    });
     const events = config.events;
-    const watch = authority;
-    const diagnostics =
-      events === undefined ? undefined : authorizationDiagnostics(config.requestDiagnostics);
-    await servePeer({
-      busPort: selected.port,
-      expectedBusVersion: selected.expectedBusVersion,
-      cwd: process.cwd(),
-      resolveContext: identity.resolvePeer,
-      ...(events === undefined || eventsKey === undefined || watch === undefined
-        ? {}
+    const watch: PeerEvents | undefined =
+      events === undefined || eventsKey === undefined
+        ? undefined
         : {
-            prepareWatch: (wake: Parameters<typeof eventsProgram>[0]["wake"]) =>
-              prepareWatchTool({ identity, wake, authority: watch }),
-            events: (wake: Parameters<typeof eventsProgram>[0]["wake"]) =>
-              eventsProgram({
+            ...watchOptions(config, options.configFile),
+            configure: ({ identity, wake, authority }) => ({
+              prepareWatch: prepareWatchTool({ identity, wake, authority }),
+              events: eventsProgram({
                 identity,
                 wake,
+                authority,
                 resource: config.resource,
-                authority: watch,
-                ...(diagnostics === undefined ? {} : { diagnostics }),
+                diagnostics: authorizationDiagnostics(config.requestDiagnostics),
                 storage: {
                   path: events.storagePath,
                   maxBytes: events.maxBytes,
                   encryptionKey: eventsKey.toString("base64"),
                 },
               }),
-          }),
+            }),
+          };
+    await servePeer({
+      busPort: selected.port,
+      expectedBusVersion: selected.expectedBusVersion,
+      cwd: process.cwd(),
+      identity: async (runtime) => {
+        const provider = await runtime.runPromise(discoverProvider(config.provider), {
+          signal: options.signal,
+        });
+        return clerkPeerIdentity({
+          issuer: provider.issuer,
+          principals: config.principals,
+          resource: config.resource,
+          key: sessionKey,
+          identify: (token, signal) =>
+            runtime.runPromise(identifyOwner(provider, token), { signal }),
+          readGrant: async (grantFile) => readPrivateJson(grantFile, 4096),
+        });
+      },
+      ...(watch ? { events: watch } : {}),
       runHost: (tools, lifecycle) => options.runHost(hostConfig(config), tools, lifecycle),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
   } catch {
     throw new Error("Private peer service could not start or complete.");
-  } finally {
-    try {
-      await authority?.close();
-    } finally {
-      await runtime.dispose();
-    }
   }
 };

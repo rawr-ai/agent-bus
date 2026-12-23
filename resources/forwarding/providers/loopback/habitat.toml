@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "provider-forwarding-loopback"
+ownerProject = "provider-forwarding-loopback"
+blueprint = "provider"
+blueprintVersion = 1
+
+[roots]
+project = "resources/forwarding/providers/loopback"
+
+[selections]

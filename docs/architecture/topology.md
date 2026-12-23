@@ -79,7 +79,7 @@ An installation may run one more process beside `serve`: the private hosted peer
 flowchart LR
   chat["ChatGPT conversation"] -- "MCP over HTTPS,<br/>OAuth bearer token" --> front["HTTPS front<br/>owned by the installation"]
   subgraph machine["The machine that runs the peer"]
-    subgraph peerproc["Hosted peer process (src/private-web/)"]
+    subgraph peerproc["Hosted peer process (apps/private-peer/)"]
       host["Shared mcp-openapi host library<br/>MCP SDK and FastMCP, OAuth"]
       adapter["Peer adapter, written with Effect<br/>identity, grants, projected tools"]
       client["Effect MCP client<br/>fresh per call, checks the Bus version"]
@@ -95,6 +95,7 @@ flowchart LR
   serve -- "append and read" --> ledger[("The ledger")]
 ```
 
+- **Process ownership.** The [private entry](../../src/private-web/main.ts) loads the pinned HTTP host and owns process signals. The [Habitat app](../../apps/private-peer/server.ts) selects one [profile](../../apps/private-peer/runtime/profiles/peer.ts). Both profiles acquire identity and loopback forwarding. Only Events opens the existing SQLite watch authority, before identity discovery. The host owns OAuth, routes, skills, tool dispatch and Events transport. Shutdown waits for the host to drain before releasing its resources. A recorded provider close failure makes the process fail.
 - **One Bus domain implementation.** The peer holds no Bus logic and no store access. Each admitted call becomes an ordinary MCP exchange with the machine's `serve`, which applies the same ownership, cursors and locks as for a local session.
 - **The external MCP server is the host library, not Effect.** The shared `mcp-openapi` library, built on the MCP SDK and FastMCP, owns the public MCP endpoint, HTTP admission and the OAuth flow. The peer's own adapter is written with Effect: it admits the caller and binds the conversation's session ([connections](connections.md#rules)), then calls `serve` through Effect's MCP client. `serve` itself is Effect's MCP server on loopback, with no OAuth.
 - **A shared library, not a shared process.** Other products build their own hosts from the same library; each runs in its own process with its own configuration and OAuth state. Nothing the peer holds is shared with them or with `serve`.
@@ -184,6 +185,7 @@ Each LaunchAgent keeps its process alive (`KeepAlive`, restarted at most every 1
 ## History
 
 The frames that made these choices are indexed in [frames](../frames/README.md):
+- [Habitat private peer](../frames/habitat-peer.md) records process isolation and shutdown checks.
 - [Stable native delivery](../frames/stable-native-delivery.md): explicit initialization and retained local installation identity.
 - [Mailbox transition retirement](../frames/mailbox-transition-retirement.md): ledger-backed startup binding and separate recovery freshness.
 - [Release packaging](../frames/release-packaging.md): immutable source-independent cohorts and retained source rollback.

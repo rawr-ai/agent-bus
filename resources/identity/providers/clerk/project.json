@@ -1,0 +1,5 @@
+{
+  "name": "provider-identity-clerk",
+  "projectType": "library",
+  "tags": ["type:provider", "layer:resource-provider", "resource:identity", "provider:clerk"]
+}
