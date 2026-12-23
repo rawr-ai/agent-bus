@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { checkReference } from "../../../../../../../viewer/shared/public.ts";
-import { unavailable } from "../model/errors";
+import { observationResult, unavailable } from "../model/errors";
 import { module } from "../module";
 export const investigationPage = module.investigationPage.effect(function* ({
   context,
@@ -9,8 +9,10 @@ export const investigationPage = module.investigationPage.effect(function* ({
 }) {
   if (!("reference" in checkReference(input.reference)))
     return yield* Effect.fail(errors.BAD_REQUEST({}));
-  return yield* context.observations.investigationPage(input).pipe(
-    Effect.mapError((error) => {
+  return yield* observationResult(
+    context.observations.investigationPage(input),
+    errors,
+    (error) => {
       switch (error._tag) {
         case "BusError":
           return errors.BUS_ERROR({});
@@ -21,6 +23,6 @@ export const investigationPage = module.investigationPage.effect(function* ({
         default:
           return unavailable(errors)(error);
       }
-    })
+    }
   );
 });

@@ -1,10 +1,21 @@
 import { heapStats } from "bun:jsc";
 import { expect, test } from "bun:test";
+import type { Pages } from "@agent-bus/pages/contract";
 import { connect } from "@agent-bus/pages/providers/loopback";
 import { createClient } from "@agent-bus/viewer/client";
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
-import { Context, Effect, Exit, Layer, ManagedRuntime, Option, Schema, Scope } from "effect";
+import {
+  Context,
+  Effect,
+  Exit,
+  Layer,
+  ManagedRuntime,
+  Option,
+  Schema,
+  Scope,
+  Semaphore,
+} from "effect";
 import { createViewer } from "../viewer/server/host.ts";
 import { ViewerPortInUse } from "../viewer/server/port.ts";
 import {
@@ -697,6 +708,53 @@ test("cancelling a read during its second page aborts that page, starts no third
     expect(await permitsReturned(fixture)).toBe(8);
   } finally {
     await fixture.close();
+  }
+});
+
+test("the viewer service distinguishes cancellation and timeout from failed cleanup", async () => {
+  const permits = Semaphore.makeUnsafe(1);
+  const probe = permits.withPermitsIfAvailable(1)(Effect.void);
+  const invoke = (runQuery: Pages["runQuery"], timeout = 5000, signal?: AbortSignal) =>
+    createClient({ deps: { pages: { permits, timeout, runQuery } } }).observations.peers(
+      {},
+      signal ? { signal } : {}
+    );
+  const defect = Effect.die(new Error("private upstream detail"));
+  await expect(invoke(() => Effect.interrupt)).rejects.toMatchObject({
+    code: "OBSERVATION_CANCELLED",
+  });
+  await expect(invoke(() => Effect.never, 10)).rejects.toMatchObject({
+    code: "OBSERVATION_TIMEOUT",
+  });
+  await expect(invoke(() => Effect.ensuring(Effect.never, defect), 10)).rejects.toMatchObject({
+    message: "Observation failed",
+  });
+
+  for (const failed of [false, true]) {
+    const controller = new AbortController();
+    const entered = Promise.withResolvers<void>();
+    let heldDuringCleanup = false;
+    const read = invoke(
+      () =>
+        Effect.gen(function* () {
+          yield* Effect.addFinalizer(() =>
+            Effect.flatMap(probe, (available) => {
+              heldDuringCleanup = Option.isNone(available);
+              return failed ? defect : Effect.void;
+            })
+          );
+          entered.resolve();
+          return yield* Effect.never;
+        }),
+      5000,
+      controller.signal
+    );
+    await entered.promise;
+    controller.abort();
+    if (failed) await expect(read).rejects.toMatchObject({ message: "Observation failed" });
+    else await expect(read).rejects.toMatchObject({ code: "OBSERVATION_CANCELLED" });
+    expect(heldDuringCleanup).toBe(true);
+    expect(Option.isSome(await Effect.runPromise(probe))).toBe(true);
   }
 });
 
