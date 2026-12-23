@@ -2,13 +2,16 @@ import { expect, test } from "bun:test";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
+import { Bus, layer as layerBus } from "../src/Bus.ts";
 import { Message, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { type HistoryKind, makeRequestSummary } from "../src/fluree-request-summary.ts";
 import { type Entry, Ledger, messageIri } from "../src/Ledger.ts";
 import { DeadlineLog } from "../src/mailbox-deadline.ts";
+import { mailboxFactOf } from "../src/mailbox-model.ts";
 import { readMailboxSlice, servedPrefix } from "../src/mailbox-read.ts";
 import { advancingWakeReader, scanWake, type WakeScanInput } from "../src/native-wake.ts";
+import { type Pin, QueryGateway } from "../src/Query.ts";
 
 const from = 3;
 const incarnation = "history-fixture";
@@ -887,6 +890,208 @@ test("an interrupted remote wake and an unconfirmed cut both leave the long scan
     unfiltered
   );
   expect(deadlines).toEqual(["wake"]);
+});
+
+const withAttentionBus = <A, E>(
+  service: Ledger["Service"],
+  cut: Pin,
+  check: (bus: Bus["Service"]) => Effect.Effect<A, E>
+) => {
+  const installation = "attention-fixture";
+  const joined = new Message({
+    ...mail(from, uid(0)).message,
+    from: address,
+    kind: "presence",
+    presence: new Presence({
+      ...subscriber.presence,
+      session: "attention-owner",
+      installation,
+      topics: ["#build"],
+    }),
+  });
+  const ledger = Ledger.of({
+    ...service,
+    presenceAt: () => Effect.succeed({ entries: [joined], cut }),
+    appendMailboxAck: () => Effect.die("Attention must leave the mailbox receipt unchanged."),
+    mailboxAt: () =>
+      Effect.succeed({
+        status: "FOUND",
+        position: from,
+        initialT: from,
+        current: {
+          t: from,
+          record: mailboxFactOf(
+            {
+              version: 1,
+              kind: "start",
+              operation: joined.id,
+              address,
+              run: joined.id,
+              origin: "join",
+              position: from,
+            },
+            null
+          ),
+        },
+      }),
+  });
+  return Effect.flatMap(Bus, check).pipe(
+    Effect.provide(layerBus(installation)),
+    Effect.provideService(Ledger, ledger),
+    Effect.provide(QueryGateway.layerUnavailable)
+  );
+};
+const attentionOwner = { address, session: "attention-owner" };
+const attentionCommit = ({ head }: Pin) => "attention-commit-" + head;
+
+test("remote attention returns the same paged attention as complete history using only selected carriers", async () => {
+  const pierced = mail(4004, uid(8), "#build");
+  const f = fixture({
+    cutAt: 4006,
+    entries: [
+      mail(4, uid(1)),
+      mail(6, uid(2)),
+      mail(8, uid(3)),
+      mail(10, uid(4)),
+      mail(4002, uid(6)),
+      mail(4002, uid(7)),
+      { ...pierced, message: new Message({ ...pierced.message, pierce: [address] }) },
+      mail(4005, uid(9), "*"),
+      mail(4006, uid(10), "other/different-inbox"),
+    ],
+  });
+
+  await f.run(
+    (service) =>
+      Effect.gen(function* () {
+        const pages = (bus: Bus["Service"]) =>
+          Effect.gen(function* () {
+            const first = yield* bus.attention(attentionOwner);
+            expect(first.items.map(({ reason, message }) => [reason, message.id])).toEqual([
+              ["pierce", uid(8)],
+              ["direct", uid(7)],
+              ["direct", uid(6)],
+              ["direct", uid(4)],
+              ["direct", uid(3)],
+            ]);
+            expect(first.nextBefore).toBe(uid(3));
+            const second = yield* bus.attention({ ...attentionOwner, before: uid(3) });
+            expect(second.items.map(({ message }) => message.id)).toEqual([uid(2), uid(1)]);
+            expect(second.nextBefore).toBeUndefined();
+            expect(yield* bus.attention(attentionOwner)).toEqual(first);
+            return [first, second];
+          });
+        const direct = yield* withAttentionBus(service, f.cut, pages);
+        const reads: Array<[number, number]> = [];
+        const scans: WakeScanInput[] = [];
+        const remote = Ledger.of({
+          ...service,
+          nativeCommitFor: attentionCommit,
+          sourceCommitAt: (cut) => Effect.succeed(attentionCommit(cut)),
+          remoteWakeScan: (input, commit) => {
+            expect(commit).toBe(attentionCommit(f.cut));
+            scans.push(input);
+            return scanWake(service, input);
+          },
+          readAt: (start, cut) => {
+            reads.push([start, cut.head]);
+            return service.readAt(start, cut);
+          },
+        });
+
+        expect(yield* withAttentionBus(remote, f.cut, pages)).toEqual(direct);
+        expect(scans).toEqual(
+          Array.from({ length: 3 }, () => ({
+            from,
+            cut: f.cut,
+            address,
+            topics: ["#build"],
+          }))
+        );
+        const firstReads: Array<[number, number]> = [
+          [4003, 4004],
+          [4001, 4002],
+          [9, 10],
+          [7, 8],
+        ];
+        expect(reads.slice(0, 4).sort()).toEqual(firstReads.slice().sort());
+        expect(reads.slice(4, 6).sort()).toEqual([
+          [3, 4],
+          [5, 6],
+        ]);
+        expect(reads.slice(6).sort()).toEqual(firstReads.slice().sort());
+      }),
+    unfiltered
+  );
+});
+
+test("remote attention retries fresh after cancellation or unconfirmed evidence", async () => {
+  const selected = mail(4004, uid(1));
+  const f = fixture({ cutAt: 4004, entries: [selected] });
+  await f.run(
+    (service) =>
+      Effect.gen(function* () {
+        const entered = yield* Deferred.make<void>();
+        let condition: "stalled" | "missing" | "wrong" | "forked" | "intact" = "stalled";
+        const scans: WakeScanInput[] = [];
+        const guarded = Ledger.of({
+          ...service,
+          nativeCommitFor: attentionCommit,
+          sourceCommitAt: (cut) =>
+            Effect.sync(() => (condition === "forked" ? "replacement" : attentionCommit(cut))),
+          remoteWakeScan: (input) =>
+            Effect.gen(function* () {
+              scans.push(input);
+              if (condition === "stalled") {
+                yield* Deferred.succeed(entered, undefined);
+                return yield* Effect.never;
+              }
+              return yield* scanWake(service, input);
+            }),
+          readAt: (start, cut) =>
+            service.readAt(start, cut).pipe(
+              Effect.map((slice) => {
+                if (condition === "missing") return { ...slice, entries: [] };
+                if (condition === "wrong") {
+                  const entries = slice.entries.map((entry) => ({
+                    ...entry,
+                    message: new Message({
+                      ...entry.message,
+                      to: [address, "other/different-inbox"],
+                    }),
+                  }));
+                  return { ...slice, entries };
+                }
+                return slice;
+              })
+            ),
+        });
+
+        yield* withAttentionBus(guarded, f.cut, (bus) =>
+          Effect.gen(function* () {
+            const focus = bus.attention(attentionOwner);
+            const pending = yield* Effect.forkChild(focus);
+            yield* Deferred.await(entered);
+            yield* Fiber.interrupt(pending);
+            for (const fault of ["missing", "wrong", "forked"] as const) {
+              condition = fault;
+              expect(yield* Effect.flip(focus)).toMatchObject({
+                _tag: "LedgerError",
+                message: expect.stringContaining(
+                  fault === "forked" ? "native commit changed" : `at t=${selected.t}`
+                ),
+              });
+            }
+            condition = "intact";
+            expect(yield* focus).toMatchObject({
+              items: [{ reason: "direct", message: { id: selected.message.id } }],
+            });
+            expect(scans.map((input) => input.from)).toEqual([from, from, from, from, from]);
+          })
+        );
+      }),
+    unfiltered
+  );
 });
 
 test.each(["carrier", "routes", "changes"] as const)(

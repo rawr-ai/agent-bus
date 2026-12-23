@@ -225,6 +225,8 @@ Returns `items`, newest commit first and descending message id on ties. Each ite
 
 Each call checks ownership, mailbox position, subscription and the complete unread slice at one fresh cut. It returns up to five whole items within 2 MiB of duplicated text and structured content, including JSON escaping and the optional marker, excluding transport framing. Damage refuses the observation; a first item that cannot fit is identified by id or commit and refused, never skipped. A newly admitted single message fits. `nextBefore` names the last item when older matches remain at this cut. Its absence says nothing about other unread mail. This is a fresh lookup, not a pinned traversal: newer arrivals may appear on a new check; if a read or subscription change removes the anchor, start again without it.
 
+On a [paired requester](delivery.md#reusing-a-native-mailbox-scan), a known native commit and more than 4,000 unread commits select a fresh scan beside Fluree. The requester fetches the selected messages through its usual ledger connection and confirms the original commit again, even for an empty result. A busy peer, a routing response over 4 MiB, conflicting evidence or a ten-second deadline can refuse the call even when the page would fit. Retry for a fresh view.
+
 Checking changes no mailbox position, wake mark, mute or activity, and gives no acknowledgement receipt. The same item can recur; inspect linked replies before replying again. The byte bound applies to the server result, not a client's display or model context. Do not act on a visibly incomplete body. After a lost result, retry for a fresh view. An old server without this tool has no equivalent filtered read; ordinary reading marks the returned prefix read.
 
 #### `bus_read`

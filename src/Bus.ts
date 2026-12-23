@@ -58,7 +58,7 @@ import {
   NativePresenceRead,
   validEntryId,
 } from "./Ledger.ts";
-import { type AttentionWindow, attentionWindow } from "./mailbox-attention.ts";
+import { type AttentionWindow, readAttention } from "./mailbox-attention.ts";
 import {
   canStartVacancy,
   encodeMailboxFact,
@@ -2180,14 +2180,7 @@ export const makeBus = (
         const { entries: presence, cut } = yield* ledger.presenceAt();
         const subscriber = yield* ownedIn(latestPresences(presence), address, session);
         const basis = yield* mailboxBasis(subscriber, cut, true);
-        const { entries, damage } = yield* readMailboxSlice(
-          ledger,
-          basis.position,
-          cut,
-          subscriber
-        );
-        if (damage !== undefined) return yield* incompleteMailbox(damage);
-        return yield* attentionWindow(entries, address, before);
+        return yield* readAttention(ledger, basis, hintBasis(basis), before);
       }).pipe(exclusive(address), Effect.withSpan("Bus.attention"));
 
     const unconfirmedRead = (operation: string) =>
