@@ -17,7 +17,7 @@
     "lint:effect": "biome lint --config-path=biome.effect.json .",
     "format": "biome check --write .",
     "test": "bun test",
-    "check": "bun run typecheck && bun run lint && bun run test && bun run check:docs && bun run check:stewards && bun run check:habitat",
+    "check": "bun run typecheck && bun run lint && bun run test && bun run check:docs && bun run check:stewards && bun run check:habitat --rule=require_agent_bus_source_placement && bun run check:habitat",
     "check:docs": "bun scripts/check-docs.ts",
     "sync:stewards": "bun scripts/sync-stewards.ts",
     "check:stewards": "bun scripts/sync-stewards.ts --check",

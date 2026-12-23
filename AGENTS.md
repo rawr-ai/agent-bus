@@ -97,6 +97,8 @@ Tests and qualifiers clean up after themselves however they end. A long-lived ch
 
 `bun run check` must pass before committing. It runs `typecheck`, `lint`, `test`, `check:docs`, `check:stewards` and `check:habitat`, each also a script of its own. `bun run lint:effect` (stricter Effect rules) and `bunx knip` (unused files, exports and dependencies) are advisory.
 
+Place new production code in its owning Habitat project. The [legacy source inventory](.habitat/overlays/repository/rules/require_agent_bus_source_placement/structure.toml) covers the remaining root `src/` files during migration. Remove each entry with the code it tracks. The full check selects this rule explicitly so a missing rule fails, then checks every discovered owner.
+
 Nx schedules and caches the early loop; the mandatory full check remains uncached and does not require Nx. Typechecking uses the Effect-enhanced native compiler for all five project scopes. Effect errors, including floating Effects, block the check; warnings remain visible and advisory. The legacy TypeScript package supplies the JavaScript compiler API to tools such as Nx, not a fallback checker. Configuration or a running LSP alone is not evidence that an agent received useful diagnostics.
 
 After compiler or lint-tool upgrades, run `bun run qualify:toolchain`. It checks the actual inherited configurations against stock and Effect-enhanced native compilers, valid and invalid controls, corrected code, and an upstream advisory rule without the retired patch. Its explicit executable paths run with no fallback tools on `PATH`; it is qualification, not another task scheduler.
