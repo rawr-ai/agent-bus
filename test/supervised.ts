@@ -87,10 +87,11 @@ export const spawnSupervised = <Out extends Output = "pipe", Err extends Output 
     readonly stderr?: Err;
   } = {}
 ) =>
-  Bun.spawn<"pipe", Out, Err>([process.execPath, "--no-env-file", import.meta.path, ...command], {
-    ...options,
-    stdin: "pipe",
-  });
+  // The child's working directory can supply a bunfig preload. Keep it out of the supervisor.
+  Bun.spawn<"pipe", Out, Err>(
+    [process.execPath, "--no-env-file", "--config=/dev/null", import.meta.path, ...command],
+    { ...options, stdin: "pipe" }
+  );
 
 /** A supervisor started by `spawnSupervised`. */
 export type Supervised = ReturnType<typeof spawnSupervised>;

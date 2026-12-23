@@ -433,6 +433,7 @@ try {
     authoredSkill(clone)
   );
   check("relocatedReleaseServesAuthoredSkill", true);
+  check("relocatedServerIgnoresCallerBunfig", !existsSync(preloadMark));
   // Exercise the command graph from the frozen export, with no checkout
   // access and no installation or ledger configuration for the caller.
   const noStore = join(root, "participant-no-store");
