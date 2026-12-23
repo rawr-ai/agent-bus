@@ -11,7 +11,14 @@ on:
       - src/managed-codex.ts
       - src/codex.ts
       - src/rollout.ts
-      - src/serve.ts
+      - src/operator.ts
+      - src/local-http.ts
+      - apps/agent-bus/**
+      - resources/native/**
+      - resources/coordination/**
+      - resources/store/**
+      - plugins/server/local/reconcile/**
+      - services/bus/src/service/modules/wake/**
       - src/timing.ts
       - src/version.ts
       - scripts/release.ts

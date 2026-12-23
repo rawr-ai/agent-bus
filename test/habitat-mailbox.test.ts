@@ -21,7 +21,7 @@ import {
   Stream,
 } from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import { reconcile } from "../plugins/server/local/reconcile/src/index.ts";
 import { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
 import { memoryProvider } from "../resources/coordination/providers/memory/index.ts";
@@ -451,7 +451,7 @@ async function fixture(scenario?: Scenario) {
           harnesses: ["local", "mcp"],
           providers: [
             providerSelection({
-              provider: flureeProvider(saved, provider, verifyServeHistory(saved)),
+              provider: flureeProvider([saved, provider, verifyServeHistory(saved)], Effect.never),
             }),
             providerSelection({ provider: memoryProvider(Effect.never) }),
             providerSelection({ provider: native }),
@@ -553,8 +553,61 @@ test("a wrong commit in the same ledger prevents both callers from starting", as
   expect(events).toEqual(["acquired", "released"]);
 }, 30_000);
 
+test("shutdown aborts the opening Fluree request and awaits the partial store's release", async () => {
+  const { binding } = await fixture();
+  const entered = Deferred.makeUnsafe<string>();
+  const aborted = Deferred.makeUnsafe<void>();
+  const response = Deferred.makeUnsafe<void>();
+  const closing = Deferred.makeUnsafe<void>();
+  const resume = Deferred.makeUnsafe<void>();
+  let releases = 0;
+  const client = HttpClient.make((request, url, signal) =>
+    Effect.gen(function* () {
+      signal.addEventListener("abort", () => Deferred.doneUnsafe(aborted, Effect.void));
+      yield* Deferred.succeed(entered, url.pathname);
+      yield* Deferred.await(response);
+      return HttpClientResponse.fromWeb(request, new Response(null, { status: 503 }));
+    })
+  );
+  const transport = Layer.effect(HttpClient.HttpClient)(
+    Effect.acquireRelease(Effect.succeed(client), () =>
+      Effect.gen(function* () {
+        releases++;
+        yield* Deferred.succeed(closing, undefined);
+        yield* Deferred.await(resume);
+      })
+    )
+  );
+  const existing = layerFluree(binding, { existingOnly: true }).pipe(Layer.provide(transport));
+  const writer = Effect.runFork(
+    runWriter(0, "/usr/bin/false", [binding, existing, verifyServeHistory(binding)])
+  );
+  const observe = <A>(signal: Deferred.Deferred<A>) =>
+    Effect.runPromise(Deferred.await(signal).pipe(Effect.timeout("3 seconds")));
+  try {
+    expect(await observe(entered)).toContain("/show/");
+    const stopping = Effect.runPromise(Fiber.interrupt(writer));
+    await observe(aborted);
+    await observe(closing);
+    expect(writer.pollUnsafe()).toBeUndefined();
+    Deferred.doneUnsafe(resume, Effect.void);
+    await stopping;
+    const exit = await Effect.runPromise(Fiber.await(writer));
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+    expect(releases).toBe(1);
+  } finally {
+    Deferred.doneUnsafe(response, Effect.void);
+    Deferred.doneUnsafe(resume, Effect.void);
+    await Effect.runPromise(Fiber.interrupt(writer));
+  }
+}, 15_000);
+
 test("writer shutdown waits for store release and distinguishes cleanup failure from interruption", async () => {
-  for (const fail of [false, true]) {
+  for (const { opening, fail } of [
+    { opening: true, fail: true },
+    { opening: false, fail: false },
+    { opening: false, fail: true },
+  ]) {
     const { binding, instrumented, initial, events } = await fixture();
     const closing = Deferred.makeUnsafe<void>();
     const resume = Deferred.makeUnsafe<void>();
@@ -570,7 +623,9 @@ test("writer shutdown waits for store release and distinguishes cleanup failure 
     const program = runWriter(0, "/usr/bin/false", [
       binding,
       Layer.merge(instrumented, cleanup),
-      verifyServeHistory(binding),
+      opening
+        ? Deferred.succeed(initial, undefined).pipe(Effect.andThen(Effect.never))
+        : verifyServeHistory(binding),
     ]);
     const writer = Effect.runFork(program);
     const awaitSignal = (signal: Deferred.Deferred<void>) =>

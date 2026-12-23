@@ -10,8 +10,16 @@ Unless a claim names another version, it was observed on Claude Code 2.1.310, in
 configuration, `claude mcp list` used `2026-07-28` for `server/discover`
 and `tools/list` on a disposable HTTP writer. Both returned HTTP 200 with
 July alone, with November also enabled and with the previous four revisions.
-The command reported a connected server. This check did not execute a tool
-in an interactive Claude session.
+The command reported a connected server.
+
+**Verified with Claude Code 2.1.357 on 2026-12-23.** In isolated temporary
+homes, the CLI ran in [print mode](https://code.claude.com/docs/en/cli-reference)
+with only the disposable MCP server and a simulated local
+[model endpoint](https://code.claude.com/docs/en/llm-gateway). The CLI called
+`bus_peers` over July. The endpoint received an empty roster and, in a
+separate run, the exact synthetic address seeded through the packaged CLI.
+Both runs printed the completion marker and exited successfully. This covers the packaged
+writer and headless CLI. Desktop and a signed-in model were outside the check.
 
 ## How Claude Code runs
 

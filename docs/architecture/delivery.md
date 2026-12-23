@@ -14,6 +14,8 @@ A wake signals eligible unread mail for an address. Native wake text and hosted 
 
 The [writer process](../../apps/agent-bus/server.ts) starts the [MCP endpoint](../../apps/agent-bus/src/local-host.ts) and [local reconciliation](../../plugins/server/local/reconcile/src/index.ts) with one verified store and one [coordination provider](../../resources/coordination/providers/memory/index.ts). Both use the same address locks, query permits and continuations. Only reconciliation can request a native delivery pass.
 
+Before listening, the writer opens the existing store and verifies its binding. The first commit read has the same deadline and response limit as later incarnation checks. Shutdown interrupts an outstanding admission read and waits for cleanup. If startup finishes concurrently, the writer stops the process it received.
+
 Reconciliation subscribes before its first pass. One queued signal covers changes during a pass because the next scan reads the ledger. A failed scan retries on a later signal. The process checks its own liveness every polling interval and exits if the listener or local driver has terminated. The HTTP health response only confirms listener availability.
 
 On shutdown the application closes admission and stops reconciliation. Ending the notification source lets idle waits finish without canceling a read that is already acknowledging mail. The host awaits admitted work before releasing shared resources. The writer then checks the provider outcomes. A failed release adds a generic cleanup failure to the shutdown result without exposing the provider cause. A disconnected client can still need [read recovery](interfaces.md#bus_read).
