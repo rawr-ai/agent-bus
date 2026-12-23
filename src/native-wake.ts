@@ -1,14 +1,25 @@
 import { Effect } from "effect";
-import { LedgerError, type Message, type Subscriber } from "./domain.ts";
+import { LedgerError, type Message, Presence, type Subscriber } from "./domain.ts";
 import { HISTORY_DEADLINE, MAILBOX_WINDOW } from "./history-windows.ts";
 import { type Ledger, messageIri, validEntryId } from "./Ledger.ts";
 import { expired } from "./mailbox-deadline.ts";
 import { incompleteMailbox, readMailboxEvidence } from "./mailbox-read.ts";
 import type { Pin } from "./Query.ts";
 
-type Route = {
+export type Route = {
   readonly end: number;
   readonly message: Pick<Message, "id" | "ts" | "to" | "pierce">;
+};
+export type WakeScanInput = {
+  readonly from: number;
+  readonly cut: Pin;
+  readonly address: string;
+  readonly topics: readonly string[];
+};
+export type WakeScanResult = {
+  readonly routes: ReadonlyArray<Route>;
+  /** Greatest typed subject in the closed windows, or empty if none. Absent if reuse is unsafe. */
+  readonly upper?: string;
 };
 type Basis = {
   readonly subscriber: Subscriber;
@@ -45,6 +56,41 @@ const decode = (proof: Proof) => JSON.parse(new TextDecoder().decode(proof.route
 const closedThrough = (position: number, head: number) =>
   position + Math.floor((head - position) / MAILBOX_WINDOW) * MAILBOX_WINDOW;
 
+/** Reconcile a pinned history range and project its wake evidence. Only address and topics
+ * participate in recipient matching. The caller owns cut confirmation and proof retention. */
+export const scanWake = Effect.fn("scanWake")(function* (
+  ledger: Ledger["Service"],
+  { from, cut, address, topics }: WakeScanInput
+): Effect.fn.Return<WakeScanResult, LedgerError> {
+  const subscriber = {
+    address,
+    presence: new Presence({ status: "joined", runtime: "other", topics }),
+    joinId: "",
+  };
+  const { entries, damage, typed, borrowed } = yield* readMailboxEvidence(
+    ledger,
+    from,
+    cut,
+    subscriber
+  );
+  if (damage !== undefined) return yield* incompleteMailbox(damage);
+  const routes = entries.map(({ end, message: { id, ts, to, pierce } }) => ({
+    end,
+    message: { id, ts, to, ...(pierce === undefined ? {} : { pierce }) },
+  }));
+  if (borrowed) return { routes };
+
+  // A late ID below an open window's maximum is safe to replay. Once the
+  // window closes, include all its typed siblings in the next guard.
+  const closed = closedThrough(from, cut.head);
+  let upper = "";
+  for (const { subject, end } of typed) {
+    if (!canonical(subject)) return { routes };
+    if (end <= closed && subject > upper) upper = subject;
+  }
+  return { routes, upper };
+});
+
 /** One serving process, one explicitly unrestricted provider. The address lock serializes
  * updates for each inbox. Everything retained here is lost on restart. */
 export const advancingWakeReader = (
@@ -77,8 +123,8 @@ export const advancingWakeReader = (
       // Only complete original windows can be kept. A route before a new type in the
       // open window must still participate, even when it predates the previous head.
       let from = position;
-      let prefix: Array<Route> = [];
-      let upper: string | undefined = "";
+      let prefix: Array<Route> | undefined;
+      let prefixUpper = "";
       if (
         prior !== undefined &&
         prior.upper !== undefined &&
@@ -95,38 +141,22 @@ export const advancingWakeReader = (
         if (subjects !== undefined && subjects.every((s) => canonical(s) && s > high)) {
           from = closedThrough(position, prior.head);
           prefix = decode(prior).filter((entry) => entry.end <= from);
-          upper = high;
+          prefixUpper = high;
         }
       }
-      const { entries, damage, typed, borrowed } = yield* readMailboxEvidence(
-        ledger,
-        from,
-        cut,
-        subscriber
-      );
-      if (damage !== undefined) return yield* incompleteMailbox(damage);
-      // A late ID below an open window's maximum is safe to replay. Once the
-      // window closes, include all its typed siblings in the next guard.
-      const closed = closedThrough(position, cut.head);
-      for (const { subject, end } of typed) {
-        if (!canonical(subject)) {
-          upper = undefined;
-          break;
-        }
-        if (end <= closed && subject > upper) upper = subject;
-      }
-      if (borrowed) upper = undefined;
-      for (const {
-        end,
-        message: { id, ts, to, pierce },
-      } of entries) {
-        prefix.push({ end, message: { id, ts, to, ...(pierce === undefined ? {} : { pierce }) } });
-      }
+      const input: WakeScanInput = { from, cut, address, topics: subscriber.presence.topics };
+      const remote = ledger.remoteWakeScan;
+      const scanned = yield* remote !== undefined && commit !== undefined && cut.head - from > 4000
+        ? remote(input, commit, basis)
+        : scanWake(ledger, input);
+      const routing = prefix === undefined ? scanned.routes : prefix.concat(scanned.routes);
+      const upper =
+        scanned.upper !== undefined && prefixUpper > scanned.upper ? prefixUpper : scanned.upper;
       if (commit !== undefined) {
         const overhead = Buffer.byteLength(
           JSON.stringify([address, basis, cut.head, commit, upper])
         );
-        const routes = encodeProof(prefix, budget - overhead);
+        const routes = encodeProof(routing, budget - overhead);
         if (!(yield* matches(cut, commit))) {
           return yield* new LedgerError({
             message: "The native commit changed or could not be confirmed. Nothing was delivered.",
@@ -147,7 +177,7 @@ export const advancingWakeReader = (
       } else {
         forget(address);
       }
-      return prefix;
+      return routing;
     }).pipe(
       Effect.timeoutOrElse({
         duration: HISTORY_DEADLINE,

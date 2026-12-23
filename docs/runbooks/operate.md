@@ -210,6 +210,34 @@ A job stopped with `bootout` should load again at your next login, since its pli
 
 4. If startup, authentication, delivery or history fails, restore the saved config and repeat the Fluree restart and checks. Use the current store with the restored config. See [Fluree recovery](recover.md#fluree-is-down-or-unreachable) if the provider stays unavailable.
 
+## Pair the writers for long wake scans
+
+This optional path is for two trusted installations with [unrestricted mailbox history](../architecture/interfaces.md#configuration-and-environment) on the same ledger. First verify both serving bindings, the common build and each installation id. Use a disposable pair for the first check. *Unverified* as a complete paired deployment.
+
+1. On each machine, run the following once. Stop on an existing directory and inspect its owner before continuing.
+
+   ```sh
+   dir="${AGENT_BUS_DIR:-$HOME/.agent-bus}/wake-evidence"
+   mkdir -m 700 "$dir"
+   printf %s "$dir/scan.sock" | wc -c
+   ```
+
+   Both paths must fit in 103 bytes. Provision the same fresh key to both directories over a protected channel. On the serving host, `(umask 077; set -C; openssl rand -hex 32 > "$dir/key")` creates the key without overwriting an existing file. Keep it mode 0600. Never reuse the Fluree token or print the key.
+
+2. Set [`wakeEvidence`](../architecture/interfaces.md#configuration-and-environment) on the serving writer and [restart it](#restart-serve-fluree-or-the-tunnel). Confirm `test -S "$dir/scan.sock"` and check the listener owner with `lsof -nP "$dir/scan.sock"`. Confirm the writer answers normally.
+
+3. On the requester, set `remote_socket` to the verified absolute socket path on the serving host and `host` to its trusted SSH alias. These are the forwarding arguments for a supervised SSH connection. Keep the existing Fluree tunnel available.
+
+   ```sh
+   ssh -N -S none -o BatchMode=yes -o StrictHostKeyChecking=yes \
+     -o ExitOnForwardFailure=yes -o StreamLocalBindMask=0177 \
+     -o StreamLocalBindUnlink=no -L "$dir/scan.sock:$remote_socket" "$host"
+   ```
+
+   Check the local socket and its owner from another shell. A listening forward alone cannot prove the destination. Verify a signed scan against a known direct answer on the disposable pair. Interrupt an in-flight scan and verify the next request can complete.
+
+4. Set the requester's role and peer, restart its writer and [trace](#trace-the-local-writer) a qualifying long pass. Look for a successful `Ledger.remoteWakeScan`, final confirmation and progress through the previously stalled addresses. Check that ordinary reads and unrelated deliveries continue. To retire the pair, remove the requester setting and restart it first, then retire only the dedicated forward and serving setting and restart the serving writer.
+
 ## Trace the local writer
 
 Use a trusted loopback collector. It can see operation timing and failures. Keep its listener and storage private. The writer sends traces and a technical warning when a mailbox or wake read reaches its deadline. *Rehearsed 2026-12-23* with a disposable writer and HTTP collector, including an unresponsive collector at shutdown.
@@ -411,6 +439,8 @@ Do the whole rehearsal in a separate shell session, or in a subshell, so the fiv
 An isolated `serve` still reads your real `~/.codex`. Don't join a Codex address on it: it would post nudges into your real threads.
 
 ## If it fails
+
+- **Private wake scan unavailable.** The serving writer can keep answering ordinary calls when the optional listener fails. Verify the key and directory ownership, socket paths, peer ids, common build, ledger, history mode and forward. An abrupt stop can leave a socket behind. Stop its owner and verify the path is its abandoned socket before removing it. Preserve any unknown file or live listener. Restart the owner and check a signed round trip. A failed long scan leaves that delivery pending.
 
 - A process won't start, or keeps restarting: [serve won't start](recover.md#serve-wont-start) and [Fluree won't start](recover.md#fluree-wont-start-or-the-token-isnt-enforced).
 - `serve` is up but Fluree isn't answering: [Fluree is down or unreachable](recover.md#fluree-is-down-or-unreachable).

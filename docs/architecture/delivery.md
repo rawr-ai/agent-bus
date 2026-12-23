@@ -93,6 +93,8 @@ A leave, a join while absent or left, a takeover, or another session's join rese
 
 Codex delivery can reuse a validated scan at the same native commit. With [unrestricted mailbox history](interfaces.md#configuration-and-environment) enabled, Codex delivery and Claude hook waits can both extend a scan across a small advance. Claude otherwise uses the ordinary mailbox reader.
 
+- **Where a long scan runs.** A [paired requester](interfaces.md#configuration-and-environment) with a known native commit sends the remaining range to the writer beside Fluree when more than 4,000 commits remain. Short tails and reads without a native commit use the ordinary path. The other writer checks the commit before and after the same complete reconciliation. It returns message positions, ids, times, routes, pierce targets and, when safe, the upper bound for reuse. Message bodies stay beside Fluree.
+- **Who can act.** Only the requesting writer owns the address lock, receipt, eligibility check, final commit confirmation, proof cache and local queue. The ten-second deadline includes the round trip. A busy peer, invalid response, damaged carrier or disconnect leaves the wake decision pending for another pass. An unavailable peer cannot supply evidence of an empty inbox.
 - **What must match.** Under the address lock, each pass checks the current local holder and the mailbox receipt at a fresh cut. The position, receipt operation, run and subscription must match the proof. Only validated message ids, times and routes are retained. The pass applies eligibility and coverage again. A rejoin can require a new wake even when the scan is reusable.
 - **What can be skipped.** Count complete 500-commit windows from the receipt position. For an advance of at most 500 commits, confirm the previous commit still belongs to this history. Find the distinct subject and transaction pairs for every later routing assertion and retraction, including edits without a message type. This check needs only [which subjects changed](messaging.md#reading-message-history). The mailbox reader checks their values. Every changed subject must sort strictly after the greatest message subject reconciled in the complete windows, including messages for other recipients.
 - **What is read again.** Reconcile the entire unfinished window and every new commit. This includes earlier routing operations in a newly typed subject's window. A late id below the maximum in the unfinished window is safe to recheck here. When a window closes, all its typed subjects contribute to the next comparison.
@@ -453,6 +455,8 @@ Antigravity ([platforms: Antigravity](../platforms/antigravity.md)):
 The [Fluree event stream](../platforms/fluree.md#the-event-stream) signals ledger changes. [Mailbox history visibility](../platforms/fluree.md#mailbox-history-visibility) determines which assertions and retractions a fresh scan can see.
 
 ## History
+
+- [Provider-side wake scans](../frames/wake-evidence.md) records the transfer experiment and its limits.
 
 - [Habitat launch and shutdown](../frames/habitat-launch.md) records the relocated observation and provider failure checks.
 - [Habitat writer](../frames/habitat-writer.md) records installation checks, the shared listener and shutdown behavior.

@@ -30,6 +30,14 @@ const ConfigJson = Schema.fromJsonString(
     reuseUnchangedNativeActivity: Schema.optionalKey(Schema.Boolean),
     flureeRequestSummaryStart: Schema.optionalKey(Schema.Unknown),
     writerTracePort: Schema.optionalKey(Schema.Unknown),
+    wakeEvidence: Schema.optionalKey(
+      Schema.Struct({
+        role: Schema.Literals(["serve", "request"]),
+        peer: Schema.String.check(
+          Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+        ),
+      })
+    ),
   })
 );
 
@@ -56,6 +64,7 @@ const localFluree = Effect.gen(function* () {
     fluree,
     flureeRequestSummaryStart,
     writerTracePort,
+    wakeEvidence,
     batchUnfilteredMailboxHistory,
     reuseUnchangedNativeActivity,
   } = yield* loadConfig;
@@ -68,6 +77,7 @@ const localFluree = Effect.gen(function* () {
     config: { ...fluree, token: yield* loadToken },
     flureeRequestSummaryStart,
     writerTracePort,
+    wakeEvidence,
     batchUnfilteredMailboxHistory,
     reuseUnchangedNativeActivity,
   };
