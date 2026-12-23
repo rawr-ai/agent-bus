@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 2,
+  "id": "require_agent_bus_source_placement",
+  "title": "Keep the legacy Agent Bus source tree shrinking",
+  "placement": {
+    "niche": "repository",
+    "blueprint": "_self",
+    "category": "structure"
+  },
+  "operation": {
+    "kind": "check"
+  },
+  "ownerProject": "agent-bus",
+  "lane": "enforced",
+  "forbids": "new source paths or stale inventory entries under the legacy src tree",
+  "why": "Production code belongs to a Habitat owner. During migration, a closed list keeps the remaining root files visible as operations move to their owners.",
+  "remediate": "Place new code in its owning Habitat project. Remove retired paths from the structure rule in the same change.",
+  "message": "The legacy src tree differs from its reviewed inventory.",
+  "pathCoverage": [
+    {
+      "kind": "exact-path",
+      "patterns": ["src/**"]
+    }
+  ],
+  "supportFiles": {
+    "baseline": ".habitat/overlays/repository/rules/require_agent_bus_source_placement/baseline.json"
+  },
+  "runner": {
+    "name": "habitat",
+    "mode": "structure",
+    "files": {
+      "structure": ".habitat/overlays/repository/rules/require_agent_bus_source_placement/structure.toml"
+    }
+  }
+}

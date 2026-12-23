@@ -1,0 +1,95 @@
+schemaVersion = 1
+
+# Remove names with the implementation they represent. Retire this inventory
+# when the last root entry moves to its Habitat owner.
+
+[[scopes]]
+name = "legacy-source"
+root = "src"
+kind = "directory"
+mode = "closed"
+required = [
+  "Bus.ts",
+  "Fluree.ts",
+  "FlureeHistory.ts",
+  "FlureeMailbox.ts",
+  "FlureePresence.ts",
+  "Ledger.ts",
+  "Orientation.ts",
+  "OrientationView.ts",
+  "Query.ts",
+  "RankedSelections.ts",
+  "activity-read.ts",
+  "bin.ts",
+  "catalogue.ts",
+  "claude.ts",
+  "client.ts",
+  "codex.ts",
+  "compact.ts",
+  "domain.ts",
+  "fluree-request-summary.ts",
+  "fluree-request-window.ts",
+  "history-args.ts",
+  "history-windows.ts",
+  "installation-store.ts",
+  "installation.ts",
+  "local-http.ts",
+  "mail-guidance.ts",
+  "mailbox-attention.ts",
+  "mailbox-bootstrap.ts",
+  "mailbox-candidate-scan.ts",
+  "mailbox-contract.ts",
+  "mailbox-deadline.ts",
+  "mailbox-model.ts",
+  "mailbox-operations.ts",
+  "mailbox-read.ts",
+  "mailbox-window.ts",
+  "managed-codex.ts",
+  "markdown.d.ts",
+  "mcp-toolkit.ts",
+  "mcp-tools.ts",
+  "mcp.ts",
+  "message-carrier.ts",
+  "native-activity.ts",
+  "native-wake.ts",
+  "operator.ts",
+  "orientation-model.ts",
+  "orientation-read.ts",
+  "participant-contract.ts",
+  "participant-operations-contract.ts",
+  "participant-operations.ts",
+  "private-web",
+  "query-contract.ts",
+  "query-execution.ts",
+  "rollout.ts",
+  "serve-binding.ts",
+  "serve.ts",
+  "service-wire.ts",
+  "skill.ts",
+  "sparql.ts",
+  "timing.ts",
+  "version.ts",
+  "wake-observation.ts",
+]
+allowed = []
+
+[[scopes]]
+name = "legacy-private-web"
+root = "src/private-web"
+kind = "directory"
+mode = "closed"
+required = [
+  "events.ts",
+  "identity.ts",
+  "main.ts",
+  "peer.ts",
+  "service.ts",
+  "watch-authority.ts",
+]
+allowed = []
+
+[[scopes]]
+name = "legacy-source-files"
+root = "src/**/*.ts"
+kind = "file"
+mode = "closed"
