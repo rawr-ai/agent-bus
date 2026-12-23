@@ -12,7 +12,7 @@ import { FetchHttpClient } from "effect/http";
 import * as Bus from "../src/Bus.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
-import * as Serve from "../src/serve.ts";
+import * as Serve from "./serve.ts";
 
 const marker = "synthetic-private-upstream-body";
 const dir = mkdtempSync(join(tmpdir(), "agent-bus-public-errors-"));

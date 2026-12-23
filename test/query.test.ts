@@ -20,7 +20,6 @@ import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { operationNames } from "../src/query-contract.ts";
-import * as Serve from "../src/serve.ts";
 import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
 import { READABLE_PREDICATES, runSparql } from "../src/sparql.ts";
 import { boundary, chunked, padded, stallBeforeHeaders, stallMidBody } from "./fluree-boundary.ts";
@@ -29,6 +28,7 @@ import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 import { ledgerReads } from "./query-observations.ts";
+import * as Serve from "./serve.ts";
 
 type Config = Awaited<ReturnType<typeof freshLedger>>;
 type Json = Record<string, any>;

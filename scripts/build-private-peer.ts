@@ -133,11 +133,9 @@ async function bundle(root: string, out: string, isolated: boolean): Promise<Bui
   )
     throw new Error("Private peer bundle output metadata is unrecognizable.");
   for (const path of [
-    "src/mcp.ts",
+    "test/serve.ts",
     "src/mcp-toolkit.ts",
     "src/participant-operations.ts",
-    "src/mailbox-operations.ts",
-    "src/mailbox-attention.ts",
     "src/mailbox-read.ts",
     "src/native-wake.ts",
     "src/Ledger.ts",

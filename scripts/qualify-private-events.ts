@@ -29,9 +29,9 @@ import { FetchHttpClient } from "effect/http";
 import * as Bus from "../src/Bus.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { initializeWatchAuthority } from "../src/private-web/watch-authority.ts";
-import * as Serve from "../src/serve.ts";
 import { freshLedger, stopFlureeServer } from "../test/fluree-server.ts";
 import { childrenOf, ownership } from "../test/processes.ts";
+import * as Serve from "../test/serve.ts";
 import { sourceIsolated, sourceIsolationRefusesRead } from "../test/source-isolation.ts";
 import { spawnSupervised } from "../test/supervised.ts";
 import {

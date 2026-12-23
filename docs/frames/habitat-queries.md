@@ -14,7 +14,7 @@ deadline includes the permit wait. A history preset still uses a ranking
 limited to that call. The existing MCP handler uses the same construction
 and shares its pool with orientation.
 
-The [mailbox operations](../../src/mailbox-operations.ts) project attention,
+The [mailbox operations](../../services/bus/src/service/modules/mailbox/model/policy/operations.ts) project attention,
 read, wait and acknowledgement through the existing Bus. The MCP handler and
 Habitat service use these same functions. Both project the public fields
 after the Bus has admitted the batch and checked its byte budget.

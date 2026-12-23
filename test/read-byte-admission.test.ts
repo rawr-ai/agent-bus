@@ -12,9 +12,9 @@ import { Message, MessageJson, Origin } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { Messages, MIN_READ_RESULT_BYTES } from "../src/mcp-tools.ts";
-import * as Serve from "../src/serve.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import { carrierWidth, incumbentRow, incumbentWidth, readFixtureId } from "./read-wire-fixture.ts";
+import * as Serve from "./serve.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "agent-bus-byte-admission-"));
 const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });

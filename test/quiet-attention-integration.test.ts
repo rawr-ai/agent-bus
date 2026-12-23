@@ -3,8 +3,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { Ledger } from "../src/Ledger.ts";
-import * as Serve from "../src/serve.ts";
 import { busOn, flureeStore, freshFluree, sid } from "./activity-support.ts";
+import * as Serve from "./serve.ts";
 
 const store = flureeStore(await freshFluree("quiet-attention"));
 const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });

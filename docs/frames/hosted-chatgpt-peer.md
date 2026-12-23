@@ -25,7 +25,7 @@ Tool names, page sizes and admission settings are adjustable implementation choi
 
 ## Surface and identity
 
-The [native tools](../../src/mcp.ts) and [runtime model](../../src/domain.ts) support the following projection. "Supported" describes native and documented client capability, not completed actual-host proof.
+The [native tools](../../test/serve.ts) and [runtime model](../../src/domain.ts) support the following projection. "Supported" describes native and documented client capability, not completed actual-host proof.
 
 | Capability | Disposition |
 | --- | --- |

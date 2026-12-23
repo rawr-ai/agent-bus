@@ -10,9 +10,9 @@ import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { Messages, MIN_READ_RESULT_BYTES } from "../src/mcp-tools.ts";
 import { busPeer, peerTools } from "../src/private-web/peer.ts";
-import * as Serve from "../src/serve.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
+import * as Serve from "./serve.ts";
 
 const gate = () => {
   let release = () => {};

@@ -9,10 +9,10 @@ import { service } from "../../impl";
 export const module = service.membership.use(({ context, next }) => {
   const { coordination, store } = context.deps;
   const orientation = orientationOperations(
-    Context.add(store.context, Bus, coordination.bus),
-    coordination.queries.pool
+    Context.add(store.context, Bus, context.scope.bus),
+    coordination.pool
   );
   return next({
-    context: { membership: membershipOperations(coordination.bus, orientation.withOrientation) },
+    context: { membership: membershipOperations(context.scope.bus, orientation.withOrientation) },
   });
 });

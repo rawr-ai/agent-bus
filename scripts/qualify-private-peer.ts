@@ -21,8 +21,8 @@ import {
   peerSession,
 } from "../src/private-web/identity.ts";
 import { decodeServiceConfig, hostConfig } from "../src/private-web/service.ts";
-import * as Serve from "../src/serve.ts";
 import { freshLedger, stopFlureeServer } from "../test/fluree-server.ts";
+import * as Serve from "../test/serve.ts";
 import { hostedTools } from "./fixtures/hosted-tools.ts";
 import {
   archiveHash,

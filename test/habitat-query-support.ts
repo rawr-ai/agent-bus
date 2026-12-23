@@ -42,19 +42,18 @@ export function queryProof() {
   );
 
   const run = (
-    { bus, queries: { pool } }: Coordination,
+    pool: Coordination["pool"],
+    sender: string,
+    send: (to: string) => Effect.Effect<{ readonly id?: string }, unknown>,
     ledger: Ledger["Service"],
     http: (name: string) => ModernHttp,
     local: (input: Request) => Effect.Effect<unknown, unknown>
   ) =>
     Effect.gen(function* () {
-      const sender = { address: "fixture/author", session: "query-session" };
-      yield* bus.join({ ...sender, runtime: "other", cwd: process.cwd() });
-      const send = (to: string) =>
-        bus.publish({ from: sender.address, session: sender.session, to: [to], body: "kiwi" });
       const a = yield* send(recipient);
       yield* send("fixture/unrelated");
       const b = yield* send(recipient);
+      if (!a.id || !b.id) throw new Error("Missing query fixture publish id");
       const t = yield* ledger.end;
       // A fresh index can briefly return no matches. Equal text ties in commit order.
       const warm = { ...search, args: { ...search.args, limit: 10 } };
@@ -65,7 +64,7 @@ export function queryProof() {
         yield* Effect.sleep("100 millis");
         ready = yield* pages();
       }
-      expect(ready.rows).toMatchObject([{ id: a.message.id }, { id: b.message.id }]);
+      expect(ready.rows).toMatchObject([{ id: a.id }, { id: b.id }]);
 
       const remote = (name: string, input: Request) =>
         Effect.gen(function* () {
@@ -82,12 +81,12 @@ export function queryProof() {
         headT: t,
       });
       expect((yield* call("bus_peers", {})).structuredContent).toMatchObject({
-        peers: [{ address: sender.address }],
+        peers: [{ address: sender }],
       });
       expect(
         (yield* call("bus_history", { participant: recipient })).structuredContent
       ).toMatchObject({
-        messages: [{ id: a.message.id }, { id: b.message.id }],
+        messages: [{ id: a.id }, { id: b.id }],
       });
       expect(
         (yield* call("bus_query", { query: "SELECT ?body WHERE { ?m bus:body ?body } LIMIT 1" }))
@@ -101,7 +100,7 @@ export function queryProof() {
       expect(first).toMatchObject({
         ledger: ledger.instance,
         t,
-        rows: [{ id: a.message.id }],
+        rows: [{ id: a.id }],
         exhausted: false,
         complete: false,
         selection: { entries: 2, truncated: false, expiresAt: expect.any(String) },
@@ -138,7 +137,7 @@ export function queryProof() {
         ledger: first.ledger,
         t,
         currentHeadT,
-        rows: [{ id: b.message.id }],
+        rows: [{ id: b.id }],
         exhausted: true,
         complete: false,
         damagedTotal: 0,

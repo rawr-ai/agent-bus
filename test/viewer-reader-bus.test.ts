@@ -1,4 +1,4 @@
-// The viewer's MCP reader against the bus's own endpoint (src/serve.ts serving src/mcp.ts), on a
+// The viewer's MCP reader against the bus's own endpoint (test/serve.ts), on a
 // throwaway ledger and an OS-assigned port: never the machine's running bus.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -20,10 +20,10 @@ import { CATALOGUE_VERSION } from "../src/catalogue.ts";
 import { Message, MessageJson } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { PROCESS_POLICY } from "../src/RankedSelections.ts";
-import * as Serve from "../src/serve.ts";
 import type { ViewerClient } from "../viewer/shared/client-types.ts";
 import { MAX_PAGES, MAX_THREAD_MESSAGES } from "../viewer/shared/public.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
+import * as Serve from "./serve.ts";
 import { ObservationReader, ObservationUnavailable, readerLayer } from "./viewer-reader.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "agent-bus-viewer-reader-"));

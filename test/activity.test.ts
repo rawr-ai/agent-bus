@@ -11,11 +11,11 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime, Option } from "effect";
 import { TestClock } from "effect/testing";
+import { mailboxOperations } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import * as Bus from "../src/Bus.ts";
 import { deliverOnce, type Holds } from "../src/codex.ts";
 import { activityAt, type Standing } from "../src/domain.ts";
 import * as Ledger from "../src/Ledger.ts";
-import * as ServeHttp from "../src/serve.ts";
 import {
   act,
   activityOf,
@@ -41,6 +41,7 @@ import {
   withSentinel,
 } from "./activity-support.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
+import * as ServeHttp from "./serve.ts";
 
 const x = "claude/x";
 const y = "codex/y";
@@ -704,7 +705,7 @@ describe("reachable inactivity: Codex delivery", () => {
         expect(yield* nudged(codex, codex.deliver)).toBe(true);
         expect(bodies(yield* bus.take(codexAddress, thread, 1))).toEqual(["older"]);
         const position = yield* mailboxPosition(codexAddress);
-        const focus = yield* bus.attention(owner);
+        const focus = yield* mailboxOperations(bus).attention(owner);
         expect(focus.items.map(({ message }) => message.body)).toEqual(["request"]);
         yield* bus.publish({
           from: codexAddress,
@@ -719,7 +720,7 @@ describe("reachable inactivity: Codex delivery", () => {
         // A changed position can prompt again even after a linked reply.
         expect(yield* nudged(codex, codex.deliver)).toBe(true);
         expect(yield* nudged(codex, codex.deliver)).toBe(false);
-        expect(yield* bus.attention(owner)).toEqual(focus);
+        expect(yield* mailboxOperations(bus).attention(owner)).toEqual(focus);
         yield* say(sender, [codexAddress], "new work");
         expect(yield* nudged(codex, codex.deliver)).toBe(true);
         expect(yield* mailboxPosition(codexAddress)).toEqual(position);

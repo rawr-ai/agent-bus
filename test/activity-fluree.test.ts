@@ -19,7 +19,6 @@ import * as Ledger from "../src/Ledger.ts";
 import { messageIri, scopeIri } from "../src/Ledger.ts";
 import { updateDirectory } from "../src/Orientation.ts";
 import { QueryGateway } from "../src/Query.ts";
-import * as Serve from "../src/serve.ts";
 import {
   act,
   type Serve as BusServe,
@@ -55,6 +54,7 @@ import {
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { insertRaw } from "./fluree-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
+import * as Serve from "./serve.ts";
 
 const x = "claude/x";
 const y = "codex/y";

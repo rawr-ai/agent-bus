@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
+import { mailboxOperations } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { Bus, layer as layerBus } from "../src/Bus.ts";
 import { Message, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
@@ -966,7 +967,7 @@ test("remote attention returns the same paged attention as complete history usin
       Effect.gen(function* () {
         const pages = (bus: Bus["Service"]) =>
           Effect.gen(function* () {
-            const first = yield* bus.attention(attentionOwner);
+            const first = yield* mailboxOperations(bus).attention(attentionOwner);
             expect(first.items.map(({ reason, message }) => [reason, message.id])).toEqual([
               ["pierce", uid(8)],
               ["direct", uid(7)],
@@ -975,10 +976,13 @@ test("remote attention returns the same paged attention as complete history usin
               ["direct", uid(3)],
             ]);
             expect(first.nextBefore).toBe(uid(3));
-            const second = yield* bus.attention({ ...attentionOwner, before: uid(3) });
+            const second = yield* mailboxOperations(bus).attention({
+              ...attentionOwner,
+              before: uid(3),
+            });
             expect(second.items.map(({ message }) => message.id)).toEqual([uid(2), uid(1)]);
             expect(second.nextBefore).toBeUndefined();
-            expect(yield* bus.attention(attentionOwner)).toEqual(first);
+            expect(yield* mailboxOperations(bus).attention(attentionOwner)).toEqual(first);
             return [first, second];
           });
         const direct = yield* withAttentionBus(service, f.cut, pages);
@@ -1069,7 +1073,7 @@ test("remote attention retries fresh after cancellation or unconfirmed evidence"
 
         yield* withAttentionBus(guarded, f.cut, (bus) =>
           Effect.gen(function* () {
-            const focus = bus.attention(attentionOwner);
+            const focus = mailboxOperations(bus).attention(attentionOwner);
             const pending = yield* Effect.forkChild(focus);
             yield* Deferred.await(entered);
             yield* Fiber.interrupt(pending);

@@ -23,9 +23,9 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { Duration, Effect, Layer, ManagedRuntime } from "effect";
 import * as Bus from "../src/Bus.ts";
 import { prepareWatchTool } from "../src/private-web/events.ts";
-import * as Serve from "../src/serve.ts";
 import * as Timing from "../src/timing.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
+import * as Serve from "./serve.ts";
 
 const root = resolve(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");

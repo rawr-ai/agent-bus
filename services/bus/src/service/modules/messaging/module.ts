@@ -2,5 +2,5 @@ import { messagingOperations } from "../../../../../../src/participant-operation
 import { service } from "../../impl";
 
 export const module = service.messaging.use(({ context, next }) => {
-  return next({ context: { messaging: messagingOperations(context.deps.coordination.bus) } });
+  return next({ context: { messaging: messagingOperations(context.scope.bus) } });
 });

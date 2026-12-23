@@ -16,10 +16,10 @@ import { Ledger, messageIri, revisionIri, scopeIri, witnessIri } from "../src/Le
 import { updateBulletin } from "../src/Orientation.ts";
 import { canonicalJson } from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";
-import * as Serve from "../src/serve.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { insertRaw } from "./fluree-server.ts";
 import { ledgerReads } from "./query-observations.ts";
+import * as Serve from "./serve.ts";
 
 type Association = { directory: string; concerns: Array<string> };
 type State = {

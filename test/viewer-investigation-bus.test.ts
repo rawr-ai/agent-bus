@@ -15,10 +15,10 @@ import { FetchHttpClient } from "effect/http";
 import { createViewer } from "../apps/viewer/web.ts";
 import * as Bus from "../src/Bus.ts";
 import { layerFluree } from "../src/Fluree.ts";
-import * as Serve from "../src/serve.ts";
 import type { ViewerClient } from "../viewer/shared/client-types.ts";
 import { checkReference, type InvestigationReference } from "../viewer/shared/public.ts";
 import { freshLedger } from "./fluree-server.ts";
+import * as Serve from "./serve.ts";
 import { ObservationReader, readerLayer } from "./viewer-reader.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "agent-bus-viewer-investigation-"));

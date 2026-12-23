@@ -1,4 +1,4 @@
-import { Effect, Semaphore } from "effect";
+import { Effect, type Semaphore } from "effect";
 import {
   byName,
   type EntryRow,
@@ -20,15 +20,13 @@ import {
 } from "./query-contract.ts";
 import {
   callScoped,
+  createSelections,
   PROCESS_POLICY,
   RankedSelections,
-  make as selectionStore,
 } from "./RankedSelections.ts";
 import { runSparql } from "./sparql.ts";
 import { DEFAULT_HISTORY_LIMIT, SAVED_QUERY_DEADLINE_SECONDS } from "./timing.ts";
 
-/** Concurrent query operations per server, presets included. */
-const QUERY_PERMITS = 4;
 const PRESET_PAGE = 200;
 
 /**
@@ -109,12 +107,8 @@ const peersPreset = Effect.gen(function* () {
 });
 
 /** Construct once per writer. The saved-query deadline includes waiting for a permit. */
-export const makeQueryExecution = Effect.gen(function* () {
-  const gateway = yield* QueryGateway;
-  // One pool for every query operation, presets included.
-  const pool = yield* Semaphore.make(QUERY_PERMITS);
-  // The rankings that searches page across calls, shared by every session this server serves.
-  const selections = yield* selectionStore(PROCESS_POLICY);
+export const makeQueryExecution = (gateway: QueryGateway["Service"], pool: Semaphore.Semaphore) => {
+  const selections = createSelections(PROCESS_POLICY);
   const queries = <A, E>(effect: Effect.Effect<A, E, QueryGateway | RankedSelections>) =>
     effect.pipe(
       Effect.provideService(QueryGateway, gateway),
@@ -170,7 +164,5 @@ export const makeQueryExecution = Effect.gen(function* () {
         )
       ),
   };
-  return { pool, operations };
-});
-
-export type QueryExecution = Effect.Success<typeof makeQueryExecution>;
+  return operations;
+};

@@ -7,6 +7,7 @@
       "dependencies": {
         "@agent-bus/app": "workspace:*",
         "@agent-bus/bus": "workspace:*",
+        "@agent-bus/coordination": "workspace:*",
         "@agent-bus/pages": "workspace:*",
         "@agent-bus/private-peer": "workspace:*",
         "@agent-bus/store": "workspace:*",
@@ -99,7 +100,6 @@
     "resources/coordination": {
       "name": "@agent-bus/coordination",
       "dependencies": {
-        "@agent-bus/store": "workspace:*",
         "@habitat-ai/sdk": "0.26.0",
         "effect": "4.2.2",
       },

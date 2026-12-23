@@ -1,17 +1,35 @@
 import { sealService } from "@habitat-ai/sdk/service";
 import type { RouterContractClient } from "@orpc/contract";
 import { createRouterClient } from "@orpc/server";
-import { Context as NativeContext } from "effect";
+import { Context as NativeContext, Stream } from "effect";
+import { makeBus } from "../../../src/Bus.ts";
+import { Ledger } from "../../../src/Ledger.ts";
+import { QueryGateway } from "../../../src/Query.ts";
+import { makeQueryExecution } from "../../../src/query-execution.ts";
 import { type Context, definition } from "./service/base";
 import { type Contract, contract } from "./service/contract";
 import { router } from "./service/router";
 
 export { type Contract, contract };
 export type Client = RouterContractClient<Contract>;
-type CreateClientOptions = Pick<Context, "deps"> & { invocation: Context["invocation"] };
+type CreateClientOptions = Pick<Context, "deps" | "scope" | "invocation">;
 
-function context({ deps, invocation }: CreateClientOptions): Context {
-  return { deps, scope: {}, config: {}, invocation, provided: {} };
+// Bind once per writer, outside both the invocation and request context factories.
+function writerScope({ store, coordination }: Context["deps"]): Context["scope"] {
+  const ledger = NativeContext.get(store.context, Ledger);
+  const gateway = NativeContext.get(store.context, QueryGateway);
+  // Stop new notifications during drain. An in-flight acknowledgement still settles.
+  const changes = ledger.changes.pipe(Stream.interruptWhen(coordination.draining));
+  const writer = makeBus(store.installation);
+  return {
+    bus: writer(Ledger.of({ ...ledger, changes }), gateway, coordination.permits),
+    queries: makeQueryExecution(gateway, coordination.pool),
+    holds: new Map(),
+  };
+}
+
+function context({ deps, scope, invocation }: CreateClientOptions): Context {
+  return { deps, scope, config: {}, invocation, provided: {} };
 }
 
 export function createClient(options: CreateClientOptions): Client {
@@ -22,13 +40,16 @@ export function createClient(options: CreateClientOptions): Client {
 
 export const busService = sealService(definition, {
   contract,
-  construct: ({ clients, deps }) => ({
-    kind: "service.client.construction-bound",
-    serviceId: definition.id,
-    withInvocation: ({ invocation }) =>
-      clients.bind({
-        context: () => context({ deps, invocation }),
-        createNativeClient: (options) => createRouterClient(router, options),
-      }),
-  }),
+  construct: ({ clients, deps }) => {
+    const scope = writerScope(deps);
+    return {
+      kind: "service.client.construction-bound",
+      serviceId: definition.id,
+      withInvocation: ({ invocation }) =>
+        clients.bind({
+          context: () => context({ deps, scope, invocation }),
+          createNativeClient: (options) => createRouterClient(router, options),
+        }),
+    };
+  },
 });

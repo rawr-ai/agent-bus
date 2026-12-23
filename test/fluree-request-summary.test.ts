@@ -17,8 +17,8 @@ import {
 import { Ledger } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { historyPreset } from "../src/query-execution.ts";
-import * as Serve from "../src/serve.ts";
 import { ledgerReads } from "./query-observations.ts";
+import * as Serve from "./serve.ts";
 
 const epoch = 1_900_000_000_000;
 const recording = (initial = epoch) => {

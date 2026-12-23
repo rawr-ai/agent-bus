@@ -78,9 +78,15 @@ const reconcile = (
   return { entries, damage: undefined };
 };
 
+type MailboxHistory = Pick<Ledger["Service"], "readAt" | "mailboxCandidatesAt">;
+
+/** The subset of ledger reads needed for a non-consuming inspection. */
+export type MailboxReader = MailboxHistory &
+  Pick<Ledger["Service"], "nativeCommitFor" | "remoteWakeScan" | "sourceCommitAt">;
+
 /** An ordered, fully witnessed prefix at the same snapshot as authorization and membership. */
 export const readMailboxEvidence = (
-  ledger: Ledger["Service"],
+  ledger: MailboxHistory,
   from: number,
   cut: Pin,
   subscriber: Subscriber
@@ -104,7 +110,7 @@ export const readMailboxEvidence = (
   });
 
 export const readMailboxSlice = (
-  ledger: Ledger["Service"],
+  ledger: MailboxHistory,
   from: number,
   cut: Pin,
   subscriber: Subscriber

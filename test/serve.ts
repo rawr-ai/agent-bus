@@ -1,19 +1,22 @@
+/** Direct fixtures supply their own Bus layer in place of a Habitat application. */
+
+import { queryPool } from "@agent-bus/coordination/providers/memory/permits";
 import { Context, Effect, Layer } from "effect";
 import { McpServer } from "effect/ai";
-import { Bus } from "./Bus.ts";
-import { Ledger } from "./Ledger.ts";
-import { mailboxOperations } from "./mailbox-operations.ts";
-import { BusToolkit } from "./mcp-toolkit.ts";
+import { mailboxOperations } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
+import { Bus } from "../src/Bus.ts";
+import { runDeliverer } from "../src/codex.ts";
+import { Ledger } from "../src/Ledger.ts";
+import { listener } from "../src/local-http.ts";
+import { BusToolkit } from "../src/mcp-toolkit.ts";
 import {
   membershipOperations,
   messagingOperations,
   orientationOperations,
   wakeOperations,
-} from "./participant-operations.ts";
-import { QueryGateway } from "./Query.ts";
-import { makeQueryExecution } from "./query-execution.ts";
-
-export { ownedAddresses } from "./participant-operations.ts";
+} from "../src/participant-operations.ts";
+import { QueryGateway } from "../src/Query.ts";
+import { makeQueryExecution } from "../src/query-execution.ts";
 
 const BusHandlers = BusToolkit.toLayer(
   Effect.gen(function* () {
@@ -25,7 +28,8 @@ const BusHandlers = BusToolkit.toLayer(
       Context.add(QueryGateway, gateway)
     );
     const mailbox = mailboxOperations(bus);
-    const { pool, operations } = yield* makeQueryExecution;
+    const pool = queryPool();
+    const operations = makeQueryExecution(gateway, pool);
     const orientation = orientationOperations(environment, pool);
     const membership = membershipOperations(bus, orientation.withOrientation);
     const messaging = messagingOperations(bus);
@@ -57,4 +61,18 @@ const BusHandlers = BusToolkit.toLayer(
 );
 
 /** In-process fixtures inject Bus directly. The installed listener receives Habitat registrations. */
-export const registrations = McpServer.toolkit(BusToolkit).pipe(Layer.provide(BusHandlers));
+const registrations = McpServer.toolkit(BusToolkit).pipe(Layer.provide(BusHandlers));
+
+export const layerHttp = (options: { readonly port: number; readonly version: string }) =>
+  listener(options, registrations);
+
+export const layer = (options: {
+  readonly port: number;
+  readonly version: string;
+  /** The Codex CLI whose app-server queues nudges. */
+  readonly codex: string | undefined;
+}) =>
+  Layer.mergeAll(
+    layerHttp(options),
+    Layer.effectDiscard(Effect.forkScoped(runDeliverer(options.codex)))
+  );

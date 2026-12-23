@@ -5,14 +5,14 @@ import { service } from "../../impl";
 import { withDeadlineLog } from "../../model/errors";
 
 export const module = service.wake.use(({ context, next }) => {
-  const { coordination, native, store } = context.deps;
+  const { native, store } = context.deps;
   return next({
     context: {
       withDeadlineLog: withDeadlineLog(context.deps.telemetry),
       actor: context.invocation.actor,
-      wake: wakeOperations(coordination.bus),
-      bus: coordination.bus,
-      holds: coordination.holds,
+      wake: wakeOperations(context.scope.bus),
+      bus: context.scope.bus,
+      holds: context.scope.holds,
       native,
       recentRecipients: Context.get(store.context, Ledger).recentRecipients,
     },

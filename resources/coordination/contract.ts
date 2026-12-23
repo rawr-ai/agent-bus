@@ -1,10 +1,16 @@
-import type { Bus } from "../../src/Bus.ts";
-import type { Holds } from "../../src/codex.ts";
-import type { QueryExecution } from "../../src/query-execution.ts";
+import type { Effect, Semaphore } from "effect";
 
-/** All callers on an installation borrow the same writer and its address locks. */
+type Permit = (address: string) => Semaphore.Semaphore["withPermit"];
+
+/** Ownership changes take claiming before exclusive. Sending only needs claiming. */
+export interface AddressPermits {
+  readonly claiming: Permit;
+  readonly exclusive: Permit;
+}
+
+/** Process-local primitives shared by all invocations on this writer. */
 export interface Coordination {
-  readonly queries: QueryExecution;
-  readonly holds: Holds;
-  readonly bus: Bus["Service"];
+  readonly permits: AddressPermits;
+  readonly pool: Semaphore.Semaphore;
+  readonly draining: Effect.Effect<void>;
 }

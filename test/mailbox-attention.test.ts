@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
+import { attentionWindow } from "../services/bus/src/service/modules/mailbox/model/policy/attention.ts";
 import { Message } from "../src/domain.ts";
-import { attentionWindow } from "../src/mailbox-attention.ts";
 import { ATTENTION_BYTES } from "../src/mailbox-contract.ts";
 import { admitEntry, carrierBytes } from "../src/message-carrier.ts";
 

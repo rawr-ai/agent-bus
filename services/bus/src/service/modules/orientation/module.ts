@@ -6,8 +6,8 @@ import { service } from "../../impl";
 export const module = service.orientation.use(({ context, next }) => {
   const { coordination, store } = context.deps;
   const orientation = orientationOperations(
-    Context.add(store.context, Bus, coordination.bus),
-    coordination.queries.pool
+    Context.add(store.context, Bus, context.scope.bus),
+    coordination.pool
   );
   return next({ context: { orientation } });
 });

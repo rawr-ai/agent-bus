@@ -12,7 +12,9 @@ A wake signals eligible unread mail for an address. Native wake text and hosted 
 
 ### Who runs delivery
 
-The [writer process](../../apps/agent-bus/server.ts) starts the [MCP endpoint](../../apps/agent-bus/src/local-host.ts) and [local reconciliation](../../plugins/server/local/reconcile/src/index.ts) with one verified store and one [coordination provider](../../resources/coordination/providers/memory/index.ts). Both use the same address locks, query permits and continuations. Only reconciliation can request a native delivery pass.
+The [writer process](../../apps/agent-bus/server.ts) starts the [MCP endpoint](../../apps/agent-bus/src/local-host.ts) and [local reconciliation](../../plugins/server/local/reconcile/src/index.ts) with one verified store and one [coordination provider](../../resources/coordination/providers/memory/index.ts). Both plugins bind the same [Bus service](../../services/bus/src/client.ts) in the server role. The provider supplies two sets of address permits, the query pool and the shutdown signal. The service constructs the writer, wake holds and ranked continuations once, before binding either caller. A second service instance would split that state. Only reconciliation can request a native delivery pass.
+
+Ownership changes acquire the claiming permit before the exclusive permit. Sending takes only the claiming permit. Reads, acknowledgements, delivery and [attention](../../services/bus/src/service/modules/mailbox/model/policy/attention.ts) share the exclusive permit for one address. A wait releases it between reads. Other addresses can proceed independently.
 
 Before listening, the writer opens the existing store and verifies its binding. The first commit read has the same deadline and response limit as later incarnation checks. When shutdown begins during startup, the writer signals Habitat and awaits the original start. Only the [store provider](../../resources/store/providers/fluree/index.ts) opts into interruptible acquisition. It closes its partial scope before returning a failed or interrupted read. If activation wins the race, the writer stops the process it received. A concurrent startup or cleanup failure stays visible without exposing the underlying cause.
 
@@ -240,7 +242,7 @@ Every timeout, retry, delay, schedule and limit of the deliverer, the Claude wak
 | `POLL_INTERVAL` | 15 s | `src/Fluree.ts`, `src/codex.ts` | The tick merged into the ledger's change stream also sets the minimum interval between recipient samples. Ticks wake idle readers and can coalesce during a long pass. A peer check already running can delay the next visit. |
 | `RECIPIENT_HINT_TIMEOUT` | 2 s | `src/codex.ts` | Maximum wait for one optional recipient lookup during a slow Codex sweep |
 | `RECONNECT_INTERVAL` | 5 s | `src/Fluree.ts` | The pause before reconnecting Fluree's event stream; each reconnection wakes readers once |
-| `MAX_WAIT_SECONDS` | 50 s | `src/participant-operations.ts`, `src/mailbox-operations.ts` | How long one `bus_wake` call waits, and how long `bus_wait` can wait for arrivals after its first read |
+| `MAX_WAIT_SECONDS` | 50 s | `src/participant-operations.ts`, `services/bus/src/service/modules/mailbox/model/policy/operations.ts` | How long one `bus_wake` call waits, and how long `bus_wait` can wait for arrivals after its first read |
 | `DEFAULT_HISTORY_LIMIT` | 50 | `src/query-execution.ts` | `bus_history`'s default number of messages |
 | `IDLE_TIMEOUT_SECONDS` | 65 s | `src/local-http.ts` | The HTTP server's explicit `idleTimeout`, `MAX_WAIT_SECONDS` + 15, so a long `bus_wake` or `bus_wait` isn't closed while idle connections remain bounded |
 | `CALL_TIMEOUT_SECONDS` | 30 s | `src/client.ts` | The deadline of one CLI call to `serve` |

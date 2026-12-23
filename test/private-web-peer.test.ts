@@ -29,9 +29,9 @@ import {
 import { busPeer, peerTools } from "../src/private-web/peer.ts";
 import { decodeServiceConfig, hostConfig } from "../src/private-web/service.ts";
 import { initializeWatchAuthority, WatchAuthority } from "../src/private-web/watch-authority.ts";
-import * as Serve from "../src/serve.ts";
 import { WakeBinding } from "../src/wake-observation.ts";
 import { freshLedger } from "./fluree-server.ts";
+import * as Serve from "./serve.ts";
 
 const key = new Uint8Array(32).fill(42);
 const issuer = "https://fixture.invalid";
