@@ -8,6 +8,7 @@ import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
 import { createMcpHarness } from "@habitat-ai/sdk/runtime/harnesses/mcp";
 import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
+import { defineOpenTelemetryNodeRuntimeProvider } from "@habitat-ai/sdk/telemetry";
 import {
   Cause,
   Context,
@@ -22,6 +23,7 @@ import {
 } from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
+import { writerTelemetry } from "../apps/agent-bus/runtime/telemetry.ts";
 import { reconcile } from "../plugins/server/local/reconcile/src/index.ts";
 import { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
 import { memoryProvider } from "../resources/coordination/providers/memory/index.ts";
@@ -449,7 +451,16 @@ async function fixture(scenario?: Scenario) {
         profile: defineRuntimeProfile({
           id: "local",
           harnesses: ["local", "mcp"],
+          configSources: [{ kind: "memory" }],
           providers: [
+            providerSelection({
+              provider: defineOpenTelemetryNodeRuntimeProvider({
+                releaseDeadline: () => ({
+                  deadlineMonotonicMilliseconds: performance.now() + 1500,
+                }),
+              }),
+              config: { kind: "runtime.config", key: "telemetry" },
+            }),
             providerSelection({
               provider: flureeProvider([saved, provider, verifyServeHistory(saved)]),
             }),
@@ -466,7 +477,7 @@ async function fixture(scenario?: Scenario) {
         },
       }),
       {
-        sources: { appRoot: import.meta.dir },
+        sources: { appRoot: import.meta.dir, memory: { telemetry: writerTelemetry(undefined) } },
         integrations: [
           { surface: "server/local", harness: createLocalHarness({ id: "local" }) },
           {

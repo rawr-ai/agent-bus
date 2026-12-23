@@ -3,6 +3,7 @@ import { nativeResource } from "@agent-bus/native/runtime";
 import { storeResource } from "@agent-bus/store/runtime";
 import { RuntimeSchema } from "@habitat-ai/sdk/runtime/schema";
 import { defineService, resourceDep, type ServiceConstructorInput } from "@habitat-ai/sdk/service";
+import { TelemetryRuntimeResource } from "@habitat-ai/sdk/telemetry";
 import { Type } from "typebox";
 
 const invocation = Type.Object(
@@ -14,6 +15,7 @@ export const definition = defineService({
   id: "bus",
   invocation: RuntimeSchema.fromTypeBox(invocation),
   deps: {
+    telemetry: resourceDep(TelemetryRuntimeResource),
     coordination: resourceDep(coordinationResource),
     native: resourceDep(nativeResource),
     store: resourceDep(storeResource),

@@ -8,6 +8,7 @@ export const reconcile = module.reconcile.effect(function* ({ context, errors })
   if (context.actor !== "reconcile") return yield* Effect.fail(errors.FORBIDDEN());
   const { native, bus, holds, recentRecipients } = context;
   yield* deliverOnce(native.openQueue, native.daemon, holds, recentRecipients).pipe(
+    context.withDeadlineLog,
     Effect.provideService(Bus, bus),
     withRequestOrigin("codex_delivery"),
     Effect.tapError((error) => Effect.logWarning("Delivery cycle failed", error)),

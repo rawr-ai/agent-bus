@@ -218,6 +218,7 @@ test("serve ends a subscribed wait with an empty batch and preserves unrelated m
       to: [neighbor.address],
       body: "private-pending-message",
     });
+    await ok("bus_attention", neighbor);
     await observe(first);
     expect(settled).toBe(false);
 
@@ -231,6 +232,7 @@ test("serve ends a subscribed wait with an empty batch and preserves unrelated m
       value: { messages: [], nextReadId: expect.any(String) },
     });
     const firstInstance = checkTraces(batches, [
+      "mailbox.attention 0",
       "membership.join 0",
       "membership.join 2",
       "messaging.publish 0",

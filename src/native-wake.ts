@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { LedgerError, type Message, type Subscriber } from "./domain.ts";
 import { HISTORY_DEADLINE, MAILBOX_WINDOW } from "./history-windows.ts";
 import { type Ledger, messageIri, validEntryId } from "./Ledger.ts";
+import { expired } from "./mailbox-deadline.ts";
 import { incompleteMailbox, readMailboxEvidence } from "./mailbox-read.ts";
 import type { Pin } from "./Query.ts";
 
@@ -150,7 +151,7 @@ export const advancingWakeReader = (
     }).pipe(
       Effect.timeoutOrElse({
         duration: HISTORY_DEADLINE,
-        orElse: () => Effect.fail(new LedgerError({ message: "Fluree request timed out." })),
+        orElse: () => expired("wake"),
       })
     );
 };
