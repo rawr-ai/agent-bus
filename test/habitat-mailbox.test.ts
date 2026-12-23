@@ -19,7 +19,7 @@ import {
   Schema,
   Stream,
 } from "effect";
-import { McpProtocol } from "effect/ai";
+import { McpClient, McpProtocol } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
 import { reconcile } from "../plugins/server/local/reconcile/src/index.ts";
 import { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
@@ -33,10 +33,12 @@ import { formatNudge } from "../src/codex.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { RequestOrigin } from "../src/fluree-request-summary.ts";
 import { Ledger } from "../src/Ledger.ts";
+import { AckInput, AckResult } from "../src/mailbox-contract.ts";
 import { ReadResult } from "../src/mcp-tools.ts";
 import type { ServeBinding } from "../src/serve-binding.ts";
 import { fakeCodex } from "./activity-support.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
+import { queryProof } from "./habitat-query-support.ts";
 import { createFixtureLedger } from "./serve-binding-fixture.ts";
 
 const inbox = "fixture/inbox";
@@ -46,7 +48,7 @@ const sessionFor = (address: string) => "owner-" + address;
 const writer = requireResource({ resource: coordinationResource, reason: "Seed disposable mail" });
 const store = requireResource({ resource: storeResource, reason: "Check durable position" });
 
-async function fixture() {
+async function fixture(query?: ReturnType<typeof queryProof>) {
   const config = await freshLedger("habitat-mailbox");
   const pin = await createFixtureLedger(config);
   const binding: ServeBinding = {
@@ -67,6 +69,8 @@ async function fixture() {
   let appends = 0;
   const signals = await Effect.runPromise(Queue.unbounded<void>());
   const initial = Deferred.makeUnsafe<void>();
+  const waiting = Deferred.makeUnsafe<void>();
+  const canceled = Deferred.makeUnsafe<void>();
   const attempted = Deferred.makeUnsafe<void>();
   const retracted = Deferred.makeUnsafe<void>();
   const stopping = Deferred.makeUnsafe<void>();
@@ -114,16 +118,26 @@ async function fixture() {
       return Ledger.of({
         ...ledger,
         // Control the first two signals. Only the actual change feed can trigger the last pass.
-        changes: Stream.merge(
-          Stream.fromQueue(signals),
-          ledger.changes.pipe(Stream.filter(() => blockQueue))
-        ).pipe(
-          Stream.prepend([undefined]),
-          Stream.ensuring(
-            Effect.sync(() => {
-              events.push("unsubscribed");
-            })
-          )
+        changes: Stream.unwrap(
+          Effect.gen(function* () {
+            if ((yield* RequestOrigin) === "bus_wait") {
+              return Stream.never.pipe(
+                Stream.onStart(Deferred.succeed(waiting, undefined)),
+                Stream.ensuring(Deferred.succeed(canceled, undefined))
+              );
+            }
+            return Stream.merge(
+              Stream.fromQueue(signals),
+              ledger.changes.pipe(Stream.filter(() => blockQueue))
+            ).pipe(
+              Stream.prepend([undefined]),
+              Stream.ensuring(
+                Effect.sync(() => {
+                  events.push("unsubscribed");
+                })
+              )
+            );
+          })
         ),
         presenceAt: (at) =>
           ledger.presenceAt(at).pipe(
@@ -148,6 +162,7 @@ async function fixture() {
     })
   ).pipe(Layer.provideMerge(existing));
 
+  const provider = query ? query.layer.pipe(Layer.provideMerge(instrumented)) : instrumented;
   const local = defineServerLocalPlugin({
     capability: "mailbox",
     services: { bus: useService(busService) },
@@ -159,6 +174,18 @@ async function fixture() {
         const { bus } = resources.get(writer);
         const ledger = Context.get(resources.get(store).context, Ledger);
         yield* Deferred.await(initial);
+        if (query) {
+          const url = yield* Effect.promise(() => listening.promise);
+          return yield* query.run(
+            resources.get(writer),
+            ledger,
+            (name) => modernHttp(url, name, { connection: "close" }, server),
+            (input) =>
+              clients.bus
+                .withInvocation({ invocation: { actor: "interactive" } })
+                .queries.run(input)
+          );
+        }
         // Observe the attempt before the real lock and the idle decision inside it.
         const deliver = bus.deliverWake;
         let inboxIdle = 0;
@@ -202,12 +229,26 @@ async function fixture() {
         const url = yield* Effect.promise(() => listening.promise);
         const client = modernHttp(url, "mailbox-test", {}, server);
         const listing = yield* Effect.promise(() => client.listTools());
-        expect(listing.tools.map((tool) => tool.name)).toEqual(["bus_read"]);
+        expect(listing.tools.map((tool) => tool.name).sort()).toEqual([
+          "bus_ack",
+          "bus_attention",
+          "bus_history",
+          "bus_peers",
+          "bus_queries",
+          "bus_query",
+          "bus_read",
+          "bus_run_query",
+          "bus_wait",
+        ]);
         const read = (session: string) =>
           Effect.promise(() =>
             client.callTool({ name: "bus_read", arguments: { ...input, session } })
           );
         const prior = yield* ledger.end;
+        const extra = { ...input, peek: true, takeover: true };
+        expect(yield* Effect.flip(owner.mailbox.read(extra))).toMatchObject({
+          code: "BAD_REQUEST",
+        });
         const refused = yield* read("other-session");
         expect(refused.isError).toBe(true);
         expect(JSON.stringify(refused.content)).toContain("belongs to another session");
@@ -248,6 +289,30 @@ async function fixture() {
         expect(codex.adds()).toBe(1);
         const state = yield* ledger.mailboxAt(inbox, (yield* ledger.presenceAt()).cut);
         expect(state.status === "FOUND" && state.position).toBe(batch.receipt.through);
+        // Prove the server-side waiter leaves while the app and its other subscription stay up.
+        const emptyHead = yield* ledger.end;
+        const address = { address: inbox, session: input.session };
+        yield* Effect.gen(function* () {
+          const transport = yield* McpClient.http({
+            url: url.href,
+            protocol: McpProtocol.v2026_07_28,
+          });
+          const caller = yield* McpClient.make({ name: "cancel-test", version: "1" }).pipe(
+            Effect.provideService(McpClient.Transport, transport)
+          );
+          const tool = (yield* caller.listTools()).find(({ name }) => name === "bus_wait");
+          if (!tool) throw new Error("Wait tool missing");
+          const wait = yield* caller
+            .callTool({ tool, arguments: { ...address, timeoutSeconds: 30 } })
+            .pipe(Effect.forkChild);
+          yield* Effect.raceFirst(
+            Deferred.await(waiting),
+            Fiber.join(wait).pipe(Effect.andThen(Effect.die("Wait ended before subscription")))
+          );
+          yield* Fiber.interrupt(wait);
+          yield* Deferred.await(canceled).pipe(Effect.timeout("2 seconds"));
+        }).pipe(Effect.scoped, Effect.provide(FetchHttpClient.layer));
+        expect(yield* ledger.end).toBe(emptyHead);
         blockQueue = true;
         const next = yield* publish("second");
         yield* Deferred.await(stopping).pipe(Effect.timeout("4 seconds"));
@@ -263,6 +328,46 @@ async function fixture() {
           peek: true,
         });
         expect(fresh.messages.map(({ id }) => id)).toEqual([next.message.id]);
+        const call = (name: string, args: object) =>
+          Effect.promise(() => client.callTool({ name, arguments: args }));
+        const attention = yield* call("bus_attention", address);
+        expect(attention.structuredContent).toMatchObject({
+          items: [{ reason: "direct", message: { id: next.message.id } }],
+        });
+        const ack = yield* Schema.decodeUnknownEffect(AckInput)({
+          ...address,
+          receipt: fresh.receipt,
+        });
+        const served = ack.receipt.served;
+        const tampered = yield* call("bus_ack", {
+          ...address,
+          receipt: { ...ack.receipt, served: { ...served, count: served.count + 1 } },
+        });
+        expect(tampered.isError).toBe(true);
+        expect(yield* ledger.end).toBe(before);
+        const recorded = yield* Schema.decodeUnknownEffect(AckResult)(
+          (yield* call("bus_ack", ack)).structuredContent
+        );
+        expect(recorded.receipt.replayed).toBe(false);
+        const confirmed = yield* ledger.end;
+        expect(confirmed).toBe(before + 1);
+        expect((yield* owner.mailbox.ack(ack)).receipt).toEqual({
+          ...recorded.receipt,
+          replayed: true,
+        });
+        const waited = yield* call("bus_wait", {
+          ...address,
+          readId: ack.receipt.readId,
+          timeoutSeconds: 0,
+        });
+        expect(waited.structuredContent).toMatchObject({
+          messages: fresh.messages,
+          receipt: { replayed: true },
+        });
+        expect(
+          (yield* call("bus_wait", { ...address, timeoutSeconds: 0 })).structuredContent
+        ).toMatchObject({ messages: [] });
+        expect(yield* ledger.end).toBe(confirmed);
       }).pipe(
         Effect.timeout("15 seconds"),
         Effect.exit,
@@ -291,7 +396,7 @@ async function fixture() {
           id: "local",
           harnesses: ["local", "mcp"],
           providers: [
-            providerSelection({ provider: flureeProvider(saved, instrumented) }),
+            providerSelection({ provider: flureeProvider(saved, provider) }),
             providerSelection({ provider: memoryProvider }),
             providerSelection({ provider: native }),
           ],
@@ -334,8 +439,8 @@ async function fixture() {
   return { events, binding, config, start, done: done.promise, release, codex };
 }
 
-test("Habitat shares one verified writer across owner reads and delivery", async () => {
-  const { events, binding, start, done, release, codex } = await fixture();
+async function exercise(query?: ReturnType<typeof queryProof>) {
+  const { events, binding, start, done, release, codex } = await fixture(query);
   const started = await start(binding);
   try {
     const outcome = await Effect.runPromise(
@@ -346,8 +451,19 @@ test("Habitat shares one verified writer across owner reads and delivery", async
     expect(events.slice(1).sort()).toEqual(["entered", "listening"]);
   } finally {
     await Effect.runPromise(Deferred.succeed(release, undefined));
+    if (query) await Effect.runPromise(Deferred.succeed(query.release, undefined));
     await started.stop();
   }
+  return { events, codex };
+}
+
+test("Habitat shares ranked continuations and four query permits across HTTP and local callers", async () => {
+  const { events } = await exercise(queryProof());
+  expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
+}, 30_000);
+
+test("Habitat shares one verified writer across owner reads and delivery", async () => {
+  const { events, codex } = await exercise();
   expect(events.slice(3)).toEqual(["queue-closed", "unsubscribed", "released"]);
   expect(codex.adds()).toBe(1);
 }, 30_000);

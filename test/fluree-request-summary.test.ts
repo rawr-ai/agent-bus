@@ -15,8 +15,8 @@ import {
   withRequestOrigin,
 } from "../src/fluree-request-summary.ts";
 import { Ledger } from "../src/Ledger.ts";
-import { historyPreset } from "../src/mcp.ts";
 import { QueryGateway } from "../src/Query.ts";
+import { historyPreset } from "../src/query-execution.ts";
 import * as Serve from "../src/serve.ts";
 import { ledgerReads } from "./query-observations.ts";
 

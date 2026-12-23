@@ -1,4 +1,7 @@
 import { Schema } from "effect";
+import { ACTIVITY_REASONS, MuteScope, Runtime, WakeStanding } from "./domain.ts";
+import { Activity } from "./participant-contract.ts";
+import { DEFAULT_HISTORY_LIMIT } from "./timing.ts";
 
 /** The UTF-8 JSON cap on query and orientation results, including a join that requests it. */
 export const MAX_ENVELOPE_BYTES = 65_536;
@@ -139,4 +142,170 @@ export const QueryEnvelope = Schema.Struct({
       ),
     }).annotate({ description: "Search only: the ranking this traversal pages through." })
   ),
+});
+
+export const Peers = Schema.Struct({
+  peers: Schema.Array(
+    Schema.Struct({
+      address: Schema.String.annotate({ description: "The peer's address." }),
+      runtime: Runtime.annotate({ description: "The runtime it joined as." }),
+      topics: Schema.Array(Schema.String).annotate({
+        description: "The topics it receives #topic messages for.",
+      }),
+      host: Schema.optionalKey(
+        Schema.String.annotate({ description: "The machine it joined from." })
+      ),
+      note: Schema.optionalKey(
+        Schema.String.annotate({ description: "What it said it is working on." })
+      ),
+      // Optional so the CLI still decodes older servers, which never report it.
+      wake: Schema.optionalKey(
+        WakeStanding.annotate({
+          description:
+            "What its join records toward a native wake: recorded (prerequisites present, not a checked wake), interactive (no native wake by design), or no-installation / no-codex-thread / no-installation-or-codex-thread (its owner must renew the join).",
+        })
+      ),
+      // Optional so the CLI still decodes older servers, which have no activity.
+      activity: Schema.optionalKey(Activity),
+      activeSince: Schema.optionalKey(
+        Schema.String.annotate({ description: "When it became active, if it is." })
+      ),
+      activityReason: Schema.optionalKey(
+        Schema.Literals(ACTIVITY_REASONS).annotate({
+          description: "With unknown activity only: damaged-mail or incomplete-scan.",
+        })
+      ),
+      mutes: Schema.optionalKey(
+        Schema.Array(MuteScope).annotate({
+          description: "Scopes whose ambient mail does not wake it.",
+        })
+      ),
+    })
+  ),
+});
+
+export const HistoryInput = Schema.Struct({
+  query: Schema.optionalKey(
+    Schema.String.annotate({
+      description:
+        "Words to search subjects and bodies for; the best matches, from one evaluation of Fluree's full-text scores, are returned instead of the newest. If the ranking had to be cut and still yields fewer readable messages than limit, the call fails rather than return fewer; when the matches run out, fewer are returned.",
+    })
+  ),
+  participant: Schema.optionalKey(
+    Schema.String.annotate({
+      description:
+        "Only messages sent by this, or naming it among their recipients exactly: an address, #topic or *.",
+    })
+  ),
+  limit: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+      description: `The most messages to return; defaults to ${DEFAULT_HISTORY_LIMIT}.`,
+    })
+  ),
+});
+
+export const SparqlInput = Schema.Struct({
+  query: Schema.String.annotate({
+    description: `One SPARQL SELECT query, up to ${MAX_QUERY_LENGTH.toLocaleString("en-US")} characters.`,
+  }),
+  t: Schema.optionalKey(
+    Schema.Int.annotate({
+      description:
+        "The transaction number to read, from 1 to the current head. Defaults to head. Reuse t only within the same ledger history.",
+    })
+  ),
+});
+
+export const SparqlResult = Schema.Struct({
+  name: Schema.Literal("sparql"),
+  ledger: Schema.String.annotate({ description: "The ledger incarnation read." }),
+  t: Schema.Int.annotate({ description: "The commit every row was read at." }),
+  currentHeadT: Schema.optionalKey(
+    Schema.Int.annotate({ description: "The head when the query finished, if past t." })
+  ),
+  unit: Schema.Literal("binding"),
+  columns: Schema.Record(
+    Schema.String,
+    Schema.Union([Schema.String, Schema.Array(Schema.String)])
+  ).annotate({
+    description: "Each variable's datatype, or its datatypes when they vary.",
+  }),
+  rows: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
+  complete: Schema.Boolean.annotate({
+    description: "Every solution of the query as written is in rows.",
+  }),
+  cut: Schema.optionalKey(
+    Schema.Literals(["rows", "bytes"]).annotate({
+      description: "The server cap that stopped the result: more rows exist.",
+    })
+  ),
+  limitReached: Schema.optionalKey(
+    Schema.Literal(true).annotate({
+      description: "The query's own LIMIT was reached; more solutions may exist.",
+    })
+  ),
+  note: Schema.String,
+});
+
+export const SavedQueryInput = Schema.Struct({
+  name: Schema.Literals(operationNames).annotate({ description: "The saved query to run." }),
+  args: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.Unknown).annotate({
+      description: "Its arguments, as bus_queries describes them; unknown keys are refused.",
+    })
+  ),
+  ledger: Schema.optionalKey(
+    Schema.String.annotate({
+      description: "Refuse unless this is still the ledger incarnation being read.",
+    })
+  ),
+  t: Schema.optionalKey(
+    Schema.Int.annotate({
+      description:
+        "The transaction number in this history, from 1 to the current head. Defaults to the cursor's t or the head.",
+    })
+  ),
+  cursor: Schema.optionalKey(
+    Schema.String.annotate({
+      description:
+        "Pass next unchanged. The bus checks the commit at t. If the cursor predates commit verification or the history changed, start a new traversal.",
+    })
+  ),
+  maxPageBytes: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+      .check(Schema.isLessThanOrEqualTo(MAX_ENVELOPE_BYTES))
+      .annotate({
+        description: "Optional smaller logical JSON page ceiling, not a transport byte limit.",
+      })
+  ),
+});
+
+export const CatalogueResult = Schema.Struct({
+  catalogueVersion: Schema.Int,
+  ledger: Schema.String,
+  headT: Schema.Int,
+  operations: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      purpose: Schema.String,
+      unit: Schema.String,
+      paging: Schema.Literals(["keyset", "offset", "none"]),
+      coverage: Schema.Literals(["entries", "ranked", "predicates"]),
+      note: Schema.String,
+      args: Schema.Record(Schema.String, Schema.Unknown),
+      row: Schema.Record(Schema.String, Schema.Unknown),
+      example: Schema.Struct({
+        name: Schema.String,
+        args: Schema.Record(Schema.String, Schema.Unknown),
+      }),
+    })
+  ),
+  raw: Schema.Struct({
+    tool: Schema.Literal("bus_query"),
+    prefixes: Schema.Record(Schema.String, Schema.String),
+    predicates: Schema.Array(Schema.String),
+    maxRows: Schema.Int,
+    maxQueryLength: Schema.Int,
+    note: Schema.String,
+  }),
 });

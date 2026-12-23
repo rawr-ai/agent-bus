@@ -19,13 +19,13 @@ import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import { decodeMailboxFact, type MailboxState } from "../src/mailbox-model.ts";
-import { historyPreset } from "../src/mcp.ts";
 import {
   MAX_ENTRY_CARRIER_BYTES,
   MAX_INDEXED_FIELD_BYTES,
   messageCarrierBytes,
 } from "../src/message-carrier.ts";
 import { QueryGateway } from "../src/Query.ts";
+import { historyPreset } from "../src/query-execution.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 

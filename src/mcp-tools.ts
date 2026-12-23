@@ -7,7 +7,6 @@ import {
   InvalidQuery,
   InvalidTopics,
   LedgerError,
-  Message,
   MuteScope,
   NotJoined,
   NotOwner,
@@ -15,15 +14,22 @@ import {
   QueryCapacity,
   RecipientStanding,
   Runtime,
-  WakeStanding,
 } from "./domain.ts";
 import { ATTENTION_BYTES, ATTENTION_ITEMS } from "./mailbox-attention.ts";
 import {
-  EMPTY_READ_RESULT_BYTES,
+  AckInput,
+  AckResult,
+  AttentionInput,
+  AttentionResult,
+  NextReadId,
+  ReadInput,
+  ReadResult,
+  WaitInput,
+} from "./mailbox-contract.ts";
+import {
   MAX_ENTRY_CARRIER_BYTES,
   MAX_INDEXED_FIELD_BYTES,
   MAX_ORIGIN_CWD_BYTES,
-  READ_ID,
   WAKE_LISTED_BYTES,
 } from "./message-carrier.ts";
 import {
@@ -33,14 +39,20 @@ import {
   OrientRequest,
   WriteResult,
 } from "./orientation-model.ts";
+import { Activity, Address, Messages, Session } from "./participant-contract.ts";
 import {
+  CatalogueResult,
+  HistoryInput,
   MAX_ENVELOPE_BYTES,
   MAX_QUERY_LENGTH,
   MAX_SPARQL_ROWS,
-  operationNames,
+  Peers,
   QueryEnvelope,
+  SavedQueryInput,
+  SparqlInput,
+  SparqlResult,
 } from "./query-contract.ts";
-import { DEFAULT_HISTORY_LIMIT, MAX_WAIT_SECONDS, SAVED_QUERY_DEADLINE_SECONDS } from "./timing.ts";
+import { MAX_WAIT_SECONDS, SAVED_QUERY_DEADLINE_SECONDS } from "./timing.ts";
 import {
   CheckWakeBindingRequest,
   MAX_WAKE_COVERAGE_IDS,
@@ -49,6 +61,10 @@ import {
   WakeBindingCheck,
   WakeObservation,
 } from "./wake-observation.ts";
+
+export { MIN_READ_RESULT_BYTES, ReadResult } from "./mailbox-contract.ts";
+export { Messages } from "./participant-contract.ts";
+export { Peers } from "./query-contract.ts";
 
 /** Native tool contracts shared by the loopback server and its forwarding clients. */
 const Failure = Schema.Union([
@@ -63,73 +79,6 @@ const Failure = Schema.Union([
 ]);
 // Numbers are Finite or Int: Schema.Number's JSON Schema also admits "NaN" and "Infinity"
 // strings, and drops the description and bounds clients are shown.
-// Ordinary message fields are an allowlist: future internal fields stay internal.
-const ConversationMessage = Schema.Struct({
-  id: Message.fields.id,
-  ts: Message.fields.ts,
-  from: Message.fields.from,
-  to: Message.fields.to,
-  kind: Message.fields.kind,
-  subject: Message.fields.subject,
-  body: Message.fields.body,
-  replyTo: Message.fields.replyTo,
-});
-export const Messages = Schema.Struct({ messages: Schema.Array(ConversationMessage) });
-
-const ReadId = Schema.String.check(Schema.isPattern(READ_ID));
-const Position = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-const NextReadId = ReadId.annotate({
-  description:
-    "A fresh id for your next bus_read or bus_wait: pass it as readId, so a lost result can be recovered by repeating that call unchanged.",
-});
-const receiptFields = {
-  readId: ReadId.annotate({
-    description:
-      "The id the acknowledgement is recorded under: yours, or one the bus chose when you gave none.",
-  }),
-  from: Position.annotate({ description: "The read position the batch was read from." }),
-  through: Position.annotate({
-    description: "The read position just past the batch: where the next read starts.",
-  }),
-  replayed: Schema.Boolean.annotate({
-    description:
-      "true when this call returned an already recorded batch and wrote nothing; false when the batch is newly acknowledged, or, for a peek, not yet.",
-  }),
-};
-const peekFields = {
-  basis: Schema.Struct({
-    ledger: Schema.String.annotate({ description: "The ledger incarnation the peek read." }),
-    t: Position.annotate({ description: "The ledger position the peek read at." }),
-  }).annotate({ description: "Peek only: where the peek read, for bus_ack to check." }),
-  served: Schema.Struct({
-    count: Position.annotate({ description: "How many messages the peek returned." }),
-    digest: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)).annotate({
-      description: "The SHA-256 of the JSON array of their ids, in order.",
-    }),
-  }).annotate({ description: "Peek only: exactly what the peek served, for bus_ack to check." }),
-};
-const ReadReceipt = Schema.Struct({
-  ...receiptFields,
-  basis: Schema.optionalKey(peekFields.basis),
-  served: Schema.optionalKey(peekFields.served),
-}).annotate({
-  description:
-    "Present whenever messages are: the batch's recorded or proposed acknowledgement. Absent from an older server, which ignores readId and peek and consumes the mail.",
-});
-export const ReadResult = Schema.Struct({
-  ...Messages.fields,
-  receipt: Schema.optionalKey(ReadReceipt),
-  nextReadId: NextReadId,
-});
-const PeekReceipt = Schema.Struct({
-  readId: receiptFields.readId,
-  from: receiptFields.from,
-  through: receiptFields.through,
-  replayed: Schema.optionalKey(receiptFields.replayed),
-  basis: peekFields.basis,
-  served: peekFields.served,
-}).annotate({ description: "The receipt a bus_read with peek: true returned, unchanged." });
-
 export const Joined = Schema.Struct({
   address: Schema.String.annotate({ description: "The address you joined." }),
   // Older servers did not echo topics; the CLI uses this schema to decode their results too.
@@ -242,10 +191,6 @@ const PublishResult = Schema.Struct({
     })
   ),
 });
-const Activity = Schema.Literals(["active", "inactive", "unknown"]).annotate({
-  description:
-    "Activity at cut; unknown when evidence is damaged or unread, which wakes as active.",
-});
 /** bus_activity's receipt, one object for the same reason; status says which fields it has. */
 const ActivityResult = Schema.Struct({
   status: Schema.Literals(["APPLIED", "CONFLICT", "UNKNOWN", "IDENTITY_MISMATCH"]).annotate({
@@ -303,46 +248,6 @@ export const OwnedAddresses = Schema.Struct({
       "All addresses currently held by the exact session and runtime, ordered by address; empty when none are held.",
   }),
 });
-export const Peers = Schema.Struct({
-  peers: Schema.Array(
-    Schema.Struct({
-      address: Schema.String.annotate({ description: "The peer's address." }),
-      runtime: Runtime.annotate({ description: "The runtime it joined as." }),
-      topics: Schema.Array(Schema.String).annotate({
-        description: "The topics it receives #topic messages for.",
-      }),
-      host: Schema.optionalKey(
-        Schema.String.annotate({ description: "The machine it joined from." })
-      ),
-      note: Schema.optionalKey(
-        Schema.String.annotate({ description: "What it said it is working on." })
-      ),
-      // Optional so the CLI still decodes older servers, which never report it.
-      wake: Schema.optionalKey(
-        WakeStanding.annotate({
-          description:
-            "What its join records toward a native wake: recorded (prerequisites present, not a checked wake), interactive (no native wake by design), or no-installation / no-codex-thread / no-installation-or-codex-thread (its owner must renew the join).",
-        })
-      ),
-      // Optional so the CLI still decodes older servers, which have no activity.
-      activity: Schema.optionalKey(Activity),
-      activeSince: Schema.optionalKey(
-        Schema.String.annotate({ description: "When it became active, if it is." })
-      ),
-      activityReason: Schema.optionalKey(
-        Schema.Literals(ACTIVITY_REASONS).annotate({
-          description: "With unknown activity only: damaged-mail or incomplete-scan.",
-        })
-      ),
-      mutes: Schema.optionalKey(
-        Schema.Array(MuteScope).annotate({
-          description: "Scopes whose ambient mail does not wake it.",
-        })
-      ),
-    })
-  ),
-});
-
 /**
  * Bus tools reach only the bus's own peers and delete nothing. Effect's defaults
  * mark every tool destructive and open-world, and Codex then asks approval for
@@ -352,19 +257,6 @@ export const Peers = Schema.Struct({
 const Local = Context.make(Tool.Destructive, false).pipe(Context.add(Tool.OpenWorld, false));
 /** Tools that change nothing, not even what is unread. */
 const Lookup = Local.pipe(Context.add(Tool.Readonly, true));
-
-const Address = Schema.String.annotate({
-  description:
-    "Your bus address: one session's private inbox, e.g. claude/project-worker, codex/fluree-runtime or chatgpt/task. Pick one specific to this session; groups use #topics.",
-});
-
-// Optional in the schema so a call without it gets the bus's refusal, which says what to pass.
-const Session = Schema.optionalKey(
-  Schema.String.annotate({
-    description:
-      "Required: your own verified session id — $CODEX_THREAD_ID or $CLAUDE_CODE_SESSION_ID read from your shell in Codex or Claude Code, or your own conversation or session id in other clients (never another session's). Only the session that joined an address may use it.",
-  })
-);
 
 const joinFields = {
   address: Address,
@@ -534,90 +426,26 @@ export const Orient = Tool.make("bus_orient", {
   .annotateMerge(Lookup)
   .annotate(Tool.Strict, true);
 
-/** The smallest complete read result, an empty one with its nextReadId; computed, not chosen. */
-export const MIN_READ_RESULT_BYTES = EMPTY_READ_RESULT_BYTES;
-const ReadResultBytes = Schema.Int.check(Schema.isGreaterThanOrEqualTo(MIN_READ_RESULT_BYTES));
-const ReadAllowance = ReadResultBytes.annotate({
-  description: `UTF-8 JSON byte allowance for both text and structured copies, receipt and nextReadId. Admission conservatively counts origin even though the inbox omits it. Whole oldest messages only; if the first commit cannot fit, the call names the required allowance without advancing. Minimum ${MIN_READ_RESULT_BYTES}.`,
-});
-
 const READ_RECOVERY =
   "Pass your last nextReadId as readId. After a lost or uncertain read, retry with the same readId, including one supplied in the error, if the server advertises readId. A recorded batch replays without advancing. Otherwise the retry reads afresh. For newer mail use the replay's nextReadId on a fresh bus_read. Without an ID or that support, inspect bus_history before reading again. A result with messages but no receipt, or with no nextReadId, came from a server that ignored readId and peek and consumed the mail: it is neither a replay nor a peek. An empty result has no receipt.";
 
-const readFields = {
-  address: Address,
-  session: Session,
-  readId: Schema.optionalKey(
-    ReadId.annotate({
-      description:
-        "A lowercase UUIDv7 naming this read, normally the last result's nextReadId. A read that returns mail records its acknowledgement under it; the same holding calling again with it, in the same run, gets that batch back and writes nothing. A read that returns nothing does not use it. A readId recorded before a leave and rejoin, a replay or a takeover is refused.",
-    })
-  ),
-};
-
 export const Attention = Tool.make("bus_attention", {
   description: `Use only when your task requires keeping mail unread. For ordinary wakes and read recovery use bus_read. This check can miss the mail that woke you. Even after a reply, all mail stays unread and can wake you again. Returns up to ${ATTENTION_ITEMS} whole unread messages routed directly to your address (direct) or with your address in the stored bypass set (pierce), newest commit first, descending id on ties. Pierce does not distinguish a named target from an all-target override; neither reason proves an actual wake. Reply using the item's message.id as replyTo and choose the audience. Each check is fresh, not a pinned traversal: nextBefore means older matches remain at this check; pass it as before to look behind that still-unread match. If it no longer matches, start again without before. Absence of nextBefore means no older matches at this check, not an empty ordinary inbox. Both text and structured copies together fit ${ATTENTION_BYTES} UTF-8 JSON bytes, excluding transport framing; a single oversized item is refused, never clipped.`,
-  parameters: Schema.Struct({
-    address: Address,
-    session: Session,
-    before: Schema.optionalKey(
-      Message.fields.id.annotate({
-        description:
-          "Exclusive id of a matching message still unread by this owner, normally the last result's nextBefore. Omit to start from newest.",
-      })
-    ),
-  }),
-  success: Schema.Struct({
-    items: Schema.Array(
-      Schema.Struct({
-        reason: Schema.Literals(["direct", "pierce"]),
-        message: ConversationMessage,
-      })
-    ),
-    nextBefore: Schema.optionalKey(Message.fields.id),
-  }),
+  parameters: AttentionInput,
+  success: AttentionResult,
   failure: Failure,
 }).annotateMerge(Lookup);
 
 export const Read = Tool.make("bus_read", {
   description: `Use on ordinary wakes. A normal read marks the returned messages read, oldest first. For a large backlog, set limit to a batch you can handle. Reply with bus_publish, setting replyTo to the message id and choosing the audience. For origin or linked replies use bus_run_query: messages with args {ids:[id]} or thread with args {id}. ${READ_RECOVERY} Use peek: true only when the current tool list declares peek and bus_ack. A fresh peek leaves mail unread until you pass its receipt to bus_ack. A recorded readId replays even on a peek. Never acknowledge a replay.`,
-  parameters: Schema.Struct({
-    ...readFields,
-    peek: Schema.optionalKey(
-      Schema.Boolean.annotate({
-        description:
-          "Return the unread mail and a receipt, writing nothing: the mail stays unread until bus_ack acknowledges that receipt.",
-      })
-    ),
-    limit: Schema.optionalKey(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
-        description:
-          "The most messages to return, oldest first; the rest stay unread. A commit group is never split, so a group larger than the limit is refused without advancing the cursor. Defaults to all of them.",
-      })
-    ),
-    maxResultBytes: Schema.optionalKey(ReadAllowance),
-  }),
+  parameters: ReadInput,
   success: ReadResult,
   failure: Failure,
 }).annotateMerge(Local);
 
 export const Wait = Tool.make("bus_wait", {
   description: `Read unread mail immediately, then wait up to timeoutSeconds (default and maximum ${MAX_WAIT_SECONDS}) if the first read was empty. Returns the same full messages as bus_read and marks them read. A timeout before an acknowledgement is attempted returns an empty list. If the timeout cuts off an acknowledgement, the error gives its readId. ${READ_RECOVERY}`,
-  parameters: Schema.Struct({
-    ...readFields,
-    peek: Schema.optionalKey(
-      Schema.Literal(false).annotate({
-        description:
-          "Not available on bus_wait, which always marks what it returns read; true is refused with nothing read. Use bus_read with peek: true instead.",
-      })
-    ),
-    timeoutSeconds: Schema.optionalKey(
-      Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: MAX_WAIT_SECONDS })).annotate({
-        description: `Seconds to wait, 0 to ${MAX_WAIT_SECONDS}; defaults to ${MAX_WAIT_SECONDS}.`,
-      })
-    ),
-    maxResultBytes: Schema.optionalKey(ReadAllowance),
-  }),
+  parameters: WaitInput,
   success: ReadResult,
   failure: Failure,
 }).annotateMerge(Local);
@@ -625,11 +453,8 @@ export const Wait = Tool.make("bus_wait", {
 export const Ack = Tool.make("bus_ack", {
   description:
     "Mark read exactly the mail a bus_read with peek: true returned, by passing its receipt back unchanged. Refused, with nothing written, if the read position, holding, subscription or ledger is no longer the one the peek read: any join, leave or read since the peek refuses it, so peek again. Repeating it with the same receipt returns replayed: true and writes nothing. If its result is lost, repeat it with the same receipt. Without bus_ack in your tool list, the server has no peek.",
-  parameters: Schema.Struct({ address: Address, session: Session, receipt: PeekReceipt }),
-  success: Schema.Struct({
-    receipt: ReadReceipt.annotate({ description: "The acknowledgement now recorded." }),
-    nextReadId: NextReadId,
-  }),
+  parameters: AckInput,
+  success: AckResult,
   failure: Failure,
 }).annotateMerge(Local);
 
@@ -688,109 +513,21 @@ export const ListPeers = Tool.make("bus_peers", {
 export const History = Tool.make("bus_history", {
   description:
     "Past messages, newest last: without query, the newest limit messages; with query, the best full-text matches. Filter by a participant address. Does not change what is unread. Returns the full body and other inbox fields without recorded origin. For origin, call bus_run_query with name 'messages' and args {ids:[id]}. This preset reads history or search at one commit but does not return its snapshot; use bus_run_query for snapshots, paging and completeness.",
-  parameters: Schema.Struct({
-    query: Schema.optionalKey(
-      Schema.String.annotate({
-        description:
-          "Words to search subjects and bodies for; the best matches, from one evaluation of Fluree's full-text scores, are returned instead of the newest. If the ranking had to be cut and still yields fewer readable messages than limit, the call fails rather than return fewer; when the matches run out, fewer are returned.",
-      })
-    ),
-    participant: Schema.optionalKey(
-      Schema.String.annotate({
-        description:
-          "Only messages sent by this, or naming it among their recipients exactly: an address, #topic or *.",
-      })
-    ),
-    limit: Schema.optionalKey(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
-        description: `The most messages to return; defaults to ${DEFAULT_HISTORY_LIMIT}.`,
-      })
-    ),
-  }),
+  parameters: HistoryInput,
   success: Messages,
   failure: Failure,
 }).annotateMerge(Lookup);
 
 export const Query = Tool.make("bus_query", {
   description: `Run one read-only SPARQL SELECT over the bus ledger at one commit t (head by default) and return its bindings. No FROM, GRAPH or SERVICE; updates and other query forms are refused. Rows are bindings, not messages. At most ${MAX_SPARQL_ROWS} rows and ${MAX_ENVELOPE_BYTES} bytes: complete is false when a cap cut the result. Prefixes bus:, xsd:, rdf: and f: are predeclared; bus_queries describes the graph. Prefer bus_run_query's saved queries.`,
-  parameters: Schema.Struct({
-    query: Schema.String.annotate({
-      description: `One SPARQL SELECT query, up to ${MAX_QUERY_LENGTH.toLocaleString("en-US")} characters.`,
-    }),
-    t: Schema.optionalKey(
-      Schema.Int.annotate({
-        description:
-          "The transaction number to read, from 1 to the current head. Defaults to head. Reuse t only within the same ledger history.",
-      })
-    ),
-  }),
-  success: Schema.Struct({
-    name: Schema.Literal("sparql"),
-    ledger: Schema.String.annotate({ description: "The ledger incarnation read." }),
-    t: Schema.Int.annotate({ description: "The commit every row was read at." }),
-    currentHeadT: Schema.optionalKey(
-      Schema.Int.annotate({ description: "The head when the query finished, if past t." })
-    ),
-    unit: Schema.Literal("binding"),
-    columns: Schema.Record(
-      Schema.String,
-      Schema.Union([Schema.String, Schema.Array(Schema.String)])
-    ).annotate({
-      description: "Each variable's datatype, or its datatypes when they vary.",
-    }),
-    rows: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
-    complete: Schema.Boolean.annotate({
-      description: "Every solution of the query as written is in rows.",
-    }),
-    cut: Schema.optionalKey(
-      Schema.Literals(["rows", "bytes"]).annotate({
-        description: "The server cap that stopped the result: more rows exist.",
-      })
-    ),
-    limitReached: Schema.optionalKey(
-      Schema.Literal(true).annotate({
-        description: "The query's own LIMIT was reached; more solutions may exist.",
-      })
-    ),
-    note: Schema.String,
-  }),
+  parameters: SparqlInput,
+  success: SparqlResult,
   failure: Failure,
 }).annotateMerge(Lookup);
 
 export const RunQuery = Tool.make("bus_run_query", {
   description: `Run one saved query from the catalogue (bus_queries lists them, with argument and row schemas) at one commit t, and return one page. Pass next back as cursor, with the same name and args, for the following page at the same t (search continues the ranking of its first page while the bus holds it: see its note and selection). exhausted means no page follows; complete means exhausted with every record read, which ranked and predicate-only queries never claim. Whole rows fit in at most ${MAX_ENVELOPE_BYTES} UTF-8 JSON bytes by default, or in maxPageBytes when supplied. The call has ${SAVED_QUERY_DEADLINE_SECONDS} seconds, including waiting for a query permit.`,
-  parameters: Schema.Struct({
-    name: Schema.Literals(operationNames).annotate({ description: "The saved query to run." }),
-    args: Schema.optionalKey(
-      Schema.Record(Schema.String, Schema.Unknown).annotate({
-        description: "Its arguments, as bus_queries describes them; unknown keys are refused.",
-      })
-    ),
-    ledger: Schema.optionalKey(
-      Schema.String.annotate({
-        description: "Refuse unless this is still the ledger incarnation being read.",
-      })
-    ),
-    t: Schema.optionalKey(
-      Schema.Int.annotate({
-        description:
-          "The transaction number in this history, from 1 to the current head. Defaults to the cursor's t or the head.",
-      })
-    ),
-    cursor: Schema.optionalKey(
-      Schema.String.annotate({
-        description:
-          "Pass next unchanged. The bus checks the commit at t. If the cursor predates commit verification or the history changed, start a new traversal.",
-      })
-    ),
-    maxPageBytes: Schema.optionalKey(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
-        .check(Schema.isLessThanOrEqualTo(MAX_ENVELOPE_BYTES))
-        .annotate({
-          description: "Optional smaller logical JSON page ceiling, not a transport byte limit.",
-        })
-    ),
-  }),
+  parameters: SavedQueryInput,
   success: QueryEnvelope,
   failure: Failure,
 }).annotateMerge(Lookup);
@@ -798,35 +535,7 @@ export const RunQuery = Tool.make("bus_run_query", {
 export const Queries = Tool.make("bus_queries", {
   description:
     "List the saved-query catalogue for bus_run_query: each operation's purpose, unit, paging, completeness note, argument and row JSON Schemas and an example, with the ledger's incarnation and head t, and the raw SPARQL vocabulary for bus_query.",
-  success: Schema.Struct({
-    catalogueVersion: Schema.Int,
-    ledger: Schema.String,
-    headT: Schema.Int,
-    operations: Schema.Array(
-      Schema.Struct({
-        name: Schema.String,
-        purpose: Schema.String,
-        unit: Schema.String,
-        paging: Schema.Literals(["keyset", "offset", "none"]),
-        coverage: Schema.Literals(["entries", "ranked", "predicates"]),
-        note: Schema.String,
-        args: Schema.Record(Schema.String, Schema.Unknown),
-        row: Schema.Record(Schema.String, Schema.Unknown),
-        example: Schema.Struct({
-          name: Schema.String,
-          args: Schema.Record(Schema.String, Schema.Unknown),
-        }),
-      })
-    ),
-    raw: Schema.Struct({
-      tool: Schema.Literal("bus_query"),
-      prefixes: Schema.Record(Schema.String, Schema.String),
-      predicates: Schema.Array(Schema.String),
-      maxRows: Schema.Int,
-      maxQueryLength: Schema.Int,
-      note: Schema.String,
-    }),
-  }),
+  success: CatalogueResult,
   failure: Failure,
 }).annotateMerge(Lookup);
 
