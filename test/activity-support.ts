@@ -158,7 +158,7 @@ export const say = (
   );
 
 export const takeAll = (address: string, session = sid(address)) =>
-  Effect.flatMap(Bus.Bus, (bus) => takeMail(bus, address, session));
+  Effect.flatMap(BusFixture, (bus) => takeMail(bus, address, session));
 
 /**
  * A session owning `target` and its sentinel, with `sender` to send from. Join `target`
@@ -177,7 +177,7 @@ export const withSentinel = (target: string, sender: string) =>
  */
 export const rung = (target: string, sender: string, fresh = false) =>
   Effect.gen(function* () {
-    const bus = yield* Bus.Bus;
+    const bus = yield* BusFixture;
     const sentinel = sentinelFor(target);
     yield* say(sender, [sentinel], "probe");
     const found = yield* bus.wake(sid(target), 30, fresh);

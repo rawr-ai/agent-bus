@@ -134,7 +134,7 @@ const send = (runtime: Machine, to: string, body: string) =>
   );
 
 const take = (runtime: Machine, session = owner, limit?: number) =>
-  runtime.runPromise(Effect.flatMap(Bus.Bus, (bus) => takeMail(bus, inbox, session, limit)));
+  runtime.runPromise(Effect.flatMap(BusFixture, (bus) => takeMail(bus, inbox, session, limit)));
 
 test(
   "a bounded mailbox reads past a proved large registration but not an unwitnessed carrier",
@@ -263,7 +263,7 @@ test(
 
       carrierRanges.length = 0;
       const readId = Bun.randomUUIDv7();
-      const operation = Effect.flatMap(Bus.Bus, (bus) =>
+      const operation = Effect.flatMap(BusFixture, (bus) =>
         makeMailboxReader(bus.mailbox).read({ address: inbox, session: owner, readId })
       );
       const first = await a.runPromise(operation);
@@ -413,7 +413,7 @@ test(
       expect(afterJoin.current).toEqual(afterAck.current);
 
       const rejected = await a.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) => Effect.flip(takeMail(bus, inbox, owner)))
+        Effect.flatMap(BusFixture, (bus) => Effect.flip(takeMail(bus, inbox, owner)))
       );
       expect(rejected._tag).toBe("NotOwner");
       expect((await mailbox(b)).current).toEqual(afterAck.current);
@@ -557,7 +557,7 @@ test(
       if (next === undefined) throw new Error("The rejoined holding was not observed.");
       expect(runOf(next)).not.toBe(runOf(initial));
       const rejected = await a.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) => Effect.flip(takeMail(bus, inbox, owner)))
+        Effect.flatMap(BusFixture, (bus) => Effect.flip(takeMail(bus, inbox, owner)))
       );
       expect(rejected._tag).toBe("NotJoined");
       expect((await mailbox(b)).current).toEqual(beforeLeave.current);
@@ -727,7 +727,7 @@ test(
       expect(nudges).toBe(0);
       expect(
         await a.runPromise(
-          Effect.flatMap(Bus.Bus, (bus) =>
+          Effect.flatMap(BusFixture, (bus) =>
             Effect.map(
               makeMailboxReader(bus.mailbox).wait({
                 address: inbox,
@@ -823,7 +823,7 @@ test(
       const before = await mailbox(a);
       const beforeHead = await head(a);
       const error = await a.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) => Effect.flip(takeMail(bus, inbox, owner)))
+        Effect.flatMap(BusFixture, (bus) => Effect.flip(takeMail(bus, inbox, owner)))
       );
       expect(["LedgerError", "InvalidQuery"]).toContain(error._tag);
       expect((await mailbox(a)).current).toEqual(before.current);
@@ -878,7 +878,7 @@ for (const indexed of [true, false]) {
         const beforeRead = await head(a);
         for (const limit of [1, undefined]) {
           const error = await a.runPromise(
-            Effect.flatMap(Bus.Bus, (bus) => Effect.flip(takeMail(bus, inbox, owner, limit)))
+            Effect.flatMap(BusFixture, (bus) => Effect.flip(takeMail(bus, inbox, owner, limit)))
           );
           expect(["LedgerError", "InvalidQuery"]).toContain(error._tag);
           expect((await mailbox(a)).current).toEqual(before.current);

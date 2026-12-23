@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import { Bus } from "../src/Bus.ts";
+import { BusFixture } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import {
   acks,
@@ -40,7 +40,7 @@ test("a notified wait queues behind the same writer's read and replays its singl
     await joinSender(runtime);
     await runtime.runPromise(
       Effect.gen(function* () {
-        const bus = yield* Bus;
+        const bus = yield* BusFixture;
         const input = { address: inbox, session: owner, readId };
         const attempted = yield* Deferred.make<void>();
         // Observe only the wait's second pass. Both readers use the writer's real permit.

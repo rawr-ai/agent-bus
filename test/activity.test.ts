@@ -626,7 +626,7 @@ describe("reachable inactivity: Codex delivery", () => {
       Effect.gen(function* () {
         const { waiting, holds, deliver } = yield* setup;
         applied(yield* act(codexAddress, { activity: "inactive", session: thread }));
-        yield* Effect.flatMap(Bus.Bus, (bus) => takeMail(bus, codexAddress, thread));
+        yield* Effect.flatMap(BusFixture, (bus) => takeMail(bus, codexAddress, thread));
         const before = yield* mailboxPosition(codexAddress);
         yield* say(sender, ["*"], "programme");
         yield* say(sender, ["#t"], "topic");
@@ -1092,7 +1092,7 @@ for (const backend of backends) {
       () =>
         run(
           Effect.gen(function* () {
-            const bus = yield* Bus.Bus;
+            const bus = yield* BusFixture;
             yield* heldBetweenPierces;
             expect(bodies(yield* takeMail(bus, x, sid(x), 1))).toEqual(["A"]);
             // C was rung for, but the owner has read since.
@@ -1108,7 +1108,7 @@ for (const backend of backends) {
       () =>
         run(
           Effect.gen(function* () {
-            const bus = yield* Bus.Bus;
+            const bus = yield* BusFixture;
             yield* heldBetweenPierces;
             expect(bodies(yield* takeMail(bus, x, sid(x), 1))).toEqual(["A"]);
             expect(yield* rung(x, y)).toContain(x);

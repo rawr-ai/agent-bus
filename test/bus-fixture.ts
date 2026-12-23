@@ -1,7 +1,11 @@
 import { hostname } from "node:os";
 import { addressPermits } from "@agent-bus/coordination/providers/memory/permits";
 import { Context, Effect, Layer } from "effect";
-import { makeOwnership, makeStanding } from "../services/bus/src/service/model/policy/index.ts";
+import {
+  makeMailboxAccess,
+  makeOwnership,
+  makeStanding,
+} from "../services/bus/src/service/model/policy/index.ts";
 import { makeMembership } from "../services/bus/src/service/modules/membership/model/policy/index.ts";
 import { makeMessaging } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
 import { Bus, makeBus, originFor } from "../src/Bus.ts";
@@ -11,10 +15,13 @@ import { QueryGateway } from "../src/Query.ts";
 
 export type { JoinInput } from "../services/bus/src/service/modules/membership/model/policy/index.ts";
 
-/** Direct tests share ownership and address locks across membership, messaging and the Bus engine. */
+/** Direct tests share ownership and address locks across mailbox, membership, messaging and wake. */
 export class BusFixture extends Context.Service<
   BusFixture,
-  Bus["Service"] & ReturnType<typeof makeMembership> & ReturnType<typeof makeMessaging>
+  Bus["Service"] &
+    ReturnType<typeof makeMembership> &
+    ReturnType<typeof makeMessaging> &
+    Pick<ReturnType<typeof makeMailboxAccess>, "mailbox">
 >()("agent-bus/test/BusFixture") {}
 
 export const layerBus = (
@@ -30,7 +37,8 @@ export const layerBus = (
       const ownership = makeOwnership(installation, ledger);
       const standing = makeStanding(ledger, gateway);
       const locateOrigin = (cwd: string | undefined) => originFor(cwd, hostOf);
-      const bus = makeBus(ownership, standing, ledger, permits);
+      const { mailbox, delivery } = makeMailboxAccess(ownership, ledger, permits);
+      const bus = makeBus(ownership, standing, ledger, permits, delivery);
       const membership = makeMembership(ownership, ledger, permits, locateOrigin);
       const messaging = makeMessaging(
         ownership,
@@ -41,7 +49,7 @@ export const layerBus = (
         storedEntryBytes
       );
       return Context.make(Bus, bus).pipe(
-        Context.add(BusFixture, { ...bus, ...membership, ...messaging })
+        Context.add(BusFixture, { ...bus, ...membership, ...messaging, mailbox })
       );
     })
   );

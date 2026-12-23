@@ -151,7 +151,7 @@ const serve = (
       ),
     take: (address: string) =>
       runtime.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           Effect.map(takeMail(bus, address, sid(address)), (entries) =>
             entries.filter((entry) => entry.kind === "message").map((entry) => entry.id)
           )

@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer } from "effect";
-import * as Bus from "../src/Bus.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
@@ -72,7 +71,7 @@ for (const [idle, recipient] of [
       );
       const read = (owner: typeof upper) =>
         Effect.runPromise(
-          Effect.flatMap(Bus.Bus, (bus) => takeMail(bus, owner.address, owner.session)).pipe(
+          Effect.flatMap(BusFixture, (bus) => takeMail(bus, owner.address, owner.session)).pipe(
             Effect.provide(layer)
           )
         );

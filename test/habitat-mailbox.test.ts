@@ -57,7 +57,12 @@ const writer = requireResource({
 });
 const store = requireResource({ resource: storeResource, reason: "Check durable position" });
 
-type Scenario = ReturnType<typeof queryProof> | "participant" | "membership" | "messaging";
+type Scenario =
+  | ReturnType<typeof queryProof>
+  | "participant"
+  | "membership"
+  | "messaging"
+  | "position";
 
 async function fixture(scenario?: Scenario) {
   const query = typeof scenario === "object" ? scenario : undefined;
@@ -90,6 +95,7 @@ async function fixture(scenario?: Scenario) {
   const stopping = Deferred.makeUnsafe<void>();
   const codex = fakeCodex();
   let blockQueue = false;
+  let disagreeOnCommit = false;
   const native = codexProvider(undefined, () => ({
     daemon: codex.daemon,
     openQueue: codex.openQueue.pipe(
@@ -131,6 +137,8 @@ async function fixture(scenario?: Scenario) {
       );
       return Ledger.of({
         ...ledger,
+        sourceCommitAt: (cut) =>
+          disagreeOnCommit ? Effect.succeed(pin.commit) : ledger.sourceCommitAt(cut),
         // Control the first two signals. Only the actual change feed can trigger the last pass.
         changes: Stream.unwrap(
           Effect.gen(function* () {
@@ -204,6 +212,37 @@ async function fixture(scenario?: Scenario) {
         const owner = clients.bus.withInvocation({ invocation: { actor: "interactive" } });
         const ledger = Context.get(resources.get(store).context, Ledger);
         yield* Deferred.await(initial);
+        if (scenario === "position") {
+          const holder = { address: inbox, session: sessionFor(inbox) };
+          const joined = yield* owner.membership.join({
+            ...holder,
+            runtime: "other",
+            cwd: "/repo",
+          });
+          const { cut } = yield* ledger.presenceAt();
+          expect(cut.head).toBeGreaterThan(joined.cursor);
+          expect((yield* owner.mailbox.read(holder)).messages).toEqual([]);
+
+          const observer = clients.bus.withInvocation({ invocation: { actor: "interactive" } });
+          // Only the independent commit check disagrees. The tip still advertises the same CID.
+          disagreeOnCommit = true;
+          expect(yield* Effect.flip(observer.wake.observeWake(holder))).toMatchObject({
+            code: "LEDGER_ERROR",
+            message: expect.stringContaining("native commit"),
+          });
+          disagreeOnCommit = false;
+          expect(yield* observer.wake.observeWake(holder)).toMatchObject({
+            ready: false,
+            news: false,
+            observationCut: cut,
+          });
+          expect(yield* ledger.end).toBe(cut.head);
+          expect(yield* ledger.mailboxAt(inbox, cut)).toMatchObject({
+            status: "FOUND",
+            position: joined.cursor,
+          });
+          return;
+        }
         if (scenario === "membership") {
           const member = {
             address: inbox,
@@ -712,6 +751,11 @@ async function exercise(scenario?: Scenario) {
   }
   return { events, codex };
 }
+
+test("Habitat wake observation reconfirms the owner's empty scan before reporting no mail", async () => {
+  const { events } = await exercise("position");
+  expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
+}, 30_000);
 
 test("Habitat requires the latest join for takeover and commits replay with the new owner", async () => {
   const { events } = await exercise("membership");
