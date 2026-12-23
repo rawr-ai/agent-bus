@@ -8,9 +8,9 @@ import { router } from "./service/router";
 
 export { type Contract, contract };
 export type Client = RouterContractClient<Contract>;
-type CreateClientOptions = Pick<Context, "deps"> & { invocation?: Context["invocation"] };
+type CreateClientOptions = Pick<Context, "deps"> & { invocation: Context["invocation"] };
 
-function context({ deps, invocation = {} }: CreateClientOptions): Context {
+function context({ deps, invocation }: CreateClientOptions): Context {
   return { deps, scope: {}, config: {}, invocation, provided: {} };
 }
 

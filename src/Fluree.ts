@@ -1449,17 +1449,20 @@ export const layerFluree = (
         }).pipe(Effect.withSpan("Ledger.admit"));
 
       // Each (re)connection wakes readers once, since commits may have landed while disconnected.
-      const events = HttpClientResponse.stream(
-        // The event stream needs no Authorization header; strip it even from ambient options.
+      const events = Stream.unwrap(
+        // Open first. A hint before HTTP admission misses commits during connection setup.
         execute("events_open", HttpClientRequest.get(`${api}/events?ledger=${ledger}`)).pipe(
-          withRequestOrigin("provider_events")
+          withRequestOrigin("provider_events"),
+          Effect.map((response) =>
+            response.stream.pipe(
+              Stream.decodeText(),
+              Stream.pipeThroughChannel(Sse.decode()),
+              Stream.map((): void => undefined),
+              Stream.prepend([undefined])
+            )
+          )
         )
       ).pipe(
-        Stream.scoped,
-        Stream.decodeText(),
-        Stream.pipeThroughChannel(Sse.decode()),
-        Stream.map((): void => undefined),
-        Stream.prepend([undefined]),
         Stream.concat(Stream.fail(new LedgerError({ message: "Fluree event stream closed" }))),
         Stream.tapError(() => Effect.logWarning("Fluree events disconnected, reconnecting")),
         Stream.retry(Schedule.spaced(RECONNECT_INTERVAL)),

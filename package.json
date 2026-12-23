@@ -48,6 +48,7 @@
   },
   "dependencies": {
     "@agent-bus/bus": "workspace:*",
+    "@agent-bus/store": "workspace:*",
     "@effect/platform-bun": "4.2.1",
     "@habitat-ai/sdk": "0.22.1",
     "@orpc/client": "1.16.1",

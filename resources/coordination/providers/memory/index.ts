@@ -18,7 +18,7 @@ export const memoryProvider = defineRuntimeProvider({
     return providerFx.acquireRelease({
       acquire: makeBus(installation).pipe(
         Effect.provide(context),
-        Effect.map((bus) => ({ bus }))
+        Effect.map((bus) => ({ bus, holds: new Map() }))
       ),
       release: () => Effect.void,
     });

@@ -1,0 +1,5 @@
+{
+  "name": "@agent-bus/native",
+  "projectType": "library",
+  "tags": ["type:resource", "layer:resource-contract", "resource:native"]
+}
