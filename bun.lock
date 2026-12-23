@@ -7,7 +7,9 @@
       "dependencies": {
         "@agent-bus/app": "workspace:*",
         "@agent-bus/bus": "workspace:*",
+        "@agent-bus/pages": "workspace:*",
         "@agent-bus/store": "workspace:*",
+        "@agent-bus/viewer": "workspace:*",
         "@effect/platform-bun": "4.2.1",
         "@habitat-ai/sdk": "0.22.1",
         "@orpc/client": "1.16.1",
@@ -78,6 +80,13 @@
         "effect": "4.2.1",
       },
     },
+    "resources/pages": {
+      "name": "@agent-bus/pages",
+      "dependencies": {
+        "@habitat-ai/sdk": "0.22.1",
+        "effect": "4.2.1",
+      },
+    },
     "resources/store": {
       "name": "@agent-bus/store",
       "dependencies": {
@@ -120,6 +129,19 @@
         "typebox": "1.4.9",
       },
     },
+    "services/viewer": {
+      "name": "@agent-bus/viewer",
+      "dependencies": {
+        "@agent-bus/pages": "workspace:*",
+        "@habitat-ai/sdk": "0.22.1",
+        "@orpc/client": "2.0.0-beta.54",
+        "@orpc/contract": "2.0.0-beta.54",
+        "@orpc/effect": "2.0.0-beta.54",
+        "@orpc/server": "2.0.0-beta.54",
+        "effect": "4.2.1",
+        "typebox": "1.4.9",
+      },
+    },
   },
   "trustedDependencies": [
     "@getgrit/cli",
@@ -138,6 +160,8 @@
 
     "@agent-bus/native": ["@agent-bus/native@workspace:resources/native"],
 
+    "@agent-bus/pages": ["@agent-bus/pages@workspace:resources/pages"],
+
     "@agent-bus/participant": ["@agent-bus/participant@workspace:services/participant"],
 
     "@agent-bus/plugin-participant": ["@agent-bus/plugin-participant@workspace:plugins/cli/topics/bus"],
@@ -145,6 +169,8 @@
     "@agent-bus/store": ["@agent-bus/store@workspace:resources/store"],
 
     "@agent-bus/upstream": ["@agent-bus/upstream@workspace:resources/upstream"],
+
+    "@agent-bus/viewer": ["@agent-bus/viewer@workspace:services/viewer"],
 
     "@babel/code-frame": ["@babel/code-frame@7.29.7", "", { "dependencies": { "@babel/helper-validator-identifier": "^7.29.7", "js-tokens": "^4.0.0", "picocolors": "^1.1.1" } }, "sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm/malLQFN/YQgO48wCj0Kxa3sEHJvPVFg7siR+qRInwXd2qhQKw=="],
 
@@ -1510,6 +1536,10 @@
 
     "@agent-bus/plugin-participant/@orpc/client": ["@orpc/client@2.0.0-beta.54", "", { "dependencies": { "@orpc/shared": "2.0.0-beta.54", "@standard-server/core": "~0.16.0", "@standard-server/fetch": "~0.16.0", "@standard-server/peer": "~0.16.0" } }, "sha512-SRf5jLlKWhMZZynNk8W4EDHu5g3vyjI3FcOl5ffRHHV39cpbuF63xHHQwssnS6Wcw5n297EcaFKHHIcC4EbpNQ=="],
 
+    "@agent-bus/viewer/@orpc/client": ["@orpc/client@2.0.0-beta.54", "", { "dependencies": { "@orpc/shared": "2.0.0-beta.54", "@standard-server/core": "~0.16.0", "@standard-server/fetch": "~0.16.0", "@standard-server/peer": "~0.16.0" } }, "sha512-SRf5jLlKWhMZZynNk8W4EDHu5g3vyjI3FcOl5ffRHHV39cpbuF63xHHQwssnS6Wcw5n297EcaFKHHIcC4EbpNQ=="],
+
+    "@agent-bus/viewer/@orpc/server": ["@orpc/server@2.0.0-beta.54", "", { "dependencies": { "@orpc/client": "2.0.0-beta.54", "@orpc/contract": "2.0.0-beta.54", "@orpc/shared": "2.0.0-beta.54", "@standard-server/aws-lambda": "~0.16.0", "@standard-server/core": "~0.16.0", "@standard-server/fastify": "~0.16.0", "@standard-server/fetch": "~0.16.0", "@standard-server/node": "~0.16.0", "@standard-server/peer": "~0.16.0", "cookie": "^2.0.1" }, "peerDependencies": { "crossws": ">=0.3.4", "fastify": ">=5.6.1" }, "optionalPeers": ["crossws", "fastify"] }, "sha512-7tk+0TT4J0zgw4/BWp+9dl/eoegmDnEG77zWziaDsQriM3YeQAwMfXHhKmyZ+8dZaTTDzXPn0gmLE+dcMG/Tow=="],
+
     "@babel/core/semver": ["semver@6.3.1", "", { "bin": { "semver": "bin/semver.js" } }, "sha512-BR7VvDCVHO+q2xBEWskxS6DJE1qRnb7DxzUrogb71CWoSficBxYsiAGd+Kl0mmq/MprG9yArRkyrQxTO6XjMzA=="],
 
     "@babel/helper-compilation-targets/lru-cache": ["lru-cache@5.1.1", "", { "dependencies": { "yallist": "^3.0.2" } }, "sha512-KpNARQA3Iwv+jTA0utUVVbrh+Jlrr1Fv0e56GGzAFOXN7dk/FviaDW8LHmK52DlcH4WP2n6gI8vN1aesBFgo9w=="],
@@ -1703,6 +1733,8 @@
     "@agent-bus/bus/@orpc/server/cookie": ["cookie@2.0.2", "", {}, "sha512-SL0cVuEdETEp7pN0FuZb01toc3vnODEfVUCooxG1SJN0yIirh7JMb9X9bvfCFf0vzzbT68RdbKDHYTiWy7a7iw=="],
 
     "@agent-bus/participant/@orpc/server/cookie": ["cookie@2.0.2", "", {}, "sha512-SL0cVuEdETEp7pN0FuZb01toc3vnODEfVUCooxG1SJN0yIirh7JMb9X9bvfCFf0vzzbT68RdbKDHYTiWy7a7iw=="],
+
+    "@agent-bus/viewer/@orpc/server/cookie": ["cookie@2.0.2", "", {}, "sha512-SL0cVuEdETEp7pN0FuZb01toc3vnODEfVUCooxG1SJN0yIirh7JMb9X9bvfCFf0vzzbT68RdbKDHYTiWy7a7iw=="],
 
     "@babel/helper-compilation-targets/lru-cache/yallist": ["yallist@3.1.1", "", {}, "sha512-a4UGQaWPH59mOXUYnAG2ewncQS4i4F43Tv3JoAM+s2VDAmS9NsK8GpDMLrCHPksFT7h3K6TOoUNn2pb7RoXx4g=="],
 

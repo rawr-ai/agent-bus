@@ -62,13 +62,18 @@ try {
     ...rootFiles,
     "src",
     "viewer",
+    "services/viewer",
+    "resources/pages",
     "test",
     "tests",
     "scripts",
     "stories",
     ".storybook",
   ]) {
-    await cp(join(source, name), join(sandbox, name), { recursive: true });
+    await cp(join(source, name), join(sandbox, name), {
+      recursive: true,
+      filter: (path) => !path.endsWith("/node_modules"),
+    });
   }
   await symlink(join(source, "node_modules"), join(sandbox, "node_modules"), "dir");
   const target = ["run", "agent-bus:viewer-build", "--output-style=static"];
@@ -113,6 +118,15 @@ try {
   await Bun.write(schemaPath, schema);
   await Bun.write(argsPath, `${args}\n// shared arguments unit sentinel\n`);
   await expectRun("shared history args invalidate units", unitTarget, "miss");
+  const projectionPath = join(
+    sandbox,
+    "services/viewer/src/service/modules/observations/model/policy/projection.ts"
+  );
+  await Bun.write(
+    projectionPath,
+    (await Bun.file(projectionPath).text()) + "\n// service projection sentinel\n"
+  );
+  await expectRun("service projection invalidates units", unitTarget, "miss");
   // bunfig.toml preloads this into every bun test run, the units included.
   const preloadPath = join(sandbox, "test/preload.ts");
   const preload = await Bun.file(preloadPath).text();

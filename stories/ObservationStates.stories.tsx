@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, userEvent, waitFor, within } from "storybook/test";
+import { projectThread } from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
 import { PRESENCE_TREE_ENTRIES, presenceTreePage } from "../test/presence-tree";
 import type { ViewerClient } from "../viewer/shared/client-types";
 import type {
@@ -9,7 +10,6 @@ import type {
   ThreadInput,
   ThreadObservation,
 } from "../viewer/shared/public";
-import { projectThread } from "../viewer/shared/public";
 import { App } from "../viewer/src/App";
 import { formatTime } from "../viewer/src/Text";
 import { enterValue } from "./enter-value";

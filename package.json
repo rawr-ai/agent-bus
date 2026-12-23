@@ -49,6 +49,8 @@
   "dependencies": {
     "@agent-bus/app": "workspace:*",
     "@agent-bus/bus": "workspace:*",
+    "@agent-bus/pages": "workspace:*",
+    "@agent-bus/viewer": "workspace:*",
     "@agent-bus/store": "workspace:*",
     "@effect/platform-bun": "4.2.1",
     "@habitat-ai/sdk": "0.22.1",

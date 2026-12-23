@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "provider-pages-loopback"
+ownerProject = "provider-pages-loopback"
+blueprint = "provider"
+blueprintVersion = 1
+
+[roots]
+project = "resources/pages/providers/loopback"
+
+[selections]

@@ -3,6 +3,7 @@
 // real bus are covered where they are built.
 import { describe, expect, test } from "bun:test";
 import { Effect, Exit, Schema } from "effect";
+import { projectInvestigationPage } from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
 import { history } from "../src/catalogue.ts";
 import { HistoryArgs } from "../src/history-args.ts";
 import { QueryGateway } from "../src/Query.ts";
@@ -16,7 +17,6 @@ import {
   type InvestigationReference,
   isSupportedContinuation,
   MAX_CONTINUATION_LENGTH,
-  projectInvestigationPage,
 } from "../viewer/shared/public.ts";
 
 const FAILED = "Public observation rejected";

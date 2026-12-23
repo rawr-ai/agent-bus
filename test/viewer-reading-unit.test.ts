@@ -1,11 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
-  type HistoryInput,
-  type PublicMessage,
   projectHistory,
   projectThread,
-  type Snapshot,
-} from "../viewer/shared/public";
+} from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
+import { type HistoryInput, type PublicMessage, type Snapshot } from "../viewer/shared/public";
 import type { ConversationContext } from "../viewer/src/features/conversations/model";
 import {
   EMPTY_READING_SNAPSHOT,

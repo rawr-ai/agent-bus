@@ -48,6 +48,7 @@
       "inputs": [
         "toolchain",
         "{workspaceRoot}/viewer/shared/**/*.ts",
+        "{workspaceRoot}/services/viewer/src/service/modules/observations/model/policy/projection.ts",
         "{workspaceRoot}/src/history-args.ts",
         "{workspaceRoot}/src/catalogue.ts",
         "{workspaceRoot}/src/domain.ts",
@@ -119,6 +120,8 @@
       "inputs": [
         "toolchain",
         "{workspaceRoot}/viewer/**/*",
+        "{workspaceRoot}/services/viewer/**/*",
+        "{workspaceRoot}/resources/pages/**/*",
         "{workspaceRoot}/src/history-args.ts",
         "{workspaceRoot}/scripts/build-viewer.ts",
         "{workspaceRoot}/tsconfig.json"
@@ -133,6 +136,7 @@
       "inputs": [
         "toolchain",
         "ui",
+        "{workspaceRoot}/services/viewer/src/service/modules/observations/model/policy/projection.ts",
         "{workspaceRoot}/stories/**/*",
         "{workspaceRoot}/.storybook/**/*",
         "{workspaceRoot}/vite.config.*",

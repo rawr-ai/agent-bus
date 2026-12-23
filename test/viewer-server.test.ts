@@ -1,11 +1,18 @@
 import { heapStats } from "bun:jsc";
 import { expect, test } from "bun:test";
+import { connect } from "@agent-bus/pages/providers/loopback";
+import { createClient } from "@agent-bus/viewer/client";
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
-import { Context, Effect, Exit, Layer, Schema, Scope } from "effect";
+import { Context, Effect, Exit, Layer, ManagedRuntime, Option, Schema, Scope } from "effect";
 import { createViewer } from "../viewer/server/host.ts";
 import { ViewerPortInUse } from "../viewer/server/port.ts";
-import { MAX_MESSAGE_BYTES, ObservationReader, readerLayer } from "../viewer/server/reader.ts";
+import {
+  MAX_MESSAGE_BYTES,
+  makeObservations,
+  ObservationReader,
+  readerLayer,
+} from "../viewer/server/reader.ts";
 import type { ViewerClient } from "../viewer/shared/client-types.ts";
 import { failureFromStatus } from "../viewer/src/observation-resource.ts";
 
@@ -692,6 +699,88 @@ test("cancelling a read during its second page aborts that page, starts no third
     await fixture.close();
   }
 });
+
+test("cancelling page two frees a shared viewer permit for a direct Habitat read", async () => {
+  const fixture = setup(5000);
+  const scope = await Effect.runPromise(Scope.make());
+  let viewer: ReturnType<typeof createViewer> | undefined;
+  const controller = new AbortController();
+  try {
+    const options = { busPort: fixture.busPort, timeoutMillis: 5000 };
+    const pages = await Effect.runPromise(
+      connect(options).pipe(Effect.provideService(Scope.Scope, scope))
+    );
+    viewer = createViewer({
+      ...options,
+      port: 0,
+      assets: new Map(),
+      runtime: ManagedRuntime.make(Layer.succeed(ObservationReader, makeObservations(pages))),
+    });
+    const browser: ViewerClient = createORPCClient(
+      new RPCLink({ url: new URL("/rpc", viewer.url) })
+    );
+
+    fixture.mode("gated");
+    const paged = browser.history({ limit: 50 }, { signal: controller.signal }).then(
+      () => "observed",
+      () => "cancelled"
+    );
+    expect(await callsReach(fixture, 1)).toBe(1);
+    fixture.release();
+    expect(await callsReach(fixture, 2)).toBe(2);
+    const args = { direction: "backward", limit: 50 };
+    expect(fixture.calls[1]).toEqual({
+      name: "bus_run_query",
+      arguments: { name: "history", args, cursor: "page-2" },
+    });
+    fixture.mode("hang");
+    const others = Promise.allSettled(Array.from({ length: 7 }, () => browser.peers({})));
+    expect(await callsReach(fixture, 9)).toBe(9);
+    expect(
+      Option.isNone(await Effect.runPromise(pages.permits.withPermitsIfAvailable(1)(Effect.void)))
+    ).toBe(true);
+
+    // Bypass the HTTP host's own eight slots. Observe the local read actually
+    // trying to enter the same semaphore before we interrupt the browser.
+    const attempted = Promise.withResolvers<number>();
+    const acquire = pages.permits.withPermits.bind(pages.permits);
+    pages.permits.withPermits = (count) => (read) =>
+      Effect.suspend(() => {
+        attempted.resolve(count);
+        return acquire(count)(read);
+      });
+    fixture.mode("normal");
+    const local = createClient({ deps: { pages } }).observations.history({ limit: 1 });
+    expect(await Promise.race([attempted.promise, local.then(() => 0)])).toBe(1);
+    expect(fixture.calls).toHaveLength(9);
+    controller.abort();
+    expect(await paged).toBe("cancelled");
+    expect(await local).toMatchObject({
+      messages: [{ id: message.id }],
+      snapshot: { ledger: LEDGER, t: AT },
+    });
+    // A released permit and the upstream socket's abort arrive independently.
+    for (let attempt = 0; attempt < 250 && fixture.abortCount() < 1; attempt++) await Bun.sleep(2);
+    expect(fixture.abortCount()).toBe(1);
+    fixture.release();
+    for (const result of await others)
+      expect(result).toMatchObject({
+        status: "fulfilled",
+        value: { peers: [{ address: peer.address }] },
+      });
+    expect(fixture.methods).toEqual([
+      "server/discover",
+      "tools/list",
+      ...Array(10).fill("tools/call"),
+    ]);
+  } finally {
+    controller.abort();
+    fixture.release();
+    await viewer?.close();
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+    await fixture.close();
+  }
+}, 10_000);
 
 test("a response body of exactly the byte cap is read, and one byte more is refused", async () => {
   const fixture = setup();

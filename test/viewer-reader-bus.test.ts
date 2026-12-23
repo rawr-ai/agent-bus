@@ -4,6 +4,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import { connect } from "@agent-bus/pages/providers/loopback";
+import { createClient } from "@agent-bus/viewer/client";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -13,6 +15,7 @@ import { RPCLink } from "@orpc/client/fetch";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import * as Bus from "../src/Bus.ts";
+import { CATALOGUE_VERSION } from "../src/catalogue.ts";
 import { Message, MessageJson } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { PROCESS_POLICY } from "../src/RankedSelections.ts";
@@ -134,6 +137,46 @@ test("history from the real bus is projected in order with its public fields onl
     },
   ]);
   expect(JSON.stringify(observation)).not.toContain(marker);
+});
+
+test("the viewer service exposes only public observations at the requested cut", async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const pages = yield* connect({ busPort });
+        const client = createClient({ deps: { pages } }).observations;
+        yield* Effect.promise(async (signal) => {
+          const history = await client.history({ limit: 200 }, { signal });
+          const { ledger, t } = history.snapshot;
+          const peers = await client.peers({}, { signal });
+          const thread = await client.thread({ ledger, t, id: sent.reply }, { signal });
+          const reference = {
+            name: "history" as const,
+            catalogueVersion: CATALOGUE_VERSION,
+            ledger,
+            t,
+            criteria: {
+              participants: ["codex/reviewer"],
+              kinds: ["message"] as const,
+              direction: "forward" as const,
+            },
+          };
+          const page = await client.investigationPage({ reference }, { signal });
+          expect(history.messages.map((m) => m.id)).toEqual([sent.root, sent.reply, sent.other]);
+          expect(peers.peers.map((peer) => peer.address).sort()).toEqual([
+            "claude/lead",
+            "codex/reviewer",
+          ]);
+          expect(thread.messages.map((m) => m.id)).toEqual([sent.root, sent.reply]);
+          expect(page.entries.map((e) => e.message.id)).toEqual([sent.reply]);
+          expect(JSON.stringify({ history, peers, thread, page })).not.toContain(marker);
+          await expect(
+            client.investigationPage({ reference: { ...reference, ledger: "another" } }, { signal })
+          ).rejects.toMatchObject({ code: "IDENTITY_MISMATCH", data: { field: "ledger" } });
+        });
+      })
+    )
+  );
 });
 
 test("search and exact participant criteria reach the real bus unchanged", async () => {

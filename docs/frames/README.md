@@ -63,6 +63,7 @@ Oldest first. "Superseded by" says what later changed; the frame itself keeps it
 | [Habitat participants](habitat-participants.md) | 2026-12-23 | Project the complete tool catalogue and carry unread mail through takeover and wake. | — | [Interfaces](../architecture/interfaces.md), [delivery](../architecture/delivery.md) |
 | [Habitat CLI](habitat-cli.md) | 2026-12-23 | Select a participant process for four shell commands and keep the store in the resident writer. | — | [Interfaces](../architecture/interfaces.md) |
 | [Habitat writer](habitat-writer.md) | 2026-12-23 | Run the resident writer through Habitat and drain idle waits before release. | — | [Delivery](../architecture/delivery.md), [interfaces](../architecture/interfaces.md) |
+| [Habitat viewer](habitat-viewer.md) | 2026-12-23 | Share one read-only connection and keep public projection in the observation service. | — | [Viewer](../architecture/viewer.md) |
 
 The [public-query-containment](public-query-containment.md) frame (2026-11-01) records the temporary withdrawal of `bus_query`, following [bus-design-query](bus-design-query.md)'s separate response projection. It supersedes earlier promises of a working public SELECT, not the stored representation or delivery design. [turnaround-query-design](turnaround-query-design.md) retires the refusal it introduced. Current owners: [interfaces](../architecture/interfaces.md#bus_query), [connections](../architecture/connections.md), [Fluree](../platforms/fluree.md) and [deploy](../runbooks/deploy-checks.md#query-tools).
 
