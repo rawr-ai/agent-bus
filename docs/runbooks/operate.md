@@ -210,6 +210,14 @@ A job stopped with `bootout` should load again at your next login, since its pli
 
 4. If startup, authentication, delivery or history fails, restore the saved config and repeat the Fluree restart and checks. Use the current store with the restored config. See [Fluree recovery](recover.md#fluree-is-down-or-unreachable) if the provider stays unavailable.
 
+## Trace the local writer
+
+Use a trusted loopback collector. It can see operation timing and failures. Keep its listener and storage private. The writer sends traces only. *Rehearsed 2026-12-23* with a disposable writer and HTTP collector, including an unresponsive collector at shutdown.
+
+1. Confirm that the local collector accepts OTLP/HTTP JSON at `/v1/traces`. For example, with a listener on port 14318, run `curl -fsS -H 'Content-Type: application/json' -d '{"resourceSpans":[]}' http://127.0.0.1:14318/v1/traces`. Expect HTTP success. This empty request checks admission only.
+2. Set the top-level [writerTracePort](../architecture/interfaces.md) in the installation's `config.json` to the numeric listener port, preserving other fields and file permissions. Follow the restart procedure above or apply it with the next writer deployment. Remove the field and restart to disable.
+3. After ordinary traffic, filter stored traces by `service.name=agent-bus`, the active build in `service.version` and `habitat.process.role=writer`. Check a recent `service.operation` span with an expected `rpc.method`, duration and status. A new writer gets a fresh `service.instance.id`. Verify Bus health separately. A trace cannot establish that a mailbox receipt committed.
+
 ## Count Fluree requests for one window
 
 Use this when process CPU or network traffic persists between writes and you need to identify which Agent Bus operations are sending requests. Choose a two-minute window for a short check or a [35-minute window](#count-short-bursts-over-35-minutes) to catch intermittent bursts. Both are off by default.

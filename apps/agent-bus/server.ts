@@ -12,6 +12,7 @@ import { RELEASE } from "../../src/version.ts";
 import { app } from "./agent-bus.app";
 import { processes } from "./runtime/processes";
 import { type WriterStore, writerProfile } from "./runtime/profiles/writer";
+import { writerTelemetry } from "./runtime/telemetry";
 import { localHost } from "./src/local-host";
 
 // A failed scan can recover on the next tick. A terminated driver cannot.
@@ -33,7 +34,12 @@ const supervise = (started: StartedProcess) =>
 
 // Habitat owns cancellation until activation. Keep the original promise
 // so a late handle still has an owner to stop it.
-const launch = (port: number, codex: string | undefined, store: WriterStore) => {
+const launch = (
+  port: number,
+  codex: string | undefined,
+  store: WriterStore,
+  tracePort?: unknown
+) => {
   const drain = Deferred.makeUnsafe<void>();
   const entrypoint = defineEntrypoint({
     id: "server",
@@ -51,7 +57,7 @@ const launch = (port: number, codex: string | undefined, store: WriterStore) => 
   const owner = new AbortController();
   const pending = startApp(entrypoint, {
     signal: owner.signal,
-    sources: { appRoot: import.meta.dir },
+    sources: { appRoot: import.meta.dir, memory: { telemetry: writerTelemetry(tracePort) } },
     integrations: [
       { surface: "server/mcp", harness: localHost(port, drain) },
       { surface: "server/local", harness: createLocalHarness({ id: "local" }) },
@@ -61,9 +67,14 @@ const launch = (port: number, codex: string | undefined, store: WriterStore) => 
   return { pending, drain, owner };
 };
 
-export const run = (port: number, codex: string | undefined, store: WriterStore) =>
+export const run = (
+  port: number,
+  codex: string | undefined,
+  store: WriterStore,
+  tracePort?: unknown
+) =>
   Effect.acquireUseRelease(
-    Effect.sync(() => launch(port, codex, store)),
+    Effect.sync(() => launch(port, codex, store, tracePort)),
     ({ pending }) => Effect.tryPromise(() => pending).pipe(Effect.flatMap(supervise)),
     ({ pending, drain, owner }, exit) =>
       Effect.promise(async () => {

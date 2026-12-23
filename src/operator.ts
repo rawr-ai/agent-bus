@@ -50,11 +50,12 @@ export const serve = (input: { readonly codex: Option.Option<string> }, port: nu
       Effect.provideService(FileSystem.FileSystem, fs)
     );
     if (requestSummary) yield* Effect.forkScoped(requestSummary.report);
-    return yield* run(port, Option.getOrUndefined(input.codex), [
-      serving.binding,
-      existing,
-      verify,
-    ]).pipe(
+    return yield* run(
+      port,
+      Option.getOrUndefined(input.codex),
+      [serving.binding, existing, verify],
+      serving.writerTracePort
+    ).pipe(
       Effect.catchTag("UnknownError", ({ cause: error }) => {
         if (
           error instanceof LedgerError ||
