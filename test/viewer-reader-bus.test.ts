@@ -15,7 +15,6 @@ import { RPCLink } from "@orpc/client/fetch";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { createViewer } from "../apps/viewer/web.ts";
-import * as Bus from "../src/Bus.ts";
 import { CATALOGUE_VERSION } from "../src/catalogue.ts";
 import { Message, MessageJson } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
@@ -239,7 +238,7 @@ test("a conversation is the reply tree read at the explicit commit it was opened
   expect(before.complete).toBe(true);
   expect(JSON.stringify(before)).not.toContain(marker);
   const late = await bus.runPromise(
-    Effect.flatMap(Bus.Bus, (b) =>
+    Effect.flatMap(BusFixture, (b) =>
       b.publish({
         from: "claude/lead",
         session: marker,

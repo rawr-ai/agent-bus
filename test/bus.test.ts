@@ -4192,7 +4192,7 @@ describe("claude wake", () => {
         yield* bus.join({ address, runtime, session: sid(address), cwd: process.cwd() });
       }
     });
-  const send = (bus: Bus.Bus["Service"], body: string, to = "claude/a") =>
+  const send = (bus: BusFixture["Service"], body: string, to = "claude/a") =>
     bus.publish({ from: "codex/b", session: sid("codex/b"), to: [to], body });
   const nothing = { addresses: [], owns: true, superseded: false };
   // The timeout bounds the whole call, its first look included: long enough for that look,

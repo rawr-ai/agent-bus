@@ -102,8 +102,10 @@ const resultNames = new Set(tools.flatMap(resultFieldsOf));
  */
 const busSource = "src/Bus.ts";
 const mailboxReaderSource = "services/bus/src/service/modules/mailbox/model/policy/reader.ts";
-const membershipSources = [
+const participantSources = [
   "services/bus/src/service/model/policy/ownership.ts",
+  "services/bus/src/service/modules/messaging/model/policy/publish.ts",
+  "services/bus/src/service/modules/messaging/model/policy/activity.ts",
   "services/bus/src/service/modules/membership/model/policy/membership.ts",
   "services/bus/src/service/modules/membership/model/policy/orientation.ts",
 ];
@@ -125,7 +127,7 @@ const SOURCES = (() => {
     "message-carrier",
     "mailbox-read",
   ].map((file) => `src/${file}.ts`);
-  const sources = [...rootFiles, mailboxReaderSource, ...membershipSources].map((file) =>
+  const sources = [...rootFiles, mailboxReaderSource, ...participantSources].map((file) =>
     read(file).replaceAll('\\"', '"')
   );
   const constants = new Map(
@@ -631,8 +633,8 @@ describe("refusals quote the code", () => {
     expect(missing).toEqual([]);
   });
 
-  test("every engine, membership and mailbox refusal literal has a row in interfaces.md", () => {
-    const lines = [busSource, ...membershipSources].flatMap((file) => read(file).split("\n"));
+  test("every engine, participant and mailbox refusal literal has a row in interfaces.md", () => {
+    const lines = [busSource, ...participantSources].flatMap((file) => read(file).split("\n"));
     const help = lines[lines.findIndex((line) => line.startsWith("const sessionHelp =")) + 1] ?? "";
     const mailboxLines = read(mailboxReaderSource).split("\n");
     const literals = [

@@ -1,8 +1,9 @@
 import { hostname } from "node:os";
 import { addressPermits } from "@agent-bus/coordination/providers/memory/permits";
 import { Context, Effect, Layer } from "effect";
-import { makeOwnership } from "../services/bus/src/service/model/policy/index.ts";
+import { makeOwnership, makeStanding } from "../services/bus/src/service/model/policy/index.ts";
 import { makeMembership } from "../services/bus/src/service/modules/membership/model/policy/index.ts";
+import { makeMessaging } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
 import { Bus, makeBus, originFor } from "../src/Bus.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { MAX_STORED_ENTRY_BYTES } from "../src/message-carrier.ts";
@@ -10,10 +11,10 @@ import { QueryGateway } from "../src/Query.ts";
 
 export type { JoinInput } from "../services/bus/src/service/modules/membership/model/policy/index.ts";
 
-/** Direct tests can exercise membership and the Bus engine under the same address locks. */
+/** Direct tests share ownership and address locks across membership, messaging and the Bus engine. */
 export class BusFixture extends Context.Service<
   BusFixture,
-  Bus["Service"] & ReturnType<typeof makeMembership>
+  Bus["Service"] & ReturnType<typeof makeMembership> & ReturnType<typeof makeMessaging>
 >()("agent-bus/test/BusFixture") {}
 
 export const layerBus = (
@@ -27,10 +28,20 @@ export const layerBus = (
       const gateway = yield* QueryGateway;
       const permits = addressPermits();
       const ownership = makeOwnership(installation, ledger);
-      const bus = makeBus(ownership, hostOf, storedEntryBytes)(ledger, gateway, permits);
-      const membership = makeMembership(ownership, ledger, permits, (cwd) =>
-        originFor(cwd, hostOf)
+      const standing = makeStanding(ledger, gateway);
+      const locateOrigin = (cwd: string | undefined) => originFor(cwd, hostOf);
+      const bus = makeBus(ownership, standing, ledger, permits);
+      const membership = makeMembership(ownership, ledger, permits, locateOrigin);
+      const messaging = makeMessaging(
+        ownership,
+        ledger,
+        permits,
+        standing,
+        locateOrigin,
+        storedEntryBytes
       );
-      return Context.make(Bus, bus).pipe(Context.add(BusFixture, { ...bus, ...membership }));
+      return Context.make(Bus, bus).pipe(
+        Context.add(BusFixture, { ...bus, ...membership, ...messaging })
+      );
     })
   );

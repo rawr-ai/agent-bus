@@ -128,7 +128,7 @@ const joinInbox = (runtime: Machine, topics: ReadonlyArray<string> = []) =>
 
 const send = (runtime: Machine, to: string, body: string) =>
   runtime.runPromise(
-    Effect.flatMap(Bus.Bus, (bus) =>
+    Effect.flatMap(BusFixture, (bus) =>
       bus.publish({ from: sender, session: publisher, to: [to], body })
     )
   );

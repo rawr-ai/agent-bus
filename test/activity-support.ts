@@ -8,9 +8,9 @@
  * suppression rather than a timeout.
  *
  * Interface assumed (decided by the DRA):
- * - `Bus.activity(input)` serves `bus_activity`: input {address, session, operation, activity?,
+ * - `bus_activity` takes {address, session, operation, activity?,
  *   mutes?}; result {status: "APPLIED" | "CONFLICT" | "UNKNOWN" | "IDENTITY_MISMATCH", ...}.
- * - `Bus.publish` accepts `pierce?: string[] | "all"` and `confirm?: string`; an unconfirmed
+ * - `bus_publish` accepts `pierce?: string[] | "all"` and `confirm?: string`. An unconfirmed
  *   "all" returns {status: "NOT_SENT", bypass, digest}.
  * - Mute scopes: {scope: "programme"} | {scope: "topic", topic} | {scope: "directory",
  *   directory} | {scope: "concern", directory, concern}.
@@ -107,7 +107,7 @@ export interface ActivityCall {
 
 /** bus_activity as the address's own session, with a fresh operation id unless one is given. */
 export const act = (address: string, call: ActivityCall) =>
-  Effect.flatMap(Bus.Bus, (bus) =>
+  Effect.flatMap(BusFixture, (bus) =>
     bus.activity({
       address,
       session: call.session ?? sid(address),
@@ -151,7 +151,7 @@ export const say = (
   body: string,
   extra: { readonly pierce?: ReadonlyArray<string> | "all"; readonly confirm?: string } = {}
 ) =>
-  Effect.flatMap(Bus.Bus, (bus) =>
+  Effect.flatMap(BusFixture, (bus) =>
     Effect.map(bus.publish({ from, session: sid(from), to, body, ...extra }), (sent) =>
       "status" in sent ? sent : sent.message
     )

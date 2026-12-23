@@ -13,6 +13,11 @@ import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Deferred, Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
+import type {
+  NotSent,
+  Posted,
+  PublishInput,
+} from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
 import * as Bus from "../src/Bus.ts";
 import { Message } from "../src/domain.ts";
 import { type Admission, type EntryRead, Ledger } from "../src/Ledger.ts";
@@ -127,15 +132,15 @@ const serve = (
       ),
     leave: (address: string) =>
       outcome(Effect.flatMap(BusFixture, (bus) => bus.leave(address, sid(address)))),
-    publish: (input: Partial<Bus.PublishInput> & { readonly body: string }) =>
+    publish: (input: Partial<PublishInput> & { readonly body: string }) =>
       outcome(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           bus.publish({ from: sender, session: sid(sender), to: [receiver], ...input })
         )
       ),
     activity: (address: string, activity: "active" | "inactive") =>
       outcome(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           bus.activity({
             address,
             session: sid(address),
@@ -181,12 +186,12 @@ const world = async (seams: Seams = {}, host?: Host, storedEntryBytes?: number) 
   return { file, bus, text, stored };
 };
 
-const sent = (result: Outcome<Bus.Posted | Bus.NotSent>) => {
+const sent = (result: Outcome<Posted | NotSent>) => {
   if (!result.ok) throw new Error(`publish failed: ${result.error._tag}: ${result.error.message}`);
   if ("status" in result.value) throw new Error("publish returned a preview");
   return result.value;
 };
-const preview = (result: Outcome<Bus.Posted | Bus.NotSent>) => {
+const preview = (result: Outcome<Posted | NotSent>) => {
   if (!result.ok) throw new Error(`publish failed: ${result.error.message}`);
   if (!("status" in result.value)) throw new Error("publish sent instead of previewing");
   return result.value;

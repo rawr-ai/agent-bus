@@ -488,7 +488,7 @@ for (const backend of backends) {
       () =>
         run(
           Effect.gen(function* () {
-            const bus = yield* Bus.Bus;
+            const bus = yield* BusFixture;
             yield* joinAs(x);
             applied(yield* act(x, { mutes: [] }));
             const head = yield* end;
@@ -698,7 +698,7 @@ describe("reachable inactivity: Codex delivery", () => {
   test("a reply behind an unread muted post preserves both and a later request still wakes", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const codex = yield* setup;
         const owner = { address: codexAddress, session: thread };
         applied(yield* act(codexAddress, { mutes: [topic("t")], session: thread }));

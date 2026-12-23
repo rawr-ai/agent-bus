@@ -791,7 +791,7 @@ try {
   await restart(32_768);
   const canary = await withBus(
     Effect.gen(function* () {
-      const bus = yield* Bus.Bus;
+      const bus = yield* BusFixture;
       return yield* bus.publish({
         from: "claude/a",
         session: SENDER,
@@ -852,7 +852,7 @@ try {
   const woken = await Effect.runPromise(
     Effect.provide(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const waiting = yield* Effect.forkChild(
           Effect.map(
             makeMailboxReader(bus.mailbox).wait({
@@ -887,7 +887,7 @@ try {
 
   await withBus(
     Effect.gen(function* () {
-      const bus = yield* Bus.Bus;
+      const bus = yield* BusFixture;
       // One commit crosses the threshold on its own, leaving no later writes to index.
       yield* bus.publish({
         from: "claude/a",
@@ -916,7 +916,7 @@ try {
   await restart();
   await withBus(
     Effect.gen(function* () {
-      const bus = yield* Bus.Bus;
+      const bus = yield* BusFixture;
       yield* bus.publish({ from: "claude/a", session: SENDER, to: ["*"], body: "after the pin" });
     })
   );

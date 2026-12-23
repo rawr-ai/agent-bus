@@ -15,7 +15,6 @@ import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { serveTools } from "mcp-openapi";
 import { modernRequest } from "../scripts/private-modern-http.ts";
-import * as Bus from "../src/Bus.ts";
 import { Message, Origin, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
@@ -809,7 +808,7 @@ test("the JSONL ledger admits and refuses exactly as Fluree does", async () => {
       bus.join({ address: sender, session: sender, runtime: "other", cwd })
     );
   const publish = ({ to, body }: Shape, subject?: string) =>
-    Effect.flatMap(Bus.Bus, (bus) =>
+    Effect.flatMap(BusFixture, (bus) =>
       bus.publish({
         from: sender,
         session: sender,
