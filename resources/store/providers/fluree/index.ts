@@ -4,19 +4,15 @@ import { Effect, Exit, Layer, Scope } from "effect";
 import type { Ledger } from "../../../../src/Ledger.ts";
 import type { QueryGateway } from "../../../../src/Query.ts";
 import type { ServeBinding } from "../../../../src/serve-binding.ts";
-import { StoreReleaseFailure } from "../../contract.ts";
 import { storeResource } from "../../runtime.ts";
 
 /** The installation owner supplies an existing-only layer and its saved binding.
  * Keep the layer alive until Habitat releases the last borrower. */
-export const flureeProvider = <E, F>(
-  [binding, existing, verify]: readonly [
-    binding: ServeBinding,
-    existing: Layer.Layer<Ledger | QueryGateway, E>,
-    verify: Effect.Effect<void, F, Ledger | QueryGateway>,
-  ],
-  draining: Effect.Effect<void>
-) =>
+export const flureeProvider = <E, F>([binding, existing, verify]: readonly [
+  binding: ServeBinding,
+  existing: Layer.Layer<Ledger | QueryGateway, E>,
+  verify: Effect.Effect<void, F, Ledger | QueryGateway>,
+]) =>
   defineRuntimeProvider({
     id: "bus.store.fluree",
     title: "Bound Fluree ledger",
@@ -25,6 +21,9 @@ export const flureeProvider = <E, F>(
     build: () => {
       const scope = Scope.makeUnsafe();
       return providerFx.acquireRelease({
+        // Only existing-store reads may be interrupted. Until acquisition
+        // succeeds we own the scope, including cleanup on cancellation.
+        policy: { acquire: { interruptible: true } },
         acquire: Layer.buildWithScope(existing, scope).pipe(
           Effect.flatMap((context) =>
             verify.pipe(
@@ -32,13 +31,9 @@ export const flureeProvider = <E, F>(
               Effect.as({ installation: binding.installation, context })
             )
           ),
-          // Provider acquisition is masked by Habitat. Interrupt only the
-          // existing-store reads and wait for them before closing their scope.
-          Effect.raceFirst(Effect.andThen(draining, Effect.interrupt)),
-          Effect.interruptible,
           Effect.onError((cause) =>
             Scope.close(scope, Exit.failCause(cause)).pipe(
-              Effect.catchCause(() => Effect.die(new StoreReleaseFailure()))
+              Effect.catchCause(() => Effect.die(new Error("Writer resource cleanup failed.")))
             )
           )
         ),

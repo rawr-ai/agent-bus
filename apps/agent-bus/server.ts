@@ -1,7 +1,11 @@
-import { StoreReleaseFailure } from "@agent-bus/store/contract";
-import { defineEntrypoint, type StartedProcess, startApp } from "@habitat-ai/sdk/app";
+import {
+  defineEntrypoint,
+  isStartAppAbort,
+  type StartedProcess,
+  startApp,
+} from "@habitat-ai/sdk/app";
 import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
-import { Deferred, Effect } from "effect";
+import { Deferred, Effect, Exit } from "effect";
 import { LedgerError } from "../../src/domain.ts";
 import { POLL_INTERVAL } from "../../src/timing.ts";
 import { RELEASE } from "../../src/version.ts";
@@ -27,8 +31,8 @@ const supervise = (started: StartedProcess) =>
     })
   );
 
-// Habitat has no start signal. Own the pending launch and its drain signal
-// together so cancellation also stops a process that finishes mounting late.
+// Habitat owns cancellation until activation. Keep the original promise
+// so a late handle still has an owner to stop it.
 const launch = (port: number, codex: string | undefined, store: WriterStore) => {
   const drain = Deferred.makeUnsafe<void>();
   const entrypoint = defineEntrypoint({
@@ -44,7 +48,9 @@ const launch = (port: number, codex: string | undefined, store: WriterStore) => 
       source: RELEASE,
     },
   });
+  const owner = new AbortController();
   const pending = startApp(entrypoint, {
+    signal: owner.signal,
     sources: { appRoot: import.meta.dir },
     integrations: [
       { surface: "server/mcp", harness: localHost(port, drain) },
@@ -52,21 +58,25 @@ const launch = (port: number, codex: string | undefined, store: WriterStore) => 
     ],
     finalization: { policy: "waitForNativeStop", deadlineMs: 25000 },
   });
-  return { pending, drain };
+  return { pending, drain, owner };
 };
 
 export const run = (port: number, codex: string | undefined, store: WriterStore) =>
   Effect.acquireUseRelease(
     Effect.sync(() => launch(port, codex, store)),
     ({ pending }) => Effect.tryPromise(() => pending).pipe(Effect.flatMap(supervise)),
-    ({ pending, drain }) =>
+    ({ pending, drain, owner }, exit) =>
       Effect.promise(async () => {
+        owner.abort();
         Deferred.doneUnsafe(drain, Effect.void);
-        // The use phase reports startup errors. An interrupted caller still
-        // needs to know if cleanup of a partially acquired store failed.
         const started = await pending.catch((error: unknown) => {
-          if (error instanceof StoreReleaseFailure) throw error;
-          return undefined;
+          if (isStartAppAbort(error)) {
+            if (!error.additionalFailure) return;
+          } else if (!Exit.hasInterrupts(exit)) {
+            // The use phase has already reported the original startup failure.
+            return;
+          }
+          throw new Error("Writer startup or cleanup failed.");
         });
         if (!started) return;
         await started.stop();

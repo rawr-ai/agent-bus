@@ -15,7 +15,7 @@ export const writerProfile = (
     id: "writer",
     harnesses: ["mcp", "local"],
     providers: [
-      providerSelection({ provider: flureeProvider(store, draining) }),
+      providerSelection({ provider: flureeProvider(store) }),
       providerSelection({ provider: memoryProvider(draining) }),
       providerSelection({ provider: codexProvider(codex) }),
     ],

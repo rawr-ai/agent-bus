@@ -53,11 +53,11 @@
     "@agent-bus/pages": "workspace:*",
     "@agent-bus/viewer": "workspace:*",
     "@agent-bus/store": "workspace:*",
-    "@effect/platform-bun": "4.2.1",
-    "@habitat-ai/sdk": "0.24.0",
+    "@effect/platform-bun": "4.2.2",
+    "@habitat-ai/sdk": "0.26.0",
     "@orpc/client": "2.0.0-beta.54",
     "@orpc/server": "2.0.0-beta.54",
-    "effect": "4.2.1",
+    "effect": "4.2.2",
     "lucide-react": "1.64.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
@@ -71,7 +71,7 @@
     "@browserbasehq/stagehand": "4.3.0",
     "@catenarycloud/linteffect": "0.1.0",
     "@effect/tsgo": "0.63.0",
-    "@habitat-ai/cli": "0.24.0",
+    "@habitat-ai/cli": "0.26.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@storybook/react-vite": "10.6.3",
     "@types/bun": "1.4.4",
@@ -86,7 +86,7 @@
     "vite": "7.3.1"
   },
   "overrides": {
-    "@effect/platform-node-shared": "4.2.1"
+    "@effect/platform-node-shared": "4.2.2"
   },
   "workspaces": [
     "resources/*",

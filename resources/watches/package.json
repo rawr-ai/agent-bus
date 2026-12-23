@@ -8,7 +8,7 @@
     "./providers/sqlite": "./providers/sqlite/index.ts"
   },
   "dependencies": {
-    "@habitat-ai/sdk": "0.24.0",
-    "effect": "4.2.1"
+    "@habitat-ai/sdk": "0.26.0",
+    "effect": "4.2.2"
   }
 }

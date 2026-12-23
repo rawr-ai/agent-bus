@@ -451,7 +451,7 @@ async function fixture(scenario?: Scenario) {
           harnesses: ["local", "mcp"],
           providers: [
             providerSelection({
-              provider: flureeProvider([saved, provider, verifyServeHistory(saved)], Effect.never),
+              provider: flureeProvider([saved, provider, verifyServeHistory(saved)]),
             }),
             providerSelection({ provider: memoryProvider(Effect.never) }),
             providerSelection({ provider: native }),
@@ -643,7 +643,9 @@ test("writer shutdown waits for store release and distinguishes cleanup failure 
       expect(Cause.hasInterruptsOnly(exit.cause)).toBe(!fail);
       if (fail) {
         const detail = Cause.pretty(exit.cause);
-        expect(detail).toContain("Writer resource cleanup failed");
+        expect(detail).toContain(
+          opening ? "Writer startup or cleanup failed" : "Writer resource cleanup failed"
+        );
         expect(detail).not.toContain(marker);
       }
     } finally {
