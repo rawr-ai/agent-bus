@@ -1,6 +1,7 @@
 import { Context, type Effect, type Stream } from "effect";
 import type { DirectScan, InvalidQuery, LedgerError, Logged, Message } from "./domain.ts";
 import type { MailboxAck, MailboxFact, MailboxStart, MailboxState } from "./mailbox-model.ts";
+import type { WakeScanInput, WakeScanResult } from "./native-wake.ts";
 import type { Pin } from "./Query.ts";
 
 /** Native delivery can reuse verified presence and command responses at a confirmed commit. */
@@ -199,6 +200,12 @@ export class Ledger extends Context.Service<
       from: number,
       cut: Pin
     ) => Effect.Effect<ReadonlyArray<string> | undefined, LedgerError>;
+    /** Optional provider-local wake evidence at the requested native commit on unrestricted history. */
+    readonly remoteWakeScan?: (
+      input: WakeScanInput,
+      commit: string,
+      basis: string
+    ) => Effect.Effect<WakeScanResult, LedgerError>;
     /** Lossy address hints for scheduling a slow native sweep. Never a delivery or read proof. */
     readonly recentRecipients?: Effect.Effect<ReadonlyArray<string>, LedgerError>;
     readonly end: Effect.Effect<number, LedgerError>;

@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
-import { Effect, Fiber, Layer } from "effect";
+import { Deferred, Effect, Fiber, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { Message, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { type HistoryKind, makeRequestSummary } from "../src/fluree-request-summary.ts";
-import { Ledger, messageIri } from "../src/Ledger.ts";
+import { type Entry, Ledger, messageIri } from "../src/Ledger.ts";
 import { DeadlineLog } from "../src/mailbox-deadline.ts";
 import { readMailboxSlice, servedPrefix } from "../src/mailbox-read.ts";
-import { advancingWakeReader } from "../src/native-wake.ts";
+import { advancingWakeReader, scanWake, type WakeScanInput } from "../src/native-wake.ts";
 
 const from = 3;
 const incarnation = "history-fixture";
@@ -729,10 +729,14 @@ const wake = (service: Ledger["Service"], budget = 512 * 1024) => {
   );
   return {
     control,
-    check: (head: number, target = address, key = "standing") =>
+    check: (head: number, target = address, key = "standing", topics: readonly string[] = []) =>
       reader(
         {
-          subscriber: { ...subscriber, address: target },
+          subscriber: {
+            ...subscriber,
+            address: target,
+            presence: new Presence({ ...subscriber.presence, topics }),
+          },
           position: from,
           cut: { incarnation, head },
         },
@@ -740,6 +744,150 @@ const wake = (service: Ledger["Service"], budget = 512 * 1024) => {
       ),
   };
 };
+
+test("a long wake transfers only routing and keeps the caller's short-tail and sibling guards", async () => {
+  const sibling = mail(3950, uid(90), "other/sibling");
+  const ambient = mail(20, uid(2), "#build");
+  const self = mail(21, uid(3), "*");
+  const f = fixture({
+    cutAt: 4006,
+    entries: [
+      mail(8, uid(1), address, "fixture private body"),
+      { ...ambient, message: new Message({ ...ambient.message, pierce: [address] }) },
+      { ...self, message: new Message({ ...self.message, from: address }) },
+      sibling,
+      mail(4004, uid(100), "*"),
+      mail(4005, uid(95)),
+    ],
+    routeEdits: [route(sibling.message.id, "other/sibling", 4006, false)],
+  });
+  await f.run(
+    (service) =>
+      Effect.gen(function* () {
+        const calls: Array<{ input: WakeScanInput; commit: string; basis: string }> = [];
+        const callerReads: Array<number> = [];
+        const topics = ["#build"];
+        const audience = {
+          ...subscriber,
+          presence: new Presence({ ...subscriber.presence, topics }),
+        };
+        const { check, control } = wake({
+          ...service,
+          readAt: (start, cut) => {
+            callerReads.push(start);
+            return service.readAt(start, cut);
+          },
+          remoteWakeScan: (input, commit, basis) =>
+            Effect.gen(function* () {
+              calls.push({ input, commit, basis });
+              const scanned = yield* scanWake(service, input);
+              expect(scanned.upper).toBe(messageIri(sibling.message.id));
+              expect(JSON.stringify(scanned)).not.toContain("fixture private body");
+              return scanned;
+            }),
+        });
+        const read = (head: number, key = "standing") => check(head, address, key, topics);
+        yield* read(4003, "exact threshold");
+        control.noCid = 4004;
+        yield* read(4004, "no native commit");
+        control.noCid = 0;
+        expect(calls).toEqual([]);
+        expect(callerReads).toEqual([from, from]);
+        callerReads.length = 0;
+
+        const initial = yield* read(4004);
+        const oracle = (head: number) =>
+          readMailboxSlice(service, from, { ...f.cut, head }, audience);
+        const project = (entries: ReadonlyArray<Entry>) =>
+          entries.map(({ end, message: { id, ts, to, pierce } }) => ({
+            end,
+            message: { id, ts, to, ...(pierce === undefined ? {} : { pierce }) },
+          }));
+        expect(initial).toEqual(project((yield* oracle(4004)).entries));
+        expect(initial.map(({ end }) => end)).toEqual([8, 20, 4004]);
+        expect(yield* read(4004)).toEqual(initial);
+        expect(calls).toEqual([
+          {
+            input: { from, cut: { ...f.cut, head: 4004 }, address, topics },
+            commit: "base-4004",
+            basis: JSON.stringify([from, "standing"]),
+          },
+        ]);
+        expect(callerReads).toEqual([]);
+        expect(yield* read(4005)).toEqual(project((yield* oracle(4005)).entries));
+        expect(callerReads).toEqual([4003]);
+        expect(calls).toHaveLength(1);
+
+        const damage = yield* Effect.flip(read(4006));
+        expect(damage.message).toContain("t=3950 ");
+        expect((yield* oracle(4006)).damage).toBe(3950);
+        expect(calls.map(({ input }) => [input.from, input.cut.head])).toEqual([
+          [from, 4004],
+          [from, 4006],
+        ]);
+        expect(callerReads).toEqual([4003]);
+      }),
+    unfiltered
+  );
+});
+
+test("an interrupted remote wake and an unconfirmed cut both leave the long scan to retry", async () => {
+  const head = 4004;
+  const f = fixture({ cutAt: head, entries: [mail(8, uid(1))] });
+  const deadlines: string[] = [];
+  await f.run(
+    (service) =>
+      Effect.gen(function* () {
+        const entered = yield* Deferred.make<void>();
+        let stalls = true;
+        let interrupted = false;
+        const starts: number[] = [];
+        const { check, control } = wake({
+          ...service,
+          remoteWakeScan: (input) =>
+            Effect.gen(function* () {
+              starts.push(input.from);
+              if (stalls) {
+                yield* Deferred.succeed(entered, undefined);
+                return yield* Effect.never.pipe(
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      interrupted = true;
+                    })
+                  )
+                );
+              }
+              return yield* scanWake(service, input);
+            }),
+        });
+
+        const first = yield* Effect.forkChild(Effect.flip(check(head)));
+        yield* Deferred.await(entered);
+        yield* TestClock.adjust("10 seconds");
+        expect((yield* Fiber.join(first)).message).toBe("Fluree request timed out.");
+        expect(interrupted).toBe(true);
+        expect(f.ranges("carrier")).toEqual([]);
+
+        stalls = false;
+        control.refuse = head;
+        expect((yield* Effect.flip(check(head))).message).toContain("could not be confirmed");
+        control.refuse = 0;
+        const completed = yield* check(head);
+        expect(completed.map(({ end }) => end)).toEqual([8]);
+        expect(yield* check(head)).toEqual(completed);
+        expect(starts).toEqual([from, from, from]);
+      }).pipe(
+        Effect.provideService(DeadlineLog, (stage) =>
+          Effect.sync(() => {
+            deadlines.push(stage);
+          })
+        ),
+        Effect.provide(TestClock.layer())
+      ),
+    unfiltered
+  );
+  expect(deadlines).toEqual(["wake"]);
+});
 
 test.each(["carrier", "routes", "changes"] as const)(
   "only the owning deadline reports a stalled %s request",

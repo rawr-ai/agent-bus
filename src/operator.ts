@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { admit } from "@agent-bus/app/cli";
 import { run } from "@agent-bus/app/server";
 import { Effect, FileSystem, Layer, Option } from "effect";
@@ -53,7 +54,15 @@ export const serve = (input: { readonly codex: Option.Option<string> }, port: nu
     return yield* run(
       port,
       Option.getOrUndefined(input.codex),
-      [serving.binding, existing, verify],
+      [
+        serving.binding,
+        existing,
+        verify,
+        serving.wakeEvidence && {
+          ...serving.wakeEvidence,
+          root: join(busDir, "wake-evidence"),
+        },
+      ],
       serving.writerTracePort
     ).pipe(
       Effect.catchTag("UnknownError", ({ cause: error }) => {

@@ -59,7 +59,7 @@ const launch = (
     signal: owner.signal,
     sources: { appRoot: import.meta.dir, memory: { telemetry: writerTelemetry(tracePort) } },
     integrations: [
-      { surface: "server/mcp", harness: localHost(port, drain) },
+      { surface: "server/mcp", harness: localHost(port, drain, store) },
       { surface: "server/local", harness: createLocalHarness({ id: "local" }) },
     ],
     finalization: { policy: "waitForNativeStop", deadlineMs: 25000 },

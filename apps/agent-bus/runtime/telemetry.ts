@@ -117,6 +117,7 @@ export function writerTelemetry(port: unknown): OpenTelemetryNodeConfig {
       "Ledger.readAt",
       "Ledger.readCommand",
       "Ledger.readEntry",
+      "Ledger.remoteWakeScan",
       "Ledger.sourceCommitAt",
       "QueryGateway.inspect",
       "QueryGateway.jsonld",

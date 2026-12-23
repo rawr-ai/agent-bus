@@ -1,17 +1,21 @@
 import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
-import { Effect, Exit, Layer, Scope } from "effect";
-import type { Ledger } from "../../../../src/Ledger.ts";
+import { Context, Effect, Exit, Layer, Scope } from "effect";
+import { Ledger } from "../../../../src/Ledger.ts";
 import type { QueryGateway } from "../../../../src/Query.ts";
 import type { ServeBinding } from "../../../../src/serve-binding.ts";
 import { storeResource } from "../../runtime.ts";
+import { attachWakeEvidence, type WakeEvidence } from "./wake-evidence.ts";
+
+export { attachWakeEvidence };
 
 /** The installation owner supplies an existing-only layer and its saved binding.
  * Keep the layer alive until Habitat releases the last borrower. */
-export const flureeProvider = <E, F>([binding, existing, verify]: readonly [
+export const flureeProvider = <E, F>([binding, existing, verify, evidence]: readonly [
   binding: ServeBinding,
   existing: Layer.Layer<Ledger | QueryGateway, E>,
   verify: Effect.Effect<void, F, Ledger | QueryGateway>,
+  evidence?: WakeEvidence | undefined,
 ]) =>
   defineRuntimeProvider({
     id: "bus.store.fluree",
@@ -28,7 +32,15 @@ export const flureeProvider = <E, F>([binding, existing, verify]: readonly [
           Effect.flatMap((context) =>
             verify.pipe(
               Effect.provide(context),
-              Effect.as({ installation: binding.installation, context })
+              Effect.flatMap(() =>
+                evidence?.role === "request"
+                  ? attachWakeEvidence(Context.get(context, Ledger), binding, evidence).pipe(
+                      Scope.provide(scope),
+                      Effect.map((ledger) => Context.add(context, Ledger, ledger))
+                    )
+                  : Effect.succeed(context)
+              ),
+              Effect.map((bound) => ({ installation: binding.installation, context: bound }))
             )
           ),
           Effect.onError((cause) =>

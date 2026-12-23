@@ -1,9 +1,24 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Schema } from "effect";
+import { BunFileSystem, BunPath } from "@effect/platform-bun";
+import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "@habitat-ai/sdk/app";
+import { defineServerLocalPlugin } from "@habitat-ai/sdk/plugins/server/local";
+import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
+import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
+import { requireResource } from "@habitat-ai/sdk/runtime/resources";
+import { Cause, Context, Effect, Exit, Layer, Queue, Schema } from "effect";
+import { FetchHttpClient } from "effect/http";
+import { flureeProvider } from "../resources/store/providers/fluree/index.ts";
+import { storeResource } from "../resources/store/runtime.ts";
 import { modernHttp } from "../scripts/private-modern-http.ts";
+import { layerFluree } from "../src/Fluree.ts";
+import { Ledger } from "../src/Ledger.ts";
+import { scanWake } from "../src/native-wake.ts";
+import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
 import { BUILD } from "../src/version.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { childrenOf, ownership } from "./processes.ts";
@@ -276,3 +291,147 @@ test("serve ends a subscribed wait with an empty batch and preserves unrelated m
     }
   }
 }, 45_000);
+
+test("the optional writer socket agrees with a direct scan and a path conflict leaves MCP ready", async () => {
+  const config = await freshLedger("writer-wake");
+  const pin = await createFixtureLedger(config);
+  const home = await mkdtemp("/tmp/bus-writer-");
+  const owned = ownership();
+  try {
+    const bus = join(home, "bus");
+    const env = { HOME: home, PATH: "/usr/bin:/bin", AGENT_BUS_DIR: bus, AGENT_BUS_PORT: "0" };
+    const run = (args: string[]) =>
+      Bun.spawnSync([...cli, ...args], { cwd: home, env, timeout: 5000 }).exitCode;
+    expect(run(["initialize-installation"])).toBe(0);
+    const id = (await readFile(join(bus, "installation-id"), "utf8")).trim();
+    const root = join(bus, "wake-evidence");
+    const socket = join(root, "scan.sock");
+    const peer = randomUUID();
+    await mkdir(root, { mode: 0o700 });
+    await writeFile(join(root, "key"), randomBytes(32).toString("hex"), { mode: 0o600 });
+    const { url, ledger: name, token } = config;
+    await writeFile(
+      join(bus, "config.json"),
+      JSON.stringify({
+        fluree: { url, ledger: name },
+        batchUnfilteredMailboxHistory: true,
+        wakeEvidence: { role: "serve", peer },
+      })
+    );
+    await writeFile(join(bus, "fluree-token"), token, { mode: 0o600 });
+    expect(run(fixtureAttach(id, pin))).toBe(0);
+    const { server, ok } = await start(env, owned);
+    const sender = { address: "fixture/sender", session: "synthetic" };
+    const address = "fixture/unread";
+    await ok("bus_join", { ...sender, runtime: "other", cwd: home });
+    const operation = Bun.randomUUIDv7();
+    await ok("bus_publish", {
+      from: sender.address,
+      session: sender.session,
+      operation,
+      to: [address],
+      body: "content remains local",
+    });
+    expect((await lstat(socket)).isSocket()).toBe(true);
+    const binding: ServeBinding = {
+      version: 1,
+      installation: peer,
+      url,
+      ledger: name,
+      incarnation: pin.incarnation,
+      era: 1,
+      anchor: { head: pin.head, commit: pin.commit },
+    };
+    const existing = layerFluree(config, { existingOnly: true, unfilteredHistory: true }).pipe(
+      Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer))
+    );
+    const store = requireResource({ resource: storeResource, reason: "Compare wake evidence" });
+    const checked = Promise.withResolvers<Exit.Exit<void, unknown>>();
+    const local = defineServerLocalPlugin({
+      capability: "wake-evidence-test",
+      services: {},
+      resourceRequirements: [store],
+      subscribe: () => Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown),
+      run: ({ resources }) =>
+        Effect.gen(function* () {
+          const ledger = Context.get(resources.get(store).context, Ledger);
+          const { cut } = yield* ledger.presenceAt();
+          const commit = yield* ledger.sourceCommitAt(cut);
+          const input = { cut, from: pin.head, address, topics: [] };
+          const direct = yield* scanWake(ledger, input);
+          expect(direct.routes.map((r) => r.message.id)).toEqual([operation]);
+          if (!ledger.remoteWakeScan) throw new Error("The requester has no wake evidence client.");
+          expect(yield* ledger.remoteWakeScan(input, commit, "fixture")).toEqual(direct);
+        }).pipe(
+          Effect.timeout("10 seconds"),
+          Effect.exit,
+          Effect.tap((exit) => Effect.sync(() => checked.resolve(exit)))
+        ),
+    });
+    const app = defineApp({ id: "agent-bus", plugins: [local] });
+    const { requester } = defineProcessCatalog({
+      requester: { id: "requester", roles: ["server"], pluginIdentities: [{ pluginId: local.id }] },
+    });
+    const started = await startApp(
+      defineEntrypoint({
+        id: "requester",
+        app,
+        process: requester,
+        profile: defineRuntimeProfile({
+          id: "local",
+          harnesses: ["local"],
+          configSources: [{ kind: "memory" }],
+          providers: [
+            providerSelection({
+              provider: flureeProvider([
+                binding,
+                existing,
+                verifyServeHistory(binding),
+                { role: "request", root, peer: id },
+              ]),
+            }),
+          ],
+        }),
+        identity: {
+          app: app.id,
+          process: requester.id,
+          entrypoint: "requester",
+          deployment: "test",
+          source: "fixture",
+        },
+      }),
+      {
+        sources: { appRoot: import.meta.dir, memory: {} },
+        integrations: [{ surface: "server/local", harness: createLocalHarness({ id: "local" }) }],
+        finalization: { policy: "waitForNativeStop", deadlineMs: 5000 },
+      }
+    );
+    try {
+      const outcome = await Effect.runPromise(
+        Effect.promise(() => checked.promise).pipe(Effect.timeout("12 seconds"))
+      );
+      if (Exit.isFailure(outcome)) throw Cause.squash(outcome.cause);
+    } finally {
+      await started.stop();
+    }
+    server.kill("SIGTERM");
+    expect([0, 130]).toContain(await server.exited);
+    expect(existsSync(socket)).toBe(false);
+
+    const unrelated = "unrelated file";
+    await writeFile(socket, unrelated, { flag: "wx", mode: 0o600 });
+    const reopened = await start(env, owned);
+    expect((await reopened.ok("bus_queries", {})).ledger).toBe(pin.incarnation);
+    expect((await lstat(socket)).isFile()).toBe(true);
+    expect(await readFile(socket, "utf8")).toBe(unrelated);
+    reopened.server.kill("SIGTERM");
+    expect([0, 130]).toContain(await reopened.server.exited);
+    expect(await readFile(socket, "utf8")).toBe(unrelated);
+  } finally {
+    try {
+      await owned.stop();
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  }
+}, 30000);
