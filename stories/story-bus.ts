@@ -1,12 +1,14 @@
+import {
+  projectHistory,
+  projectPeers,
+  projectThread,
+} from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
 import { busPage, entryRow, peerRow, searchRow } from "../test/bus-pages";
 import {
   type HistoryInput,
   type HistoryObservation,
   type PeersObservation,
   type PublicMessage,
-  projectHistory,
-  projectPeers,
-  projectThread,
   type ThreadInput,
   type ThreadObservation,
 } from "../viewer/shared/public";

@@ -1,0 +1,18 @@
+{
+  "name": "@agent-bus/viewer",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./client": "./src/client.ts"
+  },
+  "dependencies": {
+    "@habitat-ai/sdk": "0.22.1",
+    "effect": "4.2.1",
+    "@agent-bus/pages": "workspace:*",
+    "@orpc/client": "2.0.0-beta.54",
+    "@orpc/contract": "2.0.0-beta.54",
+    "@orpc/effect": "2.0.0-beta.54",
+    "@orpc/server": "2.0.0-beta.54",
+    "typebox": "1.4.9"
+  }
+}

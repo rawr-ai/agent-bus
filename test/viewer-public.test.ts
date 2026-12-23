@@ -1,15 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { Schema } from "effect";
 import {
+  projectHistory,
+  projectPeers,
+  projectThread,
+} from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
+import {
   DEFAULT_HISTORY_LIMIT,
   HistoryInputSchema,
   HistoryObservationSchema,
   MAX_HISTORY_LIMIT,
   PeersObservationSchema,
   PublicPeerSchema,
-  projectHistory,
-  projectPeers,
-  projectThread,
   ThreadObservationSchema,
 } from "../viewer/shared/public.ts";
 

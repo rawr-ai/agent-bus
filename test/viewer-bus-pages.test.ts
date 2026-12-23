@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Schema } from "effect";
+import { projectInvestigationPage } from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
 import { CATALOGUE_VERSION, operations } from "../src/catalogue.ts";
 import { MAX_ENVELOPE_BYTES } from "../src/query-contract.ts";
 import {
@@ -14,7 +15,6 @@ import {
   checkReference,
   isSupportedContinuation,
   type PublicMessage,
-  projectInvestigationPage,
 } from "../viewer/shared/public.ts";
 import { acceptPage, emptyProgress, type Step } from "../viewer/src/features/pinned/traversal.ts";
 import { PAGE_CATALOGUE_VERSION, PAGE_UNITS } from "./bus-pages.ts";

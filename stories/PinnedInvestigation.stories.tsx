@@ -1,13 +1,13 @@
 import { ORPCError } from "@orpc/client";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, userEvent, waitFor, within } from "storybook/test";
+import { projectInvestigationPage } from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
 import { busPage, entryRow } from "../test/bus-pages";
 import type { ViewerClient } from "../viewer/shared/client-types";
 import {
   type InvestigationPage,
   type InvestigationPageInput,
   type InvestigationReference,
-  projectInvestigationPage,
 } from "../viewer/shared/public";
 import {
   PinnedInvestigation,

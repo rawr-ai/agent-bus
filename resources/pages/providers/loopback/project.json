@@ -1,0 +1,5 @@
+{
+  "name": "provider-pages-loopback",
+  "projectType": "library",
+  "tags": ["type:provider", "layer:resource-provider", "resource:pages", "provider:loopback"]
+}

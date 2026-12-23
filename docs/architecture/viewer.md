@@ -13,12 +13,13 @@ Cancellation aborts the in-flight page and stops traversal. After failed discove
 ```mermaid
 flowchart LR
   Browser[Browser contexts and conversation reader] --> Viewer[Loopback viewer: guarded assets and RPC]
-  Viewer --> Reader[Fixed public MCP reader]
-  Reader --> Serve[Existing machine serve]
+  Viewer --> Reader[Observation service]
+  Reader --> Pages[Read-only MCP pages]
+  Pages --> Serve[Existing machine serve]
   Serve --> Ledger[Existing store]
   classDef browser fill:#eef4f5,stroke:#3c737d,color:#203f45
   classDef existing fill:#edf4ed,stroke:#497849,color:#274127
-  class Browser,Viewer,Reader browser
+  class Browser,Viewer,Reader,Pages browser
   class Serve,Ledger existing
 ```
 
@@ -36,7 +37,9 @@ Message bodies have a safe GFM Markdown view and a Source view. HTML is not inte
 
 A pinned investigation is a separate screen, opened by a link that carries an agent's own forward message `history` reference in its fragment. It shows that reference's identity (ledger, commit, catalogue version, participants, window, page size and entry bound) and reads it at its commit, one page per call, with the browser following each `next` and the server checking each page against the reference. Entries appear in the bus's order with their commits as pages arrive, and the reader can cancel. Only an exhausted reading with nothing damaged and nothing omitted is labelled complete. Every other end keeps the entries read so far on screen, labelled as partial from the start of the window with its reason and counts, never as the answer; the reader can read it again or open a narrower window at the same commit as a link of its own. The automatic refresh, retained readings and live labels never touch it.
 
-The implementation lives under `viewer/`; `scripts/build-viewer.ts` emits the browser assets, exact asset manifest and server artifact. App composition owns shared navigation/selection, feature code owns reading surfaces, and the shared public contract owns projection. The production bootstrap creates the real typed client; Storybook injects synthetic state into the same App and production components. Browser imports of the server client surface are type-only; the production build checks the browser module graph for core/server and test-workbench imports.
+The browser and guarded HTTP host live under `viewer/`. The host scopes one [loopback connection](../../resources/pages/providers/loopback/index.ts) and binds the [observation operations](../../services/viewer/src/service/modules/observations/model/policy/read.ts) to it. The connection owns discovery, transport and the eight permits shared by all callers. The observation module chooses the saved query, follows continuations and [rebuilds public rows](../../services/viewer/src/service/modules/observations/model/policy/projection.ts). Only wire schemas, limits and reference checks cross into browser code. Navigation and selection stay in the browser.
+
+`scripts/build-viewer.ts` emits browser assets, the exact asset manifest and the server artifact. The production bootstrap creates the real typed client; Storybook injects synthetic state into the same App and production components. Browser imports of the server client surface are type-only; the production build checks the browser module graph for core/server and test-workbench imports.
 
 ## Rules
 
@@ -80,3 +83,5 @@ The [preparation frame](../frames/agent-bus-viewer.md) records the accepted prod
 The [workbench frame](../frames/viewer-workbench.md) records the owner-directed Storybook, Stagehand and local caching qualification.
 The [pinned investigation frame](../frames/viewer-pinned-investigation.md) records the extensions accepted for reading an agent's pinned evidence, their checks and the adoption falsifier.
 The [reachable inactivity frame](../frames/reachable-inactivity.md) records the read-only display of each peer's activity and mutes.
+
+The [Habitat viewer frame](../frames/habitat-viewer.md) records the observation service, connection sharing and the remaining HTTP adoption constraint.
