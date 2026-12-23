@@ -112,10 +112,13 @@ const Exists = Schema.Struct({ exists: Schema.Boolean });
 const apiFor = (config: FlureeConfig) => `${config.url.replace(/\/$/, "")}/v1/fluree`;
 // Fetch reads RequestInit at execution time, including after a layer has opened. Bind this
 // policy to every request from the provider, rather than the fiber which happened to open it.
-const noRedirects = (base: HttpClient.HttpClient) =>
+const providerTransport = (base: HttpClient.HttpClient) =>
   HttpClient.transformResponse(base, (effect) =>
     Effect.flatMap(Effect.serviceOption(FetchHttpClient.RequestInit), (options) =>
       effect.pipe(
+        // Keep the enclosing ledger spans. Tracing every HTTP request adds
+        // duplicate spans and propagates trace context to the database.
+        Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
         Effect.provideService(FetchHttpClient.RequestInit, {
           ...Option.getOrElse(options, () => ({})),
           redirect: "manual",
@@ -150,7 +153,7 @@ const authenticated = (base: HttpClient.HttpClient, config: FlureeConfig) =>
 /** Pre-open observation only: an error, unknown response or unauthorized caller never means absent. */
 export const flureeLedgerExists = (config: FlureeConfig) =>
   Effect.gen(function* () {
-    const client = authenticated(noRedirects(yield* HttpClient.HttpClient), config);
+    const client = authenticated(providerTransport(yield* HttpClient.HttpClient), config);
     const response = yield* HttpClient.withScope(client).execute(
       HttpClientRequest.get(`${apiFor(config)}/exists/${encodeURIComponent(config.ledger)}`)
     );
@@ -332,7 +335,7 @@ export const createFlureeLedgerOnce = (
   const unknown = { status: "UNKNOWN" } as const;
   return Effect.gen(function* () {
     const client = HttpClient.withScope(
-      authenticated(noRedirects(yield* HttpClient.HttpClient), config)
+      authenticated(providerTransport(yield* HttpClient.HttpClient), config)
     );
     const post = (path: string, body: unknown) =>
       client.execute(
@@ -390,7 +393,7 @@ export const layerFluree = (
 ) =>
   Layer.effectContext(
     Effect.gen(function* () {
-      const base = noRedirects(yield* HttpClient.HttpClient);
+      const base = providerTransport(yield* HttpClient.HttpClient);
       const summary = options?.requestSummary;
       const provider = authenticated(base, config);
       const eventsProvider = withoutEventAuthorization(base);

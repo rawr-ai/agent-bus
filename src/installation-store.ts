@@ -29,6 +29,7 @@ const ConfigJson = Schema.fromJsonString(
     batchUnfilteredMailboxHistory: Schema.optionalKey(Schema.Boolean),
     reuseUnchangedNativeActivity: Schema.optionalKey(Schema.Boolean),
     flureeRequestSummaryStart: Schema.optionalKey(Schema.Unknown),
+    writerTracePort: Schema.optionalKey(Schema.Unknown),
   })
 );
 
@@ -54,6 +55,7 @@ const localFluree = Effect.gen(function* () {
   const {
     fluree,
     flureeRequestSummaryStart,
+    writerTracePort,
     batchUnfilteredMailboxHistory,
     reuseUnchangedNativeActivity,
   } = yield* loadConfig;
@@ -65,6 +67,7 @@ const localFluree = Effect.gen(function* () {
   return {
     config: { ...fluree, token: yield* loadToken },
     flureeRequestSummaryStart,
+    writerTracePort,
     batchUnfilteredMailboxHistory,
     reuseUnchangedNativeActivity,
   };

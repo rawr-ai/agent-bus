@@ -1,0 +1,97 @@
+import type { OpenTelemetryNodeConfig } from "@habitat-ai/sdk/telemetry";
+import { BUILD } from "../../../src/version.ts";
+
+// Only the local writer can select an OTLP port. The service never receives
+// the destination, authorization headers or an operator-provided label.
+export function writerTelemetry(port: unknown): OpenTelemetryNodeConfig {
+  const processIdentity = {
+    serviceName: "agent-bus",
+    serviceVersion: BUILD,
+    processRole: "writer",
+    processInstanceId: crypto.randomUUID(),
+  };
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    if (port !== undefined) console.warn("Invalid writerTracePort. Writer tracing is disabled.");
+    return { enabled: false, processIdentity };
+  }
+  return {
+    enabled: true,
+    processIdentity,
+    traces: { url: `http://127.0.0.1:${port}/v1/traces`, headers: {}, timeoutMilliseconds: 500 },
+    constructionCleanupTimeoutMilliseconds: 500,
+    defaultAttributes: {},
+    exportedAttributePaths: ["rpc.method"],
+    exportedAttributeValues: {
+      "rpc.method": [
+        "membership.join",
+        "membership.leave",
+        "membership.takeover",
+        "membership.ownedAddresses",
+        "messaging.publish",
+        "messaging.activity",
+        "mailbox.attention",
+        "mailbox.read",
+        "mailbox.wait",
+        "mailbox.ack",
+        "orientation.orient",
+        "orientation.bulletin",
+        "orientation.directory",
+        "queries.run",
+        "queries.peers",
+        "queries.sparql",
+        "queries.history",
+        "queries.list",
+        "wake.wake",
+        "wake.observeWake",
+        "wake.checkWakeBinding",
+        "wake.reconcile",
+      ],
+    },
+    exportedNames: [
+      "Bus.ack",
+      "Bus.activity",
+      "Bus.attention",
+      "Bus.attentionWindow",
+      "Bus.checkWakeBinding",
+      "Bus.deliver",
+      "Bus.join",
+      "Bus.leave",
+      "Bus.observeWake",
+      "Bus.observeWake.snapshot",
+      "Bus.originFor",
+      "Bus.owned",
+      "Bus.peers",
+      "Bus.pending",
+      "Bus.publish",
+      "Bus.publish.store",
+      "Bus.read",
+      "Bus.wait",
+      "Bus.wake",
+      "Bus.wakeEntries",
+      "Bus.withOwner",
+      "Codex.deliverOnce",
+      "Codex.resident",
+      "Codex.resume",
+      "Ledger.admit",
+      "Ledger.append",
+      "Ledger.appendCommand",
+      "Ledger.designate",
+      "Ledger.direct",
+      "Ledger.end",
+      "Ledger.log",
+      "Ledger.mailboxCandidatesAt",
+      "Ledger.mailboxRouteSubjectsAt",
+      "Ledger.ownershipEraAt",
+      "Ledger.presenceAt",
+      "Ledger.read",
+      "Ledger.readAt",
+      "Ledger.readCommand",
+      "Ledger.readEntry",
+      "Ledger.sourceCommitAt",
+      "QueryGateway.inspect",
+      "QueryGateway.jsonld",
+      "QueryGateway.pin",
+      "QueryGateway.sparql",
+    ],
+  };
+}
