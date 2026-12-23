@@ -1,0 +1,14 @@
+{
+  "name": "@agent-bus/installation-files",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./runtime": "./runtime.ts",
+    "./contract": "./contract.ts",
+    "./providers/files": "./providers/files/index.ts"
+  },
+  "dependencies": {
+    "@habitat-ai/sdk": "0.23.0",
+    "effect": "4.2.1"
+  }
+}

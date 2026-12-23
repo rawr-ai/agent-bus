@@ -13,6 +13,8 @@
     "@agent-bus/plugin-participant": "workspace:*",
     "@agent-bus/coordination": "workspace:*",
     "@agent-bus/native": "workspace:*",
-    "@agent-bus/store": "workspace:*"
+    "@agent-bus/store": "workspace:*",
+    "@agent-bus/installation-files": "workspace:*",
+    "@agent-bus/plugin-installation": "workspace:*"
   }
 }

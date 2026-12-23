@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "plugin-installation"
+ownerProject = "@agent-bus/plugin-installation"
+blueprint = "plugin-cli-topic"
+blueprintVersion = 2
+
+[roots]
+project = "plugins/cli/topics/installation"
+
+[selections]
