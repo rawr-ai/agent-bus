@@ -288,8 +288,6 @@ test("cancels the provider scan when the requesting fiber disconnects", () =>
       const client = yield* requester(root);
       const scanning = yield* Effect.forkChild(scan(client));
       yield* Deferred.await(started);
-      // A second request must leave the in-flight scan alone.
-      expect((yield* Effect.flip(scan(client)))._tag).toBe("LedgerError");
       expect(reads).toBe(1);
       expect(yield* Deferred.isDone(stopped)).toBe(false);
       yield* Fiber.interrupt(scanning);
@@ -297,6 +295,54 @@ test("cancels the provider scan when the requesting fiber disconnects", () =>
       yield* Deferred.await(stopped);
       expect((yield* scan(client)).routes).toHaveLength(2);
       expect(reads).toBe(2);
+    })
+  ));
+
+test("overlapping scans from one writer take turns and an interrupted waiter never reaches the provider", () =>
+  withRoot((root) =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const starts: number[] = [];
+      yield* serve(
+        root,
+        fixture({
+          readAt: (from) =>
+            Effect.gen(function* () {
+              starts.push(from);
+              if (from === input.from) {
+                yield* Deferred.succeed(started, undefined);
+                yield* Deferred.await(release);
+              }
+              return slice;
+            }),
+        })
+      );
+      const client = yield* requester(root);
+      const run = client.remoteWakeScan ?? unsupported;
+      const first = yield* Effect.forkChild(scan(client));
+      yield* Deferred.await(started);
+      const cancelled = yield* Effect.forkChild(run({ ...input, from: 12 }, committed, basis), {
+        startImmediately: true,
+      });
+      const next = yield* Effect.forkChild(
+        run({ ...input, from: 13, address: "codex/unrelated", topics: [] }, committed, basis),
+        { startImmediately: true }
+      );
+      // An independent requester cannot displace the in-flight scan.
+      expect((yield* Effect.flip(scan(yield* requester(root))))._tag).toBe("LedgerError");
+      yield* Fiber.interrupt(cancelled);
+      expect(Exit.hasInterrupts(yield* Fiber.await(cancelled))).toBe(true);
+      expect(starts).toEqual([11]);
+      yield* Deferred.succeed(release, undefined);
+      expect((yield* Fiber.join(first)).routes.map((r) => r.message.id)).toEqual([
+        direct.message.id,
+        topic.message.id,
+      ]);
+      expect((yield* Fiber.join(next)).routes.map((r) => r.message.id)).toEqual([
+        unrelated.message.id,
+      ]);
+      expect(starts).toEqual([11, 13]);
     })
   ));
 
