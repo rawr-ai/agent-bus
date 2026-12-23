@@ -1,8 +1,6 @@
 import { standard } from "@habitat-ai/sdk/service/schema";
 import { oc } from "@orpc/contract";
-import { Schema } from "effect";
-import { InvalidQuery } from "../../../../src/domain.ts";
-import { wire } from "./model/dto";
+import { addressFailure, invalidQueryData } from "./model/dto";
 import { contract as mailbox } from "./modules/mailbox/contract";
 import { contract as membership } from "./modules/membership/contract";
 import { contract as messaging } from "./modules/messaging/contract";
@@ -10,8 +8,7 @@ import { contract as orientation } from "./modules/orientation/contract";
 import { contract as queries } from "./modules/queries/contract";
 import { contract as wake } from "./modules/wake/contract";
 
-const addressData = standard(wire(Schema.Struct({ address: Schema.String })));
-const invalidQueryData = wire(Schema.Struct({ code: InvalidQuery.fields.code }));
+const addressData = standard(addressFailure);
 
 export const failures = {
   PRESENCE_CONFLICT: { message: "The holding changed.", data: addressData },

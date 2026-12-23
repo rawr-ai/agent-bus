@@ -1,0 +1,14 @@
+{
+  "name": "@agent-bus/app",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./cli": "./cli.ts"
+  },
+  "dependencies": {
+    "@habitat-ai/sdk": "0.22.1",
+    "effect": "4.2.1",
+    "@agent-bus/upstream": "workspace:*",
+    "@agent-bus/plugin-participant": "workspace:*"
+  }
+}

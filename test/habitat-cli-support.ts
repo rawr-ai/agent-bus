@@ -1,0 +1,112 @@
+import { expect } from "bun:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Effect } from "effect";
+import type { Ledger } from "../src/Ledger.ts";
+
+/** Run the participant commands in fresh processes with only the fixture writer available. */
+export function cliProof(url: URL, ledger: Ledger["Service"]) {
+  return Effect.gen(function* () {
+    expect(url.hostname).toBe("127.0.0.1");
+    expect(url.port).not.toBe("");
+    const home = yield* Effect.acquireRelease(
+      Effect.sync(() => mkdtempSync(join(tmpdir(), "agent-bus-cli-"))),
+      (path) => Effect.sync(() => rmSync(path, { recursive: true, force: true }))
+    );
+    const dir = join(home, "no-store");
+    const session = "cli-owner";
+    const run = (args: string[], warning = "", status = 0) =>
+      Effect.promise(async (signal) => {
+        const child = Bun.spawn(
+          [process.execPath, "--no-env-file", join(import.meta.dir, "../src/bin.ts"), ...args],
+          {
+            cwd: home,
+            env: {
+              HOME: home,
+              PATH: "/usr/bin:/bin",
+              AGENT_BUS_DIR: dir,
+              AGENT_BUS_PORT: url.port,
+              AGENT_BUS_SESSION: session,
+              CLAUDE_CODE_SESSION_ID: "unrelated-claude",
+              CODEX_THREAD_ID: "unrelated-codex",
+            },
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "pipe",
+            timeout: 5000,
+            killSignal: "SIGKILL",
+            signal,
+          }
+        );
+        const [code, stdout, stderr] = await Promise.all([
+          child.exited,
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ]);
+        expect({ code, stderr }).toEqual({ code: status, stderr: warning });
+        return stdout;
+      });
+
+    const before = yield* ledger.end;
+    const address = "fixture/cli";
+    const associations = '[{"directory":"project","concerns":["delivery"]}]';
+    const joined = yield* run([
+      "join",
+      "--address",
+      address,
+      "--runtime",
+      "other",
+      "--topics",
+      "#alpha",
+      "--associations",
+      associations,
+      "--orient",
+    ]);
+    const [summary, ...orientation] = joined.split("\n");
+    expect(summary).toBe(`joined as ${address}; topics: ["alpha"]; associations: ${associations}`);
+    const handoff = { status: "COMPLETE", programme: { body: "Fixture handoff" } };
+    expect(JSON.parse(orientation.join("\n"))).toMatchObject(handoff);
+
+    const peers = yield* run(["peers"]);
+    expect(peers).toMatch(/^fixture\/cli \(other\).* #alpha$/m);
+    expect(peers).not.toContain(session);
+    const selected = yield* run(["orient", "--directory", "project", "--concern", "delivery"]);
+    expect(JSON.parse(selected)).toMatchObject({
+      ...handoff,
+      selection: { directory: "project" },
+      concern: { id: "delivery", state: "REGISTERED" },
+    });
+    expect(yield* ledger.end).toBe(before + 1);
+
+    // Omit runtime and session so publish has to discover the address's runtime first.
+    const absent = "fixture/absent";
+    const operation = Bun.randomUUIDv7();
+    const send = (from: string) => [
+      "publish",
+      "--from",
+      from,
+      "--to",
+      absent,
+      "--body",
+      "hello",
+      "--operation",
+      operation,
+    ];
+    const warning = (t: number) => `${absent}: not-joined at t=${t}\n`;
+    expect(yield* run(send(address), warning(before + 1))).toBe(`${operation}\n`);
+    expect(yield* ledger.end).toBe(before + 2);
+    const replay = "already sent: nothing was written\n" + warning(before + 2);
+    expect(yield* run(send(address), replay)).toBe(`${operation}\n`);
+    const refusal = `${absent} has not joined the bus; join first, or pass --runtime.\n`;
+    expect(yield* run(send(absent), refusal, 1)).toBe("");
+    expect(yield* ledger.read(before)).toMatchObject({
+      next: before + 2,
+      entries: [
+        { message: { from: address, presence: { session, runtime: "other" } } },
+        { message: { id: operation, from: address, to: [absent], body: "hello" } },
+      ],
+    });
+    expect(existsSync(dir)).toBe(false);
+  }).pipe(Effect.scoped);
+}

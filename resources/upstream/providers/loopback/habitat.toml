@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "provider-upstream-loopback"
+ownerProject = "provider-upstream-loopback"
+blueprint = "provider"
+blueprintVersion = 1
+
+[roots]
+project = "resources/upstream/providers/loopback"
+
+[selections]

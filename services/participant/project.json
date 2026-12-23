@@ -1,0 +1,5 @@
+{
+  "name": "@agent-bus/participant",
+  "projectType": "library",
+  "tags": ["type:service", "role:servicepackage"]
+}

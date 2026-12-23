@@ -433,6 +433,31 @@ try {
     authoredSkill(clone)
   );
   check("relocatedReleaseServesAuthoredSkill", true);
+  check("relocatedServerIgnoresCallerBunfig", !existsSync(preloadMark));
+  // Exercise the command graph from the frozen export, with no checkout
+  // access and no installation or ledger configuration for the caller.
+  const noStore = join(root, "participant-no-store");
+  const [clientExe, ...clientArgs] = sourceIsolated(
+    [launcher, "orient", "--t", String(pin.head)],
+    repo,
+    [...deniedSources, state]
+  );
+  const orientation = spawnSync(clientExe!, clientArgs, {
+    cwd: decoy,
+    env: { ...empty, AGENT_BUS_PORT: String(serverPort), AGENT_BUS_DIR: noStore },
+    encoding: "utf8",
+    timeout: 20_000,
+  });
+  const cut = orientation.status === 0 ? JSON.parse(orientation.stdout).cut : undefined;
+  check(
+    "relocatedParticipantReadsPinnedCut",
+    orientation.status === 0 &&
+      orientation.stderr === "" &&
+      cut?.head === pin.head &&
+      cut?.incarnation === pin.incarnation &&
+      !existsSync(noStore) &&
+      !existsSync(preloadMark)
+  );
   releaseServer.kill();
   await releaseServer.exited;
   releaseServer = null;

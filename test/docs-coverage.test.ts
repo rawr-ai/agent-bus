@@ -110,6 +110,7 @@ const SOURCES = (() => {
     "Fluree",
     "client",
     "bin",
+    "operator",
     "Query",
     "catalogue",
     "query-contract",
