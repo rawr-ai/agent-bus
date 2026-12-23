@@ -18,6 +18,7 @@ import {
   mailboxReceiptIri,
   mailboxRunRef,
 } from "../src/mailbox-model.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import { takeMail } from "./mailbox-reader.ts";
 
@@ -66,7 +67,7 @@ test("retained import facts preserve manual reads, source return and no-file vac
   const runtime = ManagedRuntime.make(withFault.pipe(Layer.provideMerge(platform)));
   const machine = (installation: string) =>
     ManagedRuntime.make(
-      Bus.layer(installation).pipe(Layer.provideMerge(withFault), Layer.provide(platform))
+      layerBus(installation).pipe(Layer.provideMerge(withFault), Layer.provide(platform))
     );
   let a = machine(one);
   const b = machine(two);
@@ -227,7 +228,7 @@ test("retained import facts preserve manual reads, source return and no-file vac
     expect((await keyed(session, recovered.nextReadId)).messages).toEqual([]);
     const claim = (address: string) =>
       a.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           bus.join({ address, session: `owner:${address}`, runtime: "other", cwd: "/fixture" })
         )
       );

@@ -31,6 +31,7 @@ import {
 import type { PeerActor } from "../src/private-web/identity.ts";
 import { busPeer, peerTools } from "../src/private-web/peer.ts";
 import type { QueryGateway } from "../src/Query.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { flureeFetch, freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
@@ -58,7 +59,7 @@ const busPort = freePort();
 const hostPort = freePort();
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 const busOn = (ledger: Layer.Layer<Ledger | QueryGateway, unknown, never>) =>
-  Bus.layer("fixture", () => HOST).pipe(Layer.provideMerge(ledger), Layer.provide(platform));
+  layerBus("fixture", () => HOST).pipe(Layer.provideMerge(ledger), Layer.provide(platform));
 const carrierLedger = await freshLedger("carrier");
 const store = layerFluree(carrierLedger).pipe(Layer.provide(platform));
 const server = ManagedRuntime.make(
@@ -804,7 +805,7 @@ test("the largest admitted searchable text leaves the indexed ledger readable an
 test("the JSONL ledger admits and refuses exactly as Fluree does", async () => {
   const recipient = "fixture/carrier-reader";
   const joinFrom = (cwd: string) =>
-    Effect.flatMap(Bus.Bus, (bus) =>
+    Effect.flatMap(BusFixture, (bus) =>
       bus.join({ address: sender, session: sender, runtime: "other", cwd })
     );
   const publish = ({ to, body }: Shape, subject?: string) =>

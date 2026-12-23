@@ -95,7 +95,7 @@ The commit ID establishes which history the reader requested. It cannot certify 
 | Gap | Status |
 | --- | --- |
 | Every process of the user on the machine can call `serve`, read the token, connect to the Codex daemon's socket and, on a desktop machine, the app's IPC router. None of them authenticates its caller | **Accepted risk**: the bus's boundary is the user's account |
-| A session id is a claim, not a credential: any process that knows another session's id can act as it, and one started from a session's shell inherits it. A process can also name another thread's id in a Codex join and so have `serve` nudge that thread, with a fixed text | **Known limit** (read in `src/Bus.ts`); give a delegate its own address |
+| A session id is a claim, not a credential: any process that knows another session's id can act as it, and one started from a session's shell inherits it. A Codex join requires any supplied thread id to equal the claimed session. This check cannot establish who made the claim | **Known limit** (read in the Bus service’s membership policy). Give each delegate its own address |
 | A takeover needs only the holder's join id, which the refusal gives; "only on the human's word" is guidance in the tool's description | **Known limit** |
 | Any session can read public messages to any address through `bus_history`, and list every peer | **Known limit**: this is not per-address confidentiality |
 | A `serve` older than public-query containment runs SPARQL unvalidated against the same ledger, including old commits | **Deployment requirement**: every server fronting the shared ledger runs a commit that refuses queries or validates them as rule 6 says; rollback must keep that ([deploy](../runbooks/deploy-checks.md#query-tools)) |

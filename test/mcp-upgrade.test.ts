@@ -12,7 +12,7 @@ import {
   type JSONRPCMessage,
 } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime } from "effect";
-import * as Bus from "../src/Bus.ts";
+import { layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 import * as Serve from "./serve.ts";
@@ -25,7 +25,7 @@ const url = new URL(`http://127.0.0.1:${port}/mcp`);
 const server = ManagedRuntime.make(
   Serve.layerHttp({ port, version: "test" }).pipe(
     Layer.provideMerge(
-      Bus.layer("test-installation").pipe(
+      layerBus("test-installation").pipe(
         Layer.provideMerge(layerJsonl(join(dir, "ledger.jsonl"))),
         Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer))
       )

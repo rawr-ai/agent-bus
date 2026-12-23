@@ -6,6 +6,7 @@ import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer } from "effect";
 import * as Bus from "../src/Bus.ts";
 import { Ledger } from "../src/Ledger.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { takeMail } from "./mailbox-reader.ts";
 
@@ -27,13 +28,13 @@ for (const [idle, recipient] of [
       if (process.env.AGENT_BUS_REQUIRE_CASE_INSENSITIVE === "1") {
         expect(caseInsensitive).toBe(true);
       }
-      const layer = Bus.layer("fixture").pipe(
+      const layer = layerBus("fixture").pipe(
         Layer.provideMerge(layerJsonl(join(dir, "ledger.jsonl"))),
         Layer.provide(platform)
       );
       const published = await Effect.runPromise(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           const ledger = yield* Ledger;
           for (const owner of [upper, lower, sender]) {
             yield* bus.join({ ...owner, runtime: "other", cwd: dir });

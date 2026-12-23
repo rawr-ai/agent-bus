@@ -8,7 +8,6 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
-import * as Bus from "../src/Bus.ts";
 import { CATALOGUE_VERSION, history, orientationAssociations } from "../src/catalogue.ts";
 import { Message, Presence } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
@@ -16,6 +15,7 @@ import { Ledger, messageIri, revisionIri, scopeIri, witnessIri } from "../src/Le
 import { updateBulletin } from "../src/Orientation.ts";
 import { canonicalJson } from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { insertRaw } from "./fluree-server.ts";
 import { ledgerReads } from "./query-observations.ts";
@@ -533,7 +533,7 @@ const testRealPresenceDamage = async (damage: "missing-json" | "missing-id") => 
     const store = layerFluree(config).pipe(Layer.provide(platform));
     const layer = Serve.layerHttp({ port, version: "test" }).pipe(
       Layer.provideMerge(
-        Bus.layer("test-installation").pipe(Layer.provideMerge(store), Layer.provide(platform))
+        layerBus("test-installation").pipe(Layer.provideMerge(store), Layer.provide(platform))
       )
     );
     const runtime = ManagedRuntime.make(layer);
@@ -563,7 +563,7 @@ const testRealPresenceDamage = async (damage: "missing-json" | "missing-id") => 
         expect(directorySeed.status).toBe("APPLIED");
         const programmeSeed = await runtime.runPromise(
           Effect.gen(function* () {
-            const bus = yield* Bus.Bus;
+            const bus = yield* BusFixture;
             yield* bus.join({
               address: "publisher",
               runtime: "other",

@@ -4,7 +4,6 @@
 // sentinel that makes "rang nothing" an observation rather than a timeout.
 import { describe, expect, test } from "bun:test";
 import { appendFileSync } from "node:fs";
-import { hostname } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -43,6 +42,7 @@ import {
   uuid,
   withSentinel,
 } from "./activity-support.ts";
+import { BusFixture } from "./bus-fixture.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 import { takeMail } from "./mailbox-reader.ts";
 import * as ServeHttp from "./serve.ts";
@@ -260,7 +260,7 @@ for (const backend of backends) {
       () =>
         run(
           Effect.gen(function* () {
-            const bus = yield* Bus.Bus;
+            const bus = yield* BusFixture;
             yield* joinAs(x, { topics: ["t"] });
             yield* withSentinel(x, y);
             applied(yield* act(x, { activity: "inactive", mutes: [programme, topic("t")] }));
@@ -564,7 +564,7 @@ for (const backend of backends) {
       () =>
         run(
           Effect.gen(function* () {
-            const bus = yield* Bus.Bus;
+            const bus = yield* BusFixture;
             yield* joinAs(x);
             const operation = uuid();
             const first = applied(yield* act(x, { activity: "inactive", operation }));
@@ -610,7 +610,7 @@ describe("reachable inactivity: Codex delivery", () => {
   });
   /** As `run`, with the ledger file at hand for writing damage into it. */
   const runOnFile = <A, E>(
-    body: (file: string) => Effect.Effect<A, E, Bus.Bus | Ledger.Ledger>
+    body: (file: string) => Effect.Effect<A, E, Bus.Bus | BusFixture | Ledger.Ledger>
   ) => {
     const dir = tempDir();
     const file = `${dir}/ledger.jsonl`;
@@ -618,7 +618,7 @@ describe("reachable inactivity: Codex delivery", () => {
       Effect.provide(body(file), Layer.mergeAll(busOn(jsonlStore(file)), TestClock.layer()))
     );
   };
-  const run = <A, E>(effect: Effect.Effect<A, E, Bus.Bus | Ledger.Ledger>) =>
+  const run = <A, E>(effect: Effect.Effect<A, E, Bus.Bus | BusFixture | Ledger.Ledger>) =>
     runOnFile(() => effect);
 
   test("L. an inactive Codex address gets no nudge and no coverage record; a direct message nudges once", () =>
@@ -813,7 +813,7 @@ describe("reachable inactivity: Codex delivery", () => {
   test("wake coverage pins: new mail and a partial read nudge, unchanged mail does not, a takeover starts over", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const codex = yield* setup;
         applied(yield* act(codexAddress, { activity: "inactive", session: thread }));
         yield* pierced("A");
@@ -1126,7 +1126,7 @@ for (const backend of backends) {
       () =>
         run(
           Effect.gen(function* () {
-            const bus = yield* Bus.Bus;
+            const bus = yield* BusFixture;
             yield* heldBetweenPierces;
             yield* joinAs(x);
             expect(yield* rung(x, y)).toContain(x);
@@ -1175,7 +1175,10 @@ describe("bus_activity over MCP: strict input (jsonl)", () => {
   const overMcp = async (
     check: (tools: {
       readonly call: (args: Record<string, unknown>) => Promise<CallToolResult>;
-      readonly runtime: ManagedRuntime.ManagedRuntime<Bus.Bus | Ledger.Ledger, unknown>;
+      readonly runtime: ManagedRuntime.ManagedRuntime<
+        Bus.Bus | BusFixture | Ledger.Ledger,
+        unknown
+      >;
     }) => Promise<void>
   ) => {
     const dir = tempDir();

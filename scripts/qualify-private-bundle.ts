@@ -20,8 +20,8 @@ import { parseArgs } from "node:util";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
-import * as Bus from "../src/Bus.ts";
 import { layerFluree } from "../src/Fluree.ts";
+import { layerBus } from "../test/bus-fixture.ts";
 import { freshLedger, stopFlureeServer } from "../test/fluree-server.ts";
 import {
   alive,
@@ -130,7 +130,7 @@ try {
   const bus = ManagedRuntime.make(
     Serve.layerHttp({ port, version: "relocated-peer-fixture" }).pipe(
       Layer.provideMerge(
-        Bus.layer("fixture").pipe(Layer.provideMerge(store), Layer.provide(platform))
+        layerBus("fixture").pipe(Layer.provideMerge(store), Layer.provide(platform))
       )
     )
   );

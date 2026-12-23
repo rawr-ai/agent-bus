@@ -37,6 +37,7 @@ import { layerFluree } from "../src/Fluree.ts";
 import { RequestOrigin } from "../src/fluree-request-summary.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { AckInput, AckResult } from "../src/mailbox-contract.ts";
+import { mailboxRunRef } from "../src/mailbox-model.ts";
 import { ReadResult } from "../src/mcp-tools.ts";
 import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
 import { fakeCodex } from "./activity-support.ts";
@@ -56,10 +57,10 @@ const writer = requireResource({
 });
 const store = requireResource({ resource: storeResource, reason: "Check durable position" });
 
-type Scenario = ReturnType<typeof queryProof> | "participant";
+type Scenario = ReturnType<typeof queryProof> | "participant" | "membership";
 
 async function fixture(scenario?: Scenario) {
-  const query = scenario === "participant" ? undefined : scenario;
+  const query = typeof scenario === "object" ? scenario : undefined;
   const config = await freshLedger("habitat-mailbox");
   const pin = await createFixtureLedger(config);
   const binding: ServeBinding = {
@@ -203,6 +204,67 @@ async function fixture(scenario?: Scenario) {
         const owner = clients.bus.withInvocation({ invocation: { actor: "interactive" } });
         const ledger = Context.get(resources.get(store).context, Ledger);
         yield* Deferred.await(initial);
+        if (scenario === "membership") {
+          const member = {
+            address: inbox,
+            session: "original",
+            runtime: "other",
+            cwd: "/repo",
+          } as const;
+          const before = yield* ledger.end;
+          const joined = yield* owner.membership.join({ ...member, topics: ["#review"] });
+          expect(joined.cursor).toBe(before);
+          const renewed = yield* owner.membership.join(member);
+          expect(renewed).toMatchObject({ cursor: before, topics: ["review"] });
+          const { cut, entries } = yield* ledger.presenceAt();
+          expect(cut.head).toBe(before + 2);
+          const [first, latest] = entries;
+          if (!first || !latest) throw new Error("Missing join or renewal");
+          expect(latest.presence?.rejoinOf).toBe(first.id);
+          expect(yield* ledger.mailboxAt(inbox, cut)).toMatchObject({
+            status: "FOUND",
+            current: {
+              t: before + 1,
+              record: { kind: "start", origin: "join", operation: first.id },
+            },
+          });
+
+          // The first join still identifies the run, but only the renewal can authorize takeover.
+          const claim = { ...member, session: "successor", replay: true };
+          expect(
+            yield* Effect.flip(owner.membership.takeover({ ...claim, holder: first.id }))
+          ).toMatchObject({ code: "NOT_OWNER" });
+          expect(yield* ledger.end).toBe(cut.head);
+          const taken = yield* owner.membership.takeover({ ...claim, holder: latest.id });
+          expect(taken).toMatchObject({ cursor: 0, topics: [] });
+          const after = yield* ledger.presenceAt();
+          expect(after.cut.head).toBe(cut.head + 1);
+          const successor = after.entries.at(-1);
+          if (!successor) throw new Error("Missing takeover");
+          expect(successor.presence).toMatchObject({
+            session: claim.session,
+            takeover: latest.id,
+          });
+          expect(yield* ledger.mailboxAt(inbox, after.cut)).toMatchObject({
+            status: "FOUND",
+            position: 0,
+            current: {
+              t: after.cut.head,
+              record: {
+                kind: "start",
+                origin: "replay",
+                previous: first.id,
+                runRef: mailboxRunRef(successor.id),
+                operation: successor.id,
+              },
+            },
+          });
+          expect(
+            yield* Effect.flip(owner.membership.leave({ address: inbox, session: member.session }))
+          ).toMatchObject({ code: "NOT_OWNER" });
+          expect(yield* ledger.end).toBe(after.cut.head);
+          return;
+        }
         if (scenario === "participant") {
           const url = yield* Effect.promise(() => listening.promise);
           const before = yield* ledger.end;
@@ -575,12 +637,17 @@ async function exercise(scenario?: Scenario) {
     expect(events.slice(1).sort()).toEqual(["entered", "listening"]);
   } finally {
     await Effect.runPromise(Deferred.succeed(release, undefined));
-    if (scenario && scenario !== "participant")
+    if (typeof scenario === "object")
       await Effect.runPromise(Deferred.succeed(scenario.release, undefined));
     await started.stop();
   }
   return { events, codex };
 }
+
+test("Habitat requires the latest join for takeover and commits replay with the new owner", async () => {
+  const { events } = await exercise("membership");
+  expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
+}, 30_000);
 
 test("Habitat carries unread mail through a guarded takeover and serves the participant CLI", async () => {
   const { events } = await exercise("participant");

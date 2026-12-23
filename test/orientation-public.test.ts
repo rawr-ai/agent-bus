@@ -18,6 +18,7 @@ import { updateBulletin, updateDirectory } from "../src/Orientation.ts";
 import { orient } from "../src/OrientationView.ts";
 import { bulletinAt, directoryAt } from "../src/orientation-read.ts";
 import { QueryGateway } from "../src/Query.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 import { takeMail } from "./mailbox-reader.ts";
@@ -34,7 +35,7 @@ test("an inadmissible association unit offers a new query at the same cut withou
   try {
     await f.run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const ledger = yield* Ledger;
         yield* bus.join(joining("publisher"));
         yield* updateDirectory({
@@ -93,7 +94,7 @@ const fixture = async () => {
   const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
   const port = Number(probe.url.port);
   probe.stop(true);
-  const bus = Bus.layer("test-installation").pipe(
+  const bus = layerBus("test-installation").pipe(
     Layer.provideMerge(Fluree.layerFluree(config)),
     Layer.provide(platform)
   );
@@ -479,7 +480,7 @@ test("semantic retries preserve original receipt across later revision and rejec
   try {
     await f.run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const ledger = yield* Ledger;
         yield* bus.join(joining("publisher"));
         yield* bus.join(joining("reader"));
@@ -673,7 +674,7 @@ test("bulletin notifications address their declared audience and withdrawal reta
   try {
     await f.run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const ledger = yield* Ledger;
         for (const address of ["publisher", "old-reader", "new-reader", "direct", "associated"]) {
           yield* bus.join({
@@ -843,7 +844,7 @@ test("invalid publication scope and audience refuse before mutation", async () =
   try {
     await f.run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const ledger = yield* Ledger;
         yield* bus.join(joining("publisher"));
         const before = yield* ledger.end;
@@ -892,7 +893,7 @@ test("expiry, withdrawal and historical designation are distinct at their stated
   try {
     await f.run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const ledger = yield* Ledger;
         yield* bus.join(joining("publisher"));
         const operation = Bun.randomUUIDv7();
@@ -943,7 +944,7 @@ test("an update between component reads cannot mix orientation cuts", async () =
   try {
     await f.run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const ledger = yield* Ledger;
         const gateway = yield* QueryGateway;
         yield* bus.join(joining("publisher"));
@@ -1020,7 +1021,7 @@ test("withdrawal validates revision scope and survives concern removal and re-re
   try {
     await f.run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const ledger = yield* Ledger;
         yield* bus.join(joining("publisher"));
         yield* bus.join({ ...joining("reader"), topics: ["old-topic"] });
@@ -1174,7 +1175,7 @@ test("former owner is refused and current owner can replay the original receipt"
   try {
     await f.run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const ledger = yield* Ledger;
         yield* bus.join(joining("publisher", "old-session"));
         const input = {

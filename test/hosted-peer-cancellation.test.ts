@@ -10,6 +10,7 @@ import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { Messages, MIN_READ_RESULT_BYTES } from "../src/mcp-tools.ts";
 import { busPeer, peerTools } from "../src/private-web/peer.ts";
+import { layerBus } from "./bus-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 import * as Serve from "./serve.ts";
@@ -53,7 +54,7 @@ test("wait applies byte admission on arrival and hosted cancellation reaches the
       })
     )
   ).pipe(Layer.provideMerge(store));
-  const baseBus = Bus.layer("fixture").pipe(
+  const baseBus = layerBus("fixture").pipe(
     Layer.provideMerge(observedLedger),
     Layer.provide(platform)
   );

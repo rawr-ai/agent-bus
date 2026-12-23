@@ -7,11 +7,11 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
-import * as Bus from "../src/Bus.ts";
 import { Message, MessageJson, Origin } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { Messages, MIN_READ_RESULT_BYTES } from "../src/mcp-tools.ts";
+import { layerBus } from "./bus-fixture.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import { carrierWidth, incumbentRow, incumbentWidth, readFixtureId } from "./read-wire-fixture.ts";
 import * as Serve from "./serve.ts";
@@ -25,9 +25,7 @@ const config = await freshLedger("byte-admission");
 const store = layerFluree(config).pipe(Layer.provide(platform));
 const server = ManagedRuntime.make(
   Serve.layerHttp({ port, version: "test" }).pipe(
-    Layer.provideMerge(
-      Bus.layer("fixture").pipe(Layer.provideMerge(store), Layer.provide(platform))
-    )
+    Layer.provideMerge(layerBus("fixture").pipe(Layer.provideMerge(store), Layer.provide(platform)))
   )
 );
 const client = new Client({ name: "byte-admission", version: "1.0.0" });

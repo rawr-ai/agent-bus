@@ -15,6 +15,7 @@ import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import type { Pin } from "../src/Query.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 
@@ -329,13 +330,13 @@ describe("presence guard (jsonl): two Bus layers on one file", () => {
       })
     ).pipe(Layer.provideMerge(layerJsonl(file).pipe(Layer.provide(platform))));
     const runtime = ManagedRuntime.make(
-      Bus.layer("test-installation").pipe(Layer.provideMerge(ledger), Layer.provide(platform))
+      layerBus("test-installation").pipe(Layer.provideMerge(ledger), Layer.provide(platform))
     );
     runtimes.push(runtime);
     const join_ = (session: string) =>
       runtime.runPromise(
         Effect.match(
-          Effect.flatMap(Bus.Bus, (bus) =>
+          Effect.flatMap(BusFixture, (bus) =>
             bus.join({ address, runtime: "claude", session, cwd: process.cwd() })
           ),
           {

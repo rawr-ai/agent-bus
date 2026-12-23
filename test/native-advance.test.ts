@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
-import * as Bus from "../src/Bus.ts";
 import { Message, MessageJson } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import type { Pin } from "../src/Query.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
@@ -98,11 +98,11 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
   ).pipe(Layer.provideMerge(store));
   const makeRuntime = () =>
     ManagedRuntime.make(
-      Bus.layer("advance-fixture").pipe(Layer.provideMerge(controlled), Layer.provide(platform))
+      layerBus("advance-fixture").pipe(Layer.provideMerge(controlled), Layer.provide(platform))
     );
   const runtime = makeRuntime();
-  const bus = <A, E>(fn: (service: Bus.Bus["Service"]) => Effect.Effect<A, E>, on = runtime) =>
-    on.runPromise(Effect.flatMap(Bus.Bus, fn));
+  const bus = <A, E>(fn: (service: BusFixture["Service"]) => Effect.Effect<A, E>, on = runtime) =>
+    on.runPromise(Effect.flatMap(BusFixture, fn));
   const head = () => runtime.runPromise(Effect.flatMap(Ledger, (ledger) => ledger.end));
   const mailbox = (address = inbox) =>
     runtime.runPromise(

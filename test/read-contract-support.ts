@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Deferred, Effect, Layer, ManagedRuntime, type Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -8,10 +7,10 @@ import {
   type ReadInput,
   type WaitInput,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import * as Bus from "../src/Bus.ts";
 import { Ledger, type MailboxReceiptRead, type PresenceRead } from "../src/Ledger.ts";
 import type { MailboxFact, MailboxState } from "../src/mailbox-model.ts";
 import type { QueryGateway } from "../src/Query.ts";
+import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 
 export const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 export const cwd = process.cwd();
@@ -139,7 +138,7 @@ export const busLayer = (store: Store, _root: string, installation: string, prob
       });
     })
   ).pipe(Layer.provideMerge(store));
-  return Bus.layer(installation).pipe(Layer.provideMerge(observed), Layer.provide(platform));
+  return layerBus(installation).pipe(Layer.provideMerge(observed), Layer.provide(platform));
 };
 
 /** One installation's Bus over a shared store, its ledger wrapped by `probe`. */
@@ -149,8 +148,8 @@ export type Machine = ReturnType<typeof machine>;
 
 export const bus = <A, E>(
   runtime: Machine,
-  f: (service: Bus.Bus["Service"]) => Effect.Effect<A, E>
-) => runtime.runPromise(Effect.flatMap(Bus.Bus, f));
+  f: (service: BusFixture["Service"]) => Effect.Effect<A, E>
+) => runtime.runPromise(Effect.flatMap(BusFixture, f));
 
 export const read = (runtime: Machine, input: Partial<ReadInput> = {}) =>
   bus(runtime, (service) =>
@@ -164,7 +163,7 @@ export const ack = (runtime: Machine, receipt: AckInput["receipt"], session = ow
   bus(runtime, (service) =>
     makeMailboxReader(service.mailbox).ack({ address: inbox, session, receipt })
   );
-export const joinInbox = (runtime: Machine, input: Partial<Bus.JoinInput> = {}) =>
+export const joinInbox = (runtime: Machine, input: Partial<JoinInput> = {}) =>
   bus(runtime, (service) =>
     service.join({ address: inbox, runtime: "other", session: owner, cwd, ...input })
   );

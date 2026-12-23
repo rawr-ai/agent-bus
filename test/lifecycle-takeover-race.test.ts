@@ -26,6 +26,7 @@ import {
 } from "../src/message-carrier.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { historyPreset } from "../src/query-execution.ts";
+import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import { takeMail } from "./mailbox-reader.ts";
@@ -54,7 +55,7 @@ type Outcome<A> =
 const machine = async (config: Config, url: string) => {
   const root = mkdtempSync(join(tmpdir(), "agent-bus-lifecycle-"));
   const runtime = ManagedRuntime.make(
-    Bus.layer("test-installation").pipe(
+    layerBus("test-installation").pipe(
       Layer.provideMerge(layerFluree({ ...config, url }).pipe(Layer.provide(platform))),
       Layer.provide(platform)
     )
@@ -67,7 +68,9 @@ const machine = async (config: Config, url: string) => {
     await dispose();
     throw error;
   }
-  const outcome = <A, E>(effect: Effect.Effect<A, E, Bus.Bus | Ledger>): Promise<Outcome<A>> =>
+  const outcome = <A, E>(
+    effect: Effect.Effect<A, E, Bus.Bus | BusFixture | Ledger>
+  ): Promise<Outcome<A>> =>
     runtime.runPromise(
       Effect.match(effect, {
         onFailure: (error): Outcome<A> => ({ ok: false, error: error as Failure }),
@@ -76,14 +79,14 @@ const machine = async (config: Config, url: string) => {
     );
   return {
     dispose,
-    join: (session: string, extra: Partial<Bus.JoinInput> = {}) =>
+    join: (session: string, extra: Partial<JoinInput> = {}) =>
       outcome(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           bus.join({ address, runtime: "claude", session, cwd, ...extra })
         )
       ),
     leave: (session: string) =>
-      outcome(Effect.flatMap(Bus.Bus, (bus) => bus.leave(address, session))),
+      outcome(Effect.flatMap(BusFixture, (bus) => bus.leave(address, session))),
     publish: (session: string, body: string, extra: Partial<Bus.PublishInput> = {}) =>
       outcome(
         Effect.flatMap(Bus.Bus, (bus) =>

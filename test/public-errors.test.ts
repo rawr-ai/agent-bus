@@ -9,9 +9,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
-import * as Bus from "../src/Bus.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
+import { layerBus } from "./bus-fixture.ts";
 import * as Serve from "./serve.ts";
 
 const marker = "synthetic-private-upstream-body";
@@ -43,7 +43,7 @@ probe.stop(true);
 const server = ManagedRuntime.make(
   Serve.layerHttp({ port, version: "test" }).pipe(
     Layer.provideMerge(
-      Bus.layer("test-installation").pipe(Layer.provideMerge(ledgerLayer), Layer.provide(platform))
+      layerBus("test-installation").pipe(Layer.provideMerge(ledgerLayer), Layer.provide(platform))
     )
   )
 );

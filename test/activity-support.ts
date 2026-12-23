@@ -29,6 +29,7 @@ import * as Fluree from "../src/Fluree.ts";
 import * as Ledger from "../src/Ledger.ts";
 import type { QueryGateway } from "../src/Query.ts";
 import { BUS } from "../src/sparql.ts";
+import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { flureeServer, ledgerOn } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { takeMail } from "./mailbox-reader.ts";
@@ -42,7 +43,7 @@ export const uuid = () => Bun.randomUUIDv7();
 export const bodies = (messages: ReadonlyArray<{ readonly body: string }>) =>
   messages.map((message) => message.body);
 
-export type Services = Bus.Bus | Ledger.Ledger | QueryGateway;
+export type Services = Bus.Bus | BusFixture | Ledger.Ledger | QueryGateway;
 type Store = Layer.Layer<Ledger.Ledger | QueryGateway, unknown, never>;
 
 export interface FlureeConfig {
@@ -58,7 +59,7 @@ export interface Serve {
 }
 
 export const busOn = (store: Store) =>
-  Bus.layer("test-installation").pipe(Layer.provideMerge(store), Layer.provide(platform));
+  layerBus("test-installation").pipe(Layer.provideMerge(store), Layer.provide(platform));
 
 export const serveOn = async (store: Store): Promise<Serve> => {
   const runtime = ManagedRuntime.make(busOn(store));
@@ -138,9 +139,9 @@ export const activityOf = (address: string, mutes: ReadonlyArray<MuteScope>, ses
 
 export const joinAs = (
   address: string,
-  options: Partial<Bus.JoinInput> & { readonly runtime?: Bus.JoinInput["runtime"] } = {}
+  options: Partial<JoinInput> & { readonly runtime?: JoinInput["runtime"] } = {}
 ) =>
-  Effect.flatMap(Bus.Bus, (bus) =>
+  Effect.flatMap(BusFixture, (bus) =>
     bus.join({ address, runtime: "claude", session: sid(address), cwd, ...options })
   );
 

@@ -10,13 +10,13 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
-import * as Bus from "../src/Bus.ts";
 import { InvalidQuery, latestPresences, Message, Origin, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { mailboxIri } from "../src/mailbox-model.ts";
 import { Messages } from "../src/mcp-tools.ts";
 import { WAKE_LISTED_BYTES } from "../src/message-carrier.ts";
+import { layerBus } from "./bus-fixture.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import * as Serve from "./serve.ts";
 
@@ -52,7 +52,7 @@ const storeWithLeaveRefusal = Layer.effect(
     })
   )
 ).pipe(Layer.provideMerge(store));
-const fixtureBus = Bus.layer("test-installation").pipe(
+const fixtureBus = layerBus("test-installation").pipe(
   Layer.provideMerge(storeWithLeaveRefusal),
   Layer.provide(platform)
 );
@@ -109,7 +109,7 @@ const damagedPositionServer = async (name: string) => {
   const runtime = ManagedRuntime.make(
     Serve.layerHttp({ port: own, version: "test" }).pipe(
       Layer.provideMerge(
-        Bus.layer("test-installation").pipe(
+        layerBus("test-installation").pipe(
           Layer.provideMerge(layerFluree(config).pipe(Layer.provide(platform))),
           Layer.provide(platform)
         )

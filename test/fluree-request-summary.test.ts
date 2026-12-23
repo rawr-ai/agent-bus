@@ -5,7 +5,6 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { Cause, Console, Deferred, Effect, Exit, Fiber, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
-import * as Bus from "../src/Bus.ts";
 import { LedgerError } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import {
@@ -17,6 +16,7 @@ import {
 import { Ledger } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { historyPreset } from "../src/query-execution.ts";
+import { layerBus } from "./bus-fixture.ts";
 import { ledgerReads } from "./query-observations.ts";
 import * as Serve from "./serve.ts";
 
@@ -631,7 +631,7 @@ test("counts history and search phases through MCP without changing responses or
     const port = Number(socket.url.port);
     socket.stop(true);
     const providers = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
-    const state = Bus.layer("summary-fixture").pipe(
+    const state = layerBus("summary-fixture").pipe(
       Layer.provideMerge(
         layerFluree(
           { url: provider.url.origin, ledger: "summary:main", token: "token-marker" },

@@ -20,6 +20,7 @@ import {
   WakeBindingCheck,
   WakeObservation,
 } from "../src/wake-observation.ts";
+import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { takeMail } from "./mailbox-reader.ts";
@@ -163,17 +164,17 @@ const open = async (kind = "jsonl", silent = false, ownerRuntime: "claude" | "ot
     Layer.succeed(QueryGateway, gateway)
   );
   const runtime = ManagedRuntime.make(
-    Bus.layer("fixture-installation").pipe(Layer.provideMerge(services))
+    layerBus("fixture-installation").pipe(Layer.provideMerge(services))
   );
   cleanups.push(() => runtime.dispose());
-  const bus = await runtime.runPromise(Bus.Bus);
+  const bus = await runtime.runPromise(BusFixture);
   const run = <A, E>(effect: Effect.Effect<A, E, Bus.Bus | Ledger | QueryGateway>) =>
     runtime.runPromise(effect);
   const joinAs = (
     name = address,
     owner = session,
     runtime: "claude" | "other" = "other",
-    extra: Partial<Bus.JoinInput> = {}
+    extra: Partial<JoinInput> = {}
   ) =>
     run(
       bus.join({
@@ -222,7 +223,7 @@ const open = async (kind = "jsonl", silent = false, ownerRuntime: "claude" | "ot
     gateway,
     bus,
     run,
-    services,
+    runtime,
     state,
     position,
     joinAs,
@@ -269,7 +270,7 @@ const bindingOnly = async (fixture: Awaited<ReturnType<typeof open>>) => {
     )
   );
   const runtime = ManagedRuntime.make(
-    Bus.layer("fixture-installation").pipe(Layer.provide(services))
+    layerBus("fixture-installation").pipe(Layer.provide(services))
   );
   cleanups.push(() => runtime.dispose());
   const bus = await runtime.runPromise(Bus.Bus);
@@ -1207,7 +1208,7 @@ test("official SDK sees a pure native-only tool, complete duplicated content and
   const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
   const port = Number(probe.url.port);
   probe.stop(true);
-  const environment = Layer.mergeAll(f.services, Layer.succeed(Bus.Bus, f.bus));
+  const environment = Layer.succeedContext(await f.runtime.context());
   const server = ManagedRuntime.make(
     Serve.layerHttp({ port, version: "test" }).pipe(Layer.provide(environment))
   );

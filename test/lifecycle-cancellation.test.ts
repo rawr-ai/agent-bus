@@ -10,10 +10,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Deferred, Effect, Exit, Fiber, Layer, ManagedRuntime } from "effect";
-import * as Bus from "../src/Bus.ts";
 import { latestPresences, Message, Origin, Presence } from "../src/domain.ts";
 import { type Admission, Ledger } from "../src/Ledger.ts";
 import type { MailboxState } from "../src/mailbox-model.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { takeMail } from "./mailbox-reader.ts";
 
@@ -115,7 +115,7 @@ const fixture = (mode: Mode, gates: Gates, seen: Seen) => {
     })
   ).pipe(Layer.provide(base));
   const bus = ManagedRuntime.make(
-    Bus.layer("test-installation").pipe(Layer.provideMerge(seams), Layer.provideMerge(base))
+    layerBus("test-installation").pipe(Layer.provideMerge(seams), Layer.provideMerge(base))
   );
   // An independent handle on the same ledger file: what was stored, not what the caller heard.
   const observer = ManagedRuntime.make(layerJsonl(file).pipe(Layer.provide(platform)));
@@ -153,7 +153,7 @@ const currentStart = (state: MailboxState) =>
 const priorHolding = (bus: Fixture["bus"]) =>
   bus.runPromise(
     Effect.gen(function* () {
-      const b = yield* Bus.Bus;
+      const b = yield* BusFixture;
       const earlier = "session:earlier";
       yield* b.join({ address, runtime: "claude", session: earlier, cwd });
       yield* b.join({ address: sender, runtime: "claude", session: "session:sender", cwd });
@@ -178,7 +178,7 @@ const cancelAtHold = async (mode: Mode, prior = false) => {
   seen.armed = true;
   const exit = await made.bus.runPromise(
     Effect.gen(function* () {
-      const bus = yield* Bus.Bus;
+      const bus = yield* BusFixture;
       const joining = yield* Effect.forkChild(
         bus.join({ address, runtime: "claude", session: mine, cwd })
       );
@@ -254,7 +254,9 @@ describe("cancelling a guarded join", () => {
 
     // The same session joining again renews its holding and adds no start.
     await result.bus.runPromise(
-      Effect.flatMap(Bus.Bus, (bus) => bus.join({ address, runtime: "claude", session: mine, cwd }))
+      Effect.flatMap(BusFixture, (bus) =>
+        bus.join({ address, runtime: "claude", session: mine, cwd })
+      )
     );
     const renewed = await observe(result.observer);
     expect(renewed.holder?.presence.rejoinOf).toBe(result.seen.attempted);

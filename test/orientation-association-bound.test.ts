@@ -3,21 +3,21 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
-import { Effect, Layer, Option } from "effect";
-import * as Bus from "../src/Bus.ts";
+import { Effect, Layer } from "effect";
 import { Ledger } from "../src/Ledger.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 
 test("association address admission counts UTF-8 bytes without changing unassociated policy", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-bus-orientation-bound-"));
-  const layer = Bus.layer("test-installation").pipe(
+  const layer = layerBus("test-installation").pipe(
     Layer.provideMerge(layerJsonl(join(dir, "ledger.jsonl"))),
     Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer))
   );
   try {
     await Effect.runPromise(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const ledger = yield* Ledger;
         const boundary = `a/${"é".repeat(255)}`;
         const oversized = `a/${"é".repeat(256)}`;

@@ -30,6 +30,7 @@ import { busPeer, peerTools } from "../src/private-web/peer.ts";
 import { decodeServiceConfig, hostConfig } from "../src/private-web/service.ts";
 import { initializeWatchAuthority, WatchAuthority } from "../src/private-web/watch-authority.ts";
 import { WakeBinding } from "../src/wake-observation.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import * as Serve from "./serve.ts";
 
@@ -232,9 +233,7 @@ const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpCli
 const store = layerFluree(await freshLedger("hosted-peer")).pipe(Layer.provide(platform));
 const server = ManagedRuntime.make(
   Serve.layerHttp({ port, version: "hosted-fixture" }).pipe(
-    Layer.provideMerge(
-      Bus.layer("fixture").pipe(Layer.provideMerge(store), Layer.provide(platform))
-    )
+    Layer.provideMerge(layerBus("fixture").pipe(Layer.provideMerge(store), Layer.provide(platform)))
   )
 );
 beforeAll(() => server.runPromise(Effect.void));
@@ -588,7 +587,7 @@ test("hosted reads drain a carrier larger than the loopback ceiling without losi
     const sender = "fixture/large-sender";
     await call("bus_join", { address });
     await server.runPromise(
-      Effect.flatMap(Bus.Bus, (bus) =>
+      Effect.flatMap(BusFixture, (bus) =>
         bus.join({
           address: sender,
           session: sender,
@@ -693,7 +692,7 @@ test("real Fluree wake capture and continuing authority survive reads but fence 
       throw new Error("Missing watch ticket.");
     const ticket = preparedArgs.ticket;
     await server.runPromise(
-      Effect.flatMap(Bus.Bus, (bus) =>
+      Effect.flatMap(BusFixture, (bus) =>
         bus.join({ address: sender, session: sender, runtime: "other", cwd: process.cwd() })
       )
     );
