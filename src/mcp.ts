@@ -1,64 +1,21 @@
 import { Context, Effect, Layer } from "effect";
-import { McpProtocol, McpServer, Toolkit } from "effect/ai";
-import { Bus, ORIENTATION_JOIN_TOO_LARGE } from "./Bus.ts";
-import { InvalidQuery, type Runtime, validSession } from "./domain.ts";
-import { withRequestOrigin } from "./fluree-request-summary.ts";
+import { McpProtocol, McpServer } from "effect/ai";
+import { Bus } from "./Bus.ts";
 import { Ledger } from "./Ledger.ts";
 import { mailGuidance } from "./mail-guidance.ts";
 import { mailboxOperations } from "./mailbox-operations.ts";
-import * as Tools from "./mcp-tools.ts";
-import { updateBulletin, updateDirectory } from "./Orientation.ts";
-import { orient } from "./OrientationView.ts";
-import { type OrientRequest } from "./orientation-model.ts";
+import { BusToolkit } from "./mcp-toolkit.ts";
+import {
+  membershipOperations,
+  messagingOperations,
+  orientationOperations,
+  wakeOperations,
+} from "./participant-operations.ts";
 import { QueryGateway } from "./Query.ts";
-import { MAX_ENVELOPE_BYTES } from "./query-contract.ts";
 import { makeQueryExecution } from "./query-execution.ts";
 import { busSkill } from "./skill.ts";
-import { MAX_WAIT_SECONDS } from "./timing.ts";
 
-/** Ownership observation deliberately bypasses Bus.owned, which records activity. */
-export const ownedAddresses = Effect.fn("Mcp.ownedAddresses")(function* (
-  session: string | undefined,
-  runtime: Runtime
-) {
-  if (!validSession(session)) {
-    return yield* new InvalidQuery({
-      message: "Pass your runtime's own usable session id as session.",
-    });
-  }
-  const bus = yield* Bus;
-  const peers = yield* bus.peers;
-  return {
-    addresses: peers
-      .filter((peer) => peer.presence.session === session && peer.presence.runtime === runtime)
-      .map((peer) => peer.address)
-      .sort(),
-  };
-});
-
-const BusToolkit = Toolkit.make(
-  Tools.Join,
-  Tools.Takeover,
-  Tools.Publish,
-  Tools.SetActivity,
-  Tools.Directory,
-  Tools.Bulletin,
-  Tools.Orient,
-  Tools.Attention,
-  Tools.Read,
-  Tools.Wait,
-  Tools.Ack,
-  Tools.Wake,
-  Tools.ObserveWake,
-  Tools.CheckWakeBinding,
-  Tools.Owned,
-  Tools.ListPeers,
-  Tools.History,
-  Tools.Query,
-  Tools.RunQuery,
-  Tools.Queries,
-  Tools.Leave
-);
+export { ownedAddresses } from "./participant-operations.ts";
 
 const BusHandlers = BusToolkit.toLayer(
   Effect.gen(function* () {
@@ -71,84 +28,32 @@ const BusHandlers = BusToolkit.toLayer(
     );
     const mailbox = mailboxOperations(bus);
     const { pool, operations } = yield* makeQueryExecution;
-    const timedOrient = (input: typeof OrientRequest.Type, budget?: number) =>
-      orient(input, budget, pool).pipe(Effect.provideService(QueryGateway, gateway));
-    const withOrientation = <T extends object>(joined: T, cwd: string) => {
-      const fallback = {
-        status: "UNAVAILABLE" as const,
-        reason: "INADMISSIBLE" as const,
-        section: "result" as const,
-        message: ORIENTATION_JOIN_TOO_LARGE,
-        recovery: { tool: "bus_orient" as const, input: { cwd } },
-      };
-      const occupied = Buffer.byteLength(JSON.stringify({ ...joined, orientation: null }), "utf8");
-      const remaining = Math.max(0, MAX_ENVELOPE_BYTES - occupied + 4);
-      return timedOrient({ cwd }, remaining).pipe(
-        Effect.catchTag("InvalidQuery", () => Effect.succeed(fallback)),
-        Effect.map((orientation) => ({
-          ...joined,
-          orientation:
-            Buffer.byteLength(JSON.stringify({ ...joined, orientation }), "utf8") <=
-            MAX_ENVELOPE_BYTES
-              ? orientation
-              : fallback,
-        }))
-      );
-    };
+    const orientation = orientationOperations(environment, pool);
+    const membership = membershipOperations(bus, orientation.withOrientation);
+    const messaging = messagingOperations(bus);
+    const wake = wakeOperations(bus);
     return {
-      bus_join: ({ orient: requested, ...params }) =>
-        bus.join({ ...params, session: params.session, orient: requested }).pipe(
-          Effect.flatMap((joined) =>
-            requested !== true ? Effect.succeed(joined) : withOrientation(joined, params.cwd)
-          ),
-          withRequestOrigin("bus_write")
-        ),
-      bus_takeover: ({ holder, orient: requested, ...params }) =>
-        bus.join({ ...params, session: params.session, takeover: holder, orient: requested }).pipe(
-          Effect.flatMap((joined) =>
-            requested !== true ? Effect.succeed(joined) : withOrientation(joined, params.cwd)
-          ),
-          withRequestOrigin("bus_write")
-        ),
-      bus_publish: (params) =>
-        bus.publish({ ...params, session: params.session }).pipe(
-          Effect.map((sent) =>
-            "status" in sent
-              ? sent
-              : {
-                  id: sent.message.id,
-                  ts: sent.message.ts,
-                  ...(sent.wake === undefined ? {} : { wake: sent.wake }),
-                  ...(sent.replayed === true ? { replayed: true as const } : {}),
-                }
-          ),
-          withRequestOrigin("bus_write")
-        ),
-      bus_activity: (params) =>
-        bus.activity({ ...params, session: params.session }).pipe(withRequestOrigin("bus_write")),
-      bus_directory: (params) =>
-        updateDirectory(params).pipe(Effect.provide(environment), withRequestOrigin("bus_write")),
-      bus_bulletin: (params) =>
-        updateBulletin(params).pipe(Effect.provide(environment), withRequestOrigin("bus_write")),
-      bus_orient: (params) => timedOrient(params).pipe(withRequestOrigin("bus_orientation")),
+      bus_join: membership.join,
+      bus_takeover: membership.takeover,
+      bus_publish: messaging.publish,
+      bus_activity: messaging.activity,
+      bus_directory: orientation.directory,
+      bus_bulletin: orientation.bulletin,
+      bus_orient: orientation.orient,
       bus_attention: mailbox.attention,
       bus_read: mailbox.read,
       bus_wait: mailbox.wait,
       bus_ack: mailbox.ack,
-      bus_wake: ({ session, fresh }) =>
-        bus.wake(session, MAX_WAIT_SECONDS, fresh).pipe(withRequestOrigin("bus_wake")),
-      bus_observe_wake: (params) =>
-        bus.observeWake(params).pipe(withRequestOrigin("bus_observe_wake")),
-      bus_check_wake_binding: (params) => bus.checkWakeBinding(params),
-      bus_owned_addresses: ({ session, runtime }) =>
-        ownedAddresses(session, runtime).pipe(Effect.provideService(Bus, bus)),
+      bus_wake: wake.wake,
+      bus_observe_wake: wake.observeWake,
+      bus_check_wake_binding: wake.checkWakeBinding,
+      bus_owned_addresses: membership.ownedAddresses,
       bus_peers: operations.peers,
       bus_history: operations.history,
       bus_query: operations.sparql,
       bus_run_query: operations.run,
       bus_queries: operations.list,
-      bus_leave: ({ address, session }) =>
-        bus.leave(address, session).pipe(Effect.as({ address }), withRequestOrigin("bus_write")),
+      bus_leave: membership.leave,
     };
   })
 );

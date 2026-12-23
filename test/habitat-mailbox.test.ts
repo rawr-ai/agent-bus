@@ -38,6 +38,7 @@ import { ReadResult } from "../src/mcp-tools.ts";
 import type { ServeBinding } from "../src/serve-binding.ts";
 import { fakeCodex } from "./activity-support.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
+import { participantProof } from "./habitat-participant-support.ts";
 import { queryProof } from "./habitat-query-support.ts";
 import { createFixtureLedger } from "./serve-binding-fixture.ts";
 
@@ -48,7 +49,10 @@ const sessionFor = (address: string) => "owner-" + address;
 const writer = requireResource({ resource: coordinationResource, reason: "Seed disposable mail" });
 const store = requireResource({ resource: storeResource, reason: "Check durable position" });
 
-async function fixture(query?: ReturnType<typeof queryProof>) {
+type Scenario = ReturnType<typeof queryProof> | "participant";
+
+async function fixture(scenario?: Scenario) {
+  const query = scenario === "participant" ? undefined : scenario;
   const config = await freshLedger("habitat-mailbox");
   const pin = await createFixtureLedger(config);
   const binding: ServeBinding = {
@@ -120,7 +124,9 @@ async function fixture(query?: ReturnType<typeof queryProof>) {
         // Control the first two signals. Only the actual change feed can trigger the last pass.
         changes: Stream.unwrap(
           Effect.gen(function* () {
-            if ((yield* RequestOrigin) === "bus_wait") {
+            const origin = yield* RequestOrigin;
+            if (origin === "bus_wake") return ledger.changes;
+            if (origin === "bus_wait") {
               return Stream.never.pipe(
                 Stream.onStart(Deferred.succeed(waiting, undefined)),
                 Stream.ensuring(Deferred.succeed(canceled, undefined))
@@ -174,6 +180,39 @@ async function fixture(query?: ReturnType<typeof queryProof>) {
         const { bus } = resources.get(writer);
         const ledger = Context.get(resources.get(store).context, Ledger);
         yield* Deferred.await(initial);
+        if (scenario === "participant") {
+          const url = yield* Effect.promise(() => listening.promise);
+          const owner = clients.bus.withInvocation({ invocation: { actor: "interactive" } });
+          const before = yield* ledger.end;
+          const injected = {
+            address: "fixture/reader",
+            session: "reader-other",
+            runtime: "claude" as const,
+            cwd: "/workspace/project",
+            takeover: "untrusted",
+            restartPosition: true,
+          };
+          expect(yield* Effect.flip(owner.membership.join(injected))).toMatchObject({
+            code: "BAD_REQUEST",
+          });
+          // JSON Schema cannot express every Effect refinement. A malformed
+          // operation id must fail before the writer checks publisher ownership.
+          expect(
+            yield* Effect.flip(
+              owner.orientation.bulletin({
+                from: "fixture/publisher",
+                session: "publisher-session",
+                operation: "invalid",
+                expected: null,
+                scope: { kind: "programme" },
+                action: "publish",
+                body: "Fixture",
+              })
+            )
+          ).toMatchObject({ code: "INVALID_QUERY" });
+          expect(yield* ledger.end).toBe(before);
+          return yield* participantProof(modernHttp(url, "participant-test", {}, server));
+        }
         if (query) {
           const url = yield* Effect.promise(() => listening.promise);
           return yield* query.run(
@@ -231,14 +270,26 @@ async function fixture(query?: ReturnType<typeof queryProof>) {
         const listing = yield* Effect.promise(() => client.listTools());
         expect(listing.tools.map((tool) => tool.name).sort()).toEqual([
           "bus_ack",
+          "bus_activity",
           "bus_attention",
+          "bus_bulletin",
+          "bus_check_wake_binding",
+          "bus_directory",
           "bus_history",
+          "bus_join",
+          "bus_leave",
+          "bus_observe_wake",
+          "bus_orient",
+          "bus_owned_addresses",
           "bus_peers",
+          "bus_publish",
           "bus_queries",
           "bus_query",
           "bus_read",
           "bus_run_query",
+          "bus_takeover",
           "bus_wait",
+          "bus_wake",
         ]);
         const read = (session: string) =>
           Effect.promise(() =>
@@ -439,8 +490,8 @@ async function fixture(query?: ReturnType<typeof queryProof>) {
   return { events, binding, config, start, done: done.promise, release, codex };
 }
 
-async function exercise(query?: ReturnType<typeof queryProof>) {
-  const { events, binding, start, done, release, codex } = await fixture(query);
+async function exercise(scenario?: Scenario) {
+  const { events, binding, start, done, release, codex } = await fixture(scenario);
   const started = await start(binding);
   try {
     const outcome = await Effect.runPromise(
@@ -451,11 +502,17 @@ async function exercise(query?: ReturnType<typeof queryProof>) {
     expect(events.slice(1).sort()).toEqual(["entered", "listening"]);
   } finally {
     await Effect.runPromise(Deferred.succeed(release, undefined));
-    if (query) await Effect.runPromise(Deferred.succeed(query.release, undefined));
+    if (scenario && scenario !== "participant")
+      await Effect.runPromise(Deferred.succeed(scenario.release, undefined));
     await started.stop();
   }
   return { events, codex };
 }
+
+test("Habitat carries unread mail through a guarded takeover and a Claude wake", async () => {
+  const { events } = await exercise("participant");
+  expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
+}, 30_000);
 
 test("Habitat shares ranked continuations and four query permits across HTTP and local callers", async () => {
   const { events } = await exercise(queryProof());
