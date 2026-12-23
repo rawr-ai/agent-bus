@@ -46,6 +46,7 @@ afterAll(async () => {
   }
 });
 
+// Codex initially offers June and accepts November in the initialize response.
 class OlderTransport extends StreamableHTTPClientTransport {
   override send(
     message: JSONRPCMessage,
@@ -227,8 +228,9 @@ test("session DELETE interrupts its wait without changing unrelated unread mail"
   }
 }, 15_000);
 
-test("success and declared or invalid tool failures have honest encodings", async () => {
-  const { client } = await connect();
+test("a June offer negotiates November and preserves results and tool refusals", async () => {
+  const { client, transport } = await connect(true);
+  expect(transport.protocolVersion).toBe("2025-11-25");
   const id = Bun.randomUUIDv7();
   const reader = `upgrade/${id}/reader`;
   const sender = `upgrade/${id}/sender`;
@@ -256,21 +258,20 @@ test("success and declared or invalid tool failures have honest encodings", asyn
 });
 
 test("invalid parameters produce a JSON-RPC error without an Effect Cause on the wire", async () => {
-  const { transport } = await connect(true);
-  expect(transport.protocolVersion).toBe("2025-06-18");
+  const { transport } = await connect();
   const response = await fetch(url, {
     method: "POST",
     headers: {
       accept: "application/json, text/event-stream",
       "content-type": "application/json",
       "mcp-session-id": transport.sessionId!,
-      "mcp-protocol-version": "2025-06-18",
+      "mcp-protocol-version": transport.protocolVersion!,
     },
     body: JSON.stringify({
       jsonrpc: "2.0",
       id: 831,
       method: "tools/call",
-      params: { name: "bus_wait", arguments: { address: "absent", timeoutSeconds: 51 } },
+      params: { name: 42, arguments: {} },
     }),
     signal: AbortSignal.timeout(2_000),
   });
@@ -287,6 +288,6 @@ test("invalid parameters produce a JSON-RPC error without an Effect Cause on the
   const message = JSON.parse(payload!) as { id: number; error: { code: number; message: string } };
   expect(message.id).toBe(831);
   expect(message.error.code).toBe(-32602);
-  expect(message.error.message).toMatch(/between 0 and 50/);
+  expect(message.error.message).toBe("Invalid method parameters");
   expect(JSON.stringify(message.error)).not.toContain('"_tag":"Cause"');
 });

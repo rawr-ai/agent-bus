@@ -2,6 +2,20 @@
 
 How Codex runs threads: the facts agent-bus rests on. What agent-bus does with them, and why, is in [delivery](../architecture/delivery.md); what it may do to a thread is in [connections](../architecture/connections.md). Unless a statement names another version, these findings were made on Codex 0.164.0-alpha.11.1 and desktop 26.1021.31345. Each is marked with its basis, as [platforms](README.md#how-claims-are-marked) defines, and the [findings table](README.md#version-sensitive-findings) lists them with their versions.
 
+## Local MCP negotiation
+
+**Verified with local binaries on 2026-12-23.** Codex CLI 0.174.0 and 0.177.1
+app-servers offered `2025-06-18` to a disposable HTTP writer. When the server
+offered only `2026-07-28` and `2025-11-25`, both used November after
+initialization. Each discovered 21 tools, read the empty roster, received a
+tool error naming the timeout bound, joined a synthetic address, completed an
+empty wait and left. Session DELETE returned 204. With June also available
+both used June, and the same out-of-range wait returned JSON-RPC invalid
+parameters. With July alone 0.177.1 received HTTP 400 on initialization and
+listed no tools. These checks used ephemeral threads and a loopback relay
+that recorded methods, protocol versions and status codes. The Desktop UI
+and existing sessions were outside the comparison.
+
 ## The app-servers on a machine
 
 A Codex thread runs in an app-server: the process that holds its state, runs its turns and serves clients over JSON-RPC. A machine can run several at once, all sharing `~/.codex`.

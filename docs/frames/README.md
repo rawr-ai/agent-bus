@@ -68,6 +68,7 @@ Oldest first. "Superseded by" says what later changed; the frame itself keeps it
 | [Habitat installation](habitat-installation.md) | 2026-12-23 | Separate operator commands and complete first use before launching the existing-only writer. | — | [Interfaces](../architecture/interfaces.md#the-cli) |
 | [Habitat viewer host](habitat-viewer-host.md) | 2026-12-23 | Mount assets and four observation procedures on one guarded listener. | — | [Viewer](../architecture/viewer.md) |
 | [Habitat launch and shutdown](habitat-launch.md) | 2026-12-23 | Verify a relocated observation and surface failed provider cleanup. | — | [Delivery](../architecture/delivery.md) |
+| [Local MCP revisions](habitat-protocols.md) | 2026-12-23 | Keep one stateless and one session-based revision for demonstrated clients. | — | [Connections](../architecture/connections.md) |
 
 The [public-query-containment](public-query-containment.md) frame (2026-11-01) records the temporary withdrawal of `bus_query`, following [bus-design-query](bus-design-query.md)'s separate response projection. It supersedes earlier promises of a working public SELECT, not the stored representation or delivery design. [turnaround-query-design](turnaround-query-design.md) retires the refusal it introduced. Current owners: [interfaces](../architecture/interfaces.md#bus_query), [connections](../architecture/connections.md), [Fluree](../platforms/fluree.md) and [deploy](../runbooks/deploy-checks.md#query-tools).
 
