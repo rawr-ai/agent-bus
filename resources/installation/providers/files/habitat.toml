@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "provider-installation-files"
+ownerProject = "provider-installation-files"
+blueprint = "provider"
+blueprintVersion = 1
+
+[roots]
+project = "resources/installation/providers/files"
+
+[selections]

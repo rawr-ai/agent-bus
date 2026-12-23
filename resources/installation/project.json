@@ -1,0 +1,5 @@
+{
+  "name": "@agent-bus/installation-files",
+  "projectType": "library",
+  "tags": ["type:resource", "layer:resource-contract", "resource:installation"]
+}

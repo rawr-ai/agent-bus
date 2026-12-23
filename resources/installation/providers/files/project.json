@@ -1,0 +1,5 @@
+{
+  "name": "provider-installation-files",
+  "projectType": "library",
+  "tags": ["type:provider", "layer:resource-provider", "resource:installation", "provider:files"]
+}

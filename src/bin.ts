@@ -1,5 +1,5 @@
 #!/usr/bin/env -S bun --no-env-file
-import type { Commands } from "@agent-bus/app/cli";
+import type { Commands, OperatorCommands } from "@agent-bus/app/cli";
 import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { Console, Effect, Layer, Logger, Option } from "effect";
 import { Command, Flag } from "effect/cli";
@@ -15,7 +15,12 @@ const port = Number(process.env.AGENT_BUS_PORT ?? 8096);
 const endpoint = `http://127.0.0.1:${port}/mcp`;
 
 // Load a process only after its command parses. Hooks stay on their latency-sensitive path.
-const operator = Effect.promise(() => import("./operator.ts"));
+const writer = Effect.promise(() => import("./operator.ts"));
+const operator = <K extends keyof OperatorCommands>(command: K, input: OperatorCommands[K]) =>
+  Effect.flatMap(
+    Effect.promise(() => import("@agent-bus/app/cli")),
+    (app) => app.runInstallation(command, input)
+  );
 const participant = <K extends keyof Commands>(command: K, input: Commands[K]) =>
   Effect.flatMap(
     Effect.promise(() => import("@agent-bus/app/cli")),
@@ -49,7 +54,7 @@ const serve = Command.make(
       Flag.optional
     ),
   },
-  (input) => Effect.flatMap(operator, (actions) => actions.serve(input, port))
+  (input) => Effect.flatMap(writer, (actions) => actions.serve(input, port))
 ).pipe(
   Command.withDescription(
     `Run this machine's bus: MCP over HTTP at ${endpoint}, and native delivery to this installation's Codex and Claude peers (run one per machine)`
@@ -66,7 +71,14 @@ const verifyServeBinding = Command.make(
     expectedRecoveryHead: Flag.Int("expected-recovery-head").pipe(Flag.optional),
     expectedRecoveryCommit: Flag.String("expected-recovery-commit").pipe(Flag.optional),
   },
-  (input) => Effect.flatMap(operator, (actions) => actions.verifyServeBinding(input))
+  (input) =>
+    operator("verify", {
+      allowFirstCreate: input.allowFirstCreate,
+      ...Client.defined({
+        expectedRecoveryHead: Option.getOrUndefined(input.expectedRecoveryHead),
+        expectedRecoveryCommit: Option.getOrUndefined(input.expectedRecoveryCommit),
+      }),
+    })
 ).pipe(
   Command.withDescription("Check the local serving binding without creating or starting anything")
 );
@@ -79,7 +91,7 @@ const bindExistingLedger = Command.make(
     expectedHead: Flag.Int("expected-head"),
     expectedCommit: Flag.String("expected-commit"),
   },
-  (input) => Effect.flatMap(operator, (actions) => actions.bindExistingLedger(input))
+  (input) => operator("attach", input)
 ).pipe(
   Command.withDescription(
     "Bind a newly initialized installation to an independently pinned existing ledger"
@@ -98,7 +110,14 @@ const initialize = Command.make(
       Flag.optional
     ),
   },
-  (input) => Effect.flatMap(operator, (actions) => actions.initialize(input))
+  (input) =>
+    operator(
+      "initialize",
+      Client.defined({
+        flureeUrl: Option.getOrUndefined(input.flureeUrl),
+        flureeLedger: Option.getOrUndefined(input.flureeLedger),
+      })
+    )
 ).pipe(
   Command.withDescription(
     "Create this bus installation's native delivery identity once; do not replace an existing identity"

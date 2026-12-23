@@ -48,7 +48,9 @@
       "name": "@agent-bus/app",
       "dependencies": {
         "@agent-bus/coordination": "workspace:*",
+        "@agent-bus/installation-files": "workspace:*",
         "@agent-bus/native": "workspace:*",
+        "@agent-bus/plugin-installation": "workspace:*",
         "@agent-bus/plugin-participant": "workspace:*",
         "@agent-bus/store": "workspace:*",
         "@agent-bus/upstream": "workspace:*",
@@ -76,6 +78,16 @@
         "typebox": "1.4.9",
       },
     },
+    "plugins/cli/topics/installation": {
+      "name": "@agent-bus/plugin-installation",
+      "dependencies": {
+        "@agent-bus/installation": "workspace:*",
+        "@habitat-ai/sdk": "0.23.0",
+        "@orpc/client": "2.0.0-beta.54",
+        "effect": "4.2.1",
+        "typebox": "1.4.9",
+      },
+    },
     "resources/coordination": {
       "name": "@agent-bus/coordination",
       "dependencies": {
@@ -93,6 +105,13 @@
     },
     "resources/identity": {
       "name": "@agent-bus/identity",
+      "dependencies": {
+        "@habitat-ai/sdk": "0.23.0",
+        "effect": "4.2.1",
+      },
+    },
+    "resources/installation": {
+      "name": "@agent-bus/installation-files",
       "dependencies": {
         "@habitat-ai/sdk": "0.23.0",
         "effect": "4.2.1",
@@ -148,6 +167,19 @@
         "typebox": "1.4.9",
       },
     },
+    "services/installation": {
+      "name": "@agent-bus/installation",
+      "dependencies": {
+        "@agent-bus/installation-files": "workspace:*",
+        "@habitat-ai/sdk": "0.23.0",
+        "@orpc/client": "2.0.0-beta.54",
+        "@orpc/contract": "2.0.0-beta.54",
+        "@orpc/effect": "2.0.0-beta.54",
+        "@orpc/server": "2.0.0-beta.54",
+        "effect": "4.2.1",
+        "typebox": "1.4.9",
+      },
+    },
     "services/participant": {
       "name": "@agent-bus/participant",
       "dependencies": {
@@ -194,11 +226,17 @@
 
     "@agent-bus/identity": ["@agent-bus/identity@workspace:resources/identity"],
 
+    "@agent-bus/installation": ["@agent-bus/installation@workspace:services/installation"],
+
+    "@agent-bus/installation-files": ["@agent-bus/installation-files@workspace:resources/installation"],
+
     "@agent-bus/native": ["@agent-bus/native@workspace:resources/native"],
 
     "@agent-bus/pages": ["@agent-bus/pages@workspace:resources/pages"],
 
     "@agent-bus/participant": ["@agent-bus/participant@workspace:services/participant"],
+
+    "@agent-bus/plugin-installation": ["@agent-bus/plugin-installation@workspace:plugins/cli/topics/installation"],
 
     "@agent-bus/plugin-participant": ["@agent-bus/plugin-participant@workspace:plugins/cli/topics/bus"],
 
@@ -1570,9 +1608,15 @@
 
     "@agent-bus/bus/@orpc/server": ["@orpc/server@2.0.0-beta.54", "", { "dependencies": { "@orpc/client": "2.0.0-beta.54", "@orpc/contract": "2.0.0-beta.54", "@orpc/shared": "2.0.0-beta.54", "@standard-server/aws-lambda": "~0.16.0", "@standard-server/core": "~0.16.0", "@standard-server/fastify": "~0.16.0", "@standard-server/fetch": "~0.16.0", "@standard-server/node": "~0.16.0", "@standard-server/peer": "~0.16.0", "cookie": "^2.0.1" }, "peerDependencies": { "crossws": ">=0.3.4", "fastify": ">=5.6.1" }, "optionalPeers": ["crossws", "fastify"] }, "sha512-7tk+0TT4J0zgw4/BWp+9dl/eoegmDnEG77zWziaDsQriM3YeQAwMfXHhKmyZ+8dZaTTDzXPn0gmLE+dcMG/Tow=="],
 
+    "@agent-bus/installation/@orpc/client": ["@orpc/client@2.0.0-beta.54", "", { "dependencies": { "@orpc/shared": "2.0.0-beta.54", "@standard-server/core": "~0.16.0", "@standard-server/fetch": "~0.16.0", "@standard-server/peer": "~0.16.0" } }, "sha512-SRf5jLlKWhMZZynNk8W4EDHu5g3vyjI3FcOl5ffRHHV39cpbuF63xHHQwssnS6Wcw5n297EcaFKHHIcC4EbpNQ=="],
+
+    "@agent-bus/installation/@orpc/server": ["@orpc/server@2.0.0-beta.54", "", { "dependencies": { "@orpc/client": "2.0.0-beta.54", "@orpc/contract": "2.0.0-beta.54", "@orpc/shared": "2.0.0-beta.54", "@standard-server/aws-lambda": "~0.16.0", "@standard-server/core": "~0.16.0", "@standard-server/fastify": "~0.16.0", "@standard-server/fetch": "~0.16.0", "@standard-server/node": "~0.16.0", "@standard-server/peer": "~0.16.0", "cookie": "^2.0.1" }, "peerDependencies": { "crossws": ">=0.3.4", "fastify": ">=5.6.1" }, "optionalPeers": ["crossws", "fastify"] }, "sha512-7tk+0TT4J0zgw4/BWp+9dl/eoegmDnEG77zWziaDsQriM3YeQAwMfXHhKmyZ+8dZaTTDzXPn0gmLE+dcMG/Tow=="],
+
     "@agent-bus/participant/@orpc/client": ["@orpc/client@2.0.0-beta.54", "", { "dependencies": { "@orpc/shared": "2.0.0-beta.54", "@standard-server/core": "~0.16.0", "@standard-server/fetch": "~0.16.0", "@standard-server/peer": "~0.16.0" } }, "sha512-SRf5jLlKWhMZZynNk8W4EDHu5g3vyjI3FcOl5ffRHHV39cpbuF63xHHQwssnS6Wcw5n297EcaFKHHIcC4EbpNQ=="],
 
     "@agent-bus/participant/@orpc/server": ["@orpc/server@2.0.0-beta.54", "", { "dependencies": { "@orpc/client": "2.0.0-beta.54", "@orpc/contract": "2.0.0-beta.54", "@orpc/shared": "2.0.0-beta.54", "@standard-server/aws-lambda": "~0.16.0", "@standard-server/core": "~0.16.0", "@standard-server/fastify": "~0.16.0", "@standard-server/fetch": "~0.16.0", "@standard-server/node": "~0.16.0", "@standard-server/peer": "~0.16.0", "cookie": "^2.0.1" }, "peerDependencies": { "crossws": ">=0.3.4", "fastify": ">=5.6.1" }, "optionalPeers": ["crossws", "fastify"] }, "sha512-7tk+0TT4J0zgw4/BWp+9dl/eoegmDnEG77zWziaDsQriM3YeQAwMfXHhKmyZ+8dZaTTDzXPn0gmLE+dcMG/Tow=="],
+
+    "@agent-bus/plugin-installation/@orpc/client": ["@orpc/client@2.0.0-beta.54", "", { "dependencies": { "@orpc/shared": "2.0.0-beta.54", "@standard-server/core": "~0.16.0", "@standard-server/fetch": "~0.16.0", "@standard-server/peer": "~0.16.0" } }, "sha512-SRf5jLlKWhMZZynNk8W4EDHu5g3vyjI3FcOl5ffRHHV39cpbuF63xHHQwssnS6Wcw5n297EcaFKHHIcC4EbpNQ=="],
 
     "@agent-bus/plugin-participant/@orpc/client": ["@orpc/client@2.0.0-beta.54", "", { "dependencies": { "@orpc/shared": "2.0.0-beta.54", "@standard-server/core": "~0.16.0", "@standard-server/fetch": "~0.16.0", "@standard-server/peer": "~0.16.0" } }, "sha512-SRf5jLlKWhMZZynNk8W4EDHu5g3vyjI3FcOl5ffRHHV39cpbuF63xHHQwssnS6Wcw5n297EcaFKHHIcC4EbpNQ=="],
 
@@ -1771,6 +1815,8 @@
     "vite/esbuild": ["esbuild@0.27.7", "", { "optionalDependencies": { "@esbuild/aix-ppc64": "0.27.7", "@esbuild/android-arm": "0.27.7", "@esbuild/android-arm64": "0.27.7", "@esbuild/android-x64": "0.27.7", "@esbuild/darwin-arm64": "0.27.7", "@esbuild/darwin-x64": "0.27.7", "@esbuild/freebsd-arm64": "0.27.7", "@esbuild/freebsd-x64": "0.27.7", "@esbuild/linux-arm": "0.27.7", "@esbuild/linux-arm64": "0.27.7", "@esbuild/linux-ia32": "0.27.7", "@esbuild/linux-loong64": "0.27.7", "@esbuild/linux-mips64el": "0.27.7", "@esbuild/linux-ppc64": "0.27.7", "@esbuild/linux-riscv64": "0.27.7", "@esbuild/linux-s390x": "0.27.7", "@esbuild/linux-x64": "0.27.7", "@esbuild/netbsd-arm64": "0.27.7", "@esbuild/netbsd-x64": "0.27.7", "@esbuild/openbsd-arm64": "0.27.7", "@esbuild/openbsd-x64": "0.27.7", "@esbuild/openharmony-arm64": "0.27.7", "@esbuild/sunos-x64": "0.27.7", "@esbuild/win32-arm64": "0.27.7", "@esbuild/win32-ia32": "0.27.7", "@esbuild/win32-x64": "0.27.7" }, "bin": { "esbuild": "bin/esbuild" } }, "sha512-IxpibTjyVnmrIQo5aqNpCgoACA/dTKLTlhMHihVHhdkxKyPO1uBBthumT0rdHmcsk9uMonIWS0m4FljWzILh3w=="],
 
     "@agent-bus/bus/@orpc/server/cookie": ["cookie@2.0.2", "", {}, "sha512-SL0cVuEdETEp7pN0FuZb01toc3vnODEfVUCooxG1SJN0yIirh7JMb9X9bvfCFf0vzzbT68RdbKDHYTiWy7a7iw=="],
+
+    "@agent-bus/installation/@orpc/server/cookie": ["cookie@2.0.2", "", {}, "sha512-SL0cVuEdETEp7pN0FuZb01toc3vnODEfVUCooxG1SJN0yIirh7JMb9X9bvfCFf0vzzbT68RdbKDHYTiWy7a7iw=="],
 
     "@agent-bus/participant/@orpc/server/cookie": ["cookie@2.0.2", "", {}, "sha512-SL0cVuEdETEp7pN0FuZb01toc3vnODEfVUCooxG1SJN0yIirh7JMb9X9bvfCFf0vzzbT68RdbKDHYTiWy7a7iw=="],
 

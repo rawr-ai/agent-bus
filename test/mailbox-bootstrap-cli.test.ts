@@ -257,7 +257,7 @@ const refusal = async (bus: string, home: string, args: ReadonlyArray<string> = 
       new Response(child.stderr).text(),
     ]);
     if (timedOut) throw new Error("candidate unexpectedly remained running");
-    return { code, output: stdout + stderr };
+    return { code, stdout, stderr };
   } finally {
     clearTimeout(timeout);
     await owned.stop();
@@ -367,7 +367,7 @@ for (const lost of ["create", "update"] as const) {
       await setup(root.bus, { url: proxy.url, ledger: actual.ledger }, actual.token, true);
       const first = await refusal(root.bus, root.home);
       expect(first.code).toBe(1);
-      expect(first.output).toContain("operator recovery");
+      expect(first.stderr).toContain("operator recovery");
       expect(proxy.wasDropped()).toBe(true);
       expect(await actualHead(actual)).toBe(lost === "create" ? 0 : 1);
       expect(writeCounts(proxy.calls)).toEqual({ creates: 1, updates: lost === "create" ? 0 : 1 });
@@ -375,7 +375,7 @@ for (const lost of ["create", "update"] as const) {
       const requestsBefore = [...proxy.calls];
       const second = await refusal(root.bus, root.home);
       expect(second.code).toBe(1);
-      expect(second.output).toContain("operator recovery");
+      expect(second.stderr).toContain("operator recovery");
       expect(writeCounts(proxy.calls)).toEqual(before);
       expect(proxy.calls).toEqual(requestsBefore);
     } finally {
@@ -398,7 +398,8 @@ test("a new grant creates once, binds the real incarnation and restarts existing
       await refusal(root.bus, root.home, ["verify-serve-binding", "--allow-first-create"])
     ).toEqual({
       code: 0,
-      output: "first-create-reservation-v1\n",
+      stdout: "first-create-reservation-v1\n",
+      stderr: "",
     });
     expect(proxy.calls).toEqual([]);
     for (let restart = 0; restart < 2; restart++) {
@@ -422,7 +423,8 @@ test("a new grant creates once, binds the real incarnation and restarts existing
       if (restart === 0) {
         expect(await refusal(root.bus, root.home, ["verify-serve-binding"])).toEqual({
           code: 0,
-          output: "serve-binding-v1\n",
+          stdout: "serve-binding-v1\n",
+          stderr: "",
         });
         await rm(join(root.bus, MAILBOX_BOOTSTRAP_COMPLETE_FILE));
         await rm(join(root.bus, MAILBOX_BOOTSTRAP_GRANT_FILE));
@@ -479,7 +481,7 @@ test("identity-only serve refuses; explicitly attached identity cannot select a 
     for (let attempt = 0; attempt < 2; attempt++) {
       const result = await refusal(root.bus, root.home);
       expect(result.code).toBe(1);
-      expect(result.output).toContain("No serving binding");
+      expect(result.stderr).toContain("No serving binding");
       expect(await exists()).toBe(false);
       expect(writeCounts(proxy.calls)).toEqual({ creates: 0, updates: 0 });
       expect(await readFile(join(root.bus, "installation-id"))).toEqual(identity);
@@ -574,7 +576,8 @@ test("identity-only serve refuses; explicitly attached identity cannot select a 
       ]);
     expect(await verifyAt(recoveryHead, recoveryCommit)).toEqual({
       code: 0,
-      output: "serve-binding-v1\n",
+      stdout: "serve-binding-v1\n",
+      stderr: "",
     });
     expect((await verifyAt(recoveryHead + 1, recoveryCommit)).code).toBe(1);
     expect((await verifyAt(recoveryHead, commit)).code).toBe(1);
@@ -685,12 +688,12 @@ test("a concurrent serve cannot pass a targeted reservation before or after iden
     await writeFile(join(root.bus, "fluree-token"), actual.token, { mode: 0o600 });
     const beforeLink = await refusal(root.bus, root.home);
     expect(beforeLink.code).toBe(1);
-    expect(beforeLink.output).toContain("Missing installation-id");
+    expect(beforeLink.stderr).toContain("Missing installation-id");
     expect(proxy.calls).toEqual([]);
     await writeFile(join(root.bus, "installation-id"), `${id}\n`, { mode: 0o600 });
     const afterLink = await refusal(root.bus, root.home);
     expect(afterLink.code).toBe(1);
-    expect(afterLink.output).toContain("operator recovery");
+    expect(afterLink.stderr).toContain("operator recovery");
     expect(proxy.calls).toEqual([]);
   } finally {
     await proxy.close();
@@ -721,7 +724,8 @@ test("a born era opens without a full presence-history query", async () => {
     await oldNativeCompletion(root.bus, target, incarnation);
     expect(await refusal(root.bus, root.home, ["verify-serve-binding"])).toEqual({
       code: 0,
-      output: "serve-binding-v1\n",
+      stdout: "serve-binding-v1\n",
+      stderr: "",
     });
     expect(existsSync(join(root.bus, bindingFile))).toBe(false);
     child = owned.supervisor(start(root.bus, root.home, port));
@@ -777,7 +781,7 @@ test("a migrated era at a later commit cannot replace missing legacy state", asy
     await setup(root.bus, { url: proxy.url, ledger: actual.ledger }, actual.token, false);
     const result = await refusal(root.bus, root.home);
     expect(result.code).toBe(1);
-    expect(result.output).toContain("No serving binding");
+    expect(result.stderr).toContain("No serving binding");
     expect(await Bun.file(join(root.bus, MAILBOX_BOOTSTRAP_COMPLETE_FILE)).exists()).toBe(false);
     const installation = (await readFile(join(root.bus, "installation-id"), "utf8")).trim();
     const genesis = await commitAt(actual, 1);
@@ -841,7 +845,7 @@ test("a positively observed first-create conflict spends the grant without adopt
     await setup(root.bus, { url: proxy.url, ledger: actual.ledger }, actual.token, true);
     const first = await refusal(root.bus, root.home);
     expect(first.code).toBe(1);
-    expect(first.output).toContain("already exists");
+    expect(first.stderr).toContain("already exists");
     expect(existsSync(join(root.bus, MAILBOX_BOOTSTRAP_SPENT_FILE))).toBe(true);
     expect(await Bun.file(join(root.bus, MAILBOX_BOOTSTRAP_COMPLETE_FILE)).exists()).toBe(false);
     const before = writeCounts(proxy.calls);
@@ -860,7 +864,7 @@ test("a positively observed first-create conflict spends the grant without adopt
     const requests = [...proxy.calls];
     const second = await refusal(root.bus, root.home);
     expect(second.code).toBe(1);
-    expect(second.output).toContain("operator recovery");
+    expect(second.stderr).toContain("operator recovery");
     expect(proxy.calls).toEqual(requests);
     expect(writeCounts(proxy.calls)).toEqual(before);
   } finally {
@@ -879,7 +883,7 @@ test("provider conflict after absent observation is one dispatch and never an up
     await setup(root.bus, { url: proxy.url, ledger: actual.ledger }, actual.token, true);
     const first = await refusal(root.bus, root.home);
     expect(first.code).toBe(1);
-    expect(first.output).toContain("uncertain or conflicted");
+    expect(first.stderr).toContain("uncertain or conflicted");
     expect(writeCounts(proxy.calls)).toEqual({ creates: 1, updates: 0 });
     const calls = [...proxy.calls];
     const retry = await refusal(root.bus, root.home);
@@ -909,7 +913,7 @@ test("an old unspent R1 grant cannot authorize a new store after upgrade", async
     ]) {
       const result = await refusal(root.bus, root.home, args);
       expect(result.code).toBe(1);
-      expect(result.output).toContain("operator recovery");
+      expect(result.stderr).toContain("operator recovery");
     }
     expect(proxy.calls).toEqual([]);
     expect(await readFile(grantPath, "utf8")).toBe(oldGrant);
