@@ -1,11 +1,12 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { run } from "@agent-bus/app/server";
 import { Console, Effect, FileSystem, Layer, Option, Schema } from "effect";
-import * as Bus from "./Bus.ts";
+import { HttpClient } from "effect/http";
 import { LedgerError } from "./domain.ts";
 import * as Fluree from "./Fluree.ts";
-import { makeRequestSummary, type RequestSummary } from "./fluree-request-summary.ts";
-import { initializeInstallation, loadInstallation } from "./installation.ts";
+import { makeRequestSummary } from "./fluree-request-summary.ts";
+import { InstallationError, initializeInstallation, loadInstallation } from "./installation.ts";
 import * as Ledger from "./Ledger.ts";
 import {
   completeMailboxBootstrap,
@@ -14,7 +15,6 @@ import {
   spendMailboxBootstrap,
 } from "./mailbox-bootstrap.ts";
 import { QueryGateway } from "./Query.ts";
-import * as Serve from "./serve.ts";
 import {
   persistServeBinding,
   readServeBinding,
@@ -23,7 +23,6 @@ import {
   serveBindingCapability,
   verifyServeHistory,
 } from "./serve-binding.ts";
-import { BUILD } from "./version.ts";
 
 const busDir = process.env.AGENT_BUS_DIR ?? join(homedir(), ".agent-bus");
 
@@ -83,20 +82,6 @@ interface Serving {
   readonly batchUnfilteredMailboxHistory?: boolean | undefined;
   readonly reuseUnchangedNativeActivity?: boolean | undefined;
 }
-
-const BusLayer = (serving: Serving, requestSummary?: RequestSummary) => {
-  const verified = Layer.effectDiscard(verifyServingLedger(serving)).pipe(
-    Layer.provideMerge(
-      Fluree.layerFluree(serving.config, {
-        existingOnly: true,
-        unfilteredHistory: serving.batchUnfilteredMailboxHistory === true,
-        reuseUnchangedNativeActivity: serving.reuseUnchangedNativeActivity === true,
-        ...(requestSummary === undefined ? {} : { requestSummary }),
-      })
-    )
-  );
-  return Bus.layer(serving.binding.installation).pipe(Layer.provideMerge(verified));
-};
 
 const requireStoreBinding = (config: Fluree.FlureeConfig, installation: string) =>
   Effect.gen(function* () {
@@ -286,17 +271,34 @@ export const serve = (input: { readonly codex: Option.Option<string> }, port: nu
   Effect.gen(function* () {
     const serving = yield* preServeAdmission;
     const requestSummary = makeRequestSummary(serving.flureeRequestSummaryStart);
-    const server = Serve.layer({
-      port,
-      version: BUILD,
-      codex: Option.getOrUndefined(input.codex),
-    });
-    const service =
-      requestSummary === undefined
-        ? server
-        : Layer.mergeAll(server, Layer.effectDiscard(Effect.forkScoped(requestSummary.report)));
-    return yield* Layer.launch(service).pipe(Effect.provide(BusLayer(serving, requestSummary)));
-  });
+    const fs = yield* FileSystem.FileSystem;
+    const http = yield* HttpClient.HttpClient;
+    const existing = Fluree.layerFluree(serving.config, {
+      existingOnly: true,
+      unfilteredHistory: serving.batchUnfilteredMailboxHistory === true,
+      reuseUnchangedNativeActivity: serving.reuseUnchangedNativeActivity === true,
+      ...(requestSummary === undefined ? {} : { requestSummary }),
+    }).pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient)(http)));
+    const verify = verifyServingLedger(serving).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs)
+    );
+    if (requestSummary) yield* Effect.forkScoped(requestSummary.report);
+    return yield* run(port, Option.getOrUndefined(input.codex), [
+      serving.binding,
+      existing,
+      verify,
+    ]).pipe(
+      Effect.catchTag("UnknownError", ({ cause: error }) => {
+        if (
+          error instanceof LedgerError ||
+          error instanceof InstallationError ||
+          error instanceof NoStore
+        )
+          return Effect.fail(error);
+        return Effect.die(error);
+      })
+    );
+  }).pipe(Effect.scoped);
 
 export const verifyServeBinding = ({
   allowFirstCreate,

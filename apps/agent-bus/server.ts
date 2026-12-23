@@ -1,0 +1,59 @@
+import { defineEntrypoint, type StartedProcess, startApp } from "@habitat-ai/sdk/app";
+import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
+import { Deferred, Effect } from "effect";
+import { LedgerError } from "../../src/domain.ts";
+import { POLL_INTERVAL } from "../../src/timing.ts";
+import { RELEASE } from "../../src/version.ts";
+import { app } from "./agent-bus.app";
+import { processes } from "./runtime/processes";
+import { type WriterStore, writerProfile } from "./runtime/profiles/writer";
+import { localHost } from "./src/local-host";
+
+// A failed scan can recover on the next tick. A terminated driver cannot.
+const supervise = (started: StartedProcess) =>
+  Effect.forever(
+    Effect.gen(function* () {
+      yield* Effect.sleep(POLL_INTERVAL);
+      const { reports } = yield* Effect.promise(() => started.health("liveness"));
+      if (
+        reports.some(
+          (report) =>
+            (report.harnessId === "mcp" && report.status === "failing") ||
+            report.findings.some((finding) => finding.code === "local.terminated")
+        )
+      )
+        return yield* new LedgerError({ message: "The Bus listener or delivery loop stopped." });
+    })
+  );
+
+export const run = (port: number, codex: string | undefined, store: WriterStore) =>
+  Effect.suspend(() => {
+    const drain = Deferred.makeUnsafe<void>();
+    const entrypoint = defineEntrypoint({
+      id: "server",
+      app,
+      process: processes.writer,
+      profile: writerProfile(store, codex, Deferred.await(drain)),
+      identity: {
+        app: app.id,
+        process: processes.writer.id,
+        entrypoint: "server",
+        deployment: "local",
+        source: RELEASE,
+      },
+    });
+    return Effect.acquireUseRelease(
+      Effect.tryPromise(() =>
+        startApp(entrypoint, {
+          sources: { appRoot: import.meta.dir },
+          integrations: [
+            { surface: "server/mcp", harness: localHost(port, drain) },
+            { surface: "server/local", harness: createLocalHarness({ id: "local" }) },
+          ],
+          finalization: { policy: "waitForNativeStop", deadlineMs: 25000 },
+        })
+      ),
+      supervise,
+      (started) => Effect.promise(() => started.stop())
+    );
+  });

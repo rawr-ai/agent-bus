@@ -10,6 +10,7 @@ export const reconcile = module.reconcile.effect(function* ({ context, errors })
   yield* deliverOnce(native.openQueue, native.daemon, holds, recentRecipients).pipe(
     Effect.provideService(Bus, bus),
     withRequestOrigin("codex_delivery"),
+    Effect.tapError((error) => Effect.logWarning("Delivery cycle failed", error)),
     Effect.mapError(({ message }) => errors.LEDGER_ERROR({ message }))
   );
   return { scanned: true as const };

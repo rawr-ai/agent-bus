@@ -10,6 +10,14 @@ Check [whether a session can be woken](#will-a-session-be-woken), then [whether 
 
 A wake signals eligible unread mail for an address. Native wake text and hosted notice data name the address and carry no message text. The owning session reads the mailbox from its cursor under the address's lock. Losing, ignoring or repeating a wake leaves that position intact (rules 1 to 3). [Messaging](messaging.md#reading-and-cursors) covers reads and acknowledgements.
 
+### Who runs delivery
+
+The [writer process](../../apps/agent-bus/server.ts) starts the [MCP endpoint](../../apps/agent-bus/src/local-host.ts) and [local reconciliation](../../plugins/server/local/reconcile/src/index.ts) with one verified store and one [coordination provider](../../resources/coordination/providers/memory/index.ts). Both use the same address locks, query permits and continuations. Only reconciliation can request a native delivery pass.
+
+Reconciliation subscribes before its first pass. One queued signal covers changes during a pass because the next scan reads the ledger. A failed scan retries on a later signal. The process checks its own liveness every polling interval and exits if the listener or local driver has terminated. The HTTP health response only confirms listener availability.
+
+On shutdown the application closes admission and stops reconciliation. Ending the notification source lets idle waits finish without canceling a read that is already acknowledging mail. The host awaits admitted work before releasing shared resources. A disconnected client can still need [read recovery](interfaces.md#bus_read).
+
 ### Will a session be woken?
 
 Routing determines what the address can read. The [wake law](#when-unread-mail-doesnt-wake-inactivity-and-mutes) determines which unread messages qualify for a wake. Native wake work runs on the installation recorded by the latest join (rule 4). The session's runtime and launch determine which path is available.
@@ -229,7 +237,7 @@ Every timeout, retry, delay, schedule and limit of the deliverer, the Claude wak
 | `RECONNECT_INTERVAL` | 5 s | `src/Fluree.ts` | The pause before reconnecting Fluree's event stream; each reconnection wakes readers once |
 | `MAX_WAIT_SECONDS` | 50 s | `src/participant-operations.ts`, `src/mailbox-operations.ts` | How long one `bus_wake` call waits, and how long `bus_wait` can wait for arrivals after its first read |
 | `DEFAULT_HISTORY_LIMIT` | 50 | `src/query-execution.ts` | `bus_history`'s default number of messages |
-| `IDLE_TIMEOUT_SECONDS` | 65 s | `src/serve.ts` | The HTTP server's explicit `idleTimeout`, `MAX_WAIT_SECONDS` + 15, so a long `bus_wake` or `bus_wait` isn't closed while idle connections remain bounded |
+| `IDLE_TIMEOUT_SECONDS` | 65 s | `src/local-http.ts` | The HTTP server's explicit `idleTimeout`, `MAX_WAIT_SECONDS` + 15, so a long `bus_wake` or `bus_wait` isn't closed while idle connections remain bounded |
 | `CALL_TIMEOUT_SECONDS` | 30 s | `src/client.ts` | The deadline of one CLI call to `serve` |
 | `SAVED_QUERY_DEADLINE_SECONDS` | 15 s | `src/query-execution.ts` | [Saved-query deadline](interfaces.md#bus_run_query), including permit wait |
 | `COMPACT_DEADLINE` | 4 s | `src/compact.ts` | Whole synchronous recovery, including stdin, connection, discovery and the call |
@@ -443,6 +451,8 @@ Antigravity ([platforms: Antigravity](../platforms/antigravity.md)):
 The [Fluree event stream](../platforms/fluree.md#the-event-stream) signals ledger changes. [Mailbox history visibility](../platforms/fluree.md#mailbox-history-visibility) determines which assertions and retractions a fresh scan can see.
 
 ## History
+
+- [Habitat writer](../frames/habitat-writer.md) records installation checks, the shared listener and shutdown behavior.
 
 - [Sharing a verified wake scan](../frames/native-wake-scans.md) records the Claude wait path and the bound on skipped history.
 - [Checking a new commit before reusing a mailbox scan](../frames/advancing-mailboxes.md) records the disjointness check, fallback and controls.
