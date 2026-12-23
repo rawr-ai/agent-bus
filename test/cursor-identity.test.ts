@@ -7,6 +7,7 @@ import { Effect, Layer } from "effect";
 import * as Bus from "../src/Bus.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
+import { takeMail } from "./mailbox-reader.ts";
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer);
 const upper = { address: "team/A", session: "upper-owner" };
@@ -70,7 +71,7 @@ for (const [idle, recipient] of [
       );
       const read = (owner: typeof upper) =>
         Effect.runPromise(
-          Effect.flatMap(Bus.Bus, (bus) => bus.take(owner.address, owner.session)).pipe(
+          Effect.flatMap(Bus.Bus, (bus) => takeMail(bus, owner.address, owner.session)).pipe(
             Effect.provide(layer)
           )
         );

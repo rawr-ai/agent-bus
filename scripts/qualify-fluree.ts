@@ -36,6 +36,7 @@
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Fiber, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import * as Bus from "../src/Bus.ts";
 import * as Catalogue from "../src/catalogue.ts";
 import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
@@ -47,6 +48,7 @@ import type { QueryGateway } from "../src/Query.ts";
 import * as Selections from "../src/RankedSelections.ts";
 import { type Boundary, boundary, type Forwarded } from "../test/fluree-boundary.ts";
 import { startFileFlureeServer } from "../test/fluree-file-server.ts";
+import { takeMail } from "../test/mailbox-reader.ts";
 
 const fluree = Bun.which("fluree");
 if (fluree === null) throw new Error("fluree is not on PATH");
@@ -654,7 +656,7 @@ const qualifyGuardedReplacement = async () => {
   const received = await withBus(
     Effect.gen(function* () {
       const bus = yield* Bus.Bus;
-      return yield* bus.take(GUARD_READER, READER);
+      return yield* takeMail(bus, GUARD_READER, READER);
     }),
     GUARDED
   );
@@ -725,7 +727,7 @@ const qualifyGuardedReplacement = async () => {
         return { head: cut.head, position: state.status === "FOUND" ? state.position : undefined };
       });
       const before = yield* position;
-      const take = Effect.result(bus.take(GUARD_READER, READER));
+      const take = Effect.result(takeMail(bus, GUARD_READER, READER));
       const first = yield* take;
       const second = yield* take;
       const after = yield* position;
@@ -827,8 +829,8 @@ try {
   const caughtUp = await withBus(
     Effect.gen(function* () {
       const bus = yield* Bus.Bus;
-      const recovered = yield* bus.take("codex/reader", READER);
-      const again = yield* bus.take("codex/reader", READER);
+      const recovered = yield* takeMail(bus, "codex/reader", READER);
+      const again = yield* takeMail(bus, "codex/reader", READER);
       return { recovered, again };
     })
   );
@@ -852,7 +854,11 @@ try {
         const bus = yield* Bus.Bus;
         const waiting = yield* Effect.forkChild(
           Effect.map(
-            bus.wait({ address: "codex/reader", session: READER, timeoutSeconds: 60 }),
+            makeMailboxReader(bus.mailbox).wait({
+              address: "codex/reader",
+              session: READER,
+              timeoutSeconds: 60,
+            }),
             ({ messages }) => messages
           )
         );

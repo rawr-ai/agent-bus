@@ -1,5 +1,4 @@
 import { Effect } from "effect";
-import type { Bus, ReadOutcome } from "../../../../../../../../src/Bus.ts";
 import { withRequestOrigin } from "../../../../../../../../src/fluree-request-summary.ts";
 import type {
   AckInput,
@@ -10,7 +9,7 @@ import type {
 } from "../../../../../../../../src/mailbox-contract.ts";
 import { inboxResult } from "../../../../../../../../src/message-carrier.ts";
 import { MAX_WAIT_SECONDS } from "../../../../../../../../src/timing.ts";
-import { readAttention } from "./attention";
+import type { makeMailboxReader, ReadOutcome } from "./reader";
 
 // Render only after the Bus admits the batch using its durable v1 carrier.
 const readResult: (outcome: ReadOutcome) => typeof ReadResult.Type = ({
@@ -19,19 +18,17 @@ const readResult: (outcome: ReadOutcome) => typeof ReadResult.Type = ({
   nextReadId,
 }) => inboxResult(messages, receipt, nextReadId);
 
-export const mailboxOperations = (bus: Bus["Service"]) => ({
+export const mailboxOperations = (mailbox: ReturnType<typeof makeMailboxReader>) => ({
   attention: (params: typeof AttentionInput.Type) =>
-    bus
-      .inspectMailbox(params.address, params.session, (ledger, basis, key) =>
-        readAttention(ledger, basis, key, params.before)
-      )
-      .pipe(Effect.withSpan("Bus.attention"), withRequestOrigin("bus_attention")),
+    mailbox
+      .attention({ ...params, session: params.session })
+      .pipe(withRequestOrigin("bus_attention")),
   read: (params: typeof ReadInput.Type) =>
-    bus
+    mailbox
       .read({ ...params, session: params.session })
       .pipe(Effect.map(readResult), withRequestOrigin("bus_read")),
   wait: ({ timeoutSeconds, ...params }: typeof WaitInput.Type) =>
-    bus
+    mailbox
       .wait({
         ...params,
         session: params.session,
@@ -39,5 +36,5 @@ export const mailboxOperations = (bus: Bus["Service"]) => ({
       })
       .pipe(Effect.map(readResult), withRequestOrigin("bus_wait")),
   ack: (params: typeof AckInput.Type) =>
-    bus.ack({ ...params, session: params.session }).pipe(withRequestOrigin("bus_write")),
+    mailbox.ack({ ...params, session: params.session }).pipe(withRequestOrigin("bus_write")),
 });

@@ -62,8 +62,13 @@ test("wait applies byte admission on arrival and hosted cancellation reaches the
     Effect.map(Bus.Bus, (bus) =>
       Bus.Bus.of({
         ...bus,
-        wait: (input) =>
-          bus.wait(input).pipe(Effect.ensuring(Effect.sync(() => nativeSettled.release()))),
+        mailbox: {
+          ...bus.mailbox,
+          changeWaits: (address, delta) => {
+            bus.mailbox.changeWaits(address, delta);
+            if (address === "chatgpt/wait-a" && delta === -1) nativeSettled.release();
+          },
+        },
       })
     )
   ).pipe(Layer.provideMerge(baseBus));

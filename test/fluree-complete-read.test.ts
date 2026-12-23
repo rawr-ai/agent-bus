@@ -8,6 +8,7 @@ import { layerFluree } from "../src/Fluree.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import { mailboxFactOf } from "../src/mailbox-model.ts";
 import { ownedAddresses } from "../src/participant-operations.ts";
+import { takeMail } from "./mailbox-reader.ts";
 
 const valid = (id: string, to = ["codex/a"]) =>
   JSON.stringify({
@@ -406,8 +407,8 @@ describe("complete Fluree reads", () => {
             ],
             presences: [[presence("join", "owner"), 1]],
           });
-          expectSafe(yield* Effect.flip(bus.take("codex/a", "owner", 1)), 501);
-          expectSafe(yield* Effect.flip(bus.take("codex/a", "owner")), 501);
+          expectSafe(yield* Effect.flip(takeMail(bus, "codex/a", "owner", 1)), 501);
+          expectSafe(yield* Effect.flip(takeMail(bus, "codex/a", "owner")), 501);
           let nudges = 0;
           let idles = 0;
           expectSafe(
@@ -494,7 +495,7 @@ describe("complete Fluree reads", () => {
             ],
             presences: [[presence("join", "owner"), 1]],
           });
-          expect((yield* bus.take("codex/a", "owner", 1)).map((m) => m.id)).toEqual(["first"]);
+          expect((yield* takeMail(bus, "codex/a", "owner", 1)).map((m) => m.id)).toEqual(["first"]);
           expect(f.state().cursor).toBe(1);
         }).pipe(Effect.provide(f.bus))
       );
@@ -552,7 +553,7 @@ describe("complete Fluree reads", () => {
               );
               expectSafe(yield* Effect.flip(bus.peers), t);
               expectSafe(yield* Effect.flip(ownedAddresses("owner", "codex")), t);
-              expectSafe(yield* Effect.flip(bus.take("codex/a", "owner")), t);
+              expectSafe(yield* Effect.flip(takeMail(bus, "codex/a", "owner")), t);
               expectSafe(
                 yield* Effect.flip(
                   bus.publish({ from: "codex/a", session: "owner", to: ["*"], body: "x" })

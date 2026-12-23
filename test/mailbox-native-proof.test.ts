@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Deferred, Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import * as Bus from "../src/Bus.ts";
 import { deliverOnce, type Holds } from "../src/codex.ts";
 import { LedgerError } from "../src/domain.ts";
@@ -10,6 +11,7 @@ import { makeRequestSummary } from "../src/fluree-request-summary.ts";
 import { Ledger, NativePresenceRead } from "../src/Ledger.ts";
 import { fakeCodex } from "./activity-support.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
+import { takeMail } from "./mailbox-reader.ts";
 
 const a = "codex/proof-a";
 const b = "codex/proof-b";
@@ -193,7 +195,7 @@ const open = async ({
         })
       )
     );
-  const read = (address: string) => bus((service) => service.take(address, session(address)));
+  const read = (address: string) => bus((service) => takeMail(service, address, session(address)));
   const run = (address: string) => runtime.runPromise(delivery(address));
   const cut = async () => {
     const {
@@ -268,7 +270,9 @@ test("a pending wait refuses the next read after a failed provider restart", asy
     await f.join(a);
     await f.bus((bus) =>
       Effect.gen(function* () {
-        const pending = yield* Effect.forkChild(bus.wait({ address: a, session: session(a) }));
+        const pending = yield* Effect.forkChild(
+          makeMailboxReader(bus.mailbox).wait({ address: a, session: session(a) })
+        );
         // Subscription follows the first complete, empty read.
         yield* Deferred.await(subscribed).pipe(Effect.timeout("5 seconds"));
         yield* Effect.promise(async () => {
@@ -854,7 +858,9 @@ test("native wake reuses activity after sends and an acknowledgement, then refre
     const all = [first, second, direct];
     await wake(reactivated, false, { eligible: all, unread: all, cursor });
 
-    const read = await f.bus((bus) => bus.read({ address: a, session: session(a), limit: 1 }));
+    const read = await f.bus((bus) =>
+      makeMailboxReader(bus.mailbox).read({ address: a, session: session(a), limit: 1 })
+    );
     expect(read.messages.map(({ id }) => id)).toEqual([first]);
     expect(read.receipt?.through).toBe(firstCut.head);
     const acknowledged = await f.cut();

@@ -15,6 +15,7 @@ import { latestPresences, Message, Origin, Presence } from "../src/domain.ts";
 import { type Admission, Ledger } from "../src/Ledger.ts";
 import type { MailboxState } from "../src/mailbox-model.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
+import { takeMail } from "./mailbox-reader.ts";
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer);
 const address = "claude/cancelled";
@@ -157,7 +158,7 @@ const priorHolding = (bus: Fixture["bus"]) =>
       yield* b.join({ address, runtime: "claude", session: earlier, cwd });
       yield* b.join({ address: sender, runtime: "claude", session: "session:sender", cwd });
       yield* b.publish({ from: sender, session: "session:sender", to: [address], body: "read" });
-      const read = yield* b.take(address, earlier);
+      const read = yield* takeMail(b, address, earlier);
       expect(read.map((message) => message.body)).toEqual(["read"]);
       yield* b.leave(address, earlier);
     })

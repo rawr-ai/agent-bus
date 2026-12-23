@@ -12,6 +12,7 @@ import { WAKE_LISTED_BYTES } from "../src/message-carrier.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
+import { takeMail } from "./mailbox-reader.ts";
 
 const installation = "7fd8a650-af65-475f-bbb0-d8d61aa6007c";
 const otherInstallation = "b373d27f-5383-4688-9df6-c3dbf5c94c7c";
@@ -132,7 +133,9 @@ const wakeAndRead = (bus: Bus.Bus["Service"], expected: ReadonlyArray<Message>) 
     expect(yield* Effect.forEach(owners, (owner) => mailboxPosition(owner.address))).toEqual(
       before
     );
-    const read = yield* Effect.forEach(owners, (owner) => bus.take(owner.address, owner.session));
+    const read = yield* Effect.forEach(owners, (owner) =>
+      takeMail(bus, owner.address, owner.session)
+    );
     expect(read.map((messages) => messages.map(({ id }) => id))).toEqual(
       expected.map(({ id }) => [id])
     );
@@ -170,9 +173,9 @@ test("native wakes survive a hostname change and restart without selecting a for
             "already read"
           );
           for (const owner of owners) {
-            expect((yield* bus.take(owner.address, owner.session)).map(({ id }) => id)).toEqual([
-              sentinel.id,
-            ]);
+            expect(
+              (yield* takeMail(bus, owner.address, owner.session)).map(({ id }) => id)
+            ).toEqual([sentinel.id]);
           }
 
           host = wifiHost;
@@ -289,7 +292,9 @@ test("legacy joins need owner renewal, which keeps unread mail, subscriptions an
         lacking: owners.map(({ address }) => ({ address, standing: "no-installation" })),
       });
       for (const owner of owners) {
-        expect((yield* Effect.flip(bus.take(owner.address, owner.session)))._tag).toBe("NotJoined");
+        expect((yield* Effect.flip(takeMail(bus, owner.address, owner.session)))._tag).toBe(
+          "NotJoined"
+        );
       }
       const before = yield* Effect.forEach(owners, ({ address }) => mailboxPosition(address));
       const head = yield* ledger.end;
@@ -370,7 +375,7 @@ test("a send's wake notice comes from its one ownership read, before the append"
       expect((yield* ledger.read(head)).entries.map((entry) => entry.message.id)).toEqual([
         message.id,
       ]);
-      expect((yield* bus.take(codex.address, codex.session)).map(({ id }) => id)).toEqual([
+      expect((yield* takeMail(bus, codex.address, codex.session)).map(({ id }) => id)).toEqual([
         message.id,
       ]);
       // Topic and programme mail, and mail to oneself, carry no notice.

@@ -11,7 +11,10 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
-import type * as Bus from "../src/Bus.ts";
+import {
+  type AckInput,
+  type ReadOutcome,
+} from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { Message, Origin } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
@@ -83,7 +86,7 @@ const fixture = async (
 const storeOf = (config: Awaited<ReturnType<typeof freshLedger>>) =>
   layerFluree(config).pipe(Layer.provide(platform));
 
-const peekReceipt = (outcome: Bus.ReadOutcome): Bus.AckInput["receipt"] => {
+const peekReceipt = (outcome: ReadOutcome): AckInput["receipt"] => {
   const receipt = outcome.receipt;
   if (receipt?.basis === undefined || receipt.served === undefined)
     throw new Error("The peek returned no peek receipt.");

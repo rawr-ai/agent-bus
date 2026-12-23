@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import * as Bus from "../src/Bus.ts";
 import { Message, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
@@ -18,6 +19,7 @@ import {
   mailboxRunRef,
 } from "../src/mailbox-model.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
+import { takeMail } from "./mailbox-reader.ts";
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 const event = (address: string, status: "joined" | "left") =>
@@ -144,12 +146,12 @@ test("retained import facts preserve manual reads, source return and no-file vac
     const keyed = (holder = session, id = Bun.randomUUIDv7()) =>
       a.runPromise(
         Effect.flatMap(Bus.Bus, (bus) =>
-          bus.read({ address: manual.from, session: holder, readId: id })
+          makeMailboxReader(bus.mailbox).read({ address: manual.from, session: holder, readId: id })
         )
       );
     const before = await cut();
     await expect(
-      b.runPromise(Effect.flatMap(Bus.Bus, (bus) => bus.take(manual.from, session)))
+      b.runPromise(Effect.flatMap(Bus.Bus, (bus) => takeMail(bus, manual.from, session)))
     ).rejects.toThrow();
     await expect(keyed("wrong-session")).rejects.toMatchObject({ _tag: "NotOwner" });
     expect(
@@ -160,7 +162,7 @@ test("retained import facts preserve manual reads, source return and no-file vac
     expect(await cut()).toEqual(before);
     const peek = await a.runPromise(
       Effect.flatMap(Bus.Bus, (bus) =>
-        bus.read({ address: manual.from, session, peek: true, limit: 1 })
+        makeMailboxReader(bus.mailbox).read({ address: manual.from, session, peek: true, limit: 1 })
       )
     );
     expect(peek.messages.map(({ id }) => id)).toEqual([first.id]);
@@ -169,7 +171,11 @@ test("retained import facts preserve manual reads, source return and no-file vac
     const witnessedReceipt = { ...receipt, basis: receipt.basis, served: receipt.served };
     await a.runPromise(
       Effect.flatMap(Bus.Bus, (bus) =>
-        bus.ack({ address: manual.from, session, receipt: witnessedReceipt })
+        makeMailboxReader(bus.mailbox).ack({
+          address: manual.from,
+          session,
+          receipt: witnessedReceipt,
+        })
       )
     );
     await a.dispose();
@@ -177,7 +183,11 @@ test("retained import facts preserve manual reads, source return and no-file vac
     await expect(
       b.runPromise(
         Effect.flatMap(Bus.Bus, (bus) =>
-          bus.ack({ address: manual.from, session, receipt: witnessedReceipt })
+          makeMailboxReader(bus.mailbox).ack({
+            address: manual.from,
+            session,
+            receipt: witnessedReceipt,
+          })
         )
       )
     ).rejects.toMatchObject({
@@ -187,7 +197,11 @@ test("retained import facts preserve manual reads, source return and no-file vac
       (
         await a.runPromise(
           Effect.flatMap(Bus.Bus, (bus) =>
-            bus.ack({ address: manual.from, session, receipt: witnessedReceipt })
+            makeMailboxReader(bus.mailbox).ack({
+              address: manual.from,
+              session,
+              receipt: witnessedReceipt,
+            })
           )
         )
       ).receipt.replayed

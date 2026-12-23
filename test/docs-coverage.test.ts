@@ -2,8 +2,8 @@
 // the timing table in docs/architecture/delivery.md, and the agent-bus skill. It compares
 // names, shapes, numbers and quoted text with what the code registers and says, so a tool,
 // a parameter, a bound, a quoted refusal or a timing constant that changes without its page
-// fails here. Of the refusals only the ownership checks of src/Bus.ts are checked the other
-// way (each needs a row in interfaces.md); a new message elsewhere in the code is not noticed.
+// fails here. Literal refusals in the engine and mailbox reader must also have a row in
+// interfaces.md.
 // The test cannot judge whether a description is right, only that what it names exists and
 // agrees.
 //
@@ -100,8 +100,10 @@ const resultNames = new Set(tools.flatMap(resultFieldsOf));
  * those files replaced by its value, so a page can state "10 seconds" or "32768". Any other
  * interpolation stays as written, for a `<placeholder>` or ellipsis in the page to stand for.
  */
+const busSource = "src/Bus.ts";
+const mailboxReaderSource = "services/bus/src/service/modules/mailbox/model/policy/reader.ts";
 const SOURCES = (() => {
-  const files = [
+  const rootFiles = [
     "Bus",
     "participant-operations",
     "query-execution",
@@ -117,15 +119,18 @@ const SOURCES = (() => {
     "sparql",
     "message-carrier",
     "mailbox-read",
-  ].map((file) => read(`src/${file}.ts`).replaceAll('\\"', '"'));
+  ].map((file) => `src/${file}.ts`);
+  const sources = [...rootFiles, mailboxReaderSource].map((file) =>
+    read(file).replaceAll('\\"', '"')
+  );
   const constants = new Map(
-    files.flatMap((text) =>
+    sources.flatMap((text) =>
       [...text.matchAll(/^(?:export )?const ([A-Z_]+) = ("[^"]*"|[\d_]+);$/gm)].map(
         ([, name = "", value = ""]) => [name, value.replaceAll(/["_]/g, "")] as const
       )
     )
   );
-  return files.map((text) =>
+  return sources.map((text) =>
     text.replaceAll(/\$\{([A-Z_]+)\}/g, (whole, name: string) => constants.get(name) ?? whole)
   );
 })();
@@ -621,13 +626,14 @@ describe("refusals quote the code", () => {
     expect(missing).toEqual([]);
   });
 
-  // The ownership checks are src/Bus.ts's `message: "…"` literals and `sessionHelp`.
-  test("every ownership refusal in src/Bus.ts has a row in interfaces.md", () => {
-    const lines = read("src/Bus.ts").split("\n");
+  test("every engine and mailbox refusal literal has a row in interfaces.md", () => {
+    const lines = read(busSource).split("\n");
     const help = lines[lines.findIndex((line) => line.startsWith("const sessionHelp =")) + 1] ?? "";
-    const literals = [help, ...lines.filter((line) => /^\s*message: ["`]/.test(line))].map((line) =>
-      line.replaceAll('\\"', '"')
-    );
+    const mailboxLines = read(mailboxReaderSource).split("\n");
+    const literals = [
+      help,
+      ...[...lines, ...mailboxLines].filter((line) => /^\s*message: ["`]/.test(line)),
+    ].map((line) => line.replaceAll('\\"', '"'));
     expect(literals.length).toBeGreaterThan(3);
     const rows = refusalRows("docs/architecture/interfaces.md").flatMap((cell) => {
       const fragments = fragmentsOf(cell);

@@ -31,6 +31,7 @@ import type { QueryGateway } from "../src/Query.ts";
 import { BUS } from "../src/sparql.ts";
 import { flureeServer, ledgerOn } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
+import { takeMail } from "./mailbox-reader.ts";
 
 export const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 export const tempDir = () => mkdtempSync(join(tmpdir(), "agent-bus-activity-"));
@@ -156,7 +157,7 @@ export const say = (
   );
 
 export const takeAll = (address: string, session = sid(address)) =>
-  Effect.flatMap(Bus.Bus, (bus) => bus.take(address, session));
+  Effect.flatMap(Bus.Bus, (bus) => takeMail(bus, address, session));
 
 /**
  * A session owning `target` and its sentinel, with `sender` to send from. Join `target`
@@ -182,7 +183,7 @@ export const rung = (target: string, sender: string, fresh = false) =>
     if (!found.addresses.includes(sentinel)) {
       throw new Error("the wake pass did not reach the sentinel; the probe proves nothing");
     }
-    yield* bus.take(sentinel, sid(target));
+    yield* takeMail(bus, sentinel, sid(target));
     return found.addresses.filter((address) => address !== sentinel);
   });
 

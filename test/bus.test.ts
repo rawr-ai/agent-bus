@@ -16,6 +16,7 @@ import { Clock, Deferred, Duration, Effect, Fiber, Layer, Logger, Option, Schema
 import { McpClient, McpProtocol } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
+import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import * as Bus from "../src/Bus.ts";
 import { claudeWake, formatWake } from "../src/claude.ts";
 import * as Client from "../src/client.ts";
@@ -50,6 +51,7 @@ import { freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { legacyTopicServer } from "./legacy-topic-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
+import { takeMail } from "./mailbox-reader.ts";
 import * as Serve from "./serve.ts";
 import { spawnSupervised } from "./supervised.ts";
 
@@ -166,12 +168,12 @@ for (const backend of backends) {
             body: "everyone",
           });
 
-          expect(bodies(yield* bus.take("codex/b", sid("codex/b")))).toEqual([
+          expect(bodies(yield* takeMail(bus, "codex/b", sid("codex/b")))).toEqual([
             "direct",
             "topic",
             "everyone",
           ]);
-          expect(yield* bus.take("claude/a", sid("claude/a"))).toEqual([]);
+          expect(yield* takeMail(bus, "claude/a", sid("claude/a"))).toEqual([]);
         })
       ));
 
@@ -204,12 +206,12 @@ for (const backend of backends) {
           ] as const) {
             yield* bus.publish({ from: "claude/sender", session: "sender", to, body });
           }
-          expect(bodies(yield* bus.take(joining.address, joining.session))).toEqual([
+          expect(bodies(yield* takeMail(bus, joining.address, joining.session))).toEqual([
             "topic",
             "case kept",
             "topic and address once",
           ]);
-          expect(yield* bus.take("claude/sender", "sender")).toEqual([]);
+          expect(yield* takeMail(bus, "claude/sender", "sender")).toEqual([]);
         })
       ));
 
@@ -241,7 +243,7 @@ for (const backend of backends) {
             expect(yield* ledger.end).toBe(end);
             expect((yield* bus.peers)[0]?.presence.topics).toEqual(["reviews"]);
           }
-          expect(bodies(yield* bus.take(joining.address, joining.session))).toEqual([
+          expect(bodies(yield* takeMail(bus, joining.address, joining.session))).toEqual([
             "still unread",
           ]);
           const read = yield* mailboxPosition(joining.address);
@@ -254,7 +256,7 @@ for (const backend of backends) {
             to: ["#reviews"],
             body: "no longer subscribed",
           });
-          expect(yield* bus.take(joining.address, joining.session)).toEqual([]);
+          expect(yield* takeMail(bus, joining.address, joining.session)).toEqual([]);
         })
       ));
 
@@ -441,7 +443,7 @@ for (const backend of backends) {
             "reviews",
             "##legacy",
           ]);
-          expect(bodies(yield* bus.take(joining.address, joining.session))).toEqual([
+          expect(bodies(yield* takeMail(bus, joining.address, joining.session))).toEqual([
             "pending topic mail",
           ]);
         })
@@ -465,7 +467,7 @@ for (const backend of backends) {
             to: ["*"],
             body: "question for everyone",
           })).message;
-          for (const address of ["reader", "observer"]) yield* bus.take(address, address);
+          for (const address of ["reader", "observer"]) yield* takeMail(bus, address, address);
           const reply = (yield* bus.publish({
             from: "reader",
             session: "reader",
@@ -474,8 +476,10 @@ for (const backend of backends) {
             body: "@author is mentioned, but this answer is for observer",
           })).message;
           expect(reply.replyTo).toBe(original.id);
-          expect(yield* bus.take("author", "author")).toEqual([]);
-          expect((yield* bus.take("observer", "observer")).map(({ id }) => id)).toEqual([reply.id]);
+          expect(yield* takeMail(bus, "author", "author")).toEqual([]);
+          expect((yield* takeMail(bus, "observer", "observer")).map(({ id }) => id)).toEqual([
+            reply.id,
+          ]);
         })
       ));
 
@@ -503,9 +507,12 @@ for (const backend of backends) {
               body,
             });
           }
-          expect(bodies(yield* bus.take("codex/b", sid("codex/b"), 2))).toEqual(["one", "two"]);
-          expect(bodies(yield* bus.take("codex/b", sid("codex/b")))).toEqual(["three"]);
-          expect(yield* bus.take("codex/b", sid("codex/b"))).toEqual([]);
+          expect(bodies(yield* takeMail(bus, "codex/b", sid("codex/b"), 2))).toEqual([
+            "one",
+            "two",
+          ]);
+          expect(bodies(yield* takeMail(bus, "codex/b", sid("codex/b")))).toEqual(["three"]);
+          expect(yield* takeMail(bus, "codex/b", sid("codex/b"))).toEqual([]);
         })
       ));
 
@@ -538,8 +545,10 @@ for (const backend of backends) {
             cwd: process.cwd(),
             replay: true,
           });
-          expect(yield* bus.take("codex/late", sid("codex/late"))).toEqual([]);
-          expect(bodies(yield* bus.take("codex/replay", sid("codex/replay")))).toEqual(["before"]);
+          expect(yield* takeMail(bus, "codex/late", sid("codex/late"))).toEqual([]);
+          expect(bodies(yield* takeMail(bus, "codex/replay", sid("codex/replay")))).toEqual([
+            "before",
+          ]);
 
           yield* bus.publish({
             from: "claude/a",
@@ -553,7 +562,9 @@ for (const backend of backends) {
             session: sid("codex/late"),
             cwd: process.cwd(),
           });
-          expect(bodies(yield* bus.take("codex/late", sid("codex/late")))).toEqual(["while away"]);
+          expect(bodies(yield* takeMail(bus, "codex/late", sid("codex/late")))).toEqual([
+            "while away",
+          ]);
         })
       ));
 
@@ -561,7 +572,7 @@ for (const backend of backends) {
       run(
         Effect.gen(function* () {
           const bus = yield* Bus.Bus;
-          const missing = yield* Effect.flip(bus.take("nobody", sid("nobody")));
+          const missing = yield* Effect.flip(takeMail(bus, "nobody", sid("nobody")));
           expect(missing._tag).toBe("NotJoined");
 
           yield* bus.join({
@@ -595,7 +606,11 @@ for (const backend of backends) {
           });
           const waiting = yield* Effect.forkChild(
             Effect.map(
-              bus.wait({ address: "claude/a", session: sid("claude/a"), timeoutSeconds: 10 }),
+              makeMailboxReader(bus.mailbox).wait({
+                address: "claude/a",
+                session: sid("claude/a"),
+                timeoutSeconds: 10,
+              }),
               ({ messages }) => messages
             )
           );
@@ -609,7 +624,11 @@ for (const backend of backends) {
           expect(bodies(yield* Fiber.join(waiting))).toEqual(["ping"]);
           expect(
             yield* Effect.map(
-              bus.wait({ address: "claude/a", session: sid("claude/a"), timeoutSeconds: 0.3 }),
+              makeMailboxReader(bus.mailbox).wait({
+                address: "claude/a",
+                session: sid("claude/a"),
+                timeoutSeconds: 0.3,
+              }),
               ({ messages }) => messages
             )
           ).toEqual([]);
@@ -713,7 +732,11 @@ describe("fluree ledger", () => {
         Effect.gen(function* () {
           const bus = yield* Bus.Bus;
           return yield* Effect.map(
-            bus.wait({ address: "codex/b", session: sid("codex/b"), timeoutSeconds: 10 }),
+            makeMailboxReader(bus.mailbox).wait({
+              address: "codex/b",
+              session: sid("codex/b"),
+              timeoutSeconds: 10,
+            }),
             ({ messages }) => messages
           );
         }),
@@ -773,7 +796,7 @@ describe("fluree ledger", () => {
                 bus.publish({ from: "claude/a", session: sid("claude/a"), to: ["codex/b"], body }),
               { concurrency: 16 }
             );
-            const received = bodies(yield* bus.take("codex/b", sid("codex/b")));
+            const received = bodies(yield* takeMail(bus, "codex/b", sid("codex/b")));
             expect([...received].sort()).toEqual([...sent].sort());
           }),
           (await fluree()).layer
@@ -1080,7 +1103,7 @@ describe("codex delivery", () => {
     const { bus, openQueue, waiting, send, holds, join, queueState } = yield* setup;
     const control = { slow: false, rejoin: false };
     const { daemon, daemonState } = fakeDaemon();
-    yield* bus.take("codex/a", "t-1");
+    yield* takeMail(bus, "codex/a", "t-1");
     for (const name of ["b", "c", "d"])
       yield* bus.join({
         address: "codex/" + name,
@@ -1134,7 +1157,7 @@ describe("codex delivery", () => {
         expect(daemonState.borrows).toEqual(["t-1"]);
         yield* attempt;
         expect(samples).toBe(1);
-        expect((yield* bus.take("codex/a", "t-1")).map((x) => x.body)).toEqual([
+        expect((yield* takeMail(bus, "codex/a", "t-1")).map((x) => x.body)).toEqual([
           "one",
           "two",
           "three",
@@ -1150,7 +1173,7 @@ describe("codex delivery", () => {
         const attempt = sweep(
           Effect.gen(function* () {
             samples++;
-            if (samples === 1) yield* bus.take("codex/a", "t-1").pipe(Effect.orDie);
+            if (samples === 1) yield* takeMail(bus, "codex/a", "t-1").pipe(Effect.orDie);
             yield* TestClock.adjust("1 second");
             return ["codex/a", "codex/d"];
           })
@@ -1244,7 +1267,7 @@ describe("codex delivery", () => {
         const text = waiting("t-1")[0] ?? "";
         expect(text).toStartWith('[agent-bus] New messages for "codex/a".');
         for (const leaked of ["private", "claude/b"]) expect(text).not.toContain(leaked);
-        expect(bodies(yield* bus.take("codex/a", "t-1"))).toEqual(["hi", "private body"]);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi", "private body"]);
       })
     ));
 
@@ -1278,12 +1301,12 @@ describe("codex delivery", () => {
 
         // The thread reads part of it: the rest is nudged.
         runNext("t-1");
-        expect(bodies(yield* bus.take("codex/a", "t-1", 1))).toEqual(["hi"]);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1", 1))).toEqual(["hi"]);
         yield* deliver;
         expect(waiting("t-1").length).toBe(1);
         // It reads everything: nothing more.
         runNext("t-1");
-        yield* bus.take("codex/a", "t-1");
+        yield* takeMail(bus, "codex/a", "t-1");
         yield* deliver;
         expect(waiting("t-1")).toEqual([]);
       })
@@ -1296,7 +1319,7 @@ describe("codex delivery", () => {
         yield* deliver;
         for (const body of ["two", "three"]) {
           // The owner reads mid-turn; the nudge still waits.
-          yield* bus.take("codex/a", "t-1");
+          yield* takeMail(bus, "codex/a", "t-1");
           yield* send(body);
           yield* deliver;
         }
@@ -1406,7 +1429,7 @@ describe("codex delivery", () => {
         put("t-1", "my own input");
         put("t-1", `${formatNudge("codex/a").split(".")[0]}. please`);
         put("t-1", formatNudge("codex/a"));
-        yield* bus.take("codex/a", "t-1");
+        yield* takeMail(bus, "codex/a", "t-1");
         yield* deliver;
         expect(queueState.removed).toEqual(["q1"]);
         expect(cleanupLogs()).toEqual([
@@ -1436,7 +1459,7 @@ describe("codex delivery", () => {
         yield* send("two");
         yield* deliver;
         expect(waiting("t-1")).toEqual([formatNudge("codex/a")]);
-        yield* bus.take("codex/a", "t-1");
+        yield* takeMail(bus, "codex/a", "t-1");
         yield* deliver;
         expect(queueState.removed).toEqual([]);
         expect(waiting("t-1")).toEqual([formatNudge("codex/a")]);
@@ -1457,7 +1480,7 @@ describe("codex delivery", () => {
           clientUserMessageId: "other",
           text: ours?.text ?? "",
         });
-        yield* bus.take("codex/a", "t-1");
+        yield* takeMail(bus, "codex/a", "t-1");
         yield* deliver;
         expect(queueState.removed).toEqual([]);
         runNext("t-1");
@@ -1466,7 +1489,7 @@ describe("codex delivery", () => {
         yield* deliver;
         runNext("t-1");
         put("t-1", formatNudge("codex/a"));
-        yield* bus.take("codex/a", "t-1");
+        yield* takeMail(bus, "codex/a", "t-1");
         yield* deliver;
         expect(queueState.removed).toEqual([]);
         expect(waiting("t-1")).toEqual([formatNudge("codex/a")]);
@@ -1484,7 +1507,7 @@ describe("codex delivery", () => {
           if (event === "owner deleted") dropNext("t-1");
           else runNext("t-1");
           expect(started.map(({ id }) => id)).toEqual(event === "writer started" ? ["q1"] : []);
-          yield* bus.take("codex/a", "t-1");
+          yield* takeMail(bus, "codex/a", "t-1");
           yield* deliver;
           expect(waiting("t-1")).toEqual([]);
           expect(queueState.removed).toEqual([]);
@@ -1503,7 +1526,7 @@ describe("codex delivery", () => {
         yield* deliver;
         // The owner edits our nudge, which keeps its ids: it is theirs now.
         edit("t-1", queued("t-1")[0]?.id, "my edit");
-        yield* bus.take("codex/a", "t-1");
+        yield* takeMail(bus, "codex/a", "t-1");
         yield* deliver;
         expect(queueState.removed).toEqual([]);
         expect(waiting("t-1")).toEqual(["my edit"]);
@@ -1521,7 +1544,7 @@ describe("codex delivery", () => {
         for (const failure of ["not deleted", "fail", "list fails"] as const) {
           yield* deliver;
           expect(holds.get("codex/a")?.posted).toBeDefined();
-          yield* bus.take("codex/a", "t-1");
+          yield* takeMail(bus, "codex/a", "t-1");
           if (failure === "list fails") queueState.queue = "fail";
           else queueState.remove = failure;
           yield* deliver;
@@ -1548,11 +1571,11 @@ describe("codex delivery", () => {
         yield* send("two");
         yield* deliver;
         // A partial read leaves the nudge for the rest.
-        yield* bus.take("codex/a", "t-1", 1);
+        yield* takeMail(bus, "codex/a", "t-1", 1);
         yield* deliver;
         expect(queueState.removed).toEqual([]);
         expect(waiting("t-1").length).toBe(1);
-        yield* bus.take("codex/a", "t-1");
+        yield* takeMail(bus, "codex/a", "t-1");
         yield* deliver;
         expect(waiting("t-1")).toEqual([]);
         yield* send("three");
@@ -1570,7 +1593,7 @@ describe("codex delivery", () => {
         expect(holds.get("codex/a")?.failures).toBe(1);
         expect(holds.get("codex/a")?.posted).toBeDefined();
         // Read mid-turn, inside the back-off: removed at once, and nothing posted meanwhile.
-        yield* bus.take("codex/a", "t-1");
+        yield* takeMail(bus, "codex/a", "t-1");
         yield* deliver;
         expect(waiting("t-1")).toEqual([]);
         yield* send("two");
@@ -1584,7 +1607,7 @@ describe("codex delivery", () => {
         // A second failure in a row: the back-off doubles.
         expect(holds.get("codex/a")?.failures).toBe(2);
         expect(holds.get("codex/a")?.posted).toBeDefined();
-        yield* bus.take("codex/a", "t-1");
+        yield* takeMail(bus, "codex/a", "t-1");
         yield* deliver;
         expect(waiting("t-1")).toEqual([]);
         // Removal outcomes are not warnings.
@@ -1671,7 +1694,7 @@ describe("codex delivery", () => {
         expect(logs).toContain(
           "Info: Codex wake attempt for codex/a: matching nudge listed; daemon accepted thread/resume"
         );
-        expect(bodies(yield* bus.take("codex/a", "t-1"))).toEqual(["hi"]);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
       })
     ));
 
@@ -1698,7 +1721,7 @@ describe("codex delivery", () => {
         yield* deliver;
         expect(waiting("t-1").length).toBe(1);
         expect(holds.get("codex/a")?.failures).toBe(0);
-        expect(bodies(yield* bus.take("codex/a", "t-1"))).toEqual(["hi"]);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
       })
     ));
 
@@ -1709,7 +1732,7 @@ describe("codex delivery", () => {
         queueState.queue = "hangs";
         const nudging = yield* Effect.forkChild(deliver);
         while (!queueState.listing) yield* Effect.promise(() => Bun.sleep(5));
-        const read = yield* Effect.forkChild(bus.take("codex/a", "t-1"));
+        const read = yield* Effect.forkChild(takeMail(bus, "codex/a", "t-1"));
         yield* Effect.promise(() => Bun.sleep(20));
         expect(read.pollUnsafe()).toBeUndefined();
 
@@ -1768,7 +1791,7 @@ describe("codex delivery", () => {
         yield* send("two");
         yield* restarted;
         expect(waiting("t-1")).toEqual([earlier]);
-        yield* bus.take("codex/a", "t-1");
+        yield* takeMail(bus, "codex/a", "t-1");
         yield* restarted;
         expect(queueState.removed).toEqual([]);
         expect(waiting("t-1")).toEqual([earlier]);
@@ -1804,7 +1827,7 @@ describe("codex delivery", () => {
         });
         yield* deliver;
         expect([waiting("t-1").length, waiting("t-2").length]).toEqual([1, 1]);
-        expect(bodies(yield* bus.take("codex/a", "t-2"))).toEqual(["hi", "while away"]);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-2"))).toEqual(["hi", "while away"]);
       })
     ));
 
@@ -1822,7 +1845,7 @@ describe("codex delivery", () => {
         yield* join;
         yield* deliver;
         expect(queueState.opened).toBe(2);
-        expect(bodies(yield* bus.take("codex/a", "t-1"))).toEqual(["hi"]);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
       })
     ));
 
@@ -1838,7 +1861,7 @@ describe("codex delivery", () => {
         expect(daemonState.borrows).toEqual(["t-1"]);
         expect(queueState.opened).toBe(1);
         // A borrow moves no cursor: only the owner's read does.
-        expect(bodies(yield* bus.take("codex/a", "t-1"))).toEqual(["hi"]);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
       })
     ));
 
@@ -2005,7 +2028,11 @@ describe("codex delivery", () => {
           expect(waiting("t-1")).toEqual([]);
           expect(daemonState.borrows).toEqual(["t-1"]);
           expect(
-            (yield* bus.read({ address: "codex/a", session: "t-1", peek: true })).messages
+            (yield* makeMailboxReader(bus.mailbox).read({
+              address: "codex/a",
+              session: "t-1",
+              peek: true,
+            })).messages
           ).toHaveLength(1);
           yield* send("new");
           daemonState.answer = "loaded";
@@ -2110,7 +2137,7 @@ describe("codex delivery", () => {
           expect(daemonState.borrows).toHaveLength(4);
           expect(waiting("t-1")).toHaveLength(1);
           daemonState.blocked = reason;
-          yield* bus.read({ address: "codex/a", session: "t-1" });
+          yield* makeMailboxReader(bus.mailbox).read({ address: "codex/a", session: "t-1" });
           yield* deliver;
           expect(waiting("t-1")).toEqual([]);
         })
@@ -2165,7 +2192,11 @@ describe("codex delivery", () => {
     run(
       Effect.gen(function* () {
         const { bus, waiting, runNext, daemonState, holds, deliver } = yield* setup;
-        const peek = bus.read({ address: "codex/a", session: "t-1", peek: true });
+        const peek = makeMailboxReader(bus.mailbox).read({
+          address: "codex/a",
+          session: "t-1",
+          peek: true,
+        });
         const unread = (yield* peek).messages;
         // Another process holds the thread, as a running codex exec might, and never runs the nudge.
         daemonState.answer = "held";
@@ -2202,7 +2233,7 @@ describe("codex delivery", () => {
         expect(backlogWarnings()).toHaveLength(1);
 
         // Once read, nothing more.
-        yield* bus.take("codex/a", "t-1");
+        yield* takeMail(bus, "codex/a", "t-1");
         expect(yield* borrowsAfter("2 hours")).toBe(5);
       })
     ));
@@ -2223,7 +2254,11 @@ describe("codex delivery", () => {
     run(
       Effect.gen(function* () {
         const { bus, deliver, send, runNext, queueState, daemonState, join: renew } = yield* setup;
-        const peek = bus.read({ address: "codex/a", session: "t-1", peek: true });
+        const peek = makeMailboxReader(bus.mailbox).read({
+          address: "codex/a",
+          session: "t-1",
+          peek: true,
+        });
         const ids = (yield* peek).messages.map(({ id }) => id);
         yield* deliver;
         for (let i = 1; i <= 8; i++) {
@@ -2256,7 +2291,7 @@ describe("codex delivery", () => {
         }
         expect(daemonState.borrows.length).toBe(27);
         expect(backlogWarnings()).toHaveLength(1);
-        expect((yield* bus.take("codex/a", "t-1")).map(({ id }) => id)).toEqual(ids);
+        expect((yield* takeMail(bus, "codex/a", "t-1")).map(({ id }) => id)).toEqual(ids);
       })
     ));
 
@@ -2268,7 +2303,7 @@ describe("codex delivery", () => {
         yield* send("third");
         yield* deliver;
         yield* TestClock.adjust("79 minutes");
-        expect(bodies(yield* bus.take("codex/a", "t-1", 1))).toEqual(["hi"]);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1", 1))).toEqual(["hi"]);
         yield* deliver;
         yield* TestClock.adjust("79 minutes");
         yield* deliver;
@@ -2276,7 +2311,7 @@ describe("codex delivery", () => {
         yield* TestClock.adjust("1 minute");
         yield* deliver;
         expect(backlogWarnings()).toHaveLength(1);
-        expect(bodies(yield* bus.take("codex/a", "t-1", 1))).toEqual(["second"]);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1", 1))).toEqual(["second"]);
         yield* deliver;
         yield* TestClock.adjust("79 minutes");
         yield* deliver;
@@ -2284,7 +2319,7 @@ describe("codex delivery", () => {
         yield* TestClock.adjust("1 minute");
         yield* deliver;
         expect(backlogWarnings()).toHaveLength(2);
-        expect(bodies(yield* bus.take("codex/a", "t-1"))).toEqual(["third"]);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["third"]);
       })
     ));
 
@@ -2292,7 +2327,7 @@ describe("codex delivery", () => {
     run(
       Effect.gen(function* () {
         const { bus, deliver, send } = yield* setup;
-        yield* bus.take("codex/a", "t-1");
+        yield* takeMail(bus, "codex/a", "t-1");
         const mute = (on: boolean) =>
           bus.activity({
             address: "codex/a",
@@ -2319,7 +2354,7 @@ describe("codex delivery", () => {
         yield* TestClock.adjust("1 minute");
         yield* deliver;
         expect(backlogWarnings()).toHaveLength(1);
-        expect(bodies(yield* bus.take("codex/a", "t-1"))).toEqual(["ambient", "direct"]);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["ambient", "direct"]);
       })
     ));
 
@@ -2338,7 +2373,7 @@ describe("codex delivery", () => {
         yield* TestClock.adjust("1 minute");
         yield* deliver;
         expect(backlogWarnings()).toHaveLength(1);
-        expect(bodies(yield* bus.take("codex/a", "t-1"))).toEqual(["hi"]);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
       })
     ));
 
@@ -3382,7 +3417,7 @@ describe("one address at a time", () => {
             body: "once",
           });
           const { fiber, release } = yield* heldDelivery(bus, "codex/a");
-          const read = yield* Effect.forkChild(bus.take("codex/a", sid("codex/a")));
+          const read = yield* Effect.forkChild(takeMail(bus, "codex/a", sid("codex/a")));
           yield* Effect.promise(() => Bun.sleep(20));
           expect(read.pollUnsafe()).toBeUndefined();
           yield* Deferred.succeed(release, undefined);
@@ -3442,7 +3477,7 @@ describe("one address at a time", () => {
           yield* bus.deliver("codex/a", nudge);
           expect(nudged).toBe(1);
           expect(yield* mailboxPosition("codex/a")).toEqual(before);
-          expect(bodies(yield* bus.take("codex/a", sid("codex/a")))).toEqual(["topic"]);
+          expect(bodies(yield* takeMail(bus, "codex/a", sid("codex/a")))).toEqual(["topic"]);
         }),
         jsonl().layer
       )
@@ -3468,7 +3503,7 @@ describe("one address at a time", () => {
           const send = (body: string) =>
             bus.publish({ from: "claude/b", session: sid("claude/b"), to: ["codex/a"], body });
           yield* send("earlier");
-          expect(bodies(yield* bus.take("codex/a", sid("codex/a")))).toEqual(["earlier"]);
+          expect(bodies(yield* takeMail(bus, "codex/a", sid("codex/a")))).toEqual(["earlier"]);
           yield* send("again");
           const { fiber, release } = yield* heldDelivery(bus, "codex/a");
           const rejoin = yield* Effect.forkChild(
@@ -3485,7 +3520,10 @@ describe("one address at a time", () => {
           yield* Deferred.succeed(release, undefined);
           yield* Fiber.join(fiber);
           yield* Fiber.join(rejoin);
-          expect(bodies(yield* bus.take("codex/a", sid("codex/a")))).toEqual(["earlier", "again"]);
+          expect(bodies(yield* takeMail(bus, "codex/a", sid("codex/a")))).toEqual([
+            "earlier",
+            "again",
+          ]);
         }),
         jsonl().layer
       )
@@ -3641,11 +3679,15 @@ describe("one session per address", () => {
         );
         expect(joining.message).toContain('note "story"');
         expect(joining.message).toContain("join one specific to this session");
-        yield* unchanged("claude/site", bus.take("claude/site", "s2"));
+        yield* unchanged("claude/site", takeMail(bus, "claude/site", "s2"));
         yield* unchanged(
           "claude/site",
           Effect.map(
-            bus.wait({ address: "claude/site", session: "s2", timeoutSeconds: 0.2 }),
+            makeMailboxReader(bus.mailbox).wait({
+              address: "claude/site",
+              session: "s2",
+              timeoutSeconds: 0.2,
+            }),
             ({ messages }) => messages
           )
         );
@@ -3660,7 +3702,7 @@ describe("one session per address", () => {
           bus.join({ address: "claude/site", runtime: "codex", session: "s1", cwd })
         );
 
-        expect(bodies(yield* bus.take("claude/site", "s1"))).toEqual(["reply"]);
+        expect(bodies(yield* takeMail(bus, "claude/site", "s1"))).toEqual(["reply"]);
       })
     ));
 
@@ -3682,7 +3724,7 @@ describe("one session per address", () => {
           expect(error.message).toContain("CLAUDE_CODE_SESSION_ID");
         }
         yield* bus.join({ address: "claude/a", runtime: "claude", session: "s1", cwd });
-        yield* unchanged("claude/a", bus.take("claude/a", undefined));
+        yield* unchanged("claude/a", takeMail(bus, "claude/a", undefined));
         yield* unchanged(
           "claude/a",
           bus.publish({ from: "claude/a", session: "", to: ["*"], body: "x" })
@@ -3800,20 +3842,20 @@ describe("one session per address", () => {
         yield* bus.join({ address: "claude/b", runtime: "claude", session: "sb", cwd });
         yield* send("kept");
         yield* bus.join({ address: "claude/a", runtime: "claude", session: "s1", cwd });
-        expect(bodies(yield* bus.take("claude/a", "s1"))).toEqual(["kept"]);
+        expect(bodies(yield* takeMail(bus, "claude/a", "s1"))).toEqual(["kept"]);
 
         yield* send("while away");
         yield* bus.leave("claude/a", "s1");
-        yield* unchanged("claude/a", bus.take("claude/a", "s1"), "NotJoined");
+        yield* unchanged("claude/a", takeMail(bus, "claude/a", "s1"), "NotJoined");
         yield* bus.join({ address: "claude/a", runtime: "claude", session: "s1", cwd });
-        expect(bodies(yield* bus.take("claude/a", "s1"))).toEqual(["while away"]);
+        expect(bodies(yield* takeMail(bus, "claude/a", "s1"))).toEqual(["while away"]);
 
         // Another session on a left address starts at the present.
         yield* send("for s1");
         yield* bus.leave("claude/a", "s1");
         yield* bus.join({ address: "claude/a", runtime: "claude", session: "s2", cwd });
-        yield* unchanged("claude/a", bus.take("claude/a", "s1"));
-        expect(yield* bus.take("claude/a", "s2")).toEqual([]);
+        yield* unchanged("claude/a", takeMail(bus, "claude/a", "s1"));
+        expect(yield* takeMail(bus, "claude/a", "s2")).toEqual([]);
       })
     ));
 
@@ -3860,7 +3902,7 @@ describe("one session per address", () => {
           cwd,
           replay: false,
         });
-        expect(bodies(yield* bus.take("claude/a", "s1"))).toEqual(["topic"]);
+        expect(bodies(yield* takeMail(bus, "claude/a", "s1"))).toEqual(["topic"]);
         yield* bus.join({
           address: "claude/a",
           runtime: "claude",
@@ -3930,7 +3972,7 @@ describe("one session per address", () => {
         const [current] = (yield* bus.peers).filter((peer) => peer.address === "claude/a");
         expect(current?.presence.takeover).toBe(joinId);
 
-        yield* unchanged("claude/a", bus.take("claude/a", "old"));
+        yield* unchanged("claude/a", takeMail(bus, "claude/a", "old"));
         yield* unchanged(
           "claude/a",
           bus.publish({ from: "claude/a", session: "old", to: ["*"], body: "x" })
@@ -3939,7 +3981,7 @@ describe("one session per address", () => {
           "claude/a",
           bus.join({ address: "claude/a", runtime: "claude", session: "old", cwd })
         );
-        expect(bodies(yield* bus.take("claude/a", "new"))).toEqual(["unread"]);
+        expect(bodies(yield* takeMail(bus, "claude/a", "new"))).toEqual(["unread"]);
       })
     ));
 
@@ -3952,7 +3994,11 @@ describe("one session per address", () => {
         const waiting = yield* Effect.forkChild(
           Effect.flip(
             Effect.map(
-              bus.wait({ address: "claude/a", session: "old", timeoutSeconds: 10 }),
+              makeMailboxReader(bus.mailbox).wait({
+                address: "claude/a",
+                session: "old",
+                timeoutSeconds: 10,
+              }),
               ({ messages }) => messages
             )
           )
@@ -3973,7 +4019,7 @@ describe("one session per address", () => {
         });
         yield* bus.publish({ from: "claude/b", session: "sb", to: ["claude/a"], body: "reply" });
         expect((yield* Fiber.join(waiting))._tag).toBe("NotOwner");
-        expect(bodies(yield* bus.take("claude/a", "new"))).toEqual(["reply"]);
+        expect(bodies(yield* takeMail(bus, "claude/a", "new"))).toEqual(["reply"]);
       })
     ));
 
@@ -4024,7 +4070,7 @@ describe("one session per address", () => {
         yield* ownerless("claude/a");
         yield* ownerless("claude/a", { status: "left" });
         yield* send("claude/a", "after");
-        expect(bodies(yield* bus.take("claude/a", "sa"))).toEqual(["before", "after"]);
+        expect(bodies(yield* takeMail(bus, "claude/a", "sa"))).toEqual(["before", "after"]);
         yield* unchanged(
           "claude/a",
           bus.join({ address: "claude/a", runtime: "claude", session: "other", cwd })
@@ -4052,7 +4098,7 @@ describe("one session per address", () => {
         const listed = (yield* bus.peers).map((peer) => peer.address);
         expect(listed).not.toContain("codex/b");
         expect(listed).not.toContain("claude/c");
-        expect((yield* Effect.flip(bus.take("codex/b", "t-b")))._tag).toBe("NotJoined");
+        expect((yield* Effect.flip(takeMail(bus, "codex/b", "t-b")))._tag).toBe("NotJoined");
         // Its first owner starts at the present, not at the owner-less join.
         yield* bus.join({
           address: "codex/b",
@@ -4061,7 +4107,7 @@ describe("one session per address", () => {
           codexThreadId: "t-b",
           cwd,
         });
-        expect(yield* bus.take("codex/b", "t-b")).toEqual([]);
+        expect(yield* takeMail(bus, "codex/b", "t-b")).toEqual([]);
 
         // Owner-less, then owned: a plain join, even with a stale takeover, starts at the present.
         const stale = yield* ownerless("claude/d");
@@ -4075,7 +4121,7 @@ describe("one session per address", () => {
         });
         expect(joined.address).toBe("claude/d");
         yield* send("claude/d", "sent after");
-        expect(bodies(yield* bus.take("claude/d", "sd"))).toEqual(["sent after"]);
+        expect(bodies(yield* takeMail(bus, "claude/d", "sd"))).toEqual(["sent after"]);
         const [holder] = (yield* bus.peers).filter((peer) => peer.address === "claude/d");
         expect(holder?.presence.takeover).toBeUndefined();
       })
@@ -4121,8 +4167,8 @@ describe("one session per address", () => {
             topics: ["restart"],
             note: "public restart note",
           });
-          expect((yield* Effect.flip(bus.take("codex/a", "s2")))._tag).toBe("NotOwner");
-          expect(bodies(yield* bus.take("codex/a", "synthetic-private-owner"))).toEqual([
+          expect((yield* Effect.flip(takeMail(bus, "codex/a", "s2")))._tag).toBe("NotOwner");
+          expect(bodies(yield* takeMail(bus, "codex/a", "synthetic-private-owner"))).toEqual([
             "waiting",
           ]);
         }),
@@ -4243,7 +4289,7 @@ describe("claude wake", () => {
           yield* observe;
           yield* send(bus, "two");
           expect(yield* Fiber.join(pending)).toEqual({ ...nothing, addresses: ["claude/a"] });
-          expect(bodies(yield* bus.take("claude/a", a))).toEqual(["one", "two"]);
+          expect(bodies(yield* takeMail(bus, "claude/a", a))).toEqual(["one", "two"]);
         }).pipe(Effect.provide(Layer.merge(http, FetchHttpClient.layer)));
       })
     );
@@ -4261,9 +4307,9 @@ describe("claude wake", () => {
         yield* send(bus, "two");
         expect((yield* soon(bus, a)).addresses).toEqual(["claude/a"]);
         // A partial read changes what is unread, so the rest wakes it once more.
-        expect(bodies(yield* bus.take("claude/a", a, 1))).toEqual(["one"]);
+        expect(bodies(yield* takeMail(bus, "claude/a", a, 1))).toEqual(["one"]);
         expect((yield* soon(bus, a)).addresses).toEqual(["claude/a"]);
-        expect(bodies(yield* bus.take("claude/a", a))).toEqual(["two"]);
+        expect(bodies(yield* takeMail(bus, "claude/a", a))).toEqual(["two"]);
         expect(yield* quiet(bus, a)).toEqual(nothing);
       })
     ));
@@ -4286,7 +4332,7 @@ describe("claude wake", () => {
         expect(yield* Fiber.join(older)).toEqual({ ...nothing, superseded: true });
         yield* send(bus, "after");
         expect((yield* Fiber.join(newer)).addresses).toEqual(["claude/a"]);
-        expect(bodies(yield* bus.take("claude/a", a))).toEqual(["later", "after"]);
+        expect(bodies(yield* takeMail(bus, "claude/a", a))).toEqual(["later", "after"]);
       })
     ));
 
@@ -4305,7 +4351,7 @@ describe("claude wake", () => {
         expect((yield* bus.wake(a, 5, true)).addresses).toEqual(["claude/a"]);
         expect(yield* bus.wake(a, 0.3, false)).toEqual(nothing);
         expect(yield* mailboxPosition("claude/a")).toEqual(cursor);
-        expect(bodies(yield* bus.take("claude/a", a))).toEqual(["kept across compact"]);
+        expect(bodies(yield* takeMail(bus, "claude/a", a))).toEqual(["kept across compact"]);
       })
     ));
 
@@ -4315,7 +4361,7 @@ describe("claude wake", () => {
         const bus = yield* Bus.Bus;
         yield* joinBoth(bus);
         // Complete an empty read first: no new irrelevant entries remain to pass over.
-        expect(yield* bus.take("claude/a", a)).toEqual([]);
+        expect(yield* takeMail(bus, "claude/a", a)).toEqual([]);
         const cursor = yield* mailboxPosition("claude/a");
         expect(yield* bus.wake(a, 0.3, true)).toEqual(nothing);
         expect(yield* bus.wake(a, 0.3, true)).toEqual(nothing);
@@ -4368,7 +4414,7 @@ describe("claude wake", () => {
         yield* TestClock.adjust("1 second");
         expect(yield* Fiber.join(ordinary)).toEqual(nothing);
         expect(calls).toBe(2);
-        expect(bodies(yield* bus.take("claude/a", a))).toEqual(["kept"]);
+        expect(bodies(yield* takeMail(bus, "claude/a", a))).toEqual(["kept"]);
       }).pipe(Effect.provide(Layer.merge(TestClock.layer(), FetchHttpClient.layer)))
     ));
 
@@ -4388,7 +4434,7 @@ describe("claude wake", () => {
               (found) => found.addresses.length > 0
             );
             expect([round, woke.length]).toEqual([round, 1]);
-            yield* bus.take("claude/a", a);
+            yield* takeMail(bus, "claude/a", a);
           }
         })
       ),
@@ -4403,7 +4449,7 @@ describe("claude wake", () => {
         yield* joinBoth(bus);
         yield* send(bus, "kept");
         expect((yield* soon(bus, a)).addresses).toEqual(["claude/a"]);
-        yield* bus.take("claude/a", a);
+        yield* takeMail(bus, "claude/a", a);
         const position = yield* mailboxPosition("claude/a");
         yield* send(bus, "elsewhere", "codex/c");
         yield* bus.publish({ from: "claude/a", session: a, to: ["codex/b"], body: "own" });
@@ -4484,7 +4530,7 @@ describe("claude wake", () => {
         });
         expect(yield* soon(bus, a)).toEqual({ ...nothing, owns: false });
         expect((yield* soon(bus, "session:replacement")).addresses).toEqual(["claude/a"]);
-        expect(bodies(yield* bus.take("claude/a", "session:replacement"))).toEqual(["kept"]);
+        expect(bodies(yield* takeMail(bus, "claude/a", "session:replacement"))).toEqual(["kept"]);
       })
     ));
 

@@ -24,6 +24,7 @@ import {
   storedReadBytes,
 } from "../src/message-carrier.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
+import { takeMail } from "./mailbox-reader.ts";
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 const sender = "claude/sender";
@@ -143,7 +144,7 @@ const serve = (
     take: (address: string) =>
       runtime.runPromise(
         Effect.flatMap(Bus.Bus, (bus) =>
-          Effect.map(bus.take(address, sid(address)), (entries) =>
+          Effect.map(takeMail(bus, address, sid(address)), (entries) =>
             entries.filter((entry) => entry.kind === "message").map((entry) => entry.id)
           )
         )

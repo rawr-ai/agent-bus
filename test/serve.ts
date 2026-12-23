@@ -3,7 +3,10 @@
 import { queryPool } from "@agent-bus/coordination/providers/memory/permits";
 import { Context, Effect, Layer } from "effect";
 import { McpServer } from "effect/ai";
-import { mailboxOperations } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
+import {
+  mailboxOperations,
+  makeMailboxReader,
+} from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { Bus } from "../src/Bus.ts";
 import { runDeliverer } from "../src/codex.ts";
 import { Ledger } from "../src/Ledger.ts";
@@ -27,7 +30,7 @@ const BusHandlers = BusToolkit.toLayer(
       Context.add(Ledger, ledger),
       Context.add(QueryGateway, gateway)
     );
-    const mailbox = mailboxOperations(bus);
+    const mailbox = mailboxOperations(makeMailboxReader(bus.mailbox));
     const pool = queryPool();
     const operations = makeQueryExecution(gateway, pool);
     const orientation = orientationOperations(environment, pool);
