@@ -1,0 +1,5 @@
+{
+  "name": "provider-store-fluree",
+  "projectType": "library",
+  "tags": ["type:provider", "layer:resource-provider", "resource:store", "provider:fluree"]
+}

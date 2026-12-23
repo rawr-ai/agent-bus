@@ -1,0 +1,5 @@
+{
+  "name": "@agent-bus/store",
+  "projectType": "library",
+  "tags": ["type:resource", "layer:resource-contract", "resource:store"]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "@agent-bus/store",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./contract": "./contract.ts",
+    "./runtime": "./runtime.ts",
+    "./providers/fluree": "./providers/fluree/index.ts"
+  },
+  "dependencies": {
+    "@habitat-ai/sdk": "0.22.1",
+    "effect": "4.2.1"
+  }
+}

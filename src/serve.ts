@@ -7,8 +7,8 @@ import { IDLE_TIMEOUT_SECONDS } from "./timing.ts";
 
 /**
  * Rejects requests whose Host is not this loopback server, so a web page that
- * rebinds a domain to 127.0.0.1 cannot reach the bus. Browser Origins are
- * already rejected by the MCP endpoint.
+ * rebinds a domain to 127.0.0.1 cannot reach the bus. Refuse browser MCP
+ * requests here so the transport cannot echo the supplied Origin in its error.
  */
 const localOnly = HttpRouter.middleware(
   Effect.gen(function* () {
@@ -18,7 +18,9 @@ const localOnly = HttpRouter.middleware(
     return (httpEffect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
-        return hosts.has(request.headers.host ?? "")
+        const browserMcp =
+          request.headers.origin !== undefined && request.url.split("?", 1)[0] === "/mcp";
+        return !browserMcp && hosts.has(request.headers.host ?? "")
           ? yield* httpEffect
           : HttpServerResponse.empty({ status: 403 });
       });
