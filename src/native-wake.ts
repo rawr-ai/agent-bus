@@ -3,7 +3,7 @@ import { LedgerError, type Message, Presence, type Subscriber } from "./domain.t
 import { HISTORY_DEADLINE, MAILBOX_WINDOW } from "./history-windows.ts";
 import { type Ledger, messageIri, validEntryId } from "./Ledger.ts";
 import { expired } from "./mailbox-deadline.ts";
-import { incompleteMailbox, readMailboxEvidence } from "./mailbox-read.ts";
+import { incompleteMailbox, type MailboxReader, readMailboxEvidence } from "./mailbox-read.ts";
 import type { Pin } from "./Query.ts";
 
 export type Route = {
@@ -59,7 +59,7 @@ const closedThrough = (position: number, head: number) =>
 /** Reconcile a pinned history range and project its wake evidence. Only address and topics
  * participate in recipient matching. The caller owns cut confirmation and proof retention. */
 export const scanWake = Effect.fn("scanWake")(function* (
-  ledger: Ledger["Service"],
+  ledger: Pick<MailboxReader, "readAt" | "mailboxCandidatesAt">,
   { from, cut, address, topics }: WakeScanInput
 ): Effect.fn.Return<WakeScanResult, LedgerError> {
   const subscriber = {
@@ -105,7 +105,10 @@ export const pairedScan = (
 /** One serving process, one explicitly unrestricted provider. The address lock serializes
  * updates for each inbox. Everything retained here is lost on restart. */
 export const advancingWakeReader = (
-  ledger: Ledger["Service"],
+  ledger: Pick<
+    MailboxReader,
+    "readAt" | "mailboxCandidatesAt" | "nativeCommitFor" | "remoteWakeScan"
+  >,
   changes: NonNullable<Ledger["Service"]["mailboxRouteSubjectsAt"]>,
   matches: (cut: Pin, expected: string) => Effect.Effect<boolean>,
   budget: number

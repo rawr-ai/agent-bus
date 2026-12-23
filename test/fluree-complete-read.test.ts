@@ -398,7 +398,7 @@ describe("complete Fluree reads", () => {
     try {
       await Effect.runPromise(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           f.set({
             head: 501,
             entries: [

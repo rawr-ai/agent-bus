@@ -5,12 +5,11 @@ import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
-import * as Bus from "../src/Bus.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { Messages, MIN_READ_RESULT_BYTES } from "../src/mcp-tools.ts";
 import { busPeer, peerTools } from "../src/private-web/peer.ts";
-import { layerBus } from "./bus-fixture.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 import * as Serve from "./serve.ts";
@@ -58,10 +57,10 @@ test("wait applies byte admission on arrival and hosted cancellation reaches the
     Layer.provideMerge(observedLedger),
     Layer.provide(platform)
   );
-  const observedBus = Layer.effect(
-    Bus.Bus,
-    Effect.map(Bus.Bus, (bus) =>
-      Bus.Bus.of({
+  const observedFixture = Layer.effect(
+    BusFixture,
+    Effect.map(BusFixture, (bus) =>
+      BusFixture.of({
         ...bus,
         mailbox: {
           ...bus.mailbox,
@@ -74,7 +73,7 @@ test("wait applies byte admission on arrival and hosted cancellation reaches the
     )
   ).pipe(Layer.provideMerge(baseBus));
   const server = ManagedRuntime.make(
-    Serve.layerHttp({ port, version: "wait-fixture" }).pipe(Layer.provideMerge(observedBus))
+    Serve.layerHttp({ port, version: "wait-fixture" }).pipe(Layer.provideMerge(observedFixture))
   );
   await server.runPromise(Effect.void);
   const peer = await busPeer({ busPort: port, expectedBusVersion: "wait-fixture" });

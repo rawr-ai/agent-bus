@@ -12,12 +12,12 @@ import {
   makeMailboxReader,
   type ReadOutcome,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import * as Bus from "../src/Bus.ts";
 import { Message, Presence, runOf } from "../src/domain.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { type MailboxAck, mailboxServedDigest, mailboxTopicsDigest } from "../src/mailbox-model.ts";
 import { EMPTY_READ_RESULT_BYTES } from "../src/message-carrier.ts";
 import type { WakeCoverage } from "../src/wake-observation.ts";
+import { BusFixture } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import {
   ack,
@@ -603,7 +603,7 @@ test.each([
       });
       const { messageId, operation } = await waiter.runPromise(
         Effect.gen(function* () {
-          const service = yield* Bus.Bus;
+          const service = yield* BusFixture;
           const waiting = yield* makeMailboxReader(service.mailbox)
             .wait({ address: inbox, session: owner, readId, timeoutSeconds: 1 })
             .pipe(Effect.result, Effect.forkChild);
@@ -671,7 +671,7 @@ test.each(["while idle", "during a read before acknowledgement"] as const)(
       const waiter = another(probe);
       await waiter.runPromise(
         Effect.gen(function* () {
-          const service = yield* Bus.Bus;
+          const service = yield* BusFixture;
           const waiting = yield* makeMailboxReader(service.mailbox)
             .wait({ address: inbox, session: owner, readId, timeoutSeconds: 1 })
             .pipe(Effect.forkChild);
@@ -713,7 +713,7 @@ test.each([0, 1])(
       const waiter = another({ holdLookup: lookup });
       const returned = await waiter.runPromise(
         Effect.gen(function* () {
-          const service = yield* Bus.Bus;
+          const service = yield* BusFixture;
           const waiting = yield* makeMailboxReader(service.mailbox)
             .wait({ address: inbox, session: owner, readId, timeoutSeconds })
             .pipe(Effect.forkChild);

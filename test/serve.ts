@@ -28,11 +28,11 @@ const BusHandlers = BusToolkit.toLayer(
       Context.add(Ledger, ledger),
       Context.add(QueryGateway, gateway)
     );
-    const mailbox = mailboxOperations(makeMailboxReader(bus.mailbox));
+    const fixture = yield* BusFixture;
+    const mailbox = mailboxOperations(makeMailboxReader(fixture.mailbox));
     const pool = queryPool();
     const operations = makeQueryExecution(gateway, pool);
     const orientation = orientationOperations(environment, pool);
-    const fixture = yield* BusFixture;
     const membership = membershipOperations(fixture, orientation.timedOrient);
     const messaging = messagingOperations(fixture);
     const wake = wakeOperations(bus);

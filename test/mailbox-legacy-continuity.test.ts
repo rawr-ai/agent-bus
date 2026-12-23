@@ -146,13 +146,13 @@ test("retained import facts preserve manual reads, source return and no-file vac
     const session = `owner:${manual.from}`;
     const keyed = (holder = session, id = Bun.randomUUIDv7()) =>
       a.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           makeMailboxReader(bus.mailbox).read({ address: manual.from, session: holder, readId: id })
         )
       );
     const before = await cut();
     await expect(
-      b.runPromise(Effect.flatMap(Bus.Bus, (bus) => takeMail(bus, manual.from, session)))
+      b.runPromise(Effect.flatMap(BusFixture, (bus) => takeMail(bus, manual.from, session)))
     ).rejects.toThrow();
     await expect(keyed("wrong-session")).rejects.toMatchObject({ _tag: "NotOwner" });
     expect(
@@ -162,7 +162,7 @@ test("retained import facts preserve manual reads, source return and no-file vac
     ).toBeUndefined();
     expect(await cut()).toEqual(before);
     const peek = await a.runPromise(
-      Effect.flatMap(Bus.Bus, (bus) =>
+      Effect.flatMap(BusFixture, (bus) =>
         makeMailboxReader(bus.mailbox).read({ address: manual.from, session, peek: true, limit: 1 })
       )
     );
@@ -171,7 +171,7 @@ test("retained import facts preserve manual reads, source return and no-file vac
     if (!receipt?.basis || !receipt.served) throw new Error("No peek receipt");
     const witnessedReceipt = { ...receipt, basis: receipt.basis, served: receipt.served };
     await a.runPromise(
-      Effect.flatMap(Bus.Bus, (bus) =>
+      Effect.flatMap(BusFixture, (bus) =>
         makeMailboxReader(bus.mailbox).ack({
           address: manual.from,
           session,
@@ -183,7 +183,7 @@ test("retained import facts preserve manual reads, source return and no-file vac
     a = machine(one);
     await expect(
       b.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           makeMailboxReader(bus.mailbox).ack({
             address: manual.from,
             session,
@@ -197,7 +197,7 @@ test("retained import facts preserve manual reads, source return and no-file vac
     expect(
       (
         await a.runPromise(
-          Effect.flatMap(Bus.Bus, (bus) =>
+          Effect.flatMap(BusFixture, (bus) =>
             makeMailboxReader(bus.mailbox).ack({
               address: manual.from,
               session,

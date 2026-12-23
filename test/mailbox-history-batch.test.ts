@@ -7,7 +7,6 @@ import {
   makeMailboxReader,
   servedPrefix,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import { Bus } from "../src/Bus.ts";
 import { Message, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { type HistoryKind, makeRequestSummary } from "../src/fluree-request-summary.ts";
@@ -17,7 +16,7 @@ import { mailboxFactOf } from "../src/mailbox-model.ts";
 import { readMailboxSlice } from "../src/mailbox-read.ts";
 import { advancingWakeReader, scanWake, type WakeScanInput } from "../src/native-wake.ts";
 import { type Pin, QueryGateway } from "../src/Query.ts";
-import { layerBus } from "./bus-fixture.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 
 const from = 3;
 const incarnation = "history-fixture";
@@ -901,7 +900,7 @@ test("an interrupted remote wake and an unconfirmed cut both leave the long scan
 const withAttentionBus = <A, E>(
   service: Ledger["Service"],
   cut: Pin,
-  check: (bus: Bus["Service"]) => Effect.Effect<A, E>
+  check: (bus: BusFixture["Service"]) => Effect.Effect<A, E>
 ) => {
   const installation = "attention-fixture";
   const joined = new Message({
@@ -941,7 +940,7 @@ const withAttentionBus = <A, E>(
         },
       }),
   });
-  return Effect.flatMap(Bus, check).pipe(
+  return Effect.flatMap(BusFixture, check).pipe(
     Effect.provide(layerBus(installation)),
     Effect.provideService(Ledger, ledger),
     Effect.provide(QueryGateway.layerUnavailable)
@@ -970,7 +969,7 @@ test("remote attention returns the same paged attention as complete history usin
   await f.run(
     (service) =>
       Effect.gen(function* () {
-        const pages = (bus: Bus["Service"]) =>
+        const pages = (bus: BusFixture["Service"]) =>
           Effect.gen(function* () {
             const first = yield* mailboxOperations(makeMailboxReader(bus.mailbox)).attention(
               attentionOwner

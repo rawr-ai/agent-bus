@@ -104,7 +104,7 @@ const machine = async (config: Config, url: string) => {
       ),
     takeMessageIds: (inbox = recipient) =>
       runtime.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           takeMail(bus, inbox, reader).pipe(
             Effect.map((entries) =>
               entries.filter((entry) => entry.kind === "message").map((entry) => entry.id)

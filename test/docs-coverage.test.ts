@@ -104,6 +104,7 @@ const busSource = "src/Bus.ts";
 const mailboxReaderSource = "services/bus/src/service/modules/mailbox/model/policy/reader.ts";
 const participantSources = [
   "services/bus/src/service/model/policy/ownership.ts",
+  "services/bus/src/service/model/policy/mailbox-access.ts",
   "services/bus/src/service/modules/messaging/model/policy/publish.ts",
   "services/bus/src/service/modules/messaging/model/policy/activity.ts",
   "services/bus/src/service/modules/membership/model/policy/membership.ts",

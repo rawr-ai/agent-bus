@@ -656,7 +656,7 @@ const qualifyGuardedReplacement = async () => {
   // The production read path delivers each applied write's notification once, and nothing else.
   const received = await withBus(
     Effect.gen(function* () {
-      const bus = yield* Bus.Bus;
+      const bus = yield* BusFixture;
       return yield* takeMail(bus, GUARD_READER, READER);
     }),
     GUARDED
@@ -720,7 +720,7 @@ const qualifyGuardedReplacement = async () => {
   if (!conflictingSenders) return;
   const refused = await withBus(
     Effect.gen(function* () {
-      const bus = yield* Bus.Bus;
+      const bus = yield* BusFixture;
       const ledger = yield* Ledger;
       const position = Effect.gen(function* () {
         const { cut } = yield* ledger.presenceAt();
@@ -829,7 +829,7 @@ try {
 
   const caughtUp = await withBus(
     Effect.gen(function* () {
-      const bus = yield* Bus.Bus;
+      const bus = yield* BusFixture;
       const recovered = yield* takeMail(bus, "codex/reader", READER);
       const again = yield* takeMail(bus, "codex/reader", READER);
       return { recovered, again };

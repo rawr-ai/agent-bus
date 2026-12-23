@@ -9,7 +9,7 @@ import type { Bus } from "../../../../src/Bus.ts";
 import type { Holds } from "../../../../src/codex.ts";
 import type { makeQueryExecution } from "../../../../src/query-execution.ts";
 
-import type { Ownership, StandingPolicy } from "./model/policy";
+import type { makeMailboxAccess, Ownership, StandingPolicy } from "./model/policy";
 
 const invocation = Type.Object(
   { actor: Type.Union([Type.Literal("interactive"), Type.Literal("reconcile")]) },
@@ -33,6 +33,7 @@ export type Context = {
   readonly scope: {
     readonly ownership: Ownership;
     readonly standing: StandingPolicy;
+    readonly mailbox: ReturnType<typeof makeMailboxAccess>["mailbox"];
     readonly bus: Bus["Service"];
     readonly queries: ReturnType<typeof makeQueryExecution>;
     readonly holds: Holds;

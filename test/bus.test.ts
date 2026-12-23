@@ -730,7 +730,7 @@ describe("fluree ledger", () => {
     const waiting = Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           return yield* Effect.map(
             makeMailboxReader(bus.mailbox).wait({
               address: "codex/b",
@@ -4159,7 +4159,7 @@ describe("one session per address", () => {
     await Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           const holder = (yield* bus.peers).find((peer) => peer.address === "codex/a");
           expect(holder?.presence).toMatchObject({
             session: "synthetic-private-owner",

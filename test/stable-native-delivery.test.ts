@@ -124,7 +124,7 @@ const codexCalls: Array<readonly [string, string]> = [
   ["rollout", codex.session],
 ];
 
-const wakeAndRead = (bus: Bus.Bus["Service"], expected: ReadonlyArray<Message>) =>
+const wakeAndRead = (bus: BusFixture["Service"], expected: ReadonlyArray<Message>) =>
   Effect.gen(function* () {
     const before = yield* Effect.forEach(owners, (owner) => mailboxPosition(owner.address));
     const queue = observeQueue();
