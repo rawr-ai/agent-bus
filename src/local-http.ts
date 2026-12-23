@@ -1,0 +1,70 @@
+import { BunHttpServer } from "@effect/platform-bun";
+import { Effect, Layer } from "effect";
+import { McpProtocol, McpServer } from "effect/ai";
+import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { mailGuidance } from "./mail-guidance.ts";
+import { busSkill } from "./skill.ts";
+import { IDLE_TIMEOUT_SECONDS } from "./timing.ts";
+
+/**
+ * Rejects requests whose Host is not this loopback server, so a web page that
+ * rebinds a domain to 127.0.0.1 cannot reach the bus. Refuse browser MCP
+ * requests here so the transport cannot echo the supplied Origin in its error.
+ */
+const localOnly = HttpRouter.middleware(
+  Effect.gen(function* () {
+    const { address } = yield* HttpServer.HttpServer;
+    const port = address._tag === "UnixPathAddress" ? undefined : address.port;
+    const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+    return (httpEffect) =>
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const browserMcp =
+          request.headers.origin !== undefined && request.url.split("?", 1)[0] === "/mcp";
+        return !browserMcp && hosts.has(request.headers.host ?? "")
+          ? yield* httpEffect
+          : HttpServerResponse.empty({ status: 403 });
+      });
+  }),
+  { global: true }
+);
+
+const health = HttpRouter.add("GET", "/health", HttpServerResponse.text("ok"));
+
+const instructions = `Agent Bus: Join once with bus_join at your own address; give delegates their own. Pass your own session id ($CLAUDE_CODE_SESSION_ID or $CODEX_THREAD_ID from your Claude/Codex shell, or your conversation id, never another session's). Take over only when the human directs it.
+On a wake, call bus_read unless your task requires keeping mail unread. Follow bus_read recovery after errors. Ordinary reading needs no rejoin, and an empty or refused read is not a reason to join. For bus_publish replies, choose the recipients in to and set replyTo to the message id. Pause with bus_activity. A finished delegate or one-shot run calls bus_leave before it exits.
+${mailGuidance}`;
+
+/** Share one guarded HTTP surface across the selected writer and the injected test catalogue. */
+export const listener = <R, E>(
+  options: { readonly port: number; readonly version: string },
+  registrations: Layer.Layer<never, E, R>
+) => {
+  const endpoint = McpServer.layerHttp({
+    name: "agent-bus",
+    version: options.version,
+    instructions,
+    path: "/mcp",
+    protocols: [
+      McpProtocol.v2026_07_28,
+      McpProtocol.v2025_11_25,
+      McpProtocol.v2025_06_18,
+      McpProtocol.v2025_03_26,
+    ],
+    allowSessionTermination: true,
+    allowSubscriptions: false,
+    registrations: Layer.mergeAll(registrations, McpServer.skill(busSkill)),
+  });
+  return HttpRouter.serve(Layer.mergeAll(endpoint, health, localOnly), {
+    disableLogger: true,
+  }).pipe(
+    Layer.provide(
+      BunHttpServer.layer({
+        hostname: "127.0.0.1",
+        port: options.port,
+        // Bound idle connections while allowing the longest bus_wait or bus_wake.
+        idleTimeout: IDLE_TIMEOUT_SECONDS,
+      })
+    )
+  );
+};

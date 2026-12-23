@@ -3,12 +3,16 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./cli": "./cli.ts"
+    "./cli": "./cli.ts",
+    "./server": "./server.ts"
   },
   "dependencies": {
     "@habitat-ai/sdk": "0.22.1",
     "effect": "4.2.1",
     "@agent-bus/upstream": "workspace:*",
-    "@agent-bus/plugin-participant": "workspace:*"
+    "@agent-bus/plugin-participant": "workspace:*",
+    "@agent-bus/coordination": "workspace:*",
+    "@agent-bus/native": "workspace:*",
+    "@agent-bus/store": "workspace:*"
   }
 }

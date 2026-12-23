@@ -44,7 +44,10 @@
     "apps/agent-bus": {
       "name": "@agent-bus/app",
       "dependencies": {
+        "@agent-bus/coordination": "workspace:*",
+        "@agent-bus/native": "workspace:*",
         "@agent-bus/plugin-participant": "workspace:*",
+        "@agent-bus/store": "workspace:*",
         "@agent-bus/upstream": "workspace:*",
         "@habitat-ai/sdk": "0.22.1",
         "effect": "4.2.1",

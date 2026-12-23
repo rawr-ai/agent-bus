@@ -35,7 +35,7 @@ import { RequestOrigin } from "../src/fluree-request-summary.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { AckInput, AckResult } from "../src/mailbox-contract.ts";
 import { ReadResult } from "../src/mcp-tools.ts";
-import type { ServeBinding } from "../src/serve-binding.ts";
+import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
 import { fakeCodex } from "./activity-support.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import { cliProof } from "./habitat-cli-support.ts";
@@ -449,8 +449,10 @@ async function fixture(scenario?: Scenario) {
           id: "local",
           harnesses: ["local", "mcp"],
           providers: [
-            providerSelection({ provider: flureeProvider(saved, provider) }),
-            providerSelection({ provider: memoryProvider }),
+            providerSelection({
+              provider: flureeProvider(saved, provider, verifyServeHistory(saved)),
+            }),
+            providerSelection({ provider: memoryProvider(Effect.never) }),
             providerSelection({ provider: native }),
           ],
         }),
