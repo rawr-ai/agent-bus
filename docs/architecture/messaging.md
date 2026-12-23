@@ -162,7 +162,7 @@ Every entry (`src/domain.ts`) has:
 - an `origin`: the machine, and the session's joined directory with its Git repo and branch, worked out when the entry is written;
 - for a presence entry, the presence described above.
 
-Repo and branch are optional metadata for queries. Each `git` call gets 2 seconds, and a field it misses is left out.
+Repo and branch are optional metadata for queries. Each `git` call gets 250 ms. If repository discovery times out, the entry retains the host and joined directory. If only the branch lookup times out, it also retains the repository.
 
 This is the internal representation used for persistence, ownership and delivery after a restart. `bus_read`, `bus_wait` and `bus_history` project the full message without origin. Saved queries that return message rows, including exact-id lookup, still expose the named origin fields when recorded. These projections expose only public fields, never `presence` or other extra internal objects on an ordinary message even if an old entry contains them. The projections do not rewrite stored entries or affect mailbox positions; [interfaces](interfaces.md#mcp-tools) owns the result contracts.
 
@@ -241,7 +241,7 @@ The machines share an ordered log with history and full-text search. An acknowle
 - **Two locks per address,** so a send doesn't wait behind a slow delivery (a Codex nudge holds the read lock for up to 6 s), while a session that loses an address still can't send after it.
 - **One conservative bound including origin, checked by the creators.** Field limits alone would leave the sum, escaping and the inherited origin unbounded. A committed message larger than the reader's budget can block every later read. Checking before the write makes the policy independent of the store and leaves existing entries unchanged.
 - **Searchable text has a conservative byte limit.** The [provider's full-text representation](../platforms/fluree.md#full-text-search) requires a bound on both term length and distinct terms. A flat 32,768-byte field limit avoids reproducing its tokenizer and leaves headroom for lowercasing. Some larger text would fit the index; link to it instead.
-- **Origin repo and branch on every entry.** A branch can't be recovered once its worktree or branch is gone, and a session can switch branches. Recording them once at join, which misses switches, and dropping them, which loses workstream context, were both rejected. `git` gets 2 seconds because it runs under the address's lock.
+- **Origin repo and branch on every entry.** A branch can't be recovered once its worktree or branch is gone, and a session can switch branches. Recording them once at join, which misses switches, and dropping them, which loses workstream context, were both rejected. A short deadline limits how long a slow or inaccessible working directory can hold the address lock. Each new write tries again so an earlier timeout cannot hide a recovered repository.
 
 ## Limits
 

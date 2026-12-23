@@ -644,6 +644,8 @@ for (const backend of backends) {
           cwd: gone,
         });
         rmSync(gone, { recursive: true });
+        // A sender can change branches between joining and publishing.
+        command(["git", "-C", repo, "symbolic-ref", "HEAD", "refs/heads/fixture/current"]);
 
         const message = (yield* bus.publish({
           from: "claude/a",
@@ -652,7 +654,7 @@ for (const backend of backends) {
           body: "x",
         })).message;
         expect(message.origin).toEqual(
-          new Origin({ host: hostname(), cwd: repo, repo, branch: "fixture/origin" })
+          new Origin({ host: hostname(), cwd: repo, repo, branch: "fixture/current" })
         );
         const ledger = yield* Ledger.Ledger;
         const stored = (yield* ledger.read(0)).entries.at(-1)?.message;

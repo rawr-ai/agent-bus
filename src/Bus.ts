@@ -498,8 +498,9 @@ export class Bus extends Context.Service<
   }
 >()("agent-bus/Bus") {}
 
-/** How long `git` may take; it runs under the address's lock. */
-const GIT_TIMEOUT = Duration.seconds(2);
+/** Optional origin metadata must not hold the address lock for seconds
+ * when the OS stalls Git while opening a working directory. */
+const GIT_TIMEOUT = Duration.millis(250);
 
 /**
  * Runs git in a directory, or returns undefined when it is not a repo, no
