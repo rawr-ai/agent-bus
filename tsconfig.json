@@ -22,6 +22,6 @@
       }
     ]
   },
-  "include": ["src", "test", "scripts", "resources", "services", "plugins"],
+  "include": ["src", "test", "scripts", "resources", "services", "plugins", "apps"],
   "exclude": ["scripts/check-storybook-plays.ts"]
 }

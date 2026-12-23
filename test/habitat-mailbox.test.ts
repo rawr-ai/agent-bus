@@ -38,6 +38,7 @@ import { ReadResult } from "../src/mcp-tools.ts";
 import type { ServeBinding } from "../src/serve-binding.ts";
 import { fakeCodex } from "./activity-support.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
+import { cliProof } from "./habitat-cli-support.ts";
 import { participantProof } from "./habitat-participant-support.ts";
 import { queryProof } from "./habitat-query-support.ts";
 import { createFixtureLedger } from "./serve-binding-fixture.ts";
@@ -211,7 +212,8 @@ async function fixture(scenario?: Scenario) {
             )
           ).toMatchObject({ code: "INVALID_QUERY" });
           expect(yield* ledger.end).toBe(before);
-          return yield* participantProof(modernHttp(url, "participant-test", {}, server));
+          yield* participantProof(modernHttp(url, "participant-test", {}, server));
+          return yield* cliProof(url, ledger);
         }
         if (query) {
           const url = yield* Effect.promise(() => listening.promise);
@@ -509,7 +511,7 @@ async function exercise(scenario?: Scenario) {
   return { events, codex };
 }
 
-test("Habitat carries unread mail through a guarded takeover and a Claude wake", async () => {
+test("Habitat carries unread mail through a guarded takeover and serves the participant CLI", async () => {
   const { events } = await exercise("participant");
   expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
 }, 30_000);

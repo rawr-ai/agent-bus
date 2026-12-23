@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 import { McpClient, McpProtocol, type McpSchema } from "effect/ai";
 import { type Association, canonicalAssociations, type Runtime, validSession } from "./domain.ts";
-import { Joined, Peers } from "./mcp-tools.ts";
+import { Joined, Peers, Published } from "./mcp-tools.ts";
 import { CALL_TIMEOUT_SECONDS } from "./timing.ts";
 import { VERSION } from "./version.ts";
 
@@ -9,6 +9,22 @@ import { VERSION } from "./version.ts";
 export class BusCallError extends Schema.TaggedError<BusCallError>()("BusCallError", {
   message: Schema.String,
 }) {}
+
+/**
+ * What the CLI reads back from bus_publish. The message is already stored when this decodes, so a
+ * standing a newer serve adds still prints instead of failing a send that would invite a resend.
+ */
+export const Sent = Schema.Struct({
+  id: Published.fields.id,
+  replayed: Schema.optionalKey(Schema.Boolean),
+  wake: Schema.optionalKey(
+    Schema.Struct({
+      t: Schema.Int,
+      lacking: Schema.Array(Schema.Struct({ address: Schema.String, standing: Schema.String })),
+      unlisted: Schema.optionalKey(Schema.Int),
+    })
+  ),
+});
 
 /** Drops undefined fields, which tool arguments omit rather than send. */
 export const defined = <T extends Record<string, unknown>>(fields: T) =>

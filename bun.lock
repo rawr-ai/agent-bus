@@ -5,6 +5,7 @@
     "": {
       "name": "agent-bus",
       "dependencies": {
+        "@agent-bus/app": "workspace:*",
         "@agent-bus/bus": "workspace:*",
         "@agent-bus/store": "workspace:*",
         "@effect/platform-bun": "4.2.1",
@@ -18,6 +19,7 @@
         "react-markdown": "10.1.0",
         "remark-gfm": "4.0.1",
         "sparqljs": "3.7.4",
+        "typebox": "1.4.9",
       },
       "devDependencies": {
         "@biomejs/biome": "2.6.4",
@@ -37,6 +39,25 @@
         "storybook": "10.6.3",
         "typescript": "npm:@typescript/typescript6@6.0.2",
         "vite": "7.3.1",
+      },
+    },
+    "apps/agent-bus": {
+      "name": "@agent-bus/app",
+      "dependencies": {
+        "@agent-bus/plugin-participant": "workspace:*",
+        "@agent-bus/upstream": "workspace:*",
+        "@habitat-ai/sdk": "0.22.1",
+        "effect": "4.2.1",
+      },
+    },
+    "plugins/cli/topics/bus": {
+      "name": "@agent-bus/plugin-participant",
+      "dependencies": {
+        "@agent-bus/participant": "workspace:*",
+        "@habitat-ai/sdk": "0.22.1",
+        "@orpc/client": "2.0.0-beta.54",
+        "effect": "4.2.1",
+        "typebox": "1.4.9",
       },
     },
     "resources/coordination": {
@@ -61,12 +82,32 @@
         "effect": "4.2.1",
       },
     },
+    "resources/upstream": {
+      "name": "@agent-bus/upstream",
+      "dependencies": {
+        "@habitat-ai/sdk": "0.22.1",
+        "effect": "4.2.1",
+      },
+    },
     "services/bus": {
       "name": "@agent-bus/bus",
       "dependencies": {
         "@agent-bus/coordination": "workspace:*",
         "@agent-bus/native": "workspace:*",
         "@agent-bus/store": "workspace:*",
+        "@habitat-ai/sdk": "0.22.1",
+        "@orpc/client": "2.0.0-beta.54",
+        "@orpc/contract": "2.0.0-beta.54",
+        "@orpc/effect": "2.0.0-beta.54",
+        "@orpc/server": "2.0.0-beta.54",
+        "effect": "4.2.1",
+        "typebox": "1.4.9",
+      },
+    },
+    "services/participant": {
+      "name": "@agent-bus/participant",
+      "dependencies": {
+        "@agent-bus/upstream": "workspace:*",
         "@habitat-ai/sdk": "0.22.1",
         "@orpc/client": "2.0.0-beta.54",
         "@orpc/contract": "2.0.0-beta.54",
@@ -86,13 +127,21 @@
   "packages": {
     "@adobe/css-tools": ["@adobe/css-tools@4.5.0", "", {}, "sha512-6OzddxPio9UiWTCemp4N8cYLV2ZN1ncRnV1cVGtve7dhPOtRkleRyx32GQCYSwDYgaHU3USMm84tNsvKzRCa1Q=="],
 
+    "@agent-bus/app": ["@agent-bus/app@workspace:apps/agent-bus"],
+
     "@agent-bus/bus": ["@agent-bus/bus@workspace:services/bus"],
 
     "@agent-bus/coordination": ["@agent-bus/coordination@workspace:resources/coordination"],
 
     "@agent-bus/native": ["@agent-bus/native@workspace:resources/native"],
 
+    "@agent-bus/participant": ["@agent-bus/participant@workspace:services/participant"],
+
+    "@agent-bus/plugin-participant": ["@agent-bus/plugin-participant@workspace:plugins/cli/topics/bus"],
+
     "@agent-bus/store": ["@agent-bus/store@workspace:resources/store"],
+
+    "@agent-bus/upstream": ["@agent-bus/upstream@workspace:resources/upstream"],
 
     "@babel/code-frame": ["@babel/code-frame@7.29.7", "", { "dependencies": { "@babel/helper-validator-identifier": "^7.29.7", "js-tokens": "^4.0.0", "picocolors": "^1.1.1" } }, "sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm/malLQFN/YQgO48wCj0Kxa3sEHJvPVFg7siR+qRInwXd2qhQKw=="],
 
@@ -1452,6 +1501,12 @@
 
     "@agent-bus/bus/@orpc/server": ["@orpc/server@2.0.0-beta.54", "", { "dependencies": { "@orpc/client": "2.0.0-beta.54", "@orpc/contract": "2.0.0-beta.54", "@orpc/shared": "2.0.0-beta.54", "@standard-server/aws-lambda": "~0.16.0", "@standard-server/core": "~0.16.0", "@standard-server/fastify": "~0.16.0", "@standard-server/fetch": "~0.16.0", "@standard-server/node": "~0.16.0", "@standard-server/peer": "~0.16.0", "cookie": "^2.0.1" }, "peerDependencies": { "crossws": ">=0.3.4", "fastify": ">=5.6.1" }, "optionalPeers": ["crossws", "fastify"] }, "sha512-7tk+0TT4J0zgw4/BWp+9dl/eoegmDnEG77zWziaDsQriM3YeQAwMfXHhKmyZ+8dZaTTDzXPn0gmLE+dcMG/Tow=="],
 
+    "@agent-bus/participant/@orpc/client": ["@orpc/client@2.0.0-beta.54", "", { "dependencies": { "@orpc/shared": "2.0.0-beta.54", "@standard-server/core": "~0.16.0", "@standard-server/fetch": "~0.16.0", "@standard-server/peer": "~0.16.0" } }, "sha512-SRf5jLlKWhMZZynNk8W4EDHu5g3vyjI3FcOl5ffRHHV39cpbuF63xHHQwssnS6Wcw5n297EcaFKHHIcC4EbpNQ=="],
+
+    "@agent-bus/participant/@orpc/server": ["@orpc/server@2.0.0-beta.54", "", { "dependencies": { "@orpc/client": "2.0.0-beta.54", "@orpc/contract": "2.0.0-beta.54", "@orpc/shared": "2.0.0-beta.54", "@standard-server/aws-lambda": "~0.16.0", "@standard-server/core": "~0.16.0", "@standard-server/fastify": "~0.16.0", "@standard-server/fetch": "~0.16.0", "@standard-server/node": "~0.16.0", "@standard-server/peer": "~0.16.0", "cookie": "^2.0.1" }, "peerDependencies": { "crossws": ">=0.3.4", "fastify": ">=5.6.1" }, "optionalPeers": ["crossws", "fastify"] }, "sha512-7tk+0TT4J0zgw4/BWp+9dl/eoegmDnEG77zWziaDsQriM3YeQAwMfXHhKmyZ+8dZaTTDzXPn0gmLE+dcMG/Tow=="],
+
+    "@agent-bus/plugin-participant/@orpc/client": ["@orpc/client@2.0.0-beta.54", "", { "dependencies": { "@orpc/shared": "2.0.0-beta.54", "@standard-server/core": "~0.16.0", "@standard-server/fetch": "~0.16.0", "@standard-server/peer": "~0.16.0" } }, "sha512-SRf5jLlKWhMZZynNk8W4EDHu5g3vyjI3FcOl5ffRHHV39cpbuF63xHHQwssnS6Wcw5n297EcaFKHHIcC4EbpNQ=="],
+
     "@babel/core/semver": ["semver@6.3.1", "", { "bin": { "semver": "bin/semver.js" } }, "sha512-BR7VvDCVHO+q2xBEWskxS6DJE1qRnb7DxzUrogb71CWoSficBxYsiAGd+Kl0mmq/MprG9yArRkyrQxTO6XjMzA=="],
 
     "@babel/helper-compilation-targets/lru-cache": ["lru-cache@5.1.1", "", { "dependencies": { "yallist": "^3.0.2" } }, "sha512-KpNARQA3Iwv+jTA0utUVVbrh+Jlrr1Fv0e56GGzAFOXN7dk/FviaDW8LHmK52DlcH4WP2n6gI8vN1aesBFgo9w=="],
@@ -1643,6 +1698,8 @@
     "vite/esbuild": ["esbuild@0.27.7", "", { "optionalDependencies": { "@esbuild/aix-ppc64": "0.27.7", "@esbuild/android-arm": "0.27.7", "@esbuild/android-arm64": "0.27.7", "@esbuild/android-x64": "0.27.7", "@esbuild/darwin-arm64": "0.27.7", "@esbuild/darwin-x64": "0.27.7", "@esbuild/freebsd-arm64": "0.27.7", "@esbuild/freebsd-x64": "0.27.7", "@esbuild/linux-arm": "0.27.7", "@esbuild/linux-arm64": "0.27.7", "@esbuild/linux-ia32": "0.27.7", "@esbuild/linux-loong64": "0.27.7", "@esbuild/linux-mips64el": "0.27.7", "@esbuild/linux-ppc64": "0.27.7", "@esbuild/linux-riscv64": "0.27.7", "@esbuild/linux-s390x": "0.27.7", "@esbuild/linux-x64": "0.27.7", "@esbuild/netbsd-arm64": "0.27.7", "@esbuild/netbsd-x64": "0.27.7", "@esbuild/openbsd-arm64": "0.27.7", "@esbuild/openbsd-x64": "0.27.7", "@esbuild/openharmony-arm64": "0.27.7", "@esbuild/sunos-x64": "0.27.7", "@esbuild/win32-arm64": "0.27.7", "@esbuild/win32-ia32": "0.27.7", "@esbuild/win32-x64": "0.27.7" }, "bin": { "esbuild": "bin/esbuild" } }, "sha512-IxpibTjyVnmrIQo5aqNpCgoACA/dTKLTlhMHihVHhdkxKyPO1uBBthumT0rdHmcsk9uMonIWS0m4FljWzILh3w=="],
 
     "@agent-bus/bus/@orpc/server/cookie": ["cookie@2.0.2", "", {}, "sha512-SL0cVuEdETEp7pN0FuZb01toc3vnODEfVUCooxG1SJN0yIirh7JMb9X9bvfCFf0vzzbT68RdbKDHYTiWy7a7iw=="],
+
+    "@agent-bus/participant/@orpc/server/cookie": ["cookie@2.0.2", "", {}, "sha512-SL0cVuEdETEp7pN0FuZb01toc3vnODEfVUCooxG1SJN0yIirh7JMb9X9bvfCFf0vzzbT68RdbKDHYTiWy7a7iw=="],
 
     "@babel/helper-compilation-targets/lru-cache/yallist": ["yallist@3.1.1", "", {}, "sha512-a4UGQaWPH59mOXUYnAG2ewncQS4i4F43Tv3JoAM+s2VDAmS9NsK8GpDMLrCHPksFT7h3K6TOoUNn2pb7RoXx4g=="],
 

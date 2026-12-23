@@ -1,0 +1,5 @@
+{
+  "name": "provider-upstream-loopback",
+  "projectType": "library",
+  "tags": ["type:provider", "layer:resource-provider", "resource:upstream", "provider:loopback"]
+}
