@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "server.mcp.bus"
+ownerProject = "@agent-bus/plugin-bus-mcp"
+blueprint = "plugin"
+blueprintVersion = 1
+
+[roots]
+project = "plugins/server/mcp/bus"
+
+[selections]

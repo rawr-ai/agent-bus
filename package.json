@@ -17,7 +17,7 @@
     "lint:effect": "biome lint --config-path=biome.effect.json .",
     "format": "biome check --write .",
     "test": "bun test",
-    "check": "bun run typecheck && bun run lint && bun run test && bun run check:docs && bun run check:stewards",
+    "check": "bun run typecheck && bun run lint && bun run test && bun run check:docs && bun run check:stewards && bun run check:habitat",
     "check:docs": "bun scripts/check-docs.ts",
     "sync:stewards": "bun scripts/sync-stewards.ts",
     "check:stewards": "bun scripts/sync-stewards.ts --check",
@@ -40,16 +40,19 @@
     "qualify:viewer-cache": "bun --no-env-file scripts/qualify-viewer-cache.ts",
     "test:orientation:unit": "bun --no-env-file test test/orientation-model.test.ts test/orientation-intent.test.ts test/orientation-coherence.test.ts test/orientation-partial.test.ts",
     "check:fast": "bun --no-env-file scripts/local-tool.ts nx run-many -t typecheck lint test-viewer-unit test-orientation-unit --parallel=1",
-    "install:codex": "bun install --cwd runtime/codex --frozen-lockfile --ignore-scripts"
+    "install:codex": "bun install --cwd runtime/codex --frozen-lockfile --ignore-scripts",
+    "check:habitat": "bun --no-env-file node_modules/@habitat-ai/cli/bin/run.js check"
   },
   "nx": {
     "includedScripts": []
   },
   "dependencies": {
-    "@effect/platform-bun": "4.1.2",
+    "@agent-bus/bus": "workspace:*",
+    "@effect/platform-bun": "4.2.1",
+    "@habitat-ai/sdk": "0.22.1",
     "@orpc/client": "1.16.1",
     "@orpc/server": "1.16.1",
-    "effect": "4.1.2",
+    "effect": "4.2.1",
     "lucide-react": "1.64.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
@@ -62,20 +65,28 @@
     "@browserbasehq/stagehand": "4.3.0",
     "@catenarycloud/linteffect": "0.1.0",
     "@effect/tsgo": "0.63.0",
+    "@habitat-ai/cli": "0.22.1",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@storybook/react-vite": "10.6.3",
     "@types/bun": "1.4.4",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@types/sparqljs": "3.1.12",
+    "@typescript/native": "npm:typescript@7.0.2",
     "mcp-openapi": "file:dist/private-artifacts/mcp-openapi-2.1.0-a1ca308.tgz",
     "nx": "24.0.2",
     "storybook": "10.6.3",
-    "@typescript/native": "npm:typescript@7.0.2",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "vite": "7.3.1"
   },
   "overrides": {
-    "@effect/platform-node-shared": "4.1.2"
-  }
+    "@effect/platform-node-shared": "4.2.1"
+  },
+  "workspaces": [
+    "resources/*",
+    "services/*"
+  ],
+  "trustedDependencies": [
+    "@getgrit/cli"
+  ]
 }

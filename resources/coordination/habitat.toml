@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "@agent-bus/coordination"
+ownerProject = "@agent-bus/coordination"
+blueprint = "resource"
+blueprintVersion = 3
+
+[roots]
+project = "resources/coordination"
+
+[selections]

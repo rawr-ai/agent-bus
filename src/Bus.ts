@@ -673,7 +673,11 @@ type Concerns = Map<
   ReadonlyArray<{ readonly id: string; readonly topic: string }> | undefined
 >;
 
-const make = (installation: string, hostOf: () => string, storedEntryBytes: number) =>
+export const makeBus = (
+  installation: string,
+  hostOf = hostname,
+  storedEntryBytes = MAX_STORED_ENTRY_BYTES
+) =>
   Effect.gen(function* () {
     const ledger = yield* Ledger;
     const gateway = yield* QueryGateway;
@@ -2580,4 +2584,4 @@ export const layer = (
   installation: string,
   hostOf = hostname,
   storedEntryBytes = MAX_STORED_ENTRY_BYTES
-) => Layer.effect(Bus, make(installation, hostOf, storedEntryBytes));
+) => Layer.effect(Bus, makeBus(installation, hostOf, storedEntryBytes));

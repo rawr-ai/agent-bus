@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "provider-store-fluree"
+ownerProject = "provider-store-fluree"
+blueprint = "provider"
+blueprintVersion = 1
+
+[roots]
+project = "resources/store/providers/fluree"
+
+[selections]

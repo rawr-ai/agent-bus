@@ -11,6 +11,9 @@
         "{workspaceRoot}/tsconfig*.json",
         "{workspaceRoot}/viewer/tsconfig*.json",
         "{workspaceRoot}/src/**/*.ts",
+        "{workspaceRoot}/resources/**/*",
+        "{workspaceRoot}/services/**/*",
+        "{workspaceRoot}/plugins/**/*",
         "{workspaceRoot}/test/**/*.ts",
         "{workspaceRoot}/tests/**/*.ts",
         "{workspaceRoot}/scripts/**/*.ts",
@@ -26,7 +29,14 @@
     "lint": {
       "executor": "nx:run-commands",
       "cache": true,
-      "inputs": ["default", "{workspaceRoot}/biome.json", "{workspaceRoot}/.editorconfig"],
+      "inputs": [
+        "default",
+        "{workspaceRoot}/resources/**/*",
+        "{workspaceRoot}/services/**/*",
+        "{workspaceRoot}/plugins/**/*",
+        "{workspaceRoot}/biome.json",
+        "{workspaceRoot}/.editorconfig"
+      ],
       "outputs": [],
       "options": { "command": "bun --no-env-file run lint", "env": { "FORCE_COLOR": "0" } }
     },

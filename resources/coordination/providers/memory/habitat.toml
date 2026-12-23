@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "provider-coordination-memory"
+ownerProject = "provider-coordination-memory"
+blueprint = "provider"
+blueprintVersion = 1
+
+[roots]
+project = "resources/coordination/providers/memory"
+
+[selections]
