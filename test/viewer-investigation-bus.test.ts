@@ -13,10 +13,10 @@ import { RPCLink } from "@orpc/client/fetch";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { createViewer } from "../apps/viewer/web.ts";
-import * as Bus from "../src/Bus.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import type { ViewerClient } from "../viewer/shared/client-types.ts";
 import { checkReference, type InvestigationReference } from "../viewer/shared/public.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import * as Serve from "./serve.ts";
 import { ObservationReader, readerLayer } from "./viewer-reader.ts";
@@ -31,7 +31,7 @@ probe.stop(true);
 const bus = ManagedRuntime.make(
   Serve.layerHttp({ port: busPort, version: "test" }).pipe(
     Layer.provideMerge(
-      Bus.layer("test-installation").pipe(Layer.provideMerge(store), Layer.provide(platform))
+      layerBus("test-installation").pipe(Layer.provideMerge(store), Layer.provide(platform))
     )
   )
 );
@@ -87,7 +87,7 @@ const pairs = (rows: ReadonlyArray<{ readonly t: number; readonly id: string }>)
 beforeAll(async () => {
   await bus.runPromise(
     Effect.gen(function* () {
-      const b = yield* Bus.Bus;
+      const b = yield* BusFixture;
       yield* b.join({ address: "claude/lead", runtime: "claude", session: marker, cwd });
       yield* b.join({ address: "codex/reviewer", runtime: "codex", session: `${marker}-2`, cwd });
       for (const [index, body] of ["First", "Second", "Third"].entries()) {

@@ -23,6 +23,7 @@ import {
   readableEntry,
   storedReadBytes,
 } from "../src/message-carrier.ts";
+import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { takeMail } from "./mailbox-reader.ts";
 
@@ -95,14 +96,16 @@ const serve = (
     )
   ).pipe(Layer.provideMerge(layerJsonl(file).pipe(Layer.provide(platform))));
   const runtime = ManagedRuntime.make(
-    Bus.layer("test-installation", () => host.name, storedEntryBytes).pipe(
+    layerBus("test-installation", () => host.name, storedEntryBytes).pipe(
       Layer.provideMerge(ledger),
       Layer.provideMerge(frozen ? TestClock.layer() : Layer.empty),
       Layer.provide(platform)
     )
   );
   runtimes.push(runtime);
-  const outcome = <A, E>(effect: Effect.Effect<A, E, Bus.Bus | Ledger>): Promise<Outcome<A>> =>
+  const outcome = <A, E>(
+    effect: Effect.Effect<A, E, Bus.Bus | BusFixture | Ledger>
+  ): Promise<Outcome<A>> =>
     runtime.runPromise(
       Effect.match(effect, {
         onFailure: (error): Outcome<A> => ({ ok: false, error: error as Failure }),
@@ -110,9 +113,9 @@ const serve = (
       })
     );
   return {
-    join: (address: string, extra: Partial<Bus.JoinInput> = {}) =>
+    join: (address: string, extra: Partial<JoinInput> = {}) =>
       outcome(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           bus.join({
             address,
             runtime: "claude",
@@ -123,7 +126,7 @@ const serve = (
         )
       ),
     leave: (address: string) =>
-      outcome(Effect.flatMap(Bus.Bus, (bus) => bus.leave(address, sid(address)))),
+      outcome(Effect.flatMap(BusFixture, (bus) => bus.leave(address, sid(address)))),
     publish: (input: Partial<Bus.PublishInput> & { readonly body: string }) =>
       outcome(
         Effect.flatMap(Bus.Bus, (bus) =>

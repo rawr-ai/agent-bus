@@ -46,6 +46,7 @@ import { incompleteMailbox } from "../src/mailbox-read.ts";
 import { storable } from "../src/message-carrier.ts";
 import type { QueryGateway } from "../src/Query.ts";
 import * as Selections from "../src/RankedSelections.ts";
+import { BusFixture, layerBus } from "../test/bus-fixture.ts";
 import { type Boundary, boundary, type Forwarded } from "../test/fluree-boundary.ts";
 import { startFileFlureeServer } from "../test/fluree-file-server.ts";
 import { takeMail } from "../test/mailbox-reader.ts";
@@ -101,12 +102,12 @@ const platform = Layer.mergeAll(
   FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, server.fetch)))
 );
 const busLayer = (store: Fluree.FlureeConfig = config) =>
-  Bus.layer("qualification-installation").pipe(
+  layerBus("qualification-installation").pipe(
     Layer.provideMerge(Fluree.layerFluree(store)),
     Layer.provide(platform)
   );
 const withBus = <A, E>(
-  effect: Effect.Effect<A, E, Bus.Bus | QueryGateway | Ledger>,
+  effect: Effect.Effect<A, E, Bus.Bus | BusFixture | QueryGateway | Ledger>,
   store: Fluree.FlureeConfig = config
 ) => Effect.runPromise(Effect.provide(effect, busLayer(store)));
 
@@ -438,7 +439,7 @@ const qualifyGuardedReplacement = async () => {
   // which calibrates the history oracle before a zero from it is read as absence.
   const ordinary = await withBus(
     Effect.gen(function* () {
-      const bus = yield* Bus.Bus;
+      const bus = yield* BusFixture;
       yield* bus.join({
         address: GUARD_READER,
         runtime: "codex",
@@ -761,7 +762,7 @@ try {
   const corpus = Array.from({ length: 50 }, (_, i) => `routine status update ${i}`);
   const indexedIds = await withBus(
     Effect.gen(function* () {
-      const bus = yield* Bus.Bus;
+      const bus = yield* BusFixture;
       yield* bus.join({
         address: "codex/reader",
         runtime: "codex",

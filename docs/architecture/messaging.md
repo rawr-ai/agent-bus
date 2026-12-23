@@ -40,6 +40,8 @@ A reply sets `replyTo` to the id of the message it answers. `replyTo` doesn't ro
 
 ### Presence: joins and leaves
 
+The Bus service’s membership module decides joins, takeovers and leaves. It shares the writer’s owner checks and address locks with mailbox reads and delivery. A takeover names the latest join, even when a renewal kept the same run. When a join sets a new mailbox position, the ledger commits the start and the presence together. When it inherits a position, the service reads it at the commit that admitted the join, including any acknowledgement that got there first.
+
 A join or a leave writes a presence entry. It is addressed to `*`, but it is never delivered as mail. It records the runtime, the status (joined or left), the topics and the owning session, and, when they apply:
 - `takeover`, the join it replaced;
 - `rejoinOf`, the first join of the run of joins it continues (see the table below);

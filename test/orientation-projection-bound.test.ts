@@ -3,25 +3,25 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
-import { Context, Effect, Layer, Option } from "effect";
-import * as Bus from "../src/Bus.ts";
+import { Context, Effect, Layer } from "effect";
 import { InvalidQuery } from "../src/domain.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { updateBulletin } from "../src/Orientation.ts";
 import { BULLETIN_UNIT_BYTES, bulletinView, jsonBytes } from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 
 test("publication refuses an oversized projection even when its stored record fits", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-bus-projection-bound-"));
-  const layer = Bus.layer("test-installation").pipe(
+  const layer = layerBus("test-installation").pipe(
     Layer.provideMerge(layerJsonl(join(dir, "ledger.jsonl"))),
     Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer))
   );
   try {
     await Effect.runPromise(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const ledger = yield* Ledger;
         const operation = Bun.randomUUIDv7();
         const template = {

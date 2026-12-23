@@ -12,7 +12,6 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
-import * as Bus from "../src/Bus.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import {
   clerkPeerIdentity,
@@ -21,6 +20,7 @@ import {
   peerSession,
 } from "../src/private-web/identity.ts";
 import { decodeServiceConfig, hostConfig } from "../src/private-web/service.ts";
+import { layerBus } from "../test/bus-fixture.ts";
 import { freshLedger, stopFlureeServer } from "../test/fluree-server.ts";
 import * as Serve from "../test/serve.ts";
 import { hostedTools } from "./fixtures/hosted-tools.ts";
@@ -119,7 +119,7 @@ try {
   const bus = ManagedRuntime.make(
     Serve.layerHttp({ port: busPort, version: "peer-http-fixture" }).pipe(
       Layer.provideMerge(
-        Bus.layer("fixture").pipe(Layer.provideMerge(store), Layer.provide(platform))
+        layerBus("fixture").pipe(Layer.provideMerge(store), Layer.provide(platform))
       )
     )
   );

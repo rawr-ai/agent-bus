@@ -10,6 +10,7 @@ import { layerFluree } from "../src/Fluree.ts";
 import { makeRequestSummary } from "../src/fluree-request-summary.ts";
 import { Ledger, NativePresenceRead } from "../src/Ledger.ts";
 import { fakeCodex } from "./activity-support.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { takeMail } from "./mailbox-reader.ts";
 
@@ -157,10 +158,10 @@ const open = async ({
     )
   ).pipe(Layer.provideMerge(store));
   const runtime = ManagedRuntime.make(
-    Bus.layer("native-proof-fixture").pipe(Layer.provideMerge(controlled), Layer.provide(platform))
+    layerBus("native-proof-fixture").pipe(Layer.provideMerge(controlled), Layer.provide(platform))
   );
-  const bus = <A, E>(fn: (service: Bus.Bus["Service"]) => Effect.Effect<A, E>) =>
-    runtime.runPromise(Effect.flatMap(Bus.Bus, fn));
+  const bus = <A, E>(fn: (service: BusFixture["Service"]) => Effect.Effect<A, E>) =>
+    runtime.runPromise(Effect.flatMap(BusFixture, fn));
   const send = async (to: ReadonlyArray<string>, body: string, pierce?: string[]) => {
     const result = await bus((service) =>
       service.publish({

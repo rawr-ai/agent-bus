@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
-import * as Bus from "../src/Bus.ts";
 import * as Ledger from "../src/Ledger.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 import * as Serve from "./serve.ts";
@@ -72,7 +72,7 @@ test("a failed post-join orientation reports the committed join and retries read
   const port = Number(probe.url.port);
   probe.stop(true);
   const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer);
-  const bus = Bus.layer("test-installation").pipe(
+  const bus = layerBus("test-installation").pipe(
     Layer.provideMerge(layerJsonl(join(dir, "ledger.jsonl"))),
     Layer.provide(platform)
   );
@@ -284,7 +284,7 @@ test("association CLI preserves a real owner refusal without changing presence o
   const port = Number(probe.url.port);
   probe.stop(true);
   const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer);
-  const bus = Bus.layer("test-installation").pipe(
+  const bus = layerBus("test-installation").pipe(
     Layer.provideMerge(layerJsonl(join(dir, "ledger.jsonl"))),
     Layer.provide(platform)
   );
@@ -294,7 +294,7 @@ test("association CLI preserves a real owner refusal without changing presence o
   try {
     const before = await runtime.runPromise(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const ledger = yield* Ledger.Ledger;
         yield* bus.join({
           address: "other/cli",

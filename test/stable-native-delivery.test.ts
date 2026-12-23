@@ -10,6 +10,7 @@ import { Message, Origin, Presence } from "../src/domain.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { WAKE_LISTED_BYTES } from "../src/message-carrier.ts";
 import { QueryGateway } from "../src/Query.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 import { takeMail } from "./mailbox-reader.ts";
@@ -65,12 +66,12 @@ const openBus = (options: {
       Layer.succeed(QueryGateway)(gateway)
     );
     const context = yield* Layer.build(
-      Bus.layer(options.id, options.hostOf).pipe(
+      layerBus(options.id, options.hostOf).pipe(
         Layer.provideMerge(dependencies),
         Layer.provide(platform)
       )
     );
-    return { bus: Context.get(context, Bus.Bus) };
+    return { bus: Context.get(context, BusFixture) };
   });
 
 const joining = (

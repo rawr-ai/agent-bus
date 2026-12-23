@@ -14,7 +14,6 @@ import { RPCLink } from "@orpc/client/fetch";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { createViewer } from "../apps/viewer/web.ts";
-import * as Bus from "../src/Bus.ts";
 import { Message, MessageJson, Origin } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
@@ -24,6 +23,7 @@ import {
   createPinnedTraversal,
   type TraversalSnapshot,
 } from "../viewer/src/features/pinned/traversal.ts";
+import { layerBus } from "./bus-fixture.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import * as Serve from "./serve.ts";
 
@@ -50,7 +50,7 @@ probe.stop(true);
 const bus = ManagedRuntime.make(
   Serve.layerHttp({ port: busPort, version: "test" }).pipe(
     Layer.provideMerge(
-      Bus.layer("test-installation").pipe(
+      layerBus("test-installation").pipe(
         Layer.provideMerge(layerFluree(config).pipe(Layer.provide(platform))),
         Layer.provide(platform)
       )

@@ -37,7 +37,6 @@ import { LedgerError, Message, MessageJson, Origin, Presence } from "../src/doma
 import * as Fluree from "../src/Fluree.ts";
 import * as Ledger from "../src/Ledger.ts";
 import * as Mcp from "../src/mcp-tools.ts";
-import { ownedAddresses } from "../src/participant-operations.ts";
 import { QueryGateway } from "../src/Query.ts";
 import {
   eligibility,
@@ -47,6 +46,7 @@ import {
   type Stored,
 } from "../src/rollout.ts";
 import { MAX_PAGES } from "../src/timing.ts";
+import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { legacyTopicServer } from "./legacy-topic-server.ts";
@@ -59,7 +59,7 @@ const tempDir = () => mkdtempSync(join(tmpdir(), "agent-bus-test-"));
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 
 const busOn = (ledger: Layer.Layer<Ledger.Ledger | QueryGateway, unknown, never>) =>
-  Bus.layer("test-installation").pipe(Layer.provideMerge(ledger));
+  layerBus("test-installation").pipe(Layer.provideMerge(ledger));
 
 const jsonl = () => {
   const dir = tempDir();
@@ -122,14 +122,14 @@ const sid = (address: string) => `session:${address}`;
 const bodies = (messages: ReadonlyArray<{ readonly body: string }>) => messages.map((m) => m.body);
 
 for (const backend of backends) {
-  const run = async <A, E>(effect: Effect.Effect<A, E, Bus.Bus | Ledger.Ledger>) =>
+  const run = async <A, E>(effect: Effect.Effect<A, E, Bus.Bus | BusFixture | Ledger.Ledger>) =>
     Effect.runPromise(Effect.provide(effect, (await backend.make()).layer));
 
   describe(`delivery (${backend.name})`, () => {
     test("routes direct, topic and broadcast messages, never back to the sender", () =>
       run(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           yield* bus.join({
             address: "claude/a",
             runtime: "claude",
@@ -180,7 +180,7 @@ for (const backend of backends) {
     test("joins store and echo canonical topics, routing each message once and preserving case", () =>
       run(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           const ledger = yield* Ledger.Ledger;
           const joining = {
             address: "claude/subscriber",
@@ -218,7 +218,7 @@ for (const backend of backends) {
     test("malformed topic replacements change nothing, while an explicit empty list clears", () =>
       run(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           const ledger = yield* Ledger.Ledger;
           const joining = {
             address: "claude/subscriber",
@@ -263,7 +263,7 @@ for (const backend of backends) {
     test("associations follow the latest presence across rejoin, replay, leave and takeover", () =>
       run(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           const ledger = yield* Ledger.Ledger;
           const joining = {
             address: "codex/associated",
@@ -344,7 +344,7 @@ for (const backend of backends) {
     test("address byte bound applies only when effective associations are nonempty", () =>
       run(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           const ledger = yield* Ledger.Ledger;
           const joining = {
             address: `other/${"a".repeat(507)}`,
@@ -369,7 +369,7 @@ for (const backend of backends) {
     test("an oversized join echo refuses requested orientation before changing state", () =>
       run(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           const ledger = yield* Ledger.Ledger;
           const topics = ["x".repeat(66_000)];
           const legacy = {
@@ -394,7 +394,7 @@ for (const backend of backends) {
     test("legacy prefixed subscriptions route before rejoin; rejoin canonicalizes without moving the cursor", () =>
       run(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           const ledger = yield* Ledger.Ledger;
           const joining = {
             address: "claude/subscriber",
@@ -452,7 +452,7 @@ for (const backend of backends) {
     test("replyTo links messages without routing to their sender, audience or body mentions", () =>
       run(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           for (const address of ["author", "reader", "observer"]) {
             yield* bus.join({
               address,
@@ -486,7 +486,7 @@ for (const backend of backends) {
     test("take marks messages read; a limit leaves the rest unread", () =>
       run(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           yield* bus.join({
             address: "claude/a",
             runtime: "claude",
@@ -519,7 +519,7 @@ for (const backend of backends) {
     test("new subscribers start at the present; replay and rejoin keep history", () =>
       run(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           yield* bus.join({
             address: "claude/a",
             runtime: "claude",
@@ -571,7 +571,7 @@ for (const backend of backends) {
     test("reading requires joining, and leaving removes a peer", () =>
       run(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           const missing = yield* Effect.flip(takeMail(bus, "nobody", sid("nobody")));
           expect(missing._tag).toBe("NotJoined");
 
@@ -591,7 +591,7 @@ for (const backend of backends) {
     test("wait returns as soon as a message arrives, and times out empty", () =>
       run(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           yield* bus.join({
             address: "codex/b",
             runtime: "codex",
@@ -639,7 +639,7 @@ for (const backend of backends) {
   test(`records where each sender joined from (${backend.name})`, () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         // Repos of the test's own, so the result doesn't depend on how this checkout is checked out.
         const repo = gitRepo("fixture/origin");
         const detached = gitRepo("fixture/detached", { detached: true });
@@ -716,7 +716,7 @@ describe("fluree ledger", () => {
     await Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           yield* bus.join({
             address: "codex/b",
             runtime: "codex",
@@ -748,7 +748,7 @@ describe("fluree ledger", () => {
     await Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           yield* bus.join({
             address: "claude/a",
             runtime: "claude",
@@ -776,7 +776,7 @@ describe("fluree ledger", () => {
       Effect.runPromise(
         Effect.provide(
           Effect.gen(function* () {
-            const bus = yield* Bus.Bus;
+            const bus = yield* BusFixture;
             yield* bus.join({
               address: "claude/a",
               runtime: "claude",
@@ -1046,7 +1046,7 @@ describe("codex delivery", () => {
 
   /** A Codex peer `codex/a` on thread t-1 with one message from `claude/b`, and a deliverer for it. */
   const setup = Effect.gen(function* () {
-    const bus = yield* Bus.Bus;
+    const bus = yield* BusFixture;
     const queued = fakeQueue();
     const { daemon, daemonState } = fakeDaemon();
     const holds: Holds = new Map();
@@ -1089,7 +1089,7 @@ describe("codex delivery", () => {
   const capture = Logger.make(({ logLevel, message }) => {
     logs.push(`${logLevel}: ${Array.isArray(message) ? message.join(" ") : String(message)}`);
   });
-  const run = <A, E>(effect: Effect.Effect<A, E, Bus.Bus>) => {
+  const run = <A, E>(effect: Effect.Effect<A, E, Bus.Bus | BusFixture>) => {
     logs = [];
     return Effect.runPromise(
       Effect.provide(
@@ -1331,7 +1331,7 @@ describe("codex delivery", () => {
     run(
       Effect.gen(function* () {
         const { bus, waiting, runNext, holds, deliver, send, join: rejoin } = yield* setup;
-        const joinA = (extra: Partial<Bus.JoinInput> = {}) =>
+        const joinA = (extra: Partial<JoinInput> = {}) =>
           bus.join({
             address: "codex/a",
             runtime: "codex",
@@ -3397,7 +3397,7 @@ describe("one address at a time", () => {
     Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           yield* bus.join({
             address: "claude/b",
             runtime: "claude",
@@ -3432,7 +3432,7 @@ describe("one address at a time", () => {
     Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           const ledger = yield* Ledger.Ledger;
           yield* bus.join({
             address: "codex/a",
@@ -3487,7 +3487,7 @@ describe("one address at a time", () => {
     Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           yield* bus.join({
             address: "claude/b",
             runtime: "claude",
@@ -3534,7 +3534,7 @@ describe("one address at a time", () => {
     return Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           const ledger = yield* Ledger.Ledger;
           let nudged = 0;
           const nudge = () =>
@@ -3591,7 +3591,7 @@ describe("one address at a time", () => {
 
 describe("one session per address", () => {
   const cwd = process.cwd();
-  const run = <A, E>(effect: Effect.Effect<A, E, Bus.Bus | Ledger.Ledger>) =>
+  const run = <A, E>(effect: Effect.Effect<A, E, Bus.Bus | BusFixture | Ledger.Ledger>) =>
     Effect.runPromise(Effect.provide(effect, jsonl().layer));
 
   /**
@@ -3622,7 +3622,7 @@ describe("one session per address", () => {
    * Holds `address`'s delivery lock until `release` completes, with a
    * delivery of a message sent to it for the purpose.
    */
-  const holdLock = (bus: Bus.Bus["Service"], address: string) =>
+  const holdLock = (bus: BusFixture["Service"], address: string) =>
     Effect.gen(function* () {
       yield* bus.join({ address: "claude/sender", runtime: "claude", session: "sender", cwd });
       yield* bus.publish({ from: "claude/sender", session: "sender", to: [address], body: "held" });
@@ -3657,7 +3657,7 @@ describe("one session per address", () => {
   test("a second session can't join, read, wait on or send as an address another holds", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         yield* bus.join({
           address: "claude/site",
           runtime: "claude",
@@ -3709,7 +3709,7 @@ describe("one session per address", () => {
   test("calls without a usable session id are refused", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         for (const session of [
           undefined,
           "",
@@ -3835,7 +3835,7 @@ describe("one session per address", () => {
   test("the owner reconnects and rejoins with its mail; a left address is free, without it", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const send = (body: string) =>
           bus.publish({ from: "claude/b", session: "sb", to: ["claude/a"], body });
         yield* bus.join({ address: "claude/a", runtime: "claude", session: "s1", cwd });
@@ -3862,7 +3862,7 @@ describe("one session per address", () => {
   test("two sessions joining at once: one holds the address", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const results = yield* Effect.all(
           ["s1", "s2"].map((session) =>
             Effect.result(bus.join({ address: "claude/a", runtime: "claude", session, cwd }))
@@ -3877,7 +3877,7 @@ describe("one session per address", () => {
   test("a rejoin that names no topics keeps them; one that names topics replaces them; a leave clears them", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const topicsOf = () =>
           Effect.map(
             bus.peers,
@@ -3920,8 +3920,8 @@ describe("one session per address", () => {
   test("a rejoin while joined continues its run of joins; a replay, a join after a leave or a takeover starts one", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
-        const join = (session: string, extra: Partial<Bus.JoinInput> = {}) =>
+        const bus = yield* BusFixture;
+        const join = (session: string, extra: Partial<JoinInput> = {}) =>
           bus.join({ address: "claude/a", runtime: "claude", session, cwd, ...extra });
         const current = () =>
           Effect.map(bus.peers, (peers) => peers.find((peer) => peer.address === "claude/a"));
@@ -3945,7 +3945,7 @@ describe("one session per address", () => {
   test("a takeover names the holder's join; unread messages carry over and the old owner is refused", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         yield* bus.join({ address: "claude/a", runtime: "claude", session: "old", cwd });
         yield* bus.join({ address: "claude/b", runtime: "claude", session: "sb", cwd });
         yield* bus.publish({ from: "claude/b", session: "sb", to: ["claude/a"], body: "unread" });
@@ -3988,7 +3988,7 @@ describe("one session per address", () => {
   test("a takeover during the old owner's wait: the wait is refused, the reply goes to the new owner", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         yield* bus.join({ address: "claude/a", runtime: "claude", session: "old", cwd });
         yield* bus.join({ address: "claude/b", runtime: "claude", session: "sb", cwd });
         const waiting = yield* Effect.forkChild(
@@ -4026,7 +4026,7 @@ describe("one session per address", () => {
   test("a send queued behind a takeover is refused", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         yield* bus.join({ address: "claude/a", runtime: "claude", session: "old", cwd });
         const [holder] = yield* bus.peers;
         const { fiber, release } = yield* holdLock(bus, "claude/a");
@@ -4059,7 +4059,7 @@ describe("one session per address", () => {
   test("joins and leaves without an owner are ignored, before or after an owned one", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         yield* bus.join({ address: "claude/s", runtime: "claude", session: "ss", cwd });
         const send = (to: string, body: string) =>
           bus.publish({ from: "claude/s", session: "ss", to: [to], body });
@@ -4135,7 +4135,7 @@ describe("one session per address", () => {
     await Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           yield* bus.join({
             address: "codex/a",
             runtime: "codex",
@@ -4180,10 +4180,10 @@ describe("one session per address", () => {
 
 describe("claude wake", () => {
   const run = <A, E>(
-    effect: Effect.Effect<A, E, Bus.Bus | Ledger.Ledger | QueryGateway>
+    effect: Effect.Effect<A, E, Bus.Bus | BusFixture | Ledger.Ledger | QueryGateway>
   ): Promise<A> => Effect.runPromise(Effect.provide(effect, jsonl().layer));
   const a = sid("claude/a");
-  const joinBoth = (bus: Bus.Bus["Service"]) =>
+  const joinBoth = (bus: BusFixture["Service"]) =>
     Effect.gen(function* () {
       for (const [address, runtime] of [
         ["claude/a", "claude"],
@@ -4203,9 +4203,9 @@ describe("claude wake", () => {
   test("ownership observation returns exact latest lifecycle holdings across runtimes and takeover", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const cwd = process.cwd();
-        expect(yield* ownedAddresses("shared", "codex")).toEqual({ addresses: [] });
+        expect(yield* bus.ownedAddresses("shared", "codex")).toEqual({ addresses: [] });
         for (const [address, runtime] of [
           ["z", "codex"],
           ["a", "codex"],
@@ -4213,12 +4213,12 @@ describe("claude wake", () => {
         ] as const) {
           yield* bus.join({ address, runtime, session: "shared", cwd });
         }
-        expect(yield* ownedAddresses("shared", "codex")).toEqual({ addresses: ["a", "z"] });
-        expect(yield* ownedAddresses("shared", "claude")).toEqual({
+        expect(yield* bus.ownedAddresses("shared", "codex")).toEqual({ addresses: ["a", "z"] });
+        expect(yield* bus.ownedAddresses("shared", "claude")).toEqual({
           addresses: ["other-runtime"],
         });
         yield* bus.leave("a", "shared");
-        expect(yield* ownedAddresses("shared", "codex")).toEqual({ addresses: ["z"] });
+        expect(yield* bus.ownedAddresses("shared", "codex")).toEqual({ addresses: ["z"] });
         yield* bus.join({ address: "a", runtime: "codex", session: "shared", cwd });
         const holder = (yield* bus.peers).find((peer) => peer.address === "z");
         yield* bus.join({
@@ -4228,8 +4228,8 @@ describe("claude wake", () => {
           cwd,
           takeover: holder?.joinId,
         });
-        expect(yield* ownedAddresses("shared", "codex")).toEqual({ addresses: ["a"] });
-        expect(yield* ownedAddresses("replacement", "codex")).toEqual({ addresses: ["z"] });
+        expect(yield* bus.ownedAddresses("shared", "codex")).toEqual({ addresses: ["a"] });
+        expect(yield* bus.ownedAddresses("replacement", "codex")).toEqual({ addresses: ["z"] });
       })
     ));
 
@@ -4239,11 +4239,12 @@ describe("claude wake", () => {
     probe.stop(true);
     return run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const ledger = yield* Ledger.Ledger;
         const gateway = yield* QueryGateway;
         const environment = Layer.mergeAll(
-          Layer.succeed(Bus.Bus)(bus),
+          Layer.succeed(Bus.Bus)(yield* Bus.Bus),
+          Layer.succeed(BusFixture)(bus),
           Layer.succeed(Ledger.Ledger)(ledger),
           Layer.succeed(QueryGateway)(gateway)
         );
@@ -4298,7 +4299,7 @@ describe("claude wake", () => {
   test("wakes once for unread mail and again only when it changes, marking nothing read", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         yield* joinBoth(bus);
         yield* send(bus, "one");
         expect(yield* soon(bus, a)).toEqual({ ...nothing, addresses: ["claude/a"] });
@@ -4317,7 +4318,7 @@ describe("claude wake", () => {
   test("waits for mail; a session that owns nothing returns at once; a newer wait ends an older one", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         yield* joinBoth(bus);
         const waiting = yield* Effect.forkChild(bus.wake(a, 10));
         yield* Effect.sleep("100 millis");
@@ -4339,7 +4340,7 @@ describe("claude wake", () => {
   test("compaction re-rings unchanged unread without moving its cursor; ordinary waits stay suppressed", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         yield* joinBoth(bus);
         yield* send(bus, "kept across compact");
         const cursor = yield* mailboxPosition("claude/a");
@@ -4358,7 +4359,7 @@ describe("claude wake", () => {
   test("compaction with no mail emits nothing; a new session cannot reset another owner's mark", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         yield* joinBoth(bus);
         // Complete an empty read first: no new irrelevant entries remain to pass over.
         expect(yield* takeMail(bus, "claude/a", a)).toEqual([]);
@@ -4379,7 +4380,7 @@ describe("claude wake", () => {
   test("a compact hook recovers a lost nonempty response and emits once, leaving ordinary wakes quiet", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         yield* joinBoth(bus);
         yield* send(bus, "kept");
         const cursor = yield* mailboxPosition("claude/a");
@@ -4423,7 +4424,7 @@ describe("claude wake", () => {
     () =>
       run(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           yield* joinBoth(bus);
           for (let round = 0; round < 12; round++) {
             const older = yield* Effect.forkChild(bus.wake(a, 5));
@@ -4444,7 +4445,7 @@ describe("claude wake", () => {
   test("empty wake scans write nothing and do not touch its last acknowledged position", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const ledger = yield* Ledger.Ledger;
         yield* joinBoth(bus);
         yield* send(bus, "kept");
@@ -4463,7 +4464,7 @@ describe("claude wake", () => {
   test("wakes only Claude addresses joined from this machine", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const ledger = yield* Ledger.Ledger;
         yield* joinBoth(bus);
         // The same session holding an address joined on another machine, and a Codex one.
@@ -4513,7 +4514,7 @@ describe("claude wake", () => {
   test("a rejoin wakes again for mail still unread; after a takeover the old session owns nothing", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         yield* joinBoth(bus);
         yield* send(bus, "kept");
         expect((yield* soon(bus, a)).addresses).toEqual(["claude/a"]);
@@ -4537,7 +4538,7 @@ describe("claude wake", () => {
   test("a session's waiting hook counts as an open wait for anyone refused its address", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         yield* joinBoth(bus);
         const refusal = () =>
           Effect.flip(
@@ -4592,7 +4593,7 @@ describe("claude wake", () => {
   test("a join says whether this bus has seen the session's wake hook", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const join = (address: string) =>
           bus.join({ address, runtime: "claude", session: a, cwd: process.cwd() });
         expect(yield* join("claude/a")).not.toHaveProperty("hooked");
@@ -4649,7 +4650,7 @@ describe("claude wake", () => {
     const { layer, plan } = unreliable();
     return Effect.runPromise(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         yield* joinBoth(bus);
         yield* send(bus, "unread");
         expect((yield* soon(bus, a)).addresses).toEqual(["claude/a"]);
@@ -4669,7 +4670,7 @@ describe("claude wake", () => {
     const { layer, plan } = unreliable();
     return Effect.runPromise(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         yield* joinBoth(bus);
         yield* send(bus, "unread");
         expect((yield* soon(bus, a)).addresses).toEqual(["claude/a"]);
@@ -4690,7 +4691,7 @@ describe("claude wake", () => {
     const { layer, plan } = unreliable();
     return Effect.runPromise(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         yield* joinBoth(bus);
         yield* send(bus, "unread");
         expect((yield* soon(bus, a)).addresses).toEqual(["claude/a"]);
@@ -4710,7 +4711,7 @@ describe("claude wake", () => {
     const { layer, plan } = unreliable();
     return Effect.runPromise(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         yield* joinBoth(bus);
         yield* bus.join({
           address: "claude/a2",
@@ -4734,7 +4735,7 @@ describe("claude wake", () => {
       const { layer, plan } = unreliable();
       return Effect.runPromise(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           yield* joinBoth(bus);
           yield* bus.join({
             address: "claude/a2",
@@ -4770,7 +4771,7 @@ describe("claude wake", () => {
     const { layer, plan } = unreliable();
     return Effect.runPromise(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         yield* joinBoth(bus);
         yield* send(bus, "held");
         const stall = yield* Deferred.make<void>();

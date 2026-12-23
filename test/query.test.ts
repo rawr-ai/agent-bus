@@ -22,6 +22,7 @@ import { QueryGateway } from "../src/Query.ts";
 import { operationNames } from "../src/query-contract.ts";
 import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
 import { READABLE_PREDICATES, runSparql } from "../src/sparql.ts";
+import { layerBus } from "./bus-fixture.ts";
 import { boundary, chunked, padded, stallBeforeHeaders, stallMidBody } from "./fluree-boundary.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
@@ -77,7 +78,7 @@ const startBus = async (
   const port = freePort();
   const layer = Serve.layerHttp({ port, version: "test" }).pipe(
     Layer.provideMerge(
-      Bus.layer("test-installation").pipe(Layer.provideMerge(store), Layer.provide(platform))
+      layerBus("test-installation").pipe(Layer.provideMerge(store), Layer.provide(platform))
     )
   );
   const clock = Layer.effect(

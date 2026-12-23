@@ -7,19 +7,20 @@ import {
   mailboxOperations,
   makeMailboxReader,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
+import { membershipOperations } from "../services/bus/src/service/modules/membership/model/policy/index.ts";
 import { Bus } from "../src/Bus.ts";
 import { runDeliverer } from "../src/codex.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { listener } from "../src/local-http.ts";
 import { BusToolkit } from "../src/mcp-toolkit.ts";
 import {
-  membershipOperations,
   messagingOperations,
   orientationOperations,
   wakeOperations,
 } from "../src/participant-operations.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { makeQueryExecution } from "../src/query-execution.ts";
+import { BusFixture } from "./bus-fixture.ts";
 
 const BusHandlers = BusToolkit.toLayer(
   Effect.gen(function* () {
@@ -34,7 +35,7 @@ const BusHandlers = BusToolkit.toLayer(
     const pool = queryPool();
     const operations = makeQueryExecution(gateway, pool);
     const orientation = orientationOperations(environment, pool);
-    const membership = membershipOperations(bus, orientation.withOrientation);
+    const membership = membershipOperations(yield* BusFixture, orientation.timedOrient);
     const messaging = messagingOperations(bus);
     const wake = wakeOperations(bus);
     return {

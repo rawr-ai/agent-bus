@@ -22,6 +22,7 @@ import { layerFluree, toNode } from "../src/Fluree.ts";
 import { PROCESS_POLICY } from "../src/RankedSelections.ts";
 import type { ViewerClient } from "../viewer/shared/client-types.ts";
 import { MAX_PAGES, MAX_THREAD_MESSAGES } from "../viewer/shared/public.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import * as Serve from "./serve.ts";
 import { ObservationReader, ObservationUnavailable, readerLayer } from "./viewer-reader.ts";
@@ -38,7 +39,7 @@ probe.stop(true);
 const bus = ManagedRuntime.make(
   Serve.layerHttp({ port: busPort, version: "test" }).pipe(
     Layer.provideMerge(
-      Bus.layer("test-installation").pipe(Layer.provideMerge(store), Layer.provide(platform))
+      layerBus("test-installation").pipe(Layer.provideMerge(store), Layer.provide(platform))
     )
   )
 );
@@ -51,7 +52,7 @@ let sent: { root: string; reply: string; other: string };
 beforeAll(async () => {
   sent = await bus.runPromise(
     Effect.gen(function* () {
-      const b = yield* Bus.Bus;
+      const b = yield* BusFixture;
       yield* b.join({
         address: "claude/lead",
         runtime: "claude",

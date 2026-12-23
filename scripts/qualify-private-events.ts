@@ -26,9 +26,9 @@ import type {
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
-import * as Bus from "../src/Bus.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { initializeWatchAuthority } from "../src/private-web/watch-authority.ts";
+import { layerBus } from "../test/bus-fixture.ts";
 import { freshLedger, stopFlureeServer } from "../test/fluree-server.ts";
 import { childrenOf, ownership } from "../test/processes.ts";
 import * as Serve from "../test/serve.ts";
@@ -302,7 +302,7 @@ try {
   const bus = ManagedRuntime.make(
     Serve.layerHttp({ port: busPort, version: "events-fixture" }).pipe(
       Layer.provideMerge(
-        Bus.layer("fixture").pipe(Layer.provideMerge(store), Layer.provide(platform))
+        layerBus("fixture").pipe(Layer.provideMerge(store), Layer.provide(platform))
       )
     )
   );

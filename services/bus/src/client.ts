@@ -8,6 +8,7 @@ import { QueryGateway } from "../../../src/Query.ts";
 import { makeQueryExecution } from "../../../src/query-execution.ts";
 import { type Context, definition } from "./service/base";
 import { type Contract, contract } from "./service/contract";
+import { makeOwnership } from "./service/model/policy";
 import { router } from "./service/router";
 
 export { type Contract, contract };
@@ -20,8 +21,10 @@ function writerScope({ store, coordination }: Context["deps"]): Context["scope"]
   const gateway = NativeContext.get(store.context, QueryGateway);
   // Stop new notifications during drain. An in-flight acknowledgement still settles.
   const changes = ledger.changes.pipe(Stream.interruptWhen(coordination.draining));
-  const writer = makeBus(store.installation);
+  const ownership = makeOwnership(store.installation, ledger);
+  const writer = makeBus(ownership);
   return {
+    ownership,
     bus: writer(Ledger.of({ ...ledger, changes }), gateway, coordination.permits),
     queries: makeQueryExecution(gateway, coordination.pool),
     holds: new Map(),

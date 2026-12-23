@@ -51,6 +51,7 @@ import {
   uuid,
   withSentinel,
 } from "./activity-support.ts";
+import { BusFixture } from "./bus-fixture.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { insertRaw } from "./fluree-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
@@ -102,7 +103,7 @@ const takeOver = (serve: BusServe, address: string, session = successor) =>
   serve.run(
     Effect.gen(function* () {
       const holder = yield* holderOf(address);
-      const bus = yield* Bus.Bus;
+      const bus = yield* BusFixture;
       yield* bus.join({ address, runtime: "claude", session, cwd, takeover: holder?.joinId });
     })
   );
@@ -113,7 +114,7 @@ const runOf = (serve: BusServe, address: string) =>
   );
 
 /** A typed failure becomes its tag; a defect still fails the test. */
-const settled = (effect: Effect.Effect<unknown, { readonly _tag: string }, Bus.Bus>) =>
+const settled = (effect: Effect.Effect<unknown, { readonly _tag: string }, Bus.Bus | BusFixture>) =>
   effect.pipe(
     Effect.map((value) => ({ ok: plain(value) })),
     Effect.catch((error) => Effect.succeed({ error: error._tag }))
@@ -414,7 +415,7 @@ test(
         const result = await serve.run(act(address, { activity: "inactive", mutes: [programme] }));
         expect(result.status).toBe("APPLIED");
       }
-      await serve.run(Effect.flatMap(Bus.Bus, (bus) => bus.leave(b, sid(b))));
+      await serve.run(Effect.flatMap(BusFixture, (bus) => bus.leave(b, sid(b))));
       const t = await serve.run(end);
       const probes: Array<[number, string[]]> = [];
       let refuseD = true;
@@ -546,7 +547,7 @@ describe("bus_activity: the command applicability race", () => {
         await a.run(joinAs(x));
         let fired = false;
         void relay.beforeNextCommand(async () => {
-          await b.run(Effect.flatMap(Bus.Bus, (bus) => bus.leave(x, sid(x))));
+          await b.run(Effect.flatMap(BusFixture, (bus) => bus.leave(x, sid(x))));
           fired = true;
         });
         const result = plain(await a.run(act(x, { activity: "inactive" })));
@@ -962,7 +963,7 @@ describe("a damaged standing fails the read", () => {
       )
     );
   const leaveAs = (address: string, session = sid(address)) =>
-    Effect.flatMap(Bus.Bus, (bus) => bus.leave(address, session));
+    Effect.flatMap(BusFixture, (bus) => bus.leave(address, session));
 
   /**
    * No ownership is decided past the damage either: the holder's peers lookup, rejoin and leave,

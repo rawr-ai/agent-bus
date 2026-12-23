@@ -7,7 +7,7 @@ import * as Bus from "../src/Bus.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import { mailboxFactOf } from "../src/mailbox-model.ts";
-import { ownedAddresses } from "../src/participant-operations.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { takeMail } from "./mailbox-reader.ts";
 
 const valid = (id: string, to = ["codex/a"]) =>
@@ -221,7 +221,7 @@ const fixture = () => {
       })
     )
   ).pipe(Layer.provideMerge(ledger));
-  const bus = Bus.layer("test-installation").pipe(Layer.provideMerge(positioned));
+  const bus = layerBus("test-installation").pipe(Layer.provideMerge(positioned));
   return {
     ledger,
     bus,
@@ -527,7 +527,7 @@ describe("complete Fluree reads", () => {
     try {
       await Effect.runPromise(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           const ledger = yield* Ledger;
           for (const damaged of [malformed, invalid]) {
             for (const { presences, t } of [
@@ -552,7 +552,7 @@ describe("complete Fluree reads", () => {
                 t
               );
               expectSafe(yield* Effect.flip(bus.peers), t);
-              expectSafe(yield* Effect.flip(ownedAddresses("owner", "codex")), t);
+              expectSafe(yield* Effect.flip(bus.ownedAddresses("owner", "codex")), t);
               expectSafe(yield* Effect.flip(takeMail(bus, "codex/a", "owner")), t);
               expectSafe(
                 yield* Effect.flip(

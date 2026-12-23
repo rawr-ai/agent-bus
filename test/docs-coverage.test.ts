@@ -21,9 +21,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { Duration, Effect, Layer, ManagedRuntime } from "effect";
-import * as Bus from "../src/Bus.ts";
 import { prepareWatchTool } from "../src/private-web/events.ts";
 import * as Timing from "../src/timing.ts";
+import { layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import * as Serve from "./serve.ts";
 
@@ -41,7 +41,7 @@ const served = async () => {
   const server = ManagedRuntime.make(
     Serve.layerHttp({ port, version: "test" }).pipe(
       Layer.provide(
-        Bus.layer("test-installation").pipe(
+        layerBus("test-installation").pipe(
           Layer.provideMerge(layerJsonl(join(dir, "ledger.jsonl"))),
           Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer))
         )
@@ -102,6 +102,11 @@ const resultNames = new Set(tools.flatMap(resultFieldsOf));
  */
 const busSource = "src/Bus.ts";
 const mailboxReaderSource = "services/bus/src/service/modules/mailbox/model/policy/reader.ts";
+const membershipSources = [
+  "services/bus/src/service/model/policy/ownership.ts",
+  "services/bus/src/service/modules/membership/model/policy/membership.ts",
+  "services/bus/src/service/modules/membership/model/policy/orientation.ts",
+];
 const SOURCES = (() => {
   const rootFiles = [
     "Bus",
@@ -120,7 +125,7 @@ const SOURCES = (() => {
     "message-carrier",
     "mailbox-read",
   ].map((file) => `src/${file}.ts`);
-  const sources = [...rootFiles, mailboxReaderSource].map((file) =>
+  const sources = [...rootFiles, mailboxReaderSource, ...membershipSources].map((file) =>
     read(file).replaceAll('\\"', '"')
   );
   const constants = new Map(
@@ -626,8 +631,8 @@ describe("refusals quote the code", () => {
     expect(missing).toEqual([]);
   });
 
-  test("every engine and mailbox refusal literal has a row in interfaces.md", () => {
-    const lines = read(busSource).split("\n");
+  test("every engine, membership and mailbox refusal literal has a row in interfaces.md", () => {
+    const lines = [busSource, ...membershipSources].flatMap((file) => read(file).split("\n"));
     const help = lines[lines.findIndex((line) => line.startsWith("const sessionHelp =")) + 1] ?? "";
     const mailboxLines = read(mailboxReaderSource).split("\n");
     const literals = [

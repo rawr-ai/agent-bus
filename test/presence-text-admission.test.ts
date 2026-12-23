@@ -16,6 +16,7 @@ import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import type { MailboxStart } from "../src/mailbox-model.ts";
 import { MAX_INDEXED_FIELD_BYTES } from "../src/message-carrier.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { flureeFetch, freshLedger } from "./fluree-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 
@@ -30,24 +31,25 @@ const cwd = dir;
 const busOn = async (name: string) => {
   const config = await freshLedger(name);
   const runtime = ManagedRuntime.make(
-    Bus.layer("fixture", () => HOST).pipe(
+    layerBus("fixture", () => HOST).pipe(
       Layer.provideMerge(layerFluree(config).pipe(Layer.provide(platform))),
       Layer.provide(platform)
     )
   );
-  const run = <A, E>(effect: Effect.Effect<A, E, Bus.Bus | Ledger>) => runtime.runPromise(effect);
+  const run = <A, E>(effect: Effect.Effect<A, E, Bus.Bus | BusFixture | Ledger>) =>
+    runtime.runPromise(effect);
   const head = () => run(Effect.flatMap(Ledger, (ledger) => ledger.end));
   const position = (address: string) => run(mailboxPosition(address));
   const presences = async () =>
     latestPresences((await run(Effect.flatMap(Ledger, (ledger) => ledger.presenceAt()))).entries);
   const joinAs = (address: string, session: string, takeover?: string) =>
     run(
-      Effect.flatMap(Bus.Bus, (bus) =>
+      Effect.flatMap(BusFixture, (bus) =>
         bus.join({ address, session, runtime: "other", cwd, ...(takeover ? { takeover } : {}) })
       )
     );
   const leave = (address: string, session: string) =>
-    run(Effect.flatMap(Bus.Bus, (bus) => bus.leave(address, session)));
+    run(Effect.flatMap(BusFixture, (bus) => bus.leave(address, session)));
   /** Replay would start at zero if admitted; a refusal must not replace even a retained position. */
   const refused = async (address: string, session: string, takeover?: string) => {
     const before = await head();
@@ -55,7 +57,7 @@ const busOn = async (name: string) => {
     const retained = await position(address);
     const error = await run(
       Effect.flip(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           bus.join({
             address,
             session,

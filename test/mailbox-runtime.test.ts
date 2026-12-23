@@ -13,6 +13,7 @@ import { Ledger } from "../src/Ledger.ts";
 import { encodeMailboxFact, mailboxFactOf, mailboxServedDigest } from "../src/mailbox-model.ts";
 import { servedCarrierBytes } from "../src/message-carrier.ts";
 import { QueryGateway } from "../src/Query.ts";
+import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { takeMail } from "./mailbox-reader.ts";
@@ -92,7 +93,7 @@ const machine = (store: Store, _root: string, installation: string, probe: Probe
     })
   ).pipe(Layer.provideMerge(store));
   return ManagedRuntime.make(
-    Bus.layer(installation).pipe(Layer.provideMerge(observed), Layer.provide(platform))
+    layerBus(installation).pipe(Layer.provideMerge(observed), Layer.provide(platform))
   );
 };
 type Machine = ReturnType<typeof machine>;
@@ -113,14 +114,14 @@ const head = (runtime: Machine) =>
 
 const joinSender = (runtime: Machine) =>
   runtime.runPromise(
-    Effect.flatMap(Bus.Bus, (bus) =>
+    Effect.flatMap(BusFixture, (bus) =>
       bus.join({ address: sender, runtime: "other", session: publisher, cwd })
     )
   );
 
 const joinInbox = (runtime: Machine, topics: ReadonlyArray<string> = []) =>
   runtime.runPromise(
-    Effect.flatMap(Bus.Bus, (bus) =>
+    Effect.flatMap(BusFixture, (bus) =>
       bus.join({ address: inbox, runtime: "other", session: owner, cwd, topics })
     )
   );
@@ -148,7 +149,7 @@ test(
       const position = (await mailbox(a)).position;
       await send(a, inbox, "before registration");
       await a.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           bus.join({
             address: "fixture/large",
             session: "large-owner",
@@ -245,7 +246,7 @@ test(
         await insertRaw(config, { "@id": `urn:fixture:gap:${t}`, "urn:fixture:step": t });
       }
       await a.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           bus.join({
             address: "fixture/large",
             session: "large-owner",
@@ -384,7 +385,7 @@ test(
       if (oldJoin === undefined) throw new Error("The original holding was not observed.");
 
       joining = b.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           bus.join({
             address: inbox,
             runtime: "other",
@@ -460,7 +461,7 @@ test(
         }),
       ]);
       const joined = await b.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           bus.join({ address: inbox, runtime: "other", session: successor, takeover: oldJoin, cwd })
         )
       );
@@ -546,7 +547,7 @@ test(
       await send(a, inbox, "before leave");
       expect((await take(a)).map((message) => message.body)).toEqual(["before leave"]);
       const beforeLeave = await mailbox(a);
-      await a.runPromise(Effect.flatMap(Bus.Bus, (bus) => bus.leave(inbox, owner)));
+      await a.runPromise(Effect.flatMap(BusFixture, (bus) => bus.leave(inbox, owner)));
       await send(a, inbox, "while left");
 
       const rejoined = await joinInbox(b);
@@ -562,12 +563,12 @@ test(
       expect((await mailbox(b)).current).toEqual(beforeLeave.current);
       expect((await take(b)).map((message) => message.body)).toEqual(["while left"]);
 
-      await b.runPromise(Effect.flatMap(Bus.Bus, (bus) => bus.leave(inbox, owner)));
+      await b.runPromise(Effect.flatMap(BusFixture, (bus) => bus.leave(inbox, owner)));
       await send(a, inbox, "before new owner");
       const decisionHead = await head(a);
       const newOwner = "session:new-owner";
       const joined = await a.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           bus.join({ address: inbox, runtime: "other", session: newOwner, cwd })
         )
       );
@@ -629,9 +630,9 @@ test(
       );
       await send(a, inbox, "position unknown for this older mail");
       const restartAt = await head(a);
-      const joinAs = (input: Partial<Bus.JoinInput>) =>
+      const joinAs = (input: Partial<JoinInput>) =>
         a.runPromise(
-          Effect.flatMap(Bus.Bus, (bus) =>
+          Effect.flatMap(BusFixture, (bus) =>
             bus.join({ address: inbox, runtime: "other", session: owner, cwd, ...input })
           )
         );
@@ -763,7 +764,7 @@ test(
       expect(await take(a)).toEqual([]);
       expect(reads.at(-1)).toBe(beforeReplay);
       await a.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           bus.join({ address: inbox, runtime: "other", session: owner, cwd, replay: true })
         )
       );
@@ -784,7 +785,7 @@ test(
       );
       if (current === undefined) throw new Error("Missing replay holding.");
       const takeover = await a.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           bus.join({
             address: inbox,
             runtime: "other",

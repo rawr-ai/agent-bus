@@ -1,40 +1,21 @@
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import type { AddressPermits } from "@agent-bus/coordination/contract";
-import { addressPermits } from "@agent-bus/coordination/providers/memory/permits";
-import {
-  Clock,
-  Context,
-  Deferred,
-  Duration,
-  Effect,
-  Exit,
-  Layer,
-  Option,
-  Schema,
-  Stream,
-} from "effect";
+import { Context, Deferred, Duration, Effect, Exit, Option, Schema, Stream } from "effect";
 import {
   type Activity,
   type ActivityReason,
   ActivityValue,
   type AddressCommand,
   AddressCommandJson,
-  type Association,
-  Association as AssociationSchema,
   activityAt,
   ambientRoutes,
-  canonicalAssociations,
   foldStanding,
-  InvalidAssociations,
   InvalidQuery,
-  InvalidTopics,
   isFor,
   LedgerError,
   lackingWake,
   latestPresences,
-  MAX_ASSOCIATED_ADDRESS_BYTES,
-  MAX_ASSOCIATION_BYTES,
   Message,
   type MuteScope,
   NotJoined,
@@ -42,27 +23,17 @@ import {
   needsScan,
   normalizeMutes,
   Origin,
-  Presence,
-  PresenceConflict,
+  type PresenceConflict,
   type RecipientStanding,
-  type Runtime,
   runOf,
   type Standing,
   type Subscriber,
   topicName,
   validSession,
 } from "./domain.ts";
+import { type CommandRead, type Ledger, NativePresenceRead, validEntryId } from "./Ledger.ts";
 import {
-  type CommandRead,
-  type Entry,
-  Ledger,
-  NativePresenceRead,
-  validEntryId,
-} from "./Ledger.ts";
-import {
-  canStartVacancy,
   encodeMailboxFact,
-  type MailboxStart,
   type MailboxState,
   type MailboxUnresolved,
   mailboxInstallationRef,
@@ -78,20 +49,14 @@ import {
 } from "./mailbox-read.ts";
 import {
   admitEntry,
-  indexable,
-  MAX_ORIGIN_CWD_BYTES,
   MAX_STORED_ENTRY_BYTES,
-  messageCarrierBytes,
-  presenceText,
   readableEntry,
-  unjoinable,
   WAKE_LISTED_BYTES,
 } from "./message-carrier.ts";
 import { advancingWakeReader, encodeProof } from "./native-wake.ts";
 import { canonicalJson } from "./orientation-model.ts";
 import { directoryAt } from "./orientation-read.ts";
-import { type Pin, QueryGateway } from "./Query.ts";
-import { MAX_ENVELOPE_BYTES } from "./query-contract.ts";
+import type { Pin, QueryGateway } from "./Query.ts";
 import {
   CheckWakeBindingRequest,
   MAX_WAKE_COVERAGE_IDS,
@@ -104,30 +69,8 @@ import {
   wakeObservationCarrierBytes,
 } from "./wake-observation.ts";
 
-export const ORIENTATION_JOIN_TOO_LARGE = "Orientation cannot fit alongside this committed join.";
-
 /** Process-wide retained routing bytes and keys for native Codex wake. */
 const MAX_NATIVE_WAKE_PROOF_BYTES = 512 * 1024;
-
-export interface JoinInput {
-  readonly address: string;
-  readonly runtime: Runtime;
-  /** The joining session's id from its runtime; required, though callers may omit it. */
-  readonly session: string | undefined;
-  /** The current holder's join id, to replace a session that has ended. */
-  readonly takeover?: string | undefined;
-  readonly topics?: ReadonlyArray<string> | undefined;
-  readonly associations?: ReadonlyArray<Association> | undefined;
-  readonly orient?: boolean | undefined;
-  readonly codexThreadId?: string | undefined;
-  readonly note?: string | undefined;
-  /** Start from the beginning of the ledger instead of only new messages. */
-  readonly replay?: boolean | undefined;
-  /** An explicit owner recovery for an unresolved import, distinct from replay. */
-  readonly restartPosition?: boolean | undefined;
-  /** The session's working directory; its entries record it, with its repo and branch. */
-  readonly cwd: string;
-}
 
 export interface PublishInput {
   readonly from: string;
@@ -305,28 +248,6 @@ interface DeliveryOptions<E> {
 export class Bus extends Context.Service<
   Bus,
   {
-    /**
-     * Claims an address for a session, or reconnects the session that owns it.
-     * A different session is refused while the address is held, unless it
-     * names the holder's join in `takeover`. `hooked` says this machine's bus
-     * has seen the session's wake hook, which wakes it when mail arrives.
-     */
-    readonly join: (input: JoinInput) => Effect.Effect<
-      {
-        readonly address: string;
-        readonly topics: ReadonlyArray<string>;
-        readonly associations: ReadonlyArray<Association>;
-        readonly cursor: number;
-        readonly hooked?: true;
-        /** A fresh read id for the first keyed read. */
-        readonly nextReadId: string;
-      },
-      LedgerError | NotOwner | PresenceConflict | InvalidTopics | InvalidAssociations | InvalidQuery
-    >;
-    readonly leave: (
-      address: string,
-      session: string | undefined
-    ) => Effect.Effect<void, LedgerError | NotJoined | NotOwner | PresenceConflict | InvalidQuery>;
     /** A pierce of "all" without its confirming digest returns NOT_SENT and writes nothing. */
     readonly publish: {
       (
@@ -441,31 +362,6 @@ export const originFor = Effect.fn("Bus.originFor")(function* (
 const optional = <K extends string, V>(key: K, value: V | undefined) =>
   value === undefined ? {} : { [key]: value };
 
-/** Canonicalize the declared set without resolving it or implying a subscription. */
-const associationsOf = (value: ReadonlyArray<Association>) =>
-  Schema.decodeUnknownEffect(Schema.Array(AssociationSchema))(value).pipe(
-    Effect.mapError(
-      () =>
-        new InvalidAssociations({
-          message:
-            "Each association must name a directory and concern ids using letters, digits, '.', '_' or '-'. Nothing was changed.",
-        })
-    ),
-    Effect.flatMap((entries) => {
-      const associations = canonicalAssociations(entries);
-      return Buffer.byteLength(JSON.stringify(associations), "utf8") <= MAX_ASSOCIATION_BYTES
-        ? Effect.succeed(associations)
-        : Effect.fail(
-            new InvalidAssociations({
-              message: `Associations exceed ${MAX_ASSOCIATION_BYTES} UTF-8 bytes. Nothing was changed.`,
-            })
-          );
-    })
-  );
-
-const sessionHelp =
-  "Pass your runtime's own session id as `session` ($CODEX_THREAD_ID or $CLAUDE_CODE_SESSION_ID from your Codex/Claude Code shell, or your own conversation or session id for other clients, never another session's).";
-
 /** What an address's owner was last woken for: its join, and the mail that wake covered. */
 export interface Mark {
   readonly joinId: string;
@@ -518,12 +414,6 @@ export const restoreMarks = (
   }
 };
 
-/** What this machine's bus has seen of an address's owner, for telling a live holder from a dead one. */
-interface Seen {
-  last?: string;
-  waits: number;
-}
-
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const isActivityValue = Schema.is(ActivityValue);
 const decodeCommand = Schema.decodeUnknownOption(AddressCommandJson, {
@@ -575,363 +465,41 @@ type Concerns = Map<
   ReadonlyArray<{ readonly id: string; readonly topic: string }> | undefined
 >;
 
-export const makeBus =
-  (installation: string, hostOf = hostname, storedEntryBytes = MAX_STORED_ENTRY_BYTES) =>
-  (ledger: Ledger["Service"], gateway: QueryGateway["Service"], permits: AddressPermits) => {
-    const now = Effect.map(Clock.currentTimeMillis, (millis) => new Date(millis).toISOString());
-
-    /** Each address's latest presence, joined or left. */
-    const latest = Effect.map(ledger.presenceAt(), (read) => latestPresences(read.entries));
-
-    const peers = Effect.map(latest, (all) =>
-      Array.from(all.values()).filter((peer) => peer.presence.status === "joined")
-    ).pipe(Effect.withSpan("Bus.peers"));
-
-    const local = (peer: Subscriber) => peer.presence.installation === installation;
-    const localPeers = Effect.map(peers, (all) => all.filter(local));
-
-    /** Sessions whose wake hook has called this bus since it started. */
-    const hooked = new Set<string>();
-
-    const seenBy = new Map<string, Seen>();
-    const seenOf = (address: string) => {
-      let seen = seenBy.get(address);
-      if (seen === undefined) {
-        seen = { waits: 0 };
-        seenBy.set(address, seen);
-      }
-      return seen;
-    };
-    const touch = (address: string) =>
-      Effect.map(now, (ts) => {
-        seenOf(address).last = ts;
-      });
-
-    /** Why a session that doesn't own an address can't join it, and what to do instead. */
-    const heldBy = (holder: Subscriber) => {
-      const { presence } = holder;
-      const seen = seenOf(holder.address);
-      const facts = [
-        `runtime ${presence.runtime}`,
-        ...(holder.host === undefined ? [] : [`on ${holder.host}`]),
-        ...(holder.since === undefined ? [] : [`joined ${holder.since}`]),
-        ...(presence.note === undefined ? [] : [`note "${presence.note}"`]),
-        `last call ${seen.last ?? "not seen by this machine's bus since it started"}`,
-        seen.waits > 0 ? "a wait open now" : "no wait open on this machine",
-      ];
-      return new NotOwner({
-        address: holder.address,
-        message: `${holder.address} is held by another session (${facts.join("; ")}). An address is one session's inbox: join one specific to this session instead. Only if that session has ended and the human says to replace it, take it over with bus_takeover, holder "${holder.joinId}" (agent-bus join --takeover from a shell).`,
-      });
-    };
-
-    /** A call from a session that doesn't own the address, refused before it changes anything. */
-    const notOwner = (holder: Subscriber) =>
-      new NotOwner({
-        address: holder.address,
-        message: `${holder.address} belongs to another session; nothing was changed. If you joined it earlier, it has since been taken over or your session id changed (after /clear or a fork): join an address specific to this session.`,
-      });
-
-    const noSession = (address: string) => new NotOwner({ address, message: sessionHelp });
-
-    /** The address's current subscriber, when `session` owns it. */
-    const ownedIn = (
-      all: ReadonlyMap<string, Subscriber>,
+/** Capabilities borrowed from the writer while publish and wake still live here. */
+type WriterOwnership = Pick<
+  MailboxAccess,
+  "local" | "ownedIn" | "touch" | "noSession" | "changeWaits"
+> &
+  Pick<Bus["Service"], "peers" | "localPeers"> & {
+    readonly installation: string;
+    readonly now: Effect.Effect<string>;
+    readonly owned: (
       address: string,
       session: string | undefined
-    ) =>
-      Effect.gen(function* () {
-        if (!validSession(session)) return yield* noSession(address);
-        const subscriber = all.get(address);
-        if (subscriber === undefined || subscriber.presence.status !== "joined") {
-          return yield* new NotJoined({
-            address,
-            message: `${address} has not joined the bus; join first.`,
-          });
-        }
-        if (subscriber.presence.session !== session) return yield* notOwner(subscriber);
-        return subscriber;
-      });
-    const owned = Effect.fn("Bus.owned")(function* (address: string, session: string | undefined) {
-      const subscriber = yield* ownedIn(yield* latest, address, session);
-      yield* touch(address);
-      return subscriber;
-    });
+    ) => Effect.Effect<Subscriber, LedgerError | NotJoined | NotOwner>;
+    readonly conflict: (address: string) => PresenceConflict;
+    readonly unresolvedMailbox: (reason: MailboxUnresolved["reason"]) => LedgerError;
+    readonly recordHook: (session: string) => void;
+  };
 
-    /**
-     * Legacy leave exception: a holder can let go even if its generated searchable body
-     * exceeds today's limit. The exact address stays in the sender and stored entry.
-     */
-    const presenceBody = (address: string, status: Presence["status"]) => {
-      const body = presenceText(address, status);
-      return status === "left" && !indexable(body) ? "An address too long to index left" : body;
-    };
-
-    const presenceMessage = (address: string, presence: Presence, cwd: string | undefined) =>
-      Effect.gen(function* () {
-        return new Message({
-          id: Bun.randomUUIDv7(),
-          ts: yield* now,
-          from: address,
-          to: ["*"],
-          kind: "presence",
-          body: presenceBody(address, presence.status),
-          origin: yield* originFor(cwd, hostOf),
-          presence,
-        });
-      });
-
-    const conflict = (address: string) =>
-      new PresenceConflict({
-        address,
-        message: `${address} changed while this call was deciding, so nothing was written. Call again: the bus will decide against the address's current state.`,
-      });
-
-    const unconfirmed = (operation: "join" | "leave", address: string) =>
-      new LedgerError({
-        message: `The bus could not confirm whether this ${operation} of ${address} was recorded. It may have committed. When connected, check bus_owned_addresses for your session and bus_peers for the address's current topics. If the intended state is already in effect, do not repeat the change. These checks show current state, not what the earlier request did.`,
-      });
-
-    const unresolvedMailbox = (reason: MailboxUnresolved["reason"]) =>
-      new LedgerError({
-        message: `This mailbox position is unresolved (${reason}); ask the operator to reconcile the import. Do not rejoin or replay. Nothing was changed.`,
-      });
-
-    /**
-     * What a join would write against one presence state, or the refusal it gets. Pure: it
-     * reads and writes nothing, so a refused write can be re-decided without writing.
-     */
-    const decideJoin = (input: JoinInput, session: string, all: ReadonlyMap<string, Subscriber>) =>
-      Effect.gen(function* () {
-        const last = all.get(input.address);
-        const mine =
-          last !== undefined &&
-          last.presence.session === session &&
-          last.presence.runtime === input.runtime;
-        let takeover: string | undefined;
-        if (last?.presence.status === "joined" && !mine) {
-          if (input.takeover !== last.joinId) return yield* heldBy(last);
-          takeover = last.joinId;
-        }
-        const renews =
-          last !== undefined &&
-          mine &&
-          last.presence.status === "joined" &&
-          input.replay !== true &&
-          input.restartPosition !== true;
-        // A rejoin that names no topics keeps its subscriptions; only the caller changes them.
-        const requestedTopics =
-          input.topics ??
-          (last !== undefined && mine && last.presence.status === "joined"
-            ? last.presence.topics
-            : []);
-        const associations = yield* associationsOf(
-          input.associations ??
-            (last !== undefined && mine && last.presence.status === "joined"
-              ? (last.presence.associations ?? [])
-              : [])
-        );
-        if (
-          associations.length > 0 &&
-          Buffer.byteLength(input.address, "utf8") > MAX_ASSOCIATED_ADDRESS_BYTES
-        ) {
-          return yield* new InvalidAssociations({
-            message: `An associated address cannot exceed ${MAX_ASSOCIATED_ADDRESS_BYTES} UTF-8 bytes. Nothing was changed.`,
-          });
-        }
-        const topics = new Set<string>();
-        for (const requested of requestedTopics) {
-          const topic = topicName(requested);
-          if (topic === undefined && input.topics !== undefined) {
-            return yield* new InvalidTopics({
-              message:
-                'Each topic must have a non-empty name with at most one leading #. Pass topics such as ["reviews"]; use [] only to clear subscriptions. Nothing was changed.',
-            });
-          }
-          // An omitted list must not make an older, malformed subscription block a rejoin.
-          topics.add(topic ?? requested);
-        }
-        // The presence this join (or a later leave) writes is full-text indexed; checked here,
-        // in the pure decision, so a refusal writes nothing.
-        const unindexable = unjoinable(input.address);
-        if (unindexable !== undefined) return yield* new InvalidQuery({ message: unindexable });
-        if (Buffer.byteLength(input.cwd, "utf8") > MAX_ORIGIN_CWD_BYTES) {
-          return yield* new InvalidQuery({
-            message: `The working directory cannot exceed ${MAX_ORIGIN_CWD_BYTES} UTF-8 bytes, since every message sent from the address records it. Join from a shorter path. Nothing was changed.`,
-          });
-        }
-        if (input.orient === true) {
-          const smallestResult = {
-            address: input.address,
-            topics: [...topics],
-            associations,
-            cursor: Number.MAX_SAFE_INTEGER,
-            hooked: true,
-            nextReadId: Bun.randomUUIDv7(),
-            orientation: {
-              status: "UNAVAILABLE",
-              reason: "INADMISSIBLE",
-              section: "result",
-              message: ORIENTATION_JOIN_TOO_LARGE,
-              recovery: { tool: "bus_orient", input: { cwd: input.cwd } },
-            },
-          };
-          if (Buffer.byteLength(JSON.stringify(smallestResult), "utf8") > MAX_ENVELOPE_BYTES) {
-            return yield* new InvalidQuery({
-              message:
-                "The join echo is too large to include an orientation status. Shorten the join fields, or join without orientation. Nothing was changed.",
-            });
-          }
-        }
-        const presence = new Presence({
-          runtime: input.runtime,
-          status: "joined",
-          topics: [...topics],
-          associations,
-          session,
-          installation,
-          ...optional("takeover", takeover),
-          ...optional("rejoinOf", renews ? (last.presence.rejoinOf ?? last.joinId) : undefined),
-          ...optional("codexThreadId", input.codexThreadId),
-          ...optional("note", input.note),
-        });
-        return { presence, mine, takeover };
-      });
-
-    const join = (input: JoinInput) =>
-      Effect.gen(function* () {
-        const session = input.session;
-        if (!validSession(session)) return yield* noSession(input.address);
-        // A Codex thread is woken at its own thread id, so it can't name another.
-        if (
-          input.runtime === "codex" &&
-          input.codexThreadId !== undefined &&
-          input.codexThreadId !== session
-        ) {
-          return yield* new NotOwner({
-            address: input.address,
-            message: "codexThreadId must be your own thread id, the same as session.",
-          });
-        }
-        const read = yield* ledger.presenceAt();
-        const holdings = latestPresences(read.entries);
-        const last = holdings.get(input.address);
-        const { presence, mine, takeover } = yield* decideJoin(input, session, holdings);
-        const previous = yield* ledger.mailboxAt(input.address, read.cut);
-        const restart = input.restartPosition === true;
-        const classified = previous.status === "UNRESOLVED" ? previous.current.record : undefined;
-        const vacant =
-          last?.presence.status === "left" &&
-          classified?.kind === "unresolved" &&
-          !restart &&
-          classified.vacant?.presenceRef === mailboxPresenceRef(last.joinId) &&
-          (input.replay !== true || classified.vacant.noFiles) &&
-          canStartVacancy(previous, input.runtime, session);
-        if (
-          previous.status === "UNRESOLVED" &&
-          !vacant &&
-          (!restart || !mine || input.replay === true)
-        ) {
-          return yield* unresolvedMailbox(previous.reason);
-        }
-        if (restart && previous.status !== "UNRESOLVED") {
-          return yield* new InvalidQuery({
-            message:
-              "A restart at the present requires an unresolved mailbox position; nothing was changed.",
-          });
-        }
-        const message = yield* presenceMessage(input.address, presence, input.cwd);
-        const imported = previous.status === "FOUND" ? previous.current.record : undefined;
-        const elsewhere =
-          last?.presence.status === "left" &&
-          imported?.kind === "start" &&
-          imported.legacySource?.presenceRef === mailboxPresenceRef(last.joinId) &&
-          imported.legacySource.installationRef !== mailboxInstallationRef(installation);
-        // Never copy an inherited position: an old holder may acknowledge mail after our
-        // decision and before the takeover commits. A fresh start and its presence are atomic.
-        const start: MailboxStart | undefined =
-          vacant ||
-          elsewhere ||
-          restart ||
-          input.replay === true ||
-          previous.status === "ABSENT" ||
-          (!mine && takeover === undefined)
-            ? {
-                version: 1,
-                kind: "start",
-                operation: message.id,
-                address: input.address,
-                run: presence.rejoinOf ?? message.id,
-                origin:
-                  vacant && input.replay !== true
-                    ? "vacancy"
-                    : restart
-                      ? "restart"
-                      : input.replay === true
-                        ? "replay"
-                        : "join",
-                position: input.replay === true ? 0 : read.cut.head,
-              }
-            : undefined;
-        const admission = yield* start === undefined
-          ? ledger.admit(message, read.cut)
-          : ledger.admitWithStart(message, start, read.cut);
-        if (admission.status === "UNKNOWN") return yield* unconfirmed("join", input.address);
-        if (admission.status === "REFUSED") {
-          const now = yield* ledger.presenceAt(admission.cut.head);
-          yield* decideJoin(input, session, latestPresences(now.entries));
-          return yield* conflict(input.address);
-        }
-        // Report the position at admission, including an old holder's last acknowledged
-        // read if it committed between a takeover decision and the guarded join.
-        const cursor = yield* start === undefined
-          ? ledger.mailboxAt(input.address, admission.cut).pipe(
-              Effect.map((state) => (state.status === "FOUND" ? state.position : undefined)),
-              Effect.orElseSucceed(() => undefined)
-            )
-          : Effect.succeed(start.position);
-        if (cursor === undefined)
-          return yield* new LedgerError({
-            message:
-              "The join was recorded, but its mailbox position could not be established; call again as its holder.",
-          });
-        yield* touch(input.address);
-        return {
-          address: input.address,
-          topics: presence.topics,
-          associations: presence.associations ?? [],
-          cursor,
-          ...(input.runtime === "claude" && hooked.has(session) ? { hooked: true as const } : {}),
-          nextReadId: Bun.randomUUIDv7(),
-        };
-      }).pipe(
-        permits.exclusive(input.address),
-        permits.claiming(input.address),
-        Effect.withSpan("Bus.join")
-      );
-
-    const leave = (address: string, session: string | undefined) =>
-      Effect.gen(function* () {
-        const read = yield* ledger.presenceAt();
-        const current = yield* ownedIn(latestPresences(read.entries), address, session);
-        const presence = new Presence({
-          runtime: current.presence.runtime,
-          status: "left",
-          topics: [],
-          ...optional("associations", current.presence.associations),
-          ...optional("session", current.presence.session),
-        });
-        const message = yield* presenceMessage(address, presence, current.cwd);
-        const admission = yield* ledger.admit(message, read.cut);
-        if (admission.status === "UNKNOWN") return yield* unconfirmed("leave", address);
-        if (admission.status === "REFUSED") {
-          const now = yield* ledger.presenceAt(admission.cut.head);
-          yield* ownedIn(latestPresences(now.entries), address, session);
-          return yield* conflict(address);
-        }
-        yield* touch(address);
-      }).pipe(permits.exclusive(address), permits.claiming(address), Effect.withSpan("Bus.leave"));
-
+export const makeBus =
+  (ownership: WriterOwnership, hostOf = hostname, storedEntryBytes = MAX_STORED_ENTRY_BYTES) =>
+  (ledger: Ledger["Service"], gateway: QueryGateway["Service"], permits: AddressPermits) => {
+    const {
+      installation,
+      now,
+      peers,
+      localPeers,
+      local,
+      touch,
+      noSession,
+      ownedIn,
+      owned,
+      conflict,
+      unresolvedMailbox,
+      recordHook,
+      changeWaits,
+    } = ownership;
     /** An address's standing and activity at commit `t`, from the one indexed basis. */
     const standingAt = (address: string, t: number, presenceCut?: Pin) =>
       Effect.gen(function* () {
@@ -1917,7 +1485,7 @@ export const makeBus =
           yield* touch(peer.address);
           if (!counted.has(peer.address)) {
             counted.add(peer.address);
-            seenOf(peer.address).waits += 1;
+            changeWaits(peer.address, 1);
           }
           const unread = yield* deliverClaude(
             peer.address,
@@ -1966,9 +1534,9 @@ export const makeBus =
     const wake = (session: string | undefined, timeoutSeconds: number, fresh = false) =>
       Effect.gen(function* () {
         if (!validSession(session)) {
-          return yield* new NotOwner({ address: "", message: sessionHelp });
+          return yield* noSession("");
         }
-        hooked.add(session);
+        recordHook(session);
         const mine = yield* Deferred.make<void>();
         const moved: Array<Moved> = [];
         const counted = new Set<string>();
@@ -1994,7 +1562,7 @@ export const makeBus =
           (_, exit) =>
             Effect.sync(() => {
               if (wakers.get(session) === mine) wakers.delete(session);
-              for (const address of counted) seenOf(address).waits -= 1;
+              for (const address of counted) changeWaits(address, -1);
               // A mark moves only with the result that names it: undo those whose result was lost.
               restoreMarks(woken, moved, Exit.isSuccess(exit) ? exit.value.addresses : []);
             })
@@ -2002,8 +1570,6 @@ export const makeBus =
       }).pipe(Effect.withSpan("Bus.wake"));
 
     return Bus.of({
-      join,
-      leave,
       publish,
       activity,
       withOwner,
@@ -2023,9 +1589,7 @@ export const makeBus =
         forgetHint: (address) => {
           hints.delete(address);
         },
-        changeWaits: (address, delta) => {
-          seenOf(address).waits += delta;
-        },
+        changeWaits,
       },
       observeWake,
       deliver,
@@ -2033,21 +1597,3 @@ export const makeBus =
       wake,
     });
   };
-
-/**
- * `storedEntryBytes` is the stored-entry budget a new send is sized against; only tests lower it,
- * to reach the bound without a 32 MiB fixture.
- */
-export const layer = (
-  installation: string,
-  hostOf = hostname,
-  storedEntryBytes = MAX_STORED_ENTRY_BYTES
-) =>
-  Layer.effect(
-    Bus,
-    Effect.gen(function* () {
-      const ledger = yield* Ledger;
-      const gateway = yield* QueryGateway;
-      return makeBus(installation, hostOf, storedEntryBytes)(ledger, gateway, addressPermits());
-    })
-  );
