@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import { Message } from "../src/domain.ts";
-import { ATTENTION_BYTES, attentionWindow } from "../src/mailbox-attention.ts";
+import { attentionWindow } from "../src/mailbox-attention.ts";
+import { ATTENTION_BYTES } from "../src/mailbox-contract.ts";
 import { admitEntry, carrierBytes } from "../src/message-carrier.ts";
 
 const entry = (end: number, id: string, to: string[], pierce: string[], body = "same") => ({

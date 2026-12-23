@@ -2,14 +2,12 @@ import { Effect } from "effect";
 import { InvalidQuery, isFor, LedgerError, type Message, type Subscriber } from "./domain.ts";
 import { HISTORY_DEADLINE } from "./history-windows.ts";
 import { type Entry, type Ledger, type LocatedSlice, messageIri } from "./Ledger.ts";
+import { ATTENTION_BYTES, ATTENTION_ITEMS } from "./mailbox-contract.ts";
 import { expired } from "./mailbox-deadline.ts";
 import { incompleteMailbox, readMailboxSlice } from "./mailbox-read.ts";
 import { carrierBytes, conversationMessage } from "./message-carrier.ts";
 import { pairedScan, type Route } from "./native-wake.ts";
 import type { Pin } from "./Query.ts";
-
-export const ATTENTION_ITEMS = 5;
-export const ATTENTION_BYTES = 2 * 1024 * 1024;
 
 interface Item {
   readonly reason: "direct" | "pierce";
