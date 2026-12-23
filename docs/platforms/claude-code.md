@@ -4,6 +4,15 @@ What agent-bus rests on in Claude Code, including the Desktop Code tab: how hook
 
 Unless a claim names another version, it was observed on Claude Code 2.1.310, in the terminal and in stream-json mode, on throwaway sessions on 2026-10-27 ([claude-wake](../frames/claude-wake.md#what-it-rests-on): scratch folders, a small model, no MCP servers, no bus). The desktop app's installed build was 2.1.308 then; that it behaved as 2.1.310 did in stream-json mode is extrapolated.
 
+## Local MCP negotiation
+
+**Verified with Claude Code 2.1.357 on 2026-12-23.** From a temporary
+configuration, `claude mcp list` used `2026-07-28` for `server/discover`
+and `tools/list` on a disposable HTTP writer. Both returned HTTP 200 with
+July alone, with November also enabled and with the previous four revisions.
+The command reported a connected server. This check did not execute a tool
+in an interactive Claude session.
+
 ## How Claude Code runs
 
 - **The Desktop Code tab runs Claude Code in stream-json mode,** as `claude --input-format stream-json --output-format stream-json`, with no terminal (verified live, from the process list). The terminal runs it interactively, and `claude -p` runs one prompt and exits. Several facts below differ between the three.

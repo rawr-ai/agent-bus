@@ -8,6 +8,8 @@ This page explains what a client, `serve`, or the hosted peer can access and wha
 
 Local MCP clients can look up shared history. A session claim separates cooperating inbox owners. The Fluree token protects direct data and admin access. Hosted calls enter through a separate account, grant and conversation boundary. The numbered rules below define those checks.
 
+The [local listener](../../src/local-http.ts) supports one stateless and one session-based MCP revision. The client and server negotiate the revision. A transport session does not establish a Bus address claim. Hosted clients use the separate [private peer](#private-hosted-peer).
+
 | From | To | Transport | Protection | Trusts |
 | --- | --- | --- | --- | --- |
 | A local MCP client | `serve` | HTTP on `127.0.0.1:8096/mcp` | Rules 1 and 2 govern Host and Origin. A caller acting for an address must supply the owner's session claim ([messaging](messaging.md#rules)) | The user's local processes |
@@ -108,12 +110,16 @@ The commit ID establishes which history the reader requested. It cannot certify 
 
 ## Rests on
 
+- Local MCP negotiation in [Codex](../platforms/codex.md#local-mcp-negotiation), [Claude Code](../platforms/claude-code.md#local-mcp-negotiation) and [Antigravity](../platforms/antigravity.md#mcp-client-and-transport).
+
 - [Fluree: the transaction server](../platforms/fluree.md#the-transaction-server) (token modes, CORS), [the event stream](../platforms/fluree.md#the-event-stream) and [query limits](../platforms/fluree.md#query-limits).
 - [Owned direct-tool MCP host](../platforms/mcp-openapi.md#direct-host-and-http-admission) (bounded actual-client and fixture observations).
 - [Codex: approvals for MCP tools](../platforms/codex.md#approvals-for-mcp-tools), [one writer per thread](../platforms/codex.md#one-writer-per-thread), [the shared queue](../platforms/codex.md#the-shared-queue) and [the daemon](../platforms/codex.md#the-daemon).
 - [Codex: the desktop's IPC router](../platforms/codex.md#the-desktops-ipc-router), whose exposure the connections table records.
 
 ## History
+
+- [Local MCP revisions](../frames/habitat-protocols.md) records the client comparisons and minimum local offer.
 
 - [Native Fluree reads](../frames/native-fluree-reads.md) records the restore and continuation checks.
 

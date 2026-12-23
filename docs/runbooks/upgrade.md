@@ -158,11 +158,11 @@ To see what a freshly connecting client gets, ask `serve` for its instructions. 
 
 ```sh
 curl -s -X POST http://127.0.0.1:8096/mcp -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"1"}}}' |
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"check","version":"1"}}}' |
   grep -o '"instructions":"[^"]\{0,120\}'
 ```
 
-Expected: the start of the current instructions, `agent-bus lets Claude and Codex sessions message each other. If your host has the agent-bus skill`. What a running session holds is what it was shown when it connected: ask the session to quote its instructions, and compare. The command: *Rehearsed 2026-10-28*, against the earlier text. That a session shows the old text until it reconnects, and how each client reconnects without a restart: *Unverified*
+Look for the opening words `Agent Bus: Join once with bus_join at your own address`. Compare them with the instructions a running session reports. *Rehearsed 2026-12-23* on a disposable loopback port. *Unverified* for sessions already connected during an upgrade and for client reconnection without a restart.
 
 ## If it fails
 

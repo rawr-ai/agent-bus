@@ -7,12 +7,7 @@ import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import {
-  type CallToolResult,
-  ErrorCode,
-  isInitializeRequest,
-  type JSONRPCMessage,
-} from "@modelcontextprotocol/sdk/types.js";
+import { type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import * as Bus from "../src/Bus.ts";
@@ -69,27 +64,6 @@ afterAll(async () => {
   await server.dispose();
   rmSync(dir, { recursive: true, force: true });
 });
-
-/** The SDK always offers its latest protocol; offering another stands in for an older client. */
-class Offering extends StreamableHTTPClientTransport {
-  constructor(
-    private readonly offered: string,
-    target: URL = url
-  ) {
-    super(target);
-  }
-  override send(
-    message: JSONRPCMessage,
-    options?: Parameters<StreamableHTTPClientTransport["send"]>[1]
-  ) {
-    return super.send(
-      isInitializeRequest(message)
-        ? { ...message, params: { ...message.params, protocolVersion: this.offered } }
-        : message,
-      options
-    );
-  }
-}
 
 const sid = (address: string) => `session:${address}`;
 const joining = (address: string) => ({
@@ -178,18 +152,16 @@ test("the compact history schema excludes origin, presence and unknown fields", 
   });
 });
 
-// The stateful versions serve advertises. The SDK can't speak the stateless 2026-07-28,
-// which bus.test.ts covers with Effect's own client.
-describe.each(["2025-11-25", "2025-06-18", "2025-03-26"])("official client over %s", (version) => {
-  // Output schemas and structured content arrived in 2025-06-18.
-  const structured = version !== "2025-03-26";
+// The official SDK exercises the stateful protocol. bus.test.ts also exercises stateless discovery.
+describe("official client over the stateful protocol", () => {
+  const version = "2025-11-25";
   const clients: Array<Client> = [];
   afterEach(() => Promise.all(clients.splice(0).map((client) => client.close())));
 
   const connect = async (target: URL = url) => {
     const client = new Client({ name: "official-sdk-test", version: "1" });
     clients.push(client);
-    const transport = new Offering(version, target);
+    const transport = new StreamableHTTPClientTransport(target);
     await client.connect(transport);
     expect(transport.protocolVersion).toBe(version);
     // callTool checks structured content only against the output schemas listTools cached.
@@ -201,7 +173,7 @@ describe.each(["2025-11-25", "2025-06-18", "2025-03-26"])("official client over 
       if (result.isError) throw new Error(`${name} refused: ${text(result)}`);
       // Clients that ignore structured content read the same object from the text block.
       const json = JSON.parse(text(result));
-      expect(result.structuredContent).toEqual(structured ? json : undefined);
+      expect(result.structuredContent).toEqual(json);
       return json;
     };
     const refused = async (name: string, args: Record<string, unknown>, reason: RegExp) => {
@@ -340,7 +312,7 @@ describe.each(["2025-11-25", "2025-06-18", "2025-03-26"])("official client over 
     ).toEqual([]);
   });
 
-  test("lists the bus tools, with output schemas from 2025-06-18", async () => {
+  test("lists the bus tools with their output schemas", async () => {
     const { tools } = await connect();
     const publish = tools.find((tool) => tool.name === "bus_publish");
     const opening = publish?.description?.slice(0, 512);
@@ -393,10 +365,7 @@ describe.each(["2025-11-25", "2025-06-18", "2025-03-26"])("official client over 
       )
     ).toEqual(
       Object.fromEntries(
-        Object.entries(required).map(([name, fields]) => [
-          name,
-          structured ? { required: fields } : undefined,
-        ])
+        Object.entries(required).map(([name, fields]) => [name, { required: fields }])
       )
     );
   });
@@ -551,12 +520,10 @@ describe.each(["2025-11-25", "2025-06-18", "2025-03-26"])("official client over 
     expect(historyTool?.description).not.toContain("History includes recorded origin");
     for (const name of ["bus_read", "bus_wait", "bus_history", "bus_peers"]) {
       const schema = JSON.stringify(tools.find((tool) => tool.name === name)?.outputSchema);
-      if (structured) {
-        for (const field of ["presence", "session", "installation", "codexThreadId", "rejoinOf"]) {
-          expect(schema).not.toContain(`"${field}":`);
-        }
-        if (name !== "bus_peers") expect(schema).not.toContain('"origin":');
+      for (const field of ["presence", "session", "installation", "codexThreadId", "rejoinOf"]) {
+        expect(schema).not.toContain(`"${field}":`);
       }
+      if (name !== "bus_peers") expect(schema).not.toContain('"origin":');
     }
     const head = () => server.runPromise(Effect.flatMap(Ledger, (ledger) => ledger.end));
     for (const name of ["bus_read", "bus_wait"]) {
@@ -741,20 +708,10 @@ describe.each(["2025-11-25", "2025-06-18", "2025-03-26"])("official client over 
       /belongs to another session/
     );
 
-    // Arguments the schema rejects were a protocol error until 2025-11-25 made them tool errors.
     const outOfRange = { address: owner, session: sid(owner), timeoutSeconds: 51 };
-    if (version === "2025-11-25") {
-      await refused("bus_wait", outOfRange, /between 0 and 50/);
-    } else {
-      await expect(call("bus_wait", outOfRange)).rejects.toMatchObject({
-        code: ErrorCode.InvalidParams,
-        message: expect.stringMatching(/between 0 and 50/),
-      });
-    }
+    await refused("bus_wait", outOfRange, /between 0 and 50/);
   });
 
-  // query.test.ts covers the validator in depth at the SDK's default version; this keeps
-  // each refusal kind a tool error without structured content at every advertised version.
   test("bus_query refuses unreadable, outside, malformed and oversized queries as tool errors", async () => {
     const { refused } = await connect();
     await refused(
