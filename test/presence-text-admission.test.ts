@@ -183,7 +183,7 @@ test("ordinary holders renew and leave; an older over-limit holding can only lea
   expect(await bus.refused(legacy, "s-new", holder)).toBe(refusal(A + 3));
   // An activity command records no searchable text, so it still applies.
   const activity = await bus.run(
-    Effect.flatMap(Bus.Bus, (b) =>
+    Effect.flatMap(BusFixture, (b) =>
       b.activity({
         address: legacy,
         session: "s-old",

@@ -14,6 +14,11 @@ import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import type {
+  NotSent,
+  Posted,
+  PublishInput,
+} from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
 import * as Bus from "../src/Bus.ts";
 import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
@@ -87,9 +92,9 @@ const machine = async (config: Config, url: string) => {
       ),
     leave: (session: string) =>
       outcome(Effect.flatMap(BusFixture, (bus) => bus.leave(address, session))),
-    publish: (session: string, body: string, extra: Partial<Bus.PublishInput> = {}) =>
+    publish: (session: string, body: string, extra: Partial<PublishInput> = {}) =>
       outcome(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           bus.publish({ from: address, session, to: [recipient], body, ...extra })
         )
       ),
@@ -492,7 +497,7 @@ const waitForIndex = async (config: Config, at: number) => {
   throw new Error(`index did not reach t=${at}`);
 };
 
-const published = (result: Outcome<Bus.Posted | Bus.NotSent>) => {
+const published = (result: Outcome<Posted | NotSent>) => {
   if (!result.ok) throw new Error(`publish failed: ${result.error.message}`);
   if (!("message" in result.value)) throw new Error("publish returned a preview");
   return result.value.message;
@@ -564,7 +569,7 @@ describe("guarded publish across serves", () => {
           async ({ config, relay, a, b }, receiver) => {
             const before = await b.head();
             const oldJoin = (await b.peer())?.joinId;
-            let extra: Partial<Bus.PublishInput> =
+            let extra: Partial<PublishInput> =
               mode === "named pierce" ? { to: ["#watch"], pierce: [recipient] } : {};
             if (mode === "confirmed pierce") {
               extra = { to: ["#watch"], pierce: "all" };
@@ -1256,7 +1261,7 @@ describe("publish with an operation across serves", () => {
       () =>
         stagedSend("publish-op-race", async ({ config, relay, a, b }, receiver) => {
           const operation = Bun.randomUUIDv7();
-          let racer: Bus.Posted | undefined;
+          let racer: Posted | undefined;
           relay.armMessage({
             before: async () => {
               const raced = await b.publish(holder, same ? "raced" : "the other send", {

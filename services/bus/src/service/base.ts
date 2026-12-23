@@ -9,7 +9,7 @@ import type { Bus } from "../../../../src/Bus.ts";
 import type { Holds } from "../../../../src/codex.ts";
 import type { makeQueryExecution } from "../../../../src/query-execution.ts";
 
-import type { Ownership } from "./model/policy";
+import type { Ownership, StandingPolicy } from "./model/policy";
 
 const invocation = Type.Object(
   { actor: Type.Union([Type.Literal("interactive"), Type.Literal("reconcile")]) },
@@ -32,6 +32,7 @@ export type Context = {
   readonly deps: ServiceConstructorInput<typeof definition>["deps"];
   readonly scope: {
     readonly ownership: Ownership;
+    readonly standing: StandingPolicy;
     readonly bus: Bus["Service"];
     readonly queries: ReturnType<typeof makeQueryExecution>;
     readonly holds: Holds;

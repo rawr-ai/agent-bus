@@ -7,6 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Deferred, Effect, Fiber, Layer, ManagedRuntime, Option, Schema, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
+import type { ActivityInput } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
 import * as Bus from "../src/Bus.ts";
 import { LedgerError, Message, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
@@ -740,7 +741,7 @@ for (const kind of ["jsonl", "fluree"])
     test("native eligibility and held-back coverage survive suppression, restoration and partial owner reads", async () => {
       const f = await open(kind);
       await f.joinAs(address, session, "other", { topics: ["a", "b"] });
-      const activity = (input: Partial<Bus.ActivityInput>) =>
+      const activity = (input: Partial<ActivityInput>) =>
         f.run(f.bus.activity({ address, session, operation: Bun.randomUUIDv7(), ...input }));
       await activity({ mutes: [{ scope: "topic", topic: "b" }, { scope: "programme" }] });
       const a = await f.say(["#a", "*"]);

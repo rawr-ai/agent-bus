@@ -88,10 +88,10 @@ const joining = (
 });
 
 /** A plain send with its wake notice. */
-const post = (bus: Bus.Bus["Service"], to: ReadonlyArray<string>, body: string) =>
+const post = (bus: BusFixture["Service"], to: ReadonlyArray<string>, body: string) =>
   bus.publish({ from: sender.address, session: sender.session, to, body, pierce: undefined });
 
-const send = (bus: Bus.Bus["Service"], to: ReadonlyArray<string>, body: string) =>
+const send = (bus: BusFixture["Service"], to: ReadonlyArray<string>, body: string) =>
   Effect.map(post(bus, to, body), (posted) => posted.message);
 
 const observeQueue = () => {

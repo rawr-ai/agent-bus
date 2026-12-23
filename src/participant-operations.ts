@@ -5,7 +5,7 @@ import type { Ledger } from "./Ledger.ts";
 import { updateBulletin, updateDirectory } from "./Orientation.ts";
 import { orient } from "./OrientationView.ts";
 import type { BulletinUpdate, DirectoryUpdate, OrientRequest } from "./orientation-model.ts";
-import type { ActivityInput, PublishInput, WakeInput } from "./participant-operations-contract.ts";
+import type { WakeInput } from "./participant-operations-contract.ts";
 import { QueryGateway } from "./Query.ts";
 import { MAX_WAIT_SECONDS } from "./timing.ts";
 import type { CheckWakeBindingRequest, ObserveWakeRequest } from "./wake-observation.ts";
@@ -28,25 +28,6 @@ export function orientationOperations(environment: Environment, pool: Semaphore.
       timedOrient(params).pipe(withRequestOrigin("bus_orientation")),
   };
 }
-
-export const messagingOperations = (bus: Bus["Service"]) => ({
-  publish: (params: typeof PublishInput.Type) =>
-    bus.publish({ ...params, session: params.session }).pipe(
-      Effect.map((sent) =>
-        "status" in sent
-          ? sent
-          : {
-              id: sent.message.id,
-              ts: sent.message.ts,
-              ...(sent.wake === undefined ? {} : { wake: sent.wake }),
-              ...(sent.replayed === true ? { replayed: true as const } : {}),
-            }
-      ),
-      withRequestOrigin("bus_write")
-    ),
-  activity: (params: typeof ActivityInput.Type) =>
-    bus.activity({ ...params, session: params.session }).pipe(withRequestOrigin("bus_write")),
-});
 
 export const wakeOperations = (bus: Bus["Service"]) => ({
   wake: ({ session, fresh }: typeof WakeInput.Type) =>

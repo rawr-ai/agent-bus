@@ -9,7 +9,6 @@ import { FetchHttpClient } from "effect/http";
 import { type DirectTool, type EventsProgram, type StaticSkill, serveTools } from "mcp-openapi";
 import { hostedTools } from "../scripts/fixtures/hosted-tools.ts";
 import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
-import * as Bus from "../src/Bus.ts";
 import { Message, Origin } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
@@ -603,7 +602,7 @@ test("hosted reads drain a carrier larger than the loopback ceiling without losi
     const padding = `fixture/pad-${'"\\€'.repeat(48_000)}`;
     for (const body of bodies)
       await server.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           bus.publish({ from: sender, session: sender, to: [address, padding], body })
         )
       );
@@ -755,7 +754,7 @@ test("real Fluree wake capture and continuing authority survive reads but fence 
       outcome: "scope_returned",
     });
     await server.runPromise(
-      Effect.flatMap(Bus.Bus, (bus) =>
+      Effect.flatMap(BusFixture, (bus) =>
         bus.publish({ from: sender, session: sender, to: [name], body: "body-not-in-event" })
       )
     );

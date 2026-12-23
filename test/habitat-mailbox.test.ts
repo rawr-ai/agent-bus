@@ -57,7 +57,7 @@ const writer = requireResource({
 });
 const store = requireResource({ resource: storeResource, reason: "Check durable position" });
 
-type Scenario = ReturnType<typeof queryProof> | "participant" | "membership";
+type Scenario = ReturnType<typeof queryProof> | "participant" | "membership" | "messaging";
 
 async function fixture(scenario?: Scenario) {
   const query = typeof scenario === "object" ? scenario : undefined;
@@ -263,6 +263,75 @@ async function fixture(scenario?: Scenario) {
             yield* Effect.flip(owner.membership.leave({ address: inbox, session: member.session }))
           ).toMatchObject({ code: "NOT_OWNER" });
           expect(yield* ledger.end).toBe(after.cut.head);
+          return;
+        }
+        if (scenario === "messaging") {
+          for (const address of [sender, inbox]) {
+            yield* owner.membership.join({
+              address,
+              session: sessionFor(address),
+              runtime: "other",
+              cwd: "/repo",
+              topics: ["review"],
+            });
+          }
+          const command = {
+            address: inbox,
+            session: sessionFor(inbox),
+            operation: Bun.randomUUIDv7(),
+            activity: "inactive" as const,
+          };
+          const receipt = yield* owner.messaging.activity(command);
+          const before = yield* ledger.end;
+          expect(receipt).toMatchObject({
+            status: "APPLIED",
+            activity: "inactive",
+            cut: { head: before },
+          });
+          const draft = {
+            from: sender,
+            session: sessionFor(sender),
+            operation: Bun.randomUUIDv7(),
+            to: ["#review"],
+            body: "Review",
+            pierce: "all" as const,
+          };
+          const preview = yield* owner.messaging.publish(draft);
+          expect(preview).toEqual({
+            status: "NOT_SENT",
+            bypass: [inbox],
+            digest: expect.any(String),
+          });
+          expect(yield* ledger.end).toBe(before);
+          if (!preview.digest) throw new Error("Missing confirmation digest");
+          const confirmed = { ...draft, confirm: preview.digest };
+          const sent = yield* owner.messaging.publish(confirmed);
+          expect(sent).toMatchObject({ id: draft.operation, ts: expect.any(String) });
+          expect(yield* ledger.readEntry(draft.operation)).toMatchObject({
+            status: "FOUND",
+            message: { pierce: [inbox] },
+          });
+
+          // Neither retry should recompute its answer from the now-active inbox.
+          const active = { ...command, activity: "active" as const };
+          expect(
+            yield* owner.messaging.activity({ ...active, operation: Bun.randomUUIDv7() })
+          ).toMatchObject({ status: "APPLIED", activity: "active" });
+          const after = yield* ledger.end;
+          expect(after).toBe(before + 2);
+          expect(yield* owner.messaging.activity(command)).toEqual(receipt);
+          expect(yield* owner.messaging.publish(confirmed)).toEqual({ ...sent, replayed: true });
+
+          // A changed command returns a receipt. An unconfirmed retry fails the service call.
+          expect(yield* owner.messaging.activity(active)).toEqual({
+            status: "IDENTITY_MISMATCH",
+            operation: command.operation,
+          });
+          expect(yield* Effect.flip(owner.messaging.publish(draft))).toMatchObject({
+            code: "INVALID_QUERY",
+            data: { code: "IDENTITY_MISMATCH" },
+          });
+          expect(yield* ledger.end).toBe(after);
           return;
         }
         if (scenario === "participant") {
@@ -646,6 +715,11 @@ async function exercise(scenario?: Scenario) {
 
 test("Habitat requires the latest join for takeover and commits replay with the new owner", async () => {
   const { events } = await exercise("membership");
+  expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
+}, 30_000);
+
+test("Habitat preserves activity receipts and confirmed sends across reactivation", async () => {
+  const { events } = await exercise("messaging");
   expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
 }, 30_000);
 
