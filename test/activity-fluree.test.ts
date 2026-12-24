@@ -14,11 +14,12 @@ import {
   orientationAssociations,
   peers,
 } from "../services/bus/src/service/model/policy/catalogue.ts";
+import { scopeIri } from "../services/bus/src/service/model/policy/orientation-store.ts";
 import { directAt } from "../src/activity-read.ts";
 import { LedgerError, Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import { toNode } from "../src/Fluree.ts";
 import * as Ledger from "../src/Ledger.ts";
-import { messageIri, scopeIri } from "../src/Ledger.ts";
+import { messageIri } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
 import {
   act,

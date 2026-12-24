@@ -30,7 +30,7 @@ import {
   Window,
   windowProblem,
 } from "../../../../../../src/history-args.ts";
-import { messageIri, scopeIri } from "../../../../../../src/Ledger.ts";
+import { messageIri } from "../../../../../../src/Ledger.ts";
 import { checkoutMatches, isAbsoluteCheckout } from "../../../../../../src/orientation-model.ts";
 import {
   assertionAt,
@@ -58,7 +58,7 @@ import {
   type Selection,
 } from "../../../../../../src/RankedSelections.ts";
 import { largestFitting, PREFIXES, READABLE_PREDICATES } from "../../../../../../src/sparql.ts";
-import { DAMAGE_MESSAGE, OrientationRecords } from "./orientation-store";
+import { DAMAGE_MESSAGE, OrientationRecords, scopeIri } from "./orientation-store";
 
 /**
  * The saved-query catalogue: each operation's metadata, argument and row

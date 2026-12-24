@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import { Schema } from "effect";
-import { messageIri, revisionIri, scopeIri, witnessIri } from "../src/Ledger.ts";
+import {
+  revisionIri,
+  scopeIri,
+  witnessIri,
+} from "../services/bus/src/service/model/policy/orientation-store.ts";
+import { messageIri } from "../src/Ledger.ts";
 import {
   bulletinIntent,
   canonicalJson,

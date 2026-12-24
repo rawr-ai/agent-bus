@@ -40,18 +40,14 @@ import {
   type Admission,
   type CommandRead,
   commandIri,
-  type Designation,
   type EntryRead,
   Ledger,
   type LocatedSlice,
   messageIri,
   NativePresenceRead,
   type PresenceRead,
-  revisionIri,
   type Slice,
-  scopeIri,
   validEntryId,
-  witnessIri,
 } from "./Ledger.ts";
 import { scanMailboxCandidates } from "./mailbox-candidate-scan.ts";
 import { type DeadlineStage, expired } from "./mailbox-deadline.ts";
@@ -556,6 +552,15 @@ export const layerFluree = (
         if ((yield* end) === 0) yield* writeConfig;
       }
       const encode = Schema.encodeEffect(MessageJson);
+      const encodeStorable = (entry: Message) =>
+        Effect.gen(function* () {
+          yield* storable(entry);
+          return yield* encode(entry).pipe(
+            Effect.mapError(
+              () => new LedgerError({ message: "The ledger entry could not be encoded." })
+            )
+          );
+        });
       const decodeMessage = (text: string, t: number) =>
         Schema.decodeUnknownEffect(MessageJson)(text).pipe(
           Effect.mapError(
@@ -615,21 +620,6 @@ export const layerFluree = (
         Effect.flatMap(observedTip)
       );
       const guardedHead = guardedTip.pipe(Effect.map(({ head }) => head));
-      const validScopeId = (id: string) =>
-        typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id);
-      const validScope = (scope: Designation["scope"]) => {
-        switch (scope.kind) {
-          case "programme":
-            return true;
-          case "directory":
-            return validScopeId(scope.directory);
-          case "concern":
-            return validScopeId(scope.directory) && validScopeId(scope.concern);
-        }
-      };
-      const invalidDesignation = () =>
-        new LedgerError({ message: "Invalid guarded designation input." });
-
       const bounded = <A, E>(effect: Effect.Effect<A, E>, stage?: DeadlineStage) =>
         effect.pipe(
           Effect.timeoutOrElse({
@@ -669,119 +659,30 @@ export const layerFluree = (
           Effect.catch(() => Effect.succeed({ status: "UNAVAILABLE" } as const))
         );
 
-      const designationBody = (input: Designation, json: string, slot: string) => {
-        const subject = scopeIri(input.scope);
-        const current = { "@id": subject, "bus:currentRevision": input.expected };
-        const target =
-          input.expected === null
-            ? [
-                ["optional", { "@id": subject, "?scopePredicate": "?scopeObject" }],
-                ["filter", "(not (bound ?scopeObject))"],
-              ]
-            : [
-                current,
-                [
-                  "optional",
-                  { "@id": subject, "bus:currentRevision": "?otherCurrent" },
-                  ["filter", `(!= ?otherCurrent ${JSON.stringify(input.expected)})`],
-                ],
-                ["filter", "(not (bound ?otherCurrent))"],
-              ];
-        const fence =
-          input.directoryRevision === undefined || input.scope.kind !== "concern"
-            ? []
-            : [
-                {
-                  "@id": scopeIri({ kind: "directory", directory: input.scope.directory }),
-                  "bus:currentRevision": input.directoryRevision,
-                },
-                [
-                  "optional",
-                  {
-                    "@id": scopeIri({ kind: "directory", directory: input.scope.directory }),
-                    "bus:currentRevision": "?otherDirectory",
-                  },
-                  ["filter", `(!= ?otherDirectory ${JSON.stringify(input.directoryRevision)})`],
-                ],
-                ["filter", "(not (bound ?otherDirectory))"],
-              ];
-        const notification = toGuardedNode(input.notification, json);
-        return {
-          where: [
-            ...vacantSuccessor(slot),
-            ...target,
-            ...fence,
-            [
-              "optional",
-              { "@id": witnessIri(input.operation), "?witnessPredicate": "?witnessObject" },
-            ],
-            ["filter", "(not (bound ?witnessObject))"],
-            [
-              "optional",
-              { "@id": revisionIri(input.operation), "?revisionPredicate": "?revisionObject" },
-            ],
-            ["filter", "(not (bound ?revisionObject))"],
-            [
-              "optional",
-              { "@id": messageIri(input.notification.id), "?messagePredicate": "?messageObject" },
-            ],
-            ["filter", "(not (bound ?messageObject))"],
-          ],
-          ...(input.expected === null ? {} : { delete: current }),
-          insert: [
-            {
-              "@id": subject,
-              "bus:scopeKind": input.scope.kind,
-              ...(input.scope.kind === "programme"
-                ? {}
-                : { "bus:directory": input.scope.directory }),
-              ...(input.scope.kind === "concern" ? { "bus:concern": input.scope.concern } : {}),
-              "bus:currentRevision": input.operation,
-            },
-            {
-              "@id": revisionIri(input.operation),
-              "@type": "bus:OrientationRevision",
-              "bus:scope": { "@id": subject },
-              "bus:record": input.record,
-              ...(input.expected === null ? {} : { "bus:supersedes": input.expected }),
-              "bus:notification": { "@id": messageIri(input.notification.id) },
-            },
-            {
-              "@id": witnessIri(input.operation),
-              "@type": "bus:OrientationWitness",
-              "bus:intent": input.intent,
-              "bus:revision": input.operation,
-              "bus:notification": { "@id": messageIri(input.notification.id) },
-            },
-            notification,
-          ],
-        };
-      };
-
-      const dispatchDesignation = (input: Designation, basis: Pin) =>
+      // Every guarded append keeps the sender's original authority basis, even
+      // if a different writer has already taken over the address.
+      const appendGuarded: Ledger["Service"]["appendGuarded"] = (entry, basis, change) =>
         Effect.gen(function* () {
-          if (
-            !validScope(input.scope) ||
-            !validEntryId(input.operation) ||
-            typeof input.intent !== "string" ||
-            typeof input.record !== "string" ||
-            (input.expected !== null && !validEntryId(input.expected)) ||
-            input.expected === input.operation ||
-            (input.directoryRevision !== undefined &&
-              (input.scope.kind !== "concern" || !validEntryId(input.directoryRevision))) ||
-            input.notification.kind !== "message" ||
-            !validEntryId(input.notification.id) ||
-            input.notification.id === input.operation
-          )
-            return yield* invalidDesignation();
-          // Checked before the send, where a failure is still definite; after it, only UNKNOWN.
-          yield* storable(input.notification);
-          const json = yield* encode(input.notification).pipe(Effect.mapError(invalidDesignation));
-          // A presence transition consumes the publisher's slot even on the other writer.
-          // Retain the authorized cut through dispatch. Never adopt a later owner's slot.
+          if (entry.kind !== "message" || !validEntryId(entry.id))
+            return yield* new LedgerError({ message: "Invalid guarded entry id." });
+          const json = yield* encodeStorable(entry);
           const before = yield* bounded(checkEntryCut(1, basis));
-          const slot = yield* bounded(ownership.prepare(input.notification.from, basis));
-          const response = yield* Effect.option(update(designationBody(input, json, slot)));
+          const slot = yield* bounded(ownership.prepare(entry.from, basis));
+          const response = yield* Effect.option(
+            update({
+              where: [
+                ...vacantSuccessor(slot),
+                ...change.where,
+                [
+                  "optional",
+                  { "@id": messageIri(entry.id), "?messagePredicate": "?messageObject" },
+                ],
+                ["filter", "(not (bound ?messageObject))"],
+              ],
+              delete: change.delete,
+              insert: [...change.insert, toGuardedNode(entry, json)],
+            })
+          );
           return Option.isSome(response) && response.value >= before ? response.value : undefined;
         });
 
@@ -795,12 +696,7 @@ export const layerFluree = (
             });
           return;
         }
-        yield* storable(message);
-        const json = yield* encode(message).pipe(
-          Effect.mapError(
-            () => new LedgerError({ message: "The ledger entry could not be encoded." })
-          )
-        );
+        const json = yield* encodeStorable(message);
         yield* postJson(`/insert?ledger=${ledger}`, toNode(message, json));
       });
 
@@ -1267,12 +1163,7 @@ export const layerFluree = (
           if (!appendLegacy && !validEntryId(entry.id)) {
             return yield* new LedgerError({ message: "Invalid guarded entry id." });
           }
-          yield* storable(entry);
-          const json = yield* encode(entry).pipe(
-            Effect.mapError(
-              () => new LedgerError({ message: "The ledger entry could not be encoded." })
-            )
-          );
+          const json = yield* encodeStorable(entry);
           const node = toGuardedNode(entry, json);
           // Narrows, without closing, the window in which a replaced ledger takes the insert.
           if ((yield* bounded(guardedIncarnation)) !== basis.incarnation) return yield* replaced();
@@ -1682,7 +1573,7 @@ export const layerFluree = (
           instance,
           append,
           guardedPoint,
-          dispatchDesignation,
+          appendGuarded,
           read,
           readAt,
           recentRecipients,

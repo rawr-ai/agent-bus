@@ -1,13 +1,6 @@
 import { Context, Effect, Schema } from "effect";
 import { LedgerError, MessageJson } from "../../../../../../src/domain.ts";
-import {
-  type DesignationScope,
-  type Ledger,
-  messageIri,
-  revisionIri,
-  scopeIri,
-  witnessIri,
-} from "../../../../../../src/Ledger.ts";
+import { type Ledger, messageIri } from "../../../../../../src/Ledger.ts";
 import {
   BULLETIN_BODY_BYTES,
   type BulletinRecord,
@@ -29,9 +22,13 @@ import {
 import { QueryGateway } from "../../../../../../src/Query.ts";
 import {
   DAMAGE_MESSAGE,
+  type DesignationScope,
   OrientationRecords,
   type OrientationStore,
   type Revision,
+  revisionIri,
+  scopeIri,
+  witnessIri,
 } from "../../model/policy/orientation-store";
 import { makePublicationStore } from "./publication";
 

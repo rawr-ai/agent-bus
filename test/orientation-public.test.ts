@@ -12,9 +12,13 @@ import { TestClock } from "effect/testing";
 import { bulletinAt, directoryAt } from "../services/bus/src/service/db/stores/orientation.ts";
 import { orientationAssociations } from "../services/bus/src/service/model/policy/catalogue.ts";
 import { orient } from "../services/bus/src/service/model/policy/index.ts";
+import {
+  scopeIri,
+  witnessIri,
+} from "../services/bus/src/service/model/policy/orientation-store.ts";
 import { InvalidQuery, LedgerError } from "../src/domain.ts";
 import * as Fluree from "../src/Fluree.ts";
-import { Ledger, scopeIri, witnessIri } from "../src/Ledger.ts";
+import { Ledger } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";

@@ -253,7 +253,7 @@ const bindingOnly = async (fixture: Awaited<ReturnType<typeof open>>) => {
     admit: forbidden,
     appendCommand: forbidden,
     readCommand: forbidden,
-    dispatchDesignation: forbidden,
+    appendGuarded: forbidden,
     guardedPoint: forbidden,
     changes: Stream.never,
   });

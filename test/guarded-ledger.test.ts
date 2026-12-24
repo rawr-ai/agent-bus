@@ -2,16 +2,14 @@ import { afterAll, expect, test } from "bun:test";
 import { Cause, Effect, Exit, Fiber, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { makePublicationStore } from "../services/bus/src/service/db/stores/publication.ts";
-import { Message, Origin } from "../src/domain.ts";
-import { layerFluree } from "../src/Fluree.ts";
 import {
-  commandIri,
   type Designation,
   type DesignationScope,
-  Ledger,
-  messageIri,
   witnessIri,
-} from "../src/Ledger.ts";
+} from "../services/bus/src/service/model/policy/orientation-store.ts";
+import { Message, Origin } from "../src/domain.ts";
+import { layerFluree } from "../src/Fluree.ts";
+import { commandIri, Ledger, messageIri } from "../src/Ledger.ts";
 import { boundary } from "./fluree-boundary.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 
@@ -129,7 +127,14 @@ const history = (
     where: [{ "@id": "?m", "bus:json": { "@value": "?json", "@t": "?t", "@op": true } }],
   });
 
-type Fault = "lost" | "status" | "malformed" | "broken-body" | "before-headers" | "mid-body";
+type Fault =
+  | "lost"
+  | "regressed"
+  | "status"
+  | "malformed"
+  | "broken-body"
+  | "before-headers"
+  | "mid-body";
 
 /** A one-shot fault at the update boundary; all reads still use the real server. */
 const updateBoundary = (upstream: string) => {
@@ -177,6 +182,8 @@ const updateBoundary = (upstream: string) => {
           await result.arrayBuffer();
           return new Response(null, { status: 504 });
         }
+        case "regressed":
+          return Response.json({ t: 1 });
         case "status":
           return new Response(null, { status: 503 });
         case "malformed":
@@ -299,6 +306,13 @@ test("production guarded writes retain one immutable witness and notification ac
         },
       })
     ).toEqual([[initial.record, literalScope]]);
+    expect(
+      await query(store.config, {
+        from: at(store.config, second.cut.head),
+        select: "?prior",
+        where: { "@id": `urn:agent-bus:revision:${next.operation}`, "bus:supersedes": "?prior" },
+      })
+    ).toEqual([initial.operation]);
     const equivalent = { ...initial, notification: message("new transient notification") };
     const replay = await store.designate(equivalent);
     expect(replay.status).toBe("APPLIED");
@@ -572,8 +586,10 @@ test("designation notices preserve the literal sender and every recipient in the
 });
 
 test("noncanonical IDs and invalid scopes fail before a write", async () => {
-  const store = await setup();
-  try {
+  const config = await freshLedger("invalid-designation");
+  const relay = updateBoundary(config.url);
+  await withBoundary(config, relay, async (store) => {
+    const before = relay.counts().updates;
     const valid = request({ kind: "directory", directory: "okay" }, null);
     for (const input of [
       { ...valid, operation: valid.operation.toUpperCase() },
@@ -586,10 +602,9 @@ test("noncanonical IDs and invalid scopes fail before a write", async () => {
       await expect(store.designate(input)).rejects.toThrow();
     }
     await expect(store.witness(valid.operation.toUpperCase())).rejects.toThrow();
+    expect(relay.counts().updates).toBe(before);
     expect((await store.read(0)).entries).toEqual([]);
-  } finally {
-    await store.runtime.dispose();
-  }
+  });
 });
 
 test("one pinned query distinguishes missing, partial and complete subjects", async () => {
@@ -719,6 +734,13 @@ test("lost acknowledgement reconciles once to the original receipt; failures wit
     expect(await history(config, initial.notification.id, result.cut.head)).toHaveLength(1);
     const replay = await store.designate({ ...initial, notification: message("regenerated") });
     expect(replay).toMatchObject({ status: "APPLIED", notification: initial.notification });
+    // The expected pointer differs at both genesis and latest. Neither proves
+    // a conflict when the acknowledgement predates our dispatch.
+    const stale = request(initial.scope, id());
+    const sent = relay.counts().updates;
+    relay.arm("regressed");
+    expect(await within(store.designate(stale))).toEqual({ status: "UNKNOWN" });
+    expect(relay.counts().updates - sent).toBe(1);
     const before = relay.counts();
     for (const fault of ["status", "malformed", "broken-body"] as const) {
       const input = request({ kind: "directory", directory: `failure-${fault}` }, null);
