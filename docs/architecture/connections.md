@@ -8,7 +8,7 @@ This page explains what a client, `serve`, or the hosted peer can access and wha
 
 Local MCP clients can look up shared history. A session claim separates cooperating inbox owners. The Fluree token protects direct data and admin access. Hosted calls enter through a separate account, grant and conversation boundary. The numbered rules below define those checks.
 
-The [local listener](../../src/local-http.ts) supports one stateless and one session-based MCP revision. The client and server negotiate the revision. A transport session does not establish a Bus address claim. Hosted clients use the separate [private peer](#private-hosted-peer).
+The [local listener](../../apps/agent-bus/src/listener.ts) supports one stateless and one session-based MCP revision. The client and server negotiate the revision. A transport session does not establish a Bus address claim. Hosted clients use the separate [private peer](#private-hosted-peer).
 
 | From | To | Transport | Protection | Trusts |
 | --- | --- | --- | --- | --- |

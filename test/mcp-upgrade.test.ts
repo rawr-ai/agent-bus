@@ -198,12 +198,22 @@ test("session DELETE interrupts its wait without changing unrelated unread mail"
     await observeWait(observer.client, reader, true);
     expect(waiting.isSettled()).toBe(false);
     expect(owner.transport.sessionId).toBeDefined();
+    const headers = {
+      "mcp-session-id": owner.transport.sessionId!,
+      "mcp-protocol-version": owner.transport.protocolVersion!,
+    };
+    const refused = await fetch(new URL("?probe=1", url), {
+      method: "DELETE",
+      headers: { ...headers, origin: "https://browser.invalid" },
+      signal: AbortSignal.timeout(2_000),
+    });
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).toBe("");
+    await observeWait(observer.client, reader, true);
+    expect(waiting.isSettled()).toBe(false);
     const response = await fetch(url, {
       method: "DELETE",
-      headers: {
-        "mcp-session-id": owner.transport.sessionId!,
-        "mcp-protocol-version": owner.transport.protocolVersion!,
-      },
+      headers,
       signal: AbortSignal.timeout(2_000),
     });
     expect(response.status).toBe(204);

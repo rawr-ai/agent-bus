@@ -16,7 +16,7 @@ a tool or delivery pass can borrow the Bus.
 The installed SDK's standalone MCP harness filters paths before admission.
 The installer also needs `GET /health` on this port. The selected plugin
 supplies registrations through its native host callback to the
-[guarded router](../../src/local-http.ts), which retains the skill, protocols,
+[guarded router](../../apps/agent-bus/src/listener.ts), which retains the skill, protocols,
 Host and Origin admission and idle timeout. A bind failure rejects startup.
 The host announces readiness after the layer builds. Only the outer owner
 stops the application and awaits the serving callback.

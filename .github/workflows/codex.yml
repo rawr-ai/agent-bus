@@ -11,7 +11,8 @@ on:
       - src/managed-codex.ts
       - src/codex.ts
       - src/rollout.ts
-      - src/local-http.ts
+      - packages/protocol/src/guidance.ts
+      - plugin/skills/agent-bus/**
       - apps/agent-bus/**
       - resources/native/**
       - resources/coordination/**

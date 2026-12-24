@@ -2,7 +2,7 @@ import { MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
 import { Duration } from "effect";
 
 /**
- * Every timeout, retry, delay, schedule and limit of delivery, the Claude
+ * Shared timing and limits for delivery, the Claude
  * wake, `serve` and the MCP and CLI calls, by the name the docs' table of
  * timeouts and schedules gives it. The store's own query and read bounds stay
  * beside the store code (`resources/store/providers/fluree/adapter.ts`).
@@ -17,8 +17,6 @@ export const RECONNECT_INTERVAL = Duration.seconds(5);
 
 // The MCP layer and the CLI (`mcp.ts`, `serve.ts`, `client.ts`, `claude.ts`).
 
-/** The HTTP server's idle timeout, long enough for the longest wait; Bun's default is 10 s. */
-export const IDLE_TIMEOUT_SECONDS = MAX_WAIT_SECONDS + 15;
 /** The deadline of one CLI call to `serve`. */
 export const CALL_TIMEOUT_SECONDS = 30;
 /** Whole synchronous compact recovery, including stdin, connection and tool discovery. */
