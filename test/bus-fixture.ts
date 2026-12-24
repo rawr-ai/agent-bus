@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import { addressPermits } from "@agent-bus/coordination/providers/memory/permits";
 import { Context, Effect, Layer } from "effect";
+import { originFor } from "../resources/native/providers/codex/origin.ts";
 import {
   makeMailboxAccess,
   makeOwnership,
@@ -10,12 +11,12 @@ import {
 } from "../services/bus/src/service/model/policy/index.ts";
 import { makeMembership } from "../services/bus/src/service/modules/membership/model/policy/index.ts";
 import { makeMessaging } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
+import { makeDesignation } from "../services/bus/src/service/modules/orientation/model/policy/index.ts";
 import {
   makeDelivery,
   makeSessionWake,
   makeWakeObserver,
 } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
-import { Bus, makeBus, originFor } from "../src/Bus.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { MAX_STORED_ENTRY_BYTES } from "../src/message-carrier.ts";
 import { QueryGateway } from "../src/Query.ts";
@@ -25,8 +26,12 @@ export type { JoinInput } from "../services/bus/src/service/modules/membership/m
 /** Direct tests share ownership and address locks across mailbox, membership, messaging and wake. */
 export class BusFixture extends Context.Service<
   BusFixture,
-  Bus["Service"] &
-    ReturnType<typeof makeMembership> &
+  {
+    readonly designation: (
+      store: Ledger["Service"],
+      gateway: QueryGateway["Service"]
+    ) => ReturnType<typeof makeDesignation>;
+  } & ReturnType<typeof makeMembership> &
     ReturnType<typeof makeMessaging> &
     ReturnType<typeof makeWakeObserver> &
     Pick<Ownership, "peers" | "localPeers"> &
@@ -40,7 +45,8 @@ export const layerBus = (
   hostOf = hostname,
   storedEntryBytes = MAX_STORED_ENTRY_BYTES
 ) =>
-  Layer.effectContext(
+  Layer.effect(
+    BusFixture,
     Effect.gen(function* () {
       const ledger = yield* Ledger;
       const gateway = yield* QueryGateway;
@@ -53,7 +59,6 @@ export const layerBus = (
       const observer = makeWakeObserver(wake);
       const { deliver, deliverWake, deliverClaude } = makeDelivery(wake, ledger, delivery);
       const sessionWake = makeSessionWake(ownership, ledger.changes, deliverClaude);
-      const bus = makeBus(ownership, permits);
       const membership = makeMembership(ownership, ledger, permits, locateOrigin);
       const messaging = makeMessaging(
         ownership,
@@ -63,19 +68,18 @@ export const layerBus = (
         locateOrigin,
         storedEntryBytes
       );
-      return Context.make(Bus, bus).pipe(
-        Context.add(BusFixture, {
-          ...bus,
-          peers: ownership.peers,
-          localPeers: ownership.localPeers,
-          deliver,
-          deliverWake,
-          wake: sessionWake,
-          ...observer,
-          ...membership,
-          ...messaging,
-          mailbox,
-        })
-      );
+      return BusFixture.of({
+        designation: (store, gateway) =>
+          makeDesignation(ownership, permits, store, gateway, locateOrigin),
+        peers: ownership.peers,
+        localPeers: ownership.localPeers,
+        deliver,
+        deliverWake,
+        wake: sessionWake,
+        ...observer,
+        ...membership,
+        ...messaging,
+        mailbox,
+      });
     })
   );

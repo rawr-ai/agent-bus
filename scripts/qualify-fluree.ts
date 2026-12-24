@@ -37,7 +37,6 @@ import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Fiber, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import * as Bus from "../src/Bus.ts";
 import * as Catalogue from "../src/catalogue.ts";
 import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import * as Fluree from "../src/Fluree.ts";
@@ -107,7 +106,7 @@ const busLayer = (store: Fluree.FlureeConfig = config) =>
     Layer.provide(platform)
   );
 const withBus = <A, E>(
-  effect: Effect.Effect<A, E, Bus.Bus | BusFixture | QueryGateway | Ledger>,
+  effect: Effect.Effect<A, E, BusFixture | QueryGateway | Ledger>,
   store: Fluree.FlureeConfig = config
 ) => Effect.runPromise(Effect.provide(effect, busLayer(store)));
 

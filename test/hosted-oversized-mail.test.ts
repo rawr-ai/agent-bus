@@ -718,14 +718,19 @@ test("the Fluree ledger itself refuses searchable text over the limit before sen
   const designated = await run(
     Effect.flip(
       Effect.flatMap(Ledger, (ledger) =>
-        ledger.designate({
-          scope: { kind: "programme" },
-          expected: null,
-          operation: Bun.randomUUIDv7(),
-          intent: "{}",
-          record: "{}",
-          notification: bodyOver,
-        })
+        Effect.flatMap(ledger.presenceAt(), ({ cut }) =>
+          ledger.designate(
+            {
+              scope: { kind: "programme" },
+              expected: null,
+              operation: Bun.randomUUIDv7(),
+              intent: "{}",
+              record: "{}",
+              notification: bodyOver,
+            },
+            cut
+          )
+        )
       )
     )
   );

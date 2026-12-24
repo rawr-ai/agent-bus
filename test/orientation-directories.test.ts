@@ -274,14 +274,19 @@ test("file-backed Fluree validates and discovers a current directory through the
     });
     await runtime.runPromise(
       Effect.flatMap(Ledger, (ledger) =>
-        ledger.designate({
-          scope: { kind: "directory", directory: "project" },
-          expected: null,
-          operation: revision,
-          intent: intent("project", "/repo"),
-          record: record("project", "/repo"),
-          notification: message,
-        })
+        Effect.flatMap(ledger.presenceAt(), ({ cut }) =>
+          ledger.designate(
+            {
+              scope: { kind: "directory", directory: "project" },
+              expected: null,
+              operation: revision,
+              intent: intent("project", "/repo"),
+              record: record("project", "/repo"),
+              notification: message,
+            },
+            cut
+          )
+        )
       )
     );
     const result = await runtime.runPromise(

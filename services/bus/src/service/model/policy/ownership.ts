@@ -79,9 +79,11 @@ export function makeOwnership(installation: string, ledger: Pick<Ledger["Service
       return subscriber;
     });
   const owned = Effect.fn("Bus.owned")(function* (address: string, session: string | undefined) {
-    const subscriber = yield* ownedIn(yield* latest, address, session);
+    // The conditional update must use the very cut at which the session was authorized.
+    const { entries, cut } = yield* ledger.presenceAt();
+    const subscriber = yield* ownedIn(latestPresences(entries), address, session);
     yield* touch(address);
-    return subscriber;
+    return { subscriber, cut };
   });
 
   const conflict = (address: string) =>

@@ -9,19 +9,18 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Context, Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
-import * as Bus from "../src/Bus.ts";
+import { orient } from "../services/bus/src/service/model/policy/index.ts";
 import { orientationAssociations } from "../src/catalogue.ts";
 import { InvalidQuery, LedgerError } from "../src/domain.ts";
 import * as Fluree from "../src/Fluree.ts";
 import { Ledger, scopeIri, witnessIri } from "../src/Ledger.ts";
-import { updateBulletin, updateDirectory } from "../src/Orientation.ts";
-import { orient } from "../src/OrientationView.ts";
 import { bulletinAt, directoryAt } from "../src/orientation-read.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 import { takeMail } from "./mailbox-reader.ts";
+import { updateBulletin, updateDirectory } from "./orientation.ts";
 import * as Serve from "./serve.ts";
 
 let server: ReturnType<typeof startFileFlureeServer> | undefined;
@@ -968,7 +967,7 @@ test("an update between component reads cannot mix orientation cuts", async () =
         });
         const at = yield* ledger.end;
         let injected = false;
-        const environment = Context.make(Bus.Bus, yield* Bus.Bus).pipe(
+        const environment = Context.make(BusFixture, yield* BusFixture).pipe(
           Context.add(Ledger, ledger),
           Context.add(QueryGateway, gateway)
         );

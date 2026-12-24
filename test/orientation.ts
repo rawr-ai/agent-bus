@@ -1,0 +1,14 @@
+import { Effect } from "effect";
+import { Ledger } from "../src/Ledger.ts";
+import type { BulletinUpdate, DirectoryUpdate } from "../src/orientation-model.ts";
+import { QueryGateway } from "../src/Query.ts";
+import { BusFixture } from "./bus-fixture.ts";
+
+// Allow a fixture to substitute a store or gateway while keeping the same publisher permit.
+const writes = Effect.gen(function* () {
+  return (yield* BusFixture).designation(yield* Ledger, yield* QueryGateway);
+});
+export const updateBulletin = (input: BulletinUpdate) =>
+  Effect.flatMap(writes, (writer) => writer.updateBulletin(input));
+export const updateDirectory = (input: DirectoryUpdate) =>
+  Effect.flatMap(writes, (writer) => writer.updateDirectory(input));

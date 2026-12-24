@@ -56,7 +56,7 @@ The [evidence and pilot packet](bus-design-pilots.md) contains the complete aggr
 
 Verified in source at the opening revision:
 
-- [domain.ts](../../src/domain.ts) removes `#` from a recipient before exact membership testing; [Bus.ts](../../src/Bus.ts) stores topic input literally. A subscription containing the marker can therefore miss the intended topic.
+- [domain.ts](../../src/domain.ts) removes `#` from a recipient before exact membership testing; [Bus.ts](https://github.com/rawr-ai/agent-bus/blob/8394d70de8ffe6025e9a940205d4ac0b81c49595/src/Bus.ts) stores topic input literally. A subscription containing the marker can therefore miss the intended topic.
 - `replyTo` links messages but neither routes nor establishes acceptance or completion.
 - Presence entries record joins and leaves and are excluded from mail. Topic membership is evaluated when reading, not frozen when a message is sent.
 - [mcp.ts](../../test/serve.ts) exposes a Codex thread identifier in peer results; public queries can reach the private serialized presence in `bus:json`.

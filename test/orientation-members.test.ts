@@ -12,12 +12,12 @@ import { CATALOGUE_VERSION, history, orientationAssociations } from "../src/cata
 import { Message, Presence } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger, messageIri, revisionIri, scopeIri, witnessIri } from "../src/Ledger.ts";
-import { updateBulletin } from "../src/Orientation.ts";
 import { canonicalJson } from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { insertRaw } from "./fluree-server.ts";
+import { updateBulletin } from "./orientation.ts";
 import { ledgerReads } from "./query-observations.ts";
 import * as Serve from "./serve.ts";
 
@@ -543,21 +543,26 @@ const testRealPresenceDamage = async (damage: "missing-json" | "missing-id") => 
         await runtime.runPromise(Effect.void);
         const directorySeed = await runtime.runPromise(
           Effect.flatMap(Ledger, (ledger) =>
-            ledger.designate({
-              scope: { kind: "directory", directory: "project" },
-              expected: null,
-              operation: revision,
-              intent: canonicalJson({
-                action: "replace",
-                scope: { kind: "directory", directory: "project" },
-                expected: null,
-                directory: directoryRecord("project").directory,
-                audience: ["reader"],
-                publisher: "publisher",
-              }),
-              record: JSON.stringify(directoryRecord("project")),
-              notification: new Message(notification),
-            })
+            Effect.flatMap(ledger.presenceAt(), ({ cut }) =>
+              ledger.designate(
+                {
+                  scope: { kind: "directory", directory: "project" },
+                  expected: null,
+                  operation: revision,
+                  intent: canonicalJson({
+                    action: "replace",
+                    scope: { kind: "directory", directory: "project" },
+                    expected: null,
+                    directory: directoryRecord("project").directory,
+                    audience: ["reader"],
+                    publisher: "publisher",
+                  }),
+                  record: JSON.stringify(directoryRecord("project")),
+                  notification: new Message(notification),
+                },
+                cut
+              )
+            )
           )
         );
         expect(directorySeed.status).toBe("APPLIED");

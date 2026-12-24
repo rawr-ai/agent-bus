@@ -1,6 +1,6 @@
 import {
+  type CodexConnections,
   type CodexError,
-  type Native,
   type Queued,
   timedOut,
   timeLimit,
@@ -145,7 +145,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       localPeers,
       deliverWake,
     }: Pick<Ownership, "localPeers"> & Pick<NativeDelivery, "deliverWake">,
-    { openQueue, daemon, readEligibility }: Native,
+    { openQueue, daemon, readEligibility }: CodexConnections,
     holds: Holds,
     recentRecipients?: Ledger["Service"]["recentRecipients"]
   ) {

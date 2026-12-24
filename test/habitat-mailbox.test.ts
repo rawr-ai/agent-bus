@@ -60,6 +60,7 @@ const store = requireResource({ resource: storeResource, reason: "Check durable 
 
 type Scenario =
   | ReturnType<typeof queryProof>
+  | "orientation"
   | "participant"
   | "membership"
   | "messaging"
@@ -460,6 +461,51 @@ async function fixture(scenario?: Scenario) {
             data: { code: "IDENTITY_MISMATCH" },
           });
           expect(yield* ledger.end).toBe(after);
+          return;
+        }
+        if (scenario === "orientation") {
+          const publisher = {
+            address: sender,
+            session: sessionFor(sender),
+            runtime: "other",
+            cwd: "/repo",
+          } as const;
+          yield* owner.membership.join(publisher);
+          const command = {
+            from: sender,
+            session: publisher.session,
+            operation: Bun.randomUUIDv7(),
+            expected: null,
+            scope: { kind: "programme" },
+            action: "publish",
+            body: "Current handoff",
+          } as const;
+          const receipt = yield* owner.orientation.bulletin(command);
+          expect(receipt).toMatchObject({ status: "APPLIED", revision: command.operation });
+          const reader = clients.bus.withInvocation({ invocation: { actor: "interactive" } });
+          const joined = yield* reader.membership.join({
+            address: inbox,
+            session: sessionFor(inbox),
+            runtime: "other",
+            cwd: "/repo",
+            orient: true,
+          });
+          const end = yield* ledger.end;
+          const result = yield* reader.orientation.orient({ cwd: "/repo" });
+          // Each read evaluates expiry at its own instant. Compare the selected revision and cut.
+          const expected = {
+            status: "COMPLETE",
+            cut: { head: end },
+            programme: { body: command.body, revision: command.operation },
+          };
+          expect(result).toMatchObject(expected);
+          expect(joined.orientation).toMatchObject(expected);
+          const replay = yield* reader.orientation.bulletin(command);
+          expect(replay).toMatchObject({ status: "APPLIED", revision: command.operation });
+          if (receipt.status !== "APPLIED" || replay.status !== "APPLIED")
+            throw new Error("Missing orientation receipt");
+          expect(replay.notification).toEqual(receipt.notification);
+          expect(yield* ledger.end).toBe(end);
           return;
         }
         if (scenario === "participant") {
@@ -863,6 +909,11 @@ test("Habitat requires the latest join for takeover and commits replay with the 
 
 test("Habitat preserves activity receipts and confirmed sends across reactivation", async () => {
   const { events } = await exercise("messaging");
+  expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
+}, 30_000);
+
+test("Habitat shares the designated bulletin across join, standalone orientation and retry", async () => {
+  const { events } = await exercise("orientation");
   expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
 }, 30_000);
 
