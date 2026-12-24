@@ -1,3 +1,4 @@
+import { bindWakeEvidence } from "@agent-bus/bus/client";
 import { pairedListener } from "@agent-bus/store/runtime";
 import type { NativeIntegrationHarness } from "@habitat-ai/sdk/runtime/harnesses";
 import type { McpMountRecord } from "@habitat-ai/sdk/runtime/harnesses/mcp";
@@ -36,7 +37,7 @@ export function localHost(
           Effect.scoped(
             Effect.gen(function* () {
               yield* Layer.build(listener({ port, version: BUILD }, registrations));
-              const listen = pairedListener(processAccess);
+              const listen = pairedListener(processAccess, bindWakeEvidence);
               if (listen) {
                 // A stale socket after an abrupt exit must not take down the writer.
                 // Keep the path intact and let the requester refuse unverified scans.

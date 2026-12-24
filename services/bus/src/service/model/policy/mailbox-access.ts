@@ -9,14 +9,14 @@ import {
   mailboxPresenceRef,
   mailboxRunRef,
 } from "../../../../../../src/mailbox-model.ts";
+import type { Pin } from "../../../../../../src/Query.ts";
 import {
   hintBasis,
   incompleteMailbox,
   type MailboxAccess,
   type MailboxBasis,
   readMailboxSlice,
-} from "../../../../../../src/mailbox-read.ts";
-import type { Pin } from "../../../../../../src/Query.ts";
+} from "./mailbox-read.ts";
 import type { Ownership } from "./ownership";
 
 /** One writer shares empty scans between owner reads and delivery. Only the owner can acknowledge. */

@@ -6,13 +6,13 @@ import {
   type Subscriber,
 } from "../../../../../../../../src/domain.ts";
 import { type Ledger, NativePresenceRead } from "../../../../../../../../src/Ledger.ts";
+import type { Pin } from "../../../../../../../../src/Query.ts";
+import type { makeMailboxAccess, WakeAccess } from "../../../../model/policy";
 import {
   hintBasis,
   type MailboxBasis,
   type MailboxReader,
-} from "../../../../../../../../src/mailbox-read.ts";
-import type { Pin } from "../../../../../../../../src/Query.ts";
-import type { makeMailboxAccess, WakeAccess } from "../../../../model/policy";
+} from "../../../../model/policy/mailbox-read.ts";
 import { advancingWakeReader, encodeProof } from "./proof";
 
 /** Process-wide retained routing bytes and keys for native Codex wake. */

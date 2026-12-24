@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
+import type { WakeScanInput } from "@agent-bus/store/contract";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
+import { readMailboxSlice } from "../services/bus/src/service/model/policy/mailbox-read.ts";
+import { scanWake } from "../services/bus/src/service/model/policy/wake-scan.ts";
 import {
   mailboxOperations,
   makeMailboxReader,
@@ -14,8 +17,6 @@ import { type HistoryKind, makeRequestSummary } from "../src/fluree-request-summ
 import { type Entry, Ledger, messageIri } from "../src/Ledger.ts";
 import { DeadlineLog } from "../src/mailbox-deadline.ts";
 import { mailboxFactOf } from "../src/mailbox-model.ts";
-import { readMailboxSlice } from "../src/mailbox-read.ts";
-import { scanWake, type WakeScanInput } from "../src/native-wake.ts";
 import { type Pin, QueryGateway } from "../src/Query.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 

@@ -48,6 +48,7 @@
     "apps/agent-bus": {
       "name": "@agent-bus/app",
       "dependencies": {
+        "@agent-bus/bus": "workspace:*",
         "@agent-bus/coordination": "workspace:*",
         "@agent-bus/installation-files": "workspace:*",
         "@agent-bus/native": "workspace:*",

@@ -6,9 +6,9 @@ import { LedgerError } from "../../../../src/domain.ts";
 import { HISTORY_DEADLINE } from "../../../../src/history-windows.ts";
 import { Ledger } from "../../../../src/Ledger.ts";
 import { readPrivateInstallationRecord } from "../../../../src/mailbox-bootstrap.ts";
-import { scanWake } from "../../../../src/native-wake.ts";
 import type { ServeBinding } from "../../../../src/serve-binding.ts";
 import { BUILD } from "../../../../src/version.ts";
+import type { WakeScanHandler } from "../../contract.ts";
 
 export interface WakeEvidence {
   readonly root: string;
@@ -145,7 +145,7 @@ const request =
 
 // A single active scan protects the local writer. Never convert contention,
 // partial data or an interruption into an empty delivery decision.
-const serve = (ledger: Ledger["Service"], { unix, tag, check }: Channel) => {
+const serve = (scan: WakeScanHandler, { unix, tag, check }: Channel) => {
   if (lstatSync(unix, { throwIfNoEntry: false })) throw refused();
   const owner = new AbortController();
   let active: Promise<Response> | undefined;
@@ -153,20 +153,12 @@ const serve = (ledger: Ledger["Service"], { unix, tag, check }: Channel) => {
     const body = await req.text();
     const signature = tag("request", body);
     check(req.headers, signature);
-    const range = decodeRequest(body);
-    if (range.cut.incarnation !== ledger.instance || range.from < 0 || range.from >= range.cut.head)
-      throw refused();
-    const confirm = ledger
-      .sourceCommitAt(range.cut)
-      .pipe(Effect.flatMap((id) => (id === range.commit ? Effect.void : Effect.fail(refused()))));
-    const operation = Effect.gen(function* () {
-      yield* confirm;
-      const result = yield* scanWake(ledger, range);
-      yield* confirm;
-      return result;
-    }).pipe(Effect.timeout(HISTORY_DEADLINE));
+    const { from, cut, address, topics, commit } = decodeRequest(body);
     const signal = AbortSignal.any([owner.signal, req.signal]);
     signal.throwIfAborted();
+    const operation = scan({ from, cut, address, topics }, commit).pipe(
+      Effect.timeout(HISTORY_DEADLINE)
+    );
     const result = await Effect.runPromise(operation, { signal });
     const reply = JSON.stringify(result);
     if (Buffer.byteLength(reply) > maxOutput) throw refused();
@@ -206,32 +198,40 @@ const serve = (ledger: Ledger["Service"], { unix, tag, check }: Channel) => {
   };
 };
 
-export const attachWakeEvidence = (
+const endpoint = (ledger: Ledger["Service"], binding: ServeBinding, options: WakeEvidence) =>
+  !ledger.mailboxRouteSubjectsAt || ledger.instance !== binding.incarnation
+    ? Effect.fail(refused())
+    : Effect.tryPromise({ try: () => channel(binding, options), catch: refused });
+
+export const attachRequester = (
   ledger: Ledger["Service"],
   binding: ServeBinding,
   options: WakeEvidence
-): Effect.Effect<Ledger["Service"], LedgerError, Scope.Scope> =>
+): Effect.Effect<Ledger["Service"], LedgerError> =>
   Effect.gen(function* () {
-    if (!ledger.mailboxRouteSubjectsAt || ledger.instance !== binding.incarnation)
-      return yield* refused();
-    const endpoint = yield* Effect.tryPromise({
-      try: () => channel(binding, options),
-      catch: refused,
+    if (options.role !== "request") return yield* refused();
+    const scan = request(yield* endpoint(ledger, binding, options));
+    // Attention and wake share the peer's single scan slot. Waiting counts
+    // against the caller's deadline and cancellation drops a queued request.
+    const slot = yield* Semaphore.make(1);
+    return Ledger.of({
+      ...ledger,
+      remoteWakeScan: (range, commit, basis) =>
+        scan(range, commit, basis).pipe(slot.withPermits(1)),
     });
-    if (options.role === "request") {
-      // Attention and wake share the peer's single scan slot. Waiting counts
-      // against the caller's deadline and cancellation drops a queued request.
-      const slot = yield* Semaphore.make(1);
-      const scan = request(endpoint);
-      return Ledger.of({
-        ...ledger,
-        remoteWakeScan: (range, commit, basis) =>
-          scan(range, commit, basis).pipe(slot.withPermits(1)),
-      });
-    }
+  });
+
+export const listenForEvidence = (
+  ledger: Ledger["Service"],
+  binding: ServeBinding,
+  options: WakeEvidence,
+  scan: WakeScanHandler
+): Effect.Effect<void, LedgerError, Scope.Scope> =>
+  Effect.gen(function* () {
+    if (options.role !== "serve") return yield* refused();
+    const transport = yield* endpoint(ledger, binding, options);
     yield* Effect.acquireRelease(
-      Effect.try({ try: () => serve(ledger, endpoint), catch: refused }),
+      Effect.try({ try: () => serve(scan, transport), catch: refused }),
       (stop) => Effect.promise(stop)
     );
-    return ledger;
   });

@@ -1,3 +1,4 @@
+import type { Route } from "@agent-bus/store/contract";
 import { Effect } from "effect";
 import {
   InvalidQuery,
@@ -10,15 +11,14 @@ import { HISTORY_DEADLINE } from "../../../../../../../../src/history-windows.ts
 import { type Entry, type LocatedSlice, messageIri } from "../../../../../../../../src/Ledger.ts";
 import { ATTENTION_BYTES, ATTENTION_ITEMS } from "../../../../../../../../src/mailbox-contract.ts";
 import { expired } from "../../../../../../../../src/mailbox-deadline.ts";
+import { carrierBytes, conversationMessage } from "../../../../../../../../src/message-carrier.ts";
+import type { Pin } from "../../../../../../../../src/Query.ts";
+import { pairedScan } from "../../../../model/policy";
 import {
   incompleteMailbox,
   type MailboxReader,
   readMailboxSlice,
-} from "../../../../../../../../src/mailbox-read.ts";
-import { carrierBytes, conversationMessage } from "../../../../../../../../src/message-carrier.ts";
-import type { Route } from "../../../../../../../../src/native-wake.ts";
-import type { Pin } from "../../../../../../../../src/Query.ts";
-import { pairedScan } from "../../../../model/policy";
+} from "../../../../model/policy/mailbox-read.ts";
 
 interface Item {
   readonly reason: "direct" | "pierce";

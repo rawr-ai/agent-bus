@@ -135,8 +135,6 @@ async function bundle(root: string, out: string, isolated: boolean): Promise<Bui
   for (const path of [
     "test/serve.ts",
     "src/mcp-toolkit.ts",
-    "src/mailbox-read.ts",
-    "src/native-wake.ts",
     "src/Ledger.ts",
     "src/Fluree.ts",
     "packages/history-contract/src/index.ts",

@@ -1,7 +1,7 @@
+import type { WakeScanInput, WakeScanResult } from "@agent-bus/store/contract";
 import { Context, type Effect, type Stream } from "effect";
 import type { DirectScan, InvalidQuery, LedgerError, Logged, Message } from "./domain.ts";
 import type { MailboxAck, MailboxFact, MailboxStart, MailboxState } from "./mailbox-model.ts";
-import type { WakeScanInput, WakeScanResult } from "./native-wake.ts";
 import type { Pin } from "./Query.ts";
 
 /** Native delivery can reuse verified presence and command responses at a confirmed commit. */

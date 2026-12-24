@@ -12,11 +12,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { bindWakeEvidence } from "@agent-bus/bus/client";
+import type { WakeScanInput } from "@agent-bus/store/contract";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
-import { attachWakeEvidence } from "../resources/store/providers/fluree/wake-evidence.ts";
+import {
+  attachRequester,
+  listenForEvidence,
+} from "../resources/store/providers/fluree/wake-evidence.ts";
 import { Message } from "../src/domain.ts";
 import { Ledger, type LocatedSlice, messageIri } from "../src/Ledger.ts";
-import type { WakeScanInput } from "../src/native-wake.ts";
 import type { ServeBinding } from "../src/serve-binding.ts";
 
 const serving = "70400000-0000-4000-8000-000000000001";
@@ -122,10 +126,15 @@ const withRoot = <A, E>(scenario: (root: string) => Effect.Effect<A, E, Scope.Sc
   );
 
 const serve = (root: string, ledger: Ledger["Service"]) =>
-  attachWakeEvidence(ledger, binding, { root, role: "serve", peer: requesting });
+  listenForEvidence(
+    ledger,
+    binding,
+    { root, role: "serve", peer: requesting },
+    bindWakeEvidence(ledger)
+  );
 
 const requester = (root: string, installation = requesting, peer = serving) =>
-  attachWakeEvidence(
+  attachRequester(
     fixture({ readAt: unsupported, mailboxCandidatesAt: unsupported }),
     {
       ...binding,
@@ -188,26 +197,38 @@ test("refuses a different installation, expected peer, or incarnation before sca
   withRoot((root) =>
     Effect.gen(function* () {
       let reads = 0;
-      yield* serve(
-        root,
-        fixture({
-          readAt: () =>
-            Effect.sync(() => {
-              reads++;
-              return slice;
-            }),
-        })
+      let calls = 0;
+      const ledger = fixture({
+        readAt: () =>
+          Effect.sync(() => {
+            reads++;
+            return slice;
+          }),
+      });
+      const handle = bindWakeEvidence(ledger);
+      yield* listenForEvidence(
+        ledger,
+        binding,
+        { root, role: "serve", peer: requesting },
+        (range, commit) => {
+          calls++;
+          expect(range).toEqual({ ...input, cut: range.cut });
+          return handle(range, commit);
+        }
       );
       const wrongRequester = yield* requester(root, other);
       const wrongServer = yield* requester(root, requesting, other);
       const original = yield* requester(root);
       expect((yield* Effect.flip(scan(wrongRequester)))._tag).toBe("LedgerError");
       expect((yield* Effect.flip(scan(wrongServer)))._tag).toBe("LedgerError");
+      expect(calls).toBe(0);
       expect(
         (yield* Effect.flip(scan(original, { ...input.cut, incarnation: "bother" })))._tag
       ).toBe("LedgerError");
       expect(reads).toBe(0);
       expect((yield* scan(original)).routes).toHaveLength(2);
+      expect(calls).toBe(2);
+      expect(reads).toBe(1);
     })
   ));
 
@@ -241,6 +262,8 @@ test("refuses a commit mismatch both before and after reconciling the range", ()
       expect(reads).toBe(0);
       expect((yield* Effect.flip(scan(client)))._tag).toBe("LedgerError");
       expect(reads).toBe(1);
+      expect((yield* scan(client, input.cut, changed)).routes).toHaveLength(2);
+      expect(reads).toBe(2);
     })
   ));
 
@@ -381,12 +404,15 @@ test("an authenticated empty answer cannot be replayed against a fresh scan", ()
       writeFileSync(join(local, "key"), readFileSync(join(root, "key")), { mode: 0o600 });
       const unix = join(local, "scan.sock");
       let previous: Response | undefined;
+      const requests: string[] = [];
+      const replies: string[] = [];
       yield* Effect.acquireRelease(
         Effect.sync(() =>
           Bun.serve({
             unix,
             async fetch(req) {
               const body = await req.text();
+              requests.push(body);
               if (previous) {
                 const replay = previous;
                 previous = undefined;
@@ -399,6 +425,7 @@ test("an authenticated empty answer cannot be replayed against a fresh scan", ()
                 body,
               });
               const reply = await response.text();
+              replies.push(reply);
               previous = new Response(reply, { headers: response.headers });
               return new Response(reply, { headers: response.headers });
             },
@@ -409,13 +436,16 @@ test("an authenticated empty answer cannot be replayed against a fresh scan", ()
       chmodSync(unix, 0o600);
       const client = yield* requester(local);
       if (!client.remoteWakeScan) throw new Error("Missing wake scan");
-      const empty = yield* client.remoteWakeScan(
-        { ...input, address: "codex/other", topics: [] },
-        committed,
-        basis
-      );
+      const range = { ...input, address: "codex/other", topics: [] };
+      const empty = yield* client.remoteWakeScan(range, committed, basis);
       expect(empty.routes).toEqual([]);
-      expect((yield* Effect.flip(scan(client)))._tag).toBe("LedgerError");
-      expect((yield* scan(client)).routes).toHaveLength(2);
+      expect((yield* Effect.flip(client.remoteWakeScan(range, committed, basis)))._tag).toBe(
+        "LedgerError"
+      );
+      const result = yield* scan(client);
+      expect(result.routes).toHaveLength(2);
+      expect(requests).toHaveLength(3);
+      expect(requests.join("")).not.toContain(basis);
+      expect(replies.map((reply) => JSON.parse(reply))).toEqual([empty, result]);
     })
   ));

@@ -1,25 +1,10 @@
+import type { WakeScanInput, WakeScanResult } from "@agent-bus/store/contract";
 import { Effect } from "effect";
-import { LedgerError, type Message, Presence } from "./domain.ts";
-import { MAILBOX_WINDOW } from "./history-windows.ts";
-import { messageIri, validEntryId } from "./Ledger.ts";
+import { LedgerError, Presence } from "../../../../../../src/domain.ts";
+import { MAILBOX_WINDOW } from "../../../../../../src/history-windows.ts";
+import { messageIri, validEntryId } from "../../../../../../src/Ledger.ts";
 import { incompleteMailbox, type MailboxReader, readMailboxEvidence } from "./mailbox-read.ts";
-import type { Pin } from "./Query.ts";
 
-export type Route = {
-  readonly end: number;
-  readonly message: Pick<Message, "id" | "ts" | "to" | "pierce">;
-};
-export type WakeScanInput = {
-  readonly from: number;
-  readonly cut: Pin;
-  readonly address: string;
-  readonly topics: readonly string[];
-};
-export type WakeScanResult = {
-  readonly routes: ReadonlyArray<Route>;
-  /** Greatest typed subject in the closed windows, or empty if none. Absent if reuse is unsafe. */
-  readonly upper?: string;
-};
 export const canonicalSubject = (subject: string) => {
   const id = subject.slice(messageIri("").length);
   return validEntryId(id) && subject === messageIri(id);
