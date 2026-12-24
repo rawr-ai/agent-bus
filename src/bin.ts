@@ -1,6 +1,7 @@
 #!/usr/bin/env -S bun --no-env-file
 import type { Commands, OperatorCommands } from "@agent-bus/app/cli";
 import { Runtime } from "@agent-bus/protocol/identity";
+import { BUILD } from "@agent-bus/protocol/version";
 import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { Console, Effect, Layer, Logger, Option } from "effect";
 import { Command, Flag } from "effect/cli";
@@ -9,7 +10,6 @@ import { claudeWake } from "./claude.ts";
 import * as Client from "./client.ts";
 import { compactRecovery, readCompactInput } from "./compact.ts";
 import { defaultCodex } from "./managed-codex.ts";
-import { BUILD } from "./version.ts";
 
 const port = Number(process.env.AGENT_BUS_PORT ?? 8096);
 const endpoint = `http://127.0.0.1:${port}/mcp`;

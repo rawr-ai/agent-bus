@@ -2,11 +2,11 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto
 import { chmodSync, lstatSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { LedgerError } from "@agent-bus/protocol/errors";
+import { BUILD } from "@agent-bus/protocol/version";
 import { HISTORY_DEADLINE } from "@agent-bus/store/contract";
 import { Effect, Schema, type Scope, Semaphore } from "effect";
 import { readPrivateInstallationRecord } from "../../../../src/mailbox-bootstrap.ts";
 import type { ServeBinding } from "../../../../src/serve-binding.ts";
-import { BUILD } from "../../../../src/version.ts";
 import { Ledger, type WakeScanHandler } from "../../contract.ts";
 
 export interface WakeEvidence {

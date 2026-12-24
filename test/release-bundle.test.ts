@@ -20,6 +20,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { VERSION } from "@agent-bus/protocol/version";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Effect, Layer, Schema } from "effect";
@@ -28,7 +29,6 @@ import { FetchHttpClient } from "effect/http";
 import { modernHttp, modernRequest } from "../scripts/private-modern-http.ts";
 import { bundle, externalImports, removeOwned } from "../scripts/release.ts";
 import { authoredSkill, verifySkillWire } from "../scripts/skill-wire.ts";
-import { VERSION } from "../src/version.ts";
 import { flureeServer, ledgerOn } from "./fluree-server.ts";
 import { sourceIsolated, sourceIsolationRefusesRead } from "./source-isolation.ts";
 import { type Supervised, spawnSupervised } from "./supervised.ts";

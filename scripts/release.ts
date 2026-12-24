@@ -537,8 +537,10 @@ export function build(options: {
     const bunVersion = must([bun, "--version"], "reading the Bun version").trim();
     if (pin !== bunVersion || pkg.packageManager !== `bun@${pin}`)
       throw new Error(`Bun ${bunVersion} does not match the commit's pin ${pin}`);
+    // The two-commit release rehearsal also builds the predecessor from its own export.
+    const versionFile = join(src, "packages/protocol/src/version.ts");
     const version = /export const VERSION = "([^"]+)"/.exec(
-      readFileSync(join(src, "src/version.ts"), "utf8")
+      readFileSync(existsSync(versionFile) ? versionFile : join(src, "src/version.ts"), "utf8")
     )?.[1];
     if (version === undefined) throw new Error("the commit has no VERSION");
     const id = `${version}-${commit.slice(0, 12)}`;

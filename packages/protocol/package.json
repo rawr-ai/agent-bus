@@ -16,9 +16,12 @@
     "./orientation": "./src/orientation.ts",
     "./participant": "./src/participant.ts",
     "./query": "./src/query.ts",
-    "./wake": "./src/wake.ts"
+    "./version": "./src/version.ts",
+    "./wake": "./src/wake.ts",
+    "./wire": "./src/wire.ts"
   },
   "dependencies": {
-    "effect": "4.2.2"
+    "effect": "4.2.2",
+    "typebox": "1.4.9"
   }
 }

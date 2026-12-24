@@ -19,7 +19,7 @@ const browser = await Bun.build({
 if (!browser.success || !browser.metafile) throw new Error("Viewer browser build failed");
 const browserGraph = JSON.stringify(browser.metafile);
 if (
-  /viewer\/server\/|(?:apps|plugins|services|resources)\/|packages\/protocol\/src\/guidance\.ts|plugin\/skills\/|src\/client\.ts|(?:^|[/\\])(?:stories|\.storybook|test|tests)[/\\]|@storybook|stagehand/.test(
+  /viewer\/server\/|(?:apps|plugins|services|resources)\/|packages\/protocol\/src\/(?:guidance|wire|version)\.ts|plugin\/skills\/|src\/client\.ts|(?:^|[/\\])(?:stories|\.storybook|test|tests)[/\\]|@storybook|stagehand/.test(
     browserGraph
   )
 ) {
@@ -58,7 +58,7 @@ for (const artifact of Object.values(server.metafile.outputs)) {
       "plugins/web/app/viewer/",
     ];
     if (
-      path !== "src/service-wire.ts" &&
+      path !== "packages/protocol/src/wire.ts" &&
       path !== "packages/history-contract/src/index.ts" &&
       !allowed.some((root) => path.startsWith(root))
     ) {

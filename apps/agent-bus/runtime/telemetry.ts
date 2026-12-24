@@ -1,6 +1,6 @@
+import { BUILD } from "@agent-bus/protocol/version";
 import { deadlineStages } from "@agent-bus/store/observation";
 import type { OpenTelemetryNodeConfig } from "@habitat-ai/sdk/telemetry";
-import { BUILD } from "../../../src/version.ts";
 
 // Only the local writer can select an OTLP port. The service never receives
 // the destination, authorization headers or an operator-provided label.

@@ -1,7 +1,7 @@
 import { Runtime } from "@agent-bus/protocol/identity";
 import { OrientRequest } from "@agent-bus/protocol/orientation";
+import { wire } from "@agent-bus/protocol/wire";
 import { Type } from "typebox";
-import { wire } from "../../../../../../../../src/service-wire.ts";
 
 // Keep omissions distinct from empty strings until the command interprets them.
 const closed = { additionalProperties: false };

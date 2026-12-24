@@ -6,10 +6,10 @@ import {
   validSession,
 } from "@agent-bus/protocol/identity";
 import { Peers } from "@agent-bus/protocol/query";
+import { VERSION } from "@agent-bus/protocol/version";
 import { Effect, Schema } from "effect";
 import { McpClient, McpProtocol, type McpSchema } from "effect/ai";
 import { CALL_TIMEOUT_SECONDS } from "./timing.ts";
-import { VERSION } from "./version.ts";
 
 /** A failed call to the machine's bus process. */
 export class BusCallError extends Schema.TaggedError<BusCallError>()("BusCallError", {

@@ -9,6 +9,7 @@
     "@habitat-ai/sdk": "0.27.1",
     "effect": "4.2.2",
     "@agent-bus/pages": "workspace:*",
+    "@agent-bus/protocol": "workspace:*",
     "@orpc/client": "2.0.0-beta.54",
     "@orpc/contract": "2.0.0-beta.54",
     "@orpc/effect": "2.0.0-beta.54",
