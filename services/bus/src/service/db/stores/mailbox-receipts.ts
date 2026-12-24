@@ -1,6 +1,6 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { type Message, MessageJson } from "@agent-bus/protocol/messages";
-import type { GuardedSource } from "@agent-bus/store/contract";
+import type { GuardedSource, Pin } from "@agent-bus/store/contract";
 import { Effect, Option, Schema } from "effect";
 import type { Admission, MailboxReceiptRead, MailboxWrite } from "../../../../../../src/Ledger.ts";
 import { expired } from "../../../../../../src/mailbox-deadline.ts";
@@ -19,7 +19,6 @@ import {
   mailboxReceiptIri,
   validMailboxFactAt,
 } from "../../../../../../src/mailbox-model.ts";
-import type { Pin } from "../../../../../../src/Query.ts";
 import { storable } from "../../model/policy/entry-admission";
 import { toGuardedNode } from "./message-entry";
 import { type Ownership, predecessor, successor, vacantSuccessor } from "./ownership";

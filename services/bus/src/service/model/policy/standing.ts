@@ -1,9 +1,9 @@
 import { type MuteScope } from "@agent-bus/protocol/activity";
 import { topicName } from "@agent-bus/protocol/identity";
 import { type Message } from "@agent-bus/protocol/messages";
+import type { Pin } from "@agent-bus/store/contract";
 import { Effect } from "effect";
 import type { Ledger } from "../../../../../../src/Ledger.ts";
-import type { Pin } from "../../../../../../src/Query.ts";
 import { activityAt, foldStanding, needsScan } from "./activity";
 import type { OrientationStore } from "./orientation-store";
 import { ambientRoutes, type Subscriber } from "./subscriptions";

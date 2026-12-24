@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { createFlureeLedgerOnce, layerFluree } from "@agent-bus/app/ledger";
+import { QueryGateway } from "@agent-bus/store/contract";
 import { Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { Ledger } from "../src/Ledger.ts";
-import { QueryGateway } from "../src/Query.ts";
 
 const ledger = "transport:main";
 const path = `/v1/fluree/show/${encodeURIComponent(ledger)}`;

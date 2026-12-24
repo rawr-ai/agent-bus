@@ -16,6 +16,7 @@ import { Joined, Left, OwnedAddresses, Published } from "@agent-bus/protocol/com
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
 import { Messages } from "@agent-bus/protocol/participant";
+import { QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Clock, Deferred, Duration, Effect, Fiber, Layer, Logger, Option, Schema } from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
@@ -41,7 +42,6 @@ import { claudeWake, formatWake } from "../src/claude.ts";
 import * as Client from "../src/client.ts";
 import { appServerQueue, daemonBorrower, startDaemon } from "../src/codex.ts";
 import * as Ledger from "../src/Ledger.ts";
-import { QueryGateway } from "../src/Query.ts";
 import {
   eligibility,
   latestSettings,
@@ -57,6 +57,7 @@ import { layerJsonl } from "./jsonl-ledger.ts";
 import { legacyTopicServer } from "./legacy-topic-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 import { takeMail } from "./mailbox-reader.ts";
+import { unavailableQueries } from "./query-observations.ts";
 import * as Serve from "./serve.ts";
 import { spawnSupervised } from "./supervised.ts";
 
@@ -4692,7 +4693,7 @@ describe("claude wake", () => {
       })
     ).pipe(
       Layer.provide(layerJsonl(join(dir, "ledger.jsonl")).pipe(Layer.provide(platform))),
-      Layer.merge(QueryGateway.layerUnavailable)
+      Layer.merge(unavailableQueries)
     );
     return {
       layer: busOn(ledger).pipe(Layer.provide(platform)),

@@ -1,8 +1,8 @@
 import type { InvalidQuery, LedgerError } from "@agent-bus/protocol/errors";
 import type { Message } from "@agent-bus/protocol/messages";
 import type { BulletinScope } from "@agent-bus/protocol/orientation";
+import type { Pin, QueryGateway } from "@agent-bus/store/contract";
 import { Context, type Effect } from "effect";
-import type { Pin, QueryGateway } from "../../../../../../src/Query.ts";
 import type { BulletinRecord, DirectoryRecord } from "./orientation-records";
 
 /** Server-selected namespaces: callers cannot name an arbitrary ledger subject. */

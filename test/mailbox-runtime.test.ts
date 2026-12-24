@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
+import { QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Deferred, Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
@@ -15,7 +16,6 @@ import { servedCarrierBytes } from "../services/bus/src/service/modules/mailbox/
 import { makeRequestSummary } from "../src/fluree-request-summary.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { encodeMailboxFact, mailboxFactOf, mailboxServedDigest } from "../src/mailbox-model.ts";
-import { QueryGateway } from "../src/Query.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";

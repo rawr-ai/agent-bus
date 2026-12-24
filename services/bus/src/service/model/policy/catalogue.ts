@@ -25,22 +25,21 @@ import {
   type QueryEnvelope,
   SavedQuery,
 } from "@agent-bus/protocol/query";
+import { type Pin, QueryGateway, type Snapshot } from "@agent-bus/store/contract";
 import { Effect, Option, Schema } from "effect";
 import { withSearchPhase } from "../../../../../../src/fluree-request-summary.ts";
 import { messageIri } from "../../../../../../src/Ledger.ts";
+import { activitiesAt, type Shown } from "./activity-read";
+import { checkoutMatches, isAbsoluteCheckout } from "./checkout";
+import { DAMAGE_MESSAGE, OrientationRecords, scopeIri } from "./orientation-store";
 import {
   assertionAt,
   atCommit,
   type EntryPage,
   entryRowsAt,
-  type Pin,
-  QueryGateway,
-  type Snapshot,
+  openingOf,
   validEntryPage,
-} from "../../../../../../src/Query.ts";
-import { activitiesAt, type Shown } from "./activity-read";
-import { checkoutMatches, isAbsoluteCheckout } from "./checkout";
-import { DAMAGE_MESSAGE, OrientationRecords, scopeIri } from "./orientation-store";
+} from "./query-page";
 import {
   checkBounds,
   HANDLE_LENGTH,
@@ -565,10 +564,11 @@ const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8
 const openSnapshot = (gateway: typeof QueryGateway.Service, input: RunInput, cursor?: Cursor) =>
   Effect.gen(function* () {
     const requested = cursor?.t ?? input.t;
+    const opened = openingOf(gateway);
     const observed =
-      gateway.opened === undefined
+      opened === undefined
         ? yield* gateway.inspect(requested, input.ledger)
-        : { pin: gateway.opened.cut, snapshot: gateway.opened };
+        : { pin: opened.cut, snapshot: opened };
     if (
       "replaced" in observed ||
       (input.ledger !== undefined && input.ledger !== observed.pin.incarnation)
@@ -744,7 +744,7 @@ const run = <S extends Schema.Top & { readonly DecodingServices: never }, Row, R
       Effect.provideService(QueryGateway, atCommit(gateway, snapshot))
     );
     const close = verifySnapshot(gateway, snapshot, input);
-    const after = yield* gateway.opened === undefined
+    const after = yield* openingOf(gateway) === undefined
       ? close
       : close.pipe(
           Effect.mapError(

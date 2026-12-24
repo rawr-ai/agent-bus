@@ -16,6 +16,7 @@ import {
 } from "@agent-bus/protocol/limits";
 import { Message, Origin, Presence } from "@agent-bus/protocol/messages";
 import { Messages } from "@agent-bus/protocol/participant";
+import type { QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -29,7 +30,6 @@ import { servedCarrierBytes } from "../services/bus/src/service/modules/mailbox/
 import { Ledger } from "../src/Ledger.ts";
 import type { PeerActor } from "../src/private-web/identity.ts";
 import { busPeer, peerTools } from "../src/private-web/peer.ts";
-import type { QueryGateway } from "../src/Query.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { flureeFetch, freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";

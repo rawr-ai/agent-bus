@@ -1,16 +1,9 @@
 import { type ActivityReason, type MuteScope } from "@agent-bus/protocol/activity";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { type Message, MessageJson } from "@agent-bus/protocol/messages";
-import { type DirectScan, type Logged } from "@agent-bus/store/contract";
+import { type DirectScan, type Logged, type QueryGateway } from "@agent-bus/store/contract";
 import { Effect, Option, Schema } from "effect";
 import { COMMAND_PREFIX, messageIri } from "../../../../../../src/Ledger.ts";
-import {
-  assertionAt,
-  type EntryPage,
-  entryRowsAt,
-  type QueryGateway,
-  validEntryPage,
-} from "../../../../../../src/Query.ts";
 import {
   type Activity,
   AddressCommandJson,
@@ -19,6 +12,7 @@ import {
   needsScan,
   qualifies,
 } from "./activity";
+import { assertionAt, type EntryPage, entryRowsAt, validEntryPage } from "./query-page";
 
 /**
  * The one indexed basis for activity (docs/frames/reachable-inactivity.md, "One basis"): the

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
+import type { Pin } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -24,7 +25,6 @@ import {
   mailboxServedDigest,
   mailboxTopicsDigest,
 } from "../src/mailbox-model.ts";
-import type { Pin } from "../src/Query.ts";
 import { boundary } from "./fluree-boundary.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { flureeBin, flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";

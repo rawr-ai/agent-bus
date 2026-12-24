@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Message, MessageJson } from "@agent-bus/protocol/messages";
+import { QueryGateway } from "@agent-bus/store/contract";
 import {
   Clock,
   Deferred,
@@ -29,7 +30,6 @@ import {
   RankedSelections,
   make as selectionStore,
 } from "../services/bus/src/service/model/policy/ranked-selections.ts";
-import { QueryGateway } from "../src/Query.ts";
 import { ledgerReads } from "./query-observations.ts";
 
 const encodeJson = Schema.encodeSync(MessageJson);

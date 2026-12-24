@@ -1,10 +1,9 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
-import type { Route, WakeScanInput } from "@agent-bus/store/contract";
+import type { Pin, Route, WakeScanInput } from "@agent-bus/store/contract";
 import { HISTORY_DEADLINE } from "@agent-bus/store/contract";
 import { Effect } from "effect";
 import type { Ledger } from "../../../../../../../../src/Ledger.ts";
 import { expired } from "../../../../../../../../src/mailbox-deadline.ts";
-import type { Pin } from "../../../../../../../../src/Query.ts";
 import { pairedScan } from "../../../../model/policy";
 import type { MailboxReader } from "../../../../model/policy/mailbox-read.ts";
 import { MAILBOX_WINDOW } from "../../../../model/policy/mailbox-read.ts";

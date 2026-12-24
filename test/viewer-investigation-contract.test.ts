@@ -1,12 +1,12 @@
 // The pinned investigation's shared contract: which references are accepted, and how one bus
 // page is checked against its reference. Traversal across pages, the server procedure and the
 // real bus are covered where they are built.
+
 import { describe, expect, test } from "bun:test";
 import { HistoryArgs } from "@agent-bus/history-contract";
 import { Effect, Exit, Schema } from "effect";
 import { history } from "../services/bus/src/service/model/policy/catalogue.ts";
 import { projectInvestigationPage } from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
-import { QueryGateway } from "../src/Query.ts";
 import {
   checkReference,
   IDENTITY_FIELDS,
@@ -18,6 +18,7 @@ import {
   isSupportedContinuation,
   MAX_CONTINUATION_LENGTH,
 } from "../viewer/shared/public.ts";
+import { unavailableQueries } from "./query-observations.ts";
 
 const FAILED = "Public observation rejected";
 
@@ -161,7 +162,7 @@ describe("shared definition", () => {
     const exit = Effect.runSyncExit(
       history
         .invoke({ ...criteria, limit: INVESTIGATION_PAGE_SIZE }, {}, undefined)
-        .pipe(Effect.provide(QueryGateway.layerUnavailable))
+        .pipe(Effect.provide(unavailableQueries))
     );
     if (Exit.isSuccess(exit)) throw new Error("the stub gateway cannot succeed");
     return JSON.stringify(exit.cause).includes("Queries need the Fluree ledger.")

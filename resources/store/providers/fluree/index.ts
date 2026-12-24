@@ -3,9 +3,9 @@ import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 import { Ledger } from "../../../../src/Ledger.ts";
-import { QueryGateway } from "../../../../src/Query.ts";
 import type { ServeBinding } from "../../../../src/serve-binding.ts";
 import type { WakeScanHandler } from "../../contract.ts";
+import { QueryGateway } from "../../contract.ts";
 import { storeChanges, storeResource } from "../../runtime.ts";
 import { attachRequester, listenForEvidence, type WakeEvidence } from "./wake-evidence.ts";
 

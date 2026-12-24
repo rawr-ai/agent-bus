@@ -1,6 +1,7 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { OrientationId } from "@agent-bus/protocol/identity";
 import { MessageJson } from "@agent-bus/protocol/messages";
+import type { Pin } from "@agent-bus/store/contract";
 import { Effect, Option, Schema } from "effect";
 import {
   type GuardedAppend,
@@ -9,7 +10,6 @@ import {
   type PointQuery,
   validEntryId,
 } from "../../../../../../src/Ledger.ts";
-import type { Pin } from "../../../../../../src/Query.ts";
 import {
   type Designation,
   type DesignationResult,

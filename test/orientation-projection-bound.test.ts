@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InvalidQuery } from "@agent-bus/protocol/errors";
+import { QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Context, Effect, Layer } from "effect";
 import {
@@ -11,7 +12,6 @@ import {
   jsonBytes,
 } from "../services/bus/src/service/model/policy/orientation-rules.ts";
 import { Ledger } from "../src/Ledger.ts";
-import { QueryGateway } from "../src/Query.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { updateBulletin } from "./orientation.ts";

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, Presence } from "@agent-bus/protocol/messages";
 import type { WakeScanInput } from "@agent-bus/store/contract";
+import { type Pin } from "@agent-bus/store/contract";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
@@ -17,8 +18,8 @@ import { type HistoryKind, makeRequestSummary } from "../src/fluree-request-summ
 import { type Entry, Ledger, messageIri } from "../src/Ledger.ts";
 import { DeadlineLog } from "../src/mailbox-deadline.ts";
 import { mailboxFactOf } from "../src/mailbox-model.ts";
-import { type Pin, QueryGateway } from "../src/Query.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
+import { unavailableQueries } from "./query-observations.ts";
 
 const from = 3;
 const incarnation = "history-fixture";
@@ -949,7 +950,7 @@ const withAttentionBus = <A, E>(
   return Effect.flatMap(BusFixture, check).pipe(
     Effect.provide(layerBus(installation)),
     Effect.provideService(Ledger, ledger),
-    Effect.provide(QueryGateway.layerUnavailable)
+    Effect.provide(unavailableQueries)
   );
 };
 const attentionOwner = { address, session: "attention-owner" };

@@ -5,8 +5,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { LedgerError } from "@agent-bus/protocol/errors";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
 import { operationNames } from "@agent-bus/protocol/query";
+import { QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -18,9 +20,9 @@ import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { CATALOGUE_VERSION } from "../services/bus/src/service/model/policy/catalogue.ts";
+import { atCommit } from "../services/bus/src/service/model/policy/query-page.ts";
 import { READABLE_PREDICATES, runSparql } from "../services/bus/src/service/model/policy/sparql.ts";
 import { Ledger } from "../src/Ledger.ts";
-import { QueryGateway } from "../src/Query.ts";
 import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { boundary, chunked, padded, stallBeforeHeaders, stallMidBody } from "./fluree-boundary.ts";
@@ -1336,6 +1338,30 @@ describe("aggregates and peers", () => {
 });
 
 describe("snapshots and cursors", () => {
+  test("nested reads preserve the selected commit and overflow marker and reject a conflicting pin before dispatch", async () => {
+    const cut = { head: 4, incarnation: "genesis" };
+    const marker = new LedgerError({ message: "overflow" });
+    const calls: unknown[][] = [];
+    const gateway = QueryGateway.of({
+      ...ledgerReads(Effect.succeed(cut)),
+      jsonld: (...args) => Effect.sync(() => calls.push(args)),
+      sparql: () => Effect.die("unexpected SELECT"),
+    });
+    const page = atCommit(gateway, { cut, commit: "selected" });
+    const body = { select: ["?id"] };
+    await Effect.runPromise(page.jsonld(4, body, marker));
+    await Effect.runPromise(page.jsonld(4, body, marker, "selected"));
+    for (const read of [page.jsonld(3, body), page.jsonld(4, body, marker, "other")]) {
+      const error = await Effect.runPromise(Effect.flip(read));
+      expect(error.message).toBe("The requested commit changed during this query.");
+    }
+    expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      expect(call).toEqual([4, body, marker, "selected"]);
+      expect(call[2]).toBe(marker);
+    }
+  });
+
   test("a restored branch with the same genesis, height and message ids cannot supply page two", async () => {
     const fluree = await startFileFlureeServer();
     disposers.push(fluree.stop);

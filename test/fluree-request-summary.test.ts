@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { LedgerError } from "@agent-bus/protocol/errors";
+import { QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -15,7 +16,6 @@ import {
   withRequestOrigin,
 } from "../src/fluree-request-summary.ts";
 import { Ledger } from "../src/Ledger.ts";
-import { QueryGateway } from "../src/Query.ts";
 import { layerBus } from "./bus-fixture.ts";
 import { ledgerReads } from "./query-observations.ts";
 import * as Serve from "./serve.ts";

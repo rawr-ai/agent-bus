@@ -61,6 +61,7 @@ try {
   const workspaces = [
     "services/viewer",
     "resources/pages",
+    "resources/store",
     "packages/history-contract",
     "packages/protocol",
   ];
@@ -153,6 +154,12 @@ try {
   await expectRun("protocol change invalidates and fails units", unitTarget, "fail");
   await Bun.write(protocolPath, protocol);
   await expectRun("restored protocol reuses the prior unit result", unitTarget, "hit");
+  const gatewayPath = join(sandbox, "resources/store/contract.ts");
+  const gateway = await Bun.file(gatewayPath).text();
+  await Bun.write(gatewayPath, gateway + '\nthrow new Error("synthetic gateway falsifier");\n');
+  await expectRun("store gateway changes invalidate and fail viewer units", unitTarget, "fail");
+  await Bun.write(gatewayPath, gateway);
+  await expectRun("restored gateway reuses prior viewer units", unitTarget, "hit");
   const projectionPath = join(
     sandbox,
     "services/viewer/src/service/modules/observations/model/policy/projection.ts"

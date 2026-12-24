@@ -5,8 +5,8 @@ import {
   type OrientRequest,
 } from "@agent-bus/protocol/orientation";
 import { MAX_ENVELOPE_BYTES } from "@agent-bus/protocol/query";
+import { QueryGateway } from "@agent-bus/store/contract";
 import { Clock, Effect, Schema, type Semaphore } from "effect";
-import { atCommit, QueryGateway } from "../../../../../../src/Query.ts";
 import {
   CATALOGUE_VERSION,
   initialCut,
@@ -17,6 +17,7 @@ import {
 } from "./catalogue.ts";
 import { bulletinView, jsonBytes } from "./orientation-rules";
 import { DAMAGE_MESSAGE, OrientationRecords } from "./orientation-store";
+import { atCommit } from "./query-page";
 
 const Candidates = Schema.Array(
   Schema.Struct({ id: Schema.String, name: Schema.String, revision: Schema.String })

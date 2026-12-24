@@ -10,7 +10,6 @@ kind = "directory"
 mode = "closed"
 required = [
   "Ledger.ts",
-  "Query.ts",
   "bin.ts",
   "claude.ts",
   "client.ts",
