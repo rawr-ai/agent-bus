@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { LedgerError } from "@agent-bus/protocol/errors";
 import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { orient } from "../services/bus/src/service/model/policy";
@@ -7,7 +8,6 @@ import {
   scopeIri,
   witnessIri,
 } from "../services/bus/src/service/model/policy/orientation-store.ts";
-import { LedgerError } from "../src/domain.ts";
 import { messageIri } from "../src/Ledger.ts";
 import {
   BULLETIN_BODY_BYTES,

@@ -1,6 +1,8 @@
 // Search's kept rankings, over a stub gateway whose scores move on every evaluation: the
 // Fluree behaviour that let offset pages repeat or omit matches, made certain.
 import { expect, test } from "bun:test";
+import { LedgerError } from "@agent-bus/protocol/errors";
+import { Message, MessageJson } from "@agent-bus/protocol/messages";
 import {
   Clock,
   Deferred,
@@ -27,7 +29,6 @@ import {
   RankedSelections,
   make as selectionStore,
 } from "../services/bus/src/service/model/policy/ranked-selections.ts";
-import { LedgerError, Message, MessageJson } from "../src/domain.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { ledgerReads } from "./query-observations.ts";
 

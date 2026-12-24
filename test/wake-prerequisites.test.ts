@@ -1,13 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { Runtime } from "@agent-bus/protocol/identity";
+import { Message, Presence, type WakeStanding } from "@agent-bus/protocol/messages";
 import {
-  lackingWake,
   latestPresences,
-  Message,
-  Presence,
-  Runtime,
-  type WakeStanding,
   wakeStanding,
-} from "../src/domain.ts";
+} from "../services/bus/src/service/model/policy/subscriptions.ts";
+import { lackingWake } from "../services/bus/src/service/modules/messaging/model/policy/wake-notice.ts";
 
 /** The rule as literal rows: runtime, installation recorded, Codex thread recorded → standing. */
 const table: ReadonlyArray<readonly [Runtime, boolean, boolean, WakeStanding]> = [

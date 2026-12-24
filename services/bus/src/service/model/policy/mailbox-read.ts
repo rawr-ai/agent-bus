@@ -1,13 +1,6 @@
 import type { AddressPermits } from "@agent-bus/coordination/contract";
+import { LedgerError, type NotJoined, type NotOwner } from "@agent-bus/protocol/errors";
 import { Effect } from "effect";
-import {
-  isFor,
-  LedgerError,
-  type NotJoined,
-  type NotOwner,
-  runOf,
-  type Subscriber,
-} from "../../../../../../src/domain.ts";
 import {
   type Entry,
   type Ledger,
@@ -16,6 +9,7 @@ import {
   messageIri,
 } from "../../../../../../src/Ledger.ts";
 import type { Pin } from "../../../../../../src/Query.ts";
+import { isFor, runOf, type Subscriber } from "./subscriptions";
 
 /** Windows begin at the reader's actual position, including on tail replay. */
 export const MAILBOX_WINDOW = 500;

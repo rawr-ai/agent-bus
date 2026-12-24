@@ -6,6 +6,8 @@
 // Fluree server (test/fluree-server.ts), never the adapter's Ledger method names.
 import { describe, expect, test } from "bun:test";
 import { hostname } from "node:os";
+import { LedgerError } from "@agent-bus/protocol/errors";
+import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -17,7 +19,6 @@ import {
   peers,
 } from "../services/bus/src/service/model/policy/catalogue.ts";
 import { scopeIri } from "../services/bus/src/service/model/policy/orientation-store.ts";
-import { LedgerError, Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import * as Ledger from "../src/Ledger.ts";
 import { messageIri } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";

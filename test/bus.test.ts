@@ -12,6 +12,8 @@ import {
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { LedgerError } from "@agent-bus/protocol/errors";
+import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Clock, Deferred, Duration, Effect, Fiber, Layer, Logger, Option, Schema } from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
@@ -36,7 +38,6 @@ import {
 import { claudeWake, formatWake } from "../src/claude.ts";
 import * as Client from "../src/client.ts";
 import { appServerQueue, daemonBorrower, startDaemon } from "../src/codex.ts";
-import { LedgerError, Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import * as Ledger from "../src/Ledger.ts";
 import * as Mcp from "../src/mcp-tools.ts";
 import { QueryGateway } from "../src/Query.ts";
@@ -831,6 +832,58 @@ describe("fluree ledger", () => {
         (await fluree()).layer
       )
     ));
+});
+
+test("stored renewals and confirmed replies retain their exact message fields", () => {
+  // Keep these fixtures independent of the encoder so field loss and byte changes are visible.
+  const stored = [
+    {
+      id: "0190d546-8480-7000-8000-000000000011",
+      ts: "2026-01-01T00:00:00.000Z",
+      from: "fixture/a",
+      to: ["*"],
+      kind: "presence",
+      body: "fixture/a joined",
+      origin: {
+        host: "example",
+        cwd: "/fixture",
+        repo: "project",
+        branch: "main",
+      },
+      presence: {
+        runtime: "codex",
+        status: "joined",
+        topics: ["alpha"],
+        session: "original",
+        installation: "test-site",
+        rejoinOf: "0190d546-8480-7000-8000-000000000010",
+        codexThreadId: "original",
+        associations: [
+          {
+            directory: "project",
+            concerns: ["alerts"],
+          },
+        ],
+      },
+    },
+    {
+      id: "0190d546-8480-7000-8000-000000000012",
+      ts: "2026-01-01T00:00:00.000Z",
+      from: "fixture/a",
+      to: ["#alpha"],
+      kind: "message",
+      subject: "status",
+      body: "café",
+      replyTo: "0190d546-8480-7000-8000-000000000011",
+      pierce: ["fixture/b"],
+    },
+  ];
+  const decode = Schema.decodeUnknownSync(MessageJson);
+  const encode = Schema.encodeSync(MessageJson);
+  for (const entry of stored) {
+    const json = JSON.stringify(entry);
+    expect(encode(decode(json))).toBe(json);
+  }
 });
 
 describe("codex delivery routing", () => {

@@ -6,7 +6,6 @@ import {
   timeLimit,
 } from "@agent-bus/native/contract";
 import { Clock, Duration, Effect } from "effect";
-import { runOf, type Subscriber } from "../../../../../../../../src/domain.ts";
 import { type Ledger, NativePresenceRead } from "../../../../../../../../src/Ledger.ts";
 import {
   FIRST_RETRY,
@@ -19,6 +18,7 @@ import {
   UNREAD_WARNING_AGE,
 } from "../../../../../../../../src/timing.ts";
 import type { Ownership } from "../../../../model/policy";
+import { runOf, type Subscriber } from "../../../../model/policy/subscriptions";
 import type { Coverage, CoverageSince, NativeDelivery, WakePending } from "./delivery";
 
 /** Keep this first sentence stable: an older nudge may still be waiting across a deploy. */

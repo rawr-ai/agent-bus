@@ -1,5 +1,7 @@
+import { ACTIVITY_REASONS, MuteScope } from "@agent-bus/protocol/activity";
+import { Association, Runtime } from "@agent-bus/protocol/identity";
+import { RecipientStanding } from "@agent-bus/protocol/messages";
 import { Schema } from "effect";
-import { ACTIVITY_REASONS, Association, MuteScope, RecipientStanding, Runtime } from "./domain.ts";
 import { NextReadId } from "./mailbox-contract.ts";
 import {
   MAX_INDEXED_FIELD_BYTES,

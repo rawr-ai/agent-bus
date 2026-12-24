@@ -1,5 +1,6 @@
+import type { InvalidQuery, LedgerError } from "@agent-bus/protocol/errors";
+import type { Message } from "@agent-bus/protocol/messages";
 import { Context, type Effect } from "effect";
-import type { InvalidQuery, LedgerError, Message } from "../../../../../../src/domain.ts";
 import type {
   BulletinRecord,
   BulletinScope,

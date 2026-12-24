@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { Message, Presence } from "@agent-bus/protocol/messages";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -21,7 +22,6 @@ import {
   scopeIri,
   witnessIri,
 } from "../services/bus/src/service/model/policy/orientation-store.ts";
-import { Message, Presence } from "../src/domain.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import { canonicalJson } from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";

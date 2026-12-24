@@ -164,7 +164,7 @@ The ownership marker records when the successor rule began. The writer checks th
 
 ### How an entry is stored
 
-Every entry (`src/domain.ts`) has:
+The [message schema](../../packages/protocol/src/messages.ts) defines these entry fields.
 - a time-ordered UUIDv7 `id` and an ISO `ts`;
 - `from`, `to` and `kind` (message or presence);
 - an optional `subject`, and a `body`;

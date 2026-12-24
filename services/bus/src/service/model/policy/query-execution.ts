@@ -1,5 +1,5 @@
+import { InvalidQuery, LedgerError, QueryCapacity } from "@agent-bus/protocol/errors";
 import { Effect, type Semaphore } from "effect";
-import { InvalidQuery, LedgerError, QueryCapacity } from "../../../../../../src/domain.ts";
 import { withRequestOrigin } from "../../../../../../src/fluree-request-summary.ts";
 import { conversationMessage } from "../../../../../../src/message-carrier.ts";
 import { QueryGateway } from "../../../../../../src/Query.ts";

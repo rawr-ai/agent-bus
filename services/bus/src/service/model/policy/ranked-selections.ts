@@ -1,5 +1,5 @@
+import { QueryCapacity } from "@agent-bus/protocol/errors";
 import { Clock, Context, Effect, Option } from "effect";
-import { QueryCapacity } from "../../../../../../src/domain.ts";
 
 /**
  * Ranked search's selections. Fluree scores full text from statistics that a pinned `t` does not

@@ -1,5 +1,5 @@
+import { Message } from "@agent-bus/protocol/messages";
 import { Schema } from "effect";
-import { Message } from "./domain.ts";
 
 export const Address = Schema.String.annotate({
   description:

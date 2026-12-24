@@ -10,12 +10,12 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime, Option } from "effect";
 import { TestClock } from "effect/testing";
+import { activityAt, type Standing } from "../services/bus/src/service/model/policy/activity.ts";
 import {
   mailboxOperations,
   makeMailboxReader,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import type { Holds } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
-import { activityAt, type Standing } from "../src/domain.ts";
 import * as Ledger from "../src/Ledger.ts";
 import {
   act,

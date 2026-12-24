@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { run as runWriter } from "@agent-bus/app/server";
 import { bindWakeEvidence, busService, contract } from "@agent-bus/bus/client";
+import { LedgerError } from "@agent-bus/protocol/errors";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "@habitat-ai/sdk/app";
 import { defineServerLocalPlugin, useService } from "@habitat-ai/sdk/plugins/server/local";
@@ -28,7 +29,6 @@ import { attachRequester } from "../resources/store/providers/fluree/wake-eviden
 import { storeChanges, storeResource } from "../resources/store/runtime.ts";
 import { modernHttp } from "../scripts/private-modern-http.ts";
 import { formatNudge } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
-import { LedgerError } from "../src/domain.ts";
 import { RequestOrigin } from "../src/fluree-request-summary.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { AckInput, AckResult } from "../src/mailbox-contract.ts";

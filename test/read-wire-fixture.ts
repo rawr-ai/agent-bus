@@ -1,4 +1,4 @@
-import type { Message } from "../src/domain.ts";
+import type { Message } from "@agent-bus/protocol/messages";
 
 // The sealed predecessor (69e4382677ee) counted this full public row, not the
 // candidate's default inbox projection. Do not import production renderers here.

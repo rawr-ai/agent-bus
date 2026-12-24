@@ -1,9 +1,9 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, lstatSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { LedgerError } from "@agent-bus/protocol/errors";
 import { HISTORY_DEADLINE } from "@agent-bus/store/contract";
 import { Effect, Schema, type Scope, Semaphore } from "effect";
-import { LedgerError } from "../../../../src/domain.ts";
 import { Ledger } from "../../../../src/Ledger.ts";
 import { readPrivateInstallationRecord } from "../../../../src/mailbox-bootstrap.ts";
 import type { ServeBinding } from "../../../../src/serve-binding.ts";

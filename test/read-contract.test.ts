@@ -5,14 +5,15 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, truncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Message, Presence } from "@agent-bus/protocol/messages";
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Result, Stream } from "effect";
 import { TestClock } from "effect/testing";
+import { runOf } from "../services/bus/src/service/model/policy/subscriptions.ts";
 import {
   type AckInput,
   makeMailboxReader,
   type ReadOutcome,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import { Message, Presence, runOf } from "../src/domain.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { type MailboxAck, mailboxServedDigest, mailboxTopicsDigest } from "../src/mailbox-model.ts";
 import { EMPTY_READ_RESULT_BYTES } from "../src/message-carrier.ts";

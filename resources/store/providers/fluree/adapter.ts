@@ -1,7 +1,7 @@
+import { LedgerError } from "@agent-bus/protocol/errors";
 import { Context, Effect, Layer, Option, Schedule, Schema, Stream } from "effect";
 import { Sse } from "effect/encoding";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import { LedgerError } from "../../../../src/domain.ts";
 import {
   type HistoryKind,
   type RequestKind,

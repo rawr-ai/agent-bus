@@ -34,6 +34,7 @@
  * run killed before its cleanup still stops it ([supervised](../test/supervised.ts)).
  */
 import { layerFluree } from "@agent-bus/app/ledger";
+import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
 import type { FlureeConfig } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Fiber, Layer, Schema } from "effect";
@@ -43,7 +44,6 @@ import * as Catalogue from "../services/bus/src/service/model/policy/catalogue.t
 import { incompleteMailbox } from "../services/bus/src/service/model/policy/mailbox-read.ts";
 import * as Selections from "../services/bus/src/service/model/policy/ranked-selections.ts";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { storable } from "../src/message-carrier.ts";
 import type { QueryGateway } from "../src/Query.ts";

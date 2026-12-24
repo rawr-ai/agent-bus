@@ -58,6 +58,12 @@ try {
       name
     )
   );
+  const workspaces = [
+    "services/viewer",
+    "resources/pages",
+    "packages/history-contract",
+    "packages/protocol",
+  ];
   for (const name of [
     ...rootFiles,
     "src",
@@ -65,10 +71,8 @@ try {
     "apps/viewer",
     "plugins/web/app/viewer",
     "plugins/server/internal/viewer",
-    "services/viewer",
     "services/bus",
-    "packages/history-contract",
-    "resources/pages",
+    ...workspaces,
     "test",
     "tests",
     "scripts",
@@ -88,7 +92,7 @@ try {
     if (name === "@agent-bus" || (name.startsWith(".") && name !== ".bin")) continue;
     await symlink(join(source, "node_modules", name), join(modules, name), "dir");
   }
-  for (const workspace of ["services/viewer", "resources/pages", "packages/history-contract"]) {
+  for (const workspace of workspaces) {
     await symlink(
       join(sandbox, workspace),
       join(modules, "@agent-bus", basename(workspace)),
@@ -143,6 +147,12 @@ try {
   await Bun.write(schemaPath, schema);
   await Bun.write(argsPath, `${args}\n// shared arguments unit sentinel\n`);
   await expectRun("shared history args invalidate units", unitTarget, "miss");
+  const protocolPath = join(sandbox, "packages/protocol/src/messages.ts");
+  const protocol = await Bun.file(protocolPath).text();
+  await Bun.write(protocolPath, protocol + '\nthrow new Error("synthetic protocol falsifier");\n');
+  await expectRun("protocol change invalidates and fails units", unitTarget, "fail");
+  await Bun.write(protocolPath, protocol);
+  await expectRun("restored protocol reuses the prior unit result", unitTarget, "hit");
   const projectionPath = join(
     sandbox,
     "services/viewer/src/service/modules/observations/model/policy/projection.ts"

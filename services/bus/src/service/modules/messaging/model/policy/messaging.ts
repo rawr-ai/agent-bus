@@ -1,6 +1,6 @@
 import type { AddressPermits } from "@agent-bus/coordination/contract";
+import type { Origin } from "@agent-bus/protocol/messages";
 import type { Effect } from "effect";
-import type { Origin } from "../../../../../../../../src/domain.ts";
 import type { Ledger } from "../../../../../../../../src/Ledger.ts";
 import { MAX_STORED_ENTRY_BYTES } from "../../../../../../../../src/message-carrier.ts";
 import type { Ownership, StandingPolicy } from "../../../../model/policy";

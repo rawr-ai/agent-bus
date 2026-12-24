@@ -1,5 +1,6 @@
+import { LedgerError } from "@agent-bus/protocol/errors";
+import { type Message, MessageJson } from "@agent-bus/protocol/messages";
 import { Effect, Schema } from "effect";
-import { LedgerError, type Message, MessageJson } from "../../../../../../src/domain.ts";
 import { messageIri } from "../../../../../../src/Ledger.ts";
 import { storable } from "../../../../../../src/message-carrier.ts";
 

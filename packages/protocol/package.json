@@ -1,0 +1,14 @@
+{
+  "name": "@agent-bus/protocol",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./activity": "./src/activity.ts",
+    "./errors": "./src/errors.ts",
+    "./identity": "./src/identity.ts",
+    "./messages": "./src/messages.ts"
+  },
+  "dependencies": {
+    "effect": "4.2.2"
+  }
+}

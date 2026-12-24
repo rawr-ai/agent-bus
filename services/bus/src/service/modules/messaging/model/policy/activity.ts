@@ -1,27 +1,27 @@
 import type { AddressPermits } from "@agent-bus/coordination/contract";
-import { Effect, Option, Schema } from "effect";
 import {
-  type Activity,
   type ActivityReason,
   ActivityValue,
   type AddressCommand,
-  AddressCommandJson,
-  activityAt,
-  foldStanding,
-  InvalidQuery,
   type MuteScope,
-  NotJoined,
-  NotOwner,
-  needsScan,
-  normalizeMutes,
-  runOf,
-  type Standing,
-  validSession,
-} from "../../../../../../../../src/domain.ts";
+} from "@agent-bus/protocol/activity";
+import { InvalidQuery, NotJoined, NotOwner } from "@agent-bus/protocol/errors";
+import { validSession } from "@agent-bus/protocol/identity";
+import { Effect, Option, Schema } from "effect";
 import type { CommandRead, Ledger } from "../../../../../../../../src/Ledger.ts";
 import { canonicalJson } from "../../../../../../../../src/orientation-model.ts";
 import type { Pin } from "../../../../../../../../src/Query.ts";
 import type { Ownership } from "../../../../model/policy";
+import {
+  type Activity,
+  AddressCommandJson,
+  activityAt,
+  foldStanding,
+  needsScan,
+  type Standing,
+} from "../../../../model/policy/activity";
+import { runOf } from "../../../../model/policy/subscriptions";
+import { normalizeMutes } from "./mutes";
 
 /** An owner's change of its address's activity, mutes or both: one written command. */
 export interface ActivityInput {

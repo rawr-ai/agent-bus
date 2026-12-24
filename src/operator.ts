@@ -2,9 +2,9 @@ import { join } from "node:path";
 import { admit } from "@agent-bus/app/cli";
 import { fluree } from "@agent-bus/app/ledger";
 import { run } from "@agent-bus/app/server";
+import { LedgerError } from "@agent-bus/protocol/errors";
 import { Effect, FileSystem, Layer, Option } from "effect";
 import { HttpClient } from "effect/http";
-import { LedgerError } from "./domain.ts";
 import { makeRequestSummary } from "./fluree-request-summary.ts";
 import { InstallationError } from "./installation.ts";
 import {

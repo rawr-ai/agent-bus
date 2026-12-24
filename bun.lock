@@ -11,6 +11,7 @@
         "@agent-bus/history-contract": "workspace:*",
         "@agent-bus/pages": "workspace:*",
         "@agent-bus/private-peer": "workspace:*",
+        "@agent-bus/protocol": "workspace:*",
         "@agent-bus/store": "workspace:*",
         "@agent-bus/viewer": "workspace:*",
         "@effect/platform-bun": "4.2.2",
@@ -54,6 +55,7 @@
         "@agent-bus/native": "workspace:*",
         "@agent-bus/plugin-installation": "workspace:*",
         "@agent-bus/plugin-participant": "workspace:*",
+        "@agent-bus/protocol": "workspace:*",
         "@agent-bus/store": "workspace:*",
         "@agent-bus/upstream": "workspace:*",
         "@habitat-ai/sdk": "0.26.3",
@@ -81,6 +83,12 @@
     },
     "packages/history-contract": {
       "name": "@agent-bus/history-contract",
+      "dependencies": {
+        "effect": "4.2.2",
+      },
+    },
+    "packages/protocol": {
+      "name": "@agent-bus/protocol",
       "dependencies": {
         "effect": "4.2.2",
       },
@@ -129,6 +137,7 @@
     "resources/installation": {
       "name": "@agent-bus/installation-files",
       "dependencies": {
+        "@agent-bus/protocol": "workspace:*",
         "@agent-bus/store": "workspace:*",
         "@habitat-ai/sdk": "0.26.3",
         "effect": "4.2.2",
@@ -137,6 +146,7 @@
     "resources/native": {
       "name": "@agent-bus/native",
       "dependencies": {
+        "@agent-bus/protocol": "workspace:*",
         "@habitat-ai/sdk": "0.26.3",
         "effect": "4.2.2",
       },
@@ -151,6 +161,7 @@
     "resources/store": {
       "name": "@agent-bus/store",
       "dependencies": {
+        "@agent-bus/protocol": "workspace:*",
         "@habitat-ai/sdk": "0.26.3",
         "effect": "4.2.2",
       },
@@ -158,6 +169,7 @@
     "resources/upstream": {
       "name": "@agent-bus/upstream",
       "dependencies": {
+        "@agent-bus/protocol": "workspace:*",
         "@habitat-ai/sdk": "0.26.3",
         "effect": "4.2.2",
       },
@@ -175,6 +187,7 @@
         "@agent-bus/coordination": "workspace:*",
         "@agent-bus/history-contract": "workspace:*",
         "@agent-bus/native": "workspace:*",
+        "@agent-bus/protocol": "workspace:*",
         "@agent-bus/store": "workspace:*",
         "@habitat-ai/sdk": "0.26.3",
         "@orpc/client": "2.0.0-beta.54",
@@ -202,6 +215,7 @@
     "services/participant": {
       "name": "@agent-bus/participant",
       "dependencies": {
+        "@agent-bus/protocol": "workspace:*",
         "@agent-bus/upstream": "workspace:*",
         "@habitat-ai/sdk": "0.26.3",
         "@orpc/client": "2.0.0-beta.54",
@@ -262,6 +276,8 @@
     "@agent-bus/plugin-participant": ["@agent-bus/plugin-participant@workspace:plugins/cli/topics/bus"],
 
     "@agent-bus/private-peer": ["@agent-bus/private-peer@workspace:apps/private-peer"],
+
+    "@agent-bus/protocol": ["@agent-bus/protocol@workspace:packages/protocol"],
 
     "@agent-bus/store": ["@agent-bus/store@workspace:resources/store"],
 

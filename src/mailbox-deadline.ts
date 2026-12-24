@@ -1,5 +1,5 @@
+import { LedgerError } from "@agent-bus/protocol/errors";
 import { Context, Effect } from "effect";
-import { LedgerError } from "./domain.ts";
 import { RequestOrigin } from "./fluree-request-summary.ts";
 
 export const deadlineStages = [

@@ -1,25 +1,21 @@
 import type { AddressPermits } from "@agent-bus/coordination/contract";
-import { Effect, Schema } from "effect";
 import {
-  type Association,
-  Association as AssociationSchema,
-  canonicalAssociations,
   InvalidAssociations,
   InvalidQuery,
   InvalidTopics,
   LedgerError,
-  latestPresences,
-  MAX_ASSOCIATED_ADDRESS_BYTES,
-  MAX_ASSOCIATION_BYTES,
-  Message,
   NotOwner,
-  type Origin,
-  Presence,
+} from "@agent-bus/protocol/errors";
+import {
+  type Association,
+  Association as AssociationSchema,
+  canonicalAssociations,
   type Runtime,
-  type Subscriber,
   topicName,
   validSession,
-} from "../../../../../../../../src/domain.ts";
+} from "@agent-bus/protocol/identity";
+import { Message, type Origin, Presence } from "@agent-bus/protocol/messages";
+import { Effect, Schema } from "effect";
 import type { Ledger } from "../../../../../../../../src/Ledger.ts";
 import {
   canStartVacancy,
@@ -35,6 +31,12 @@ import {
 } from "../../../../../../../../src/message-carrier.ts";
 import { MAX_ENVELOPE_BYTES } from "../../../../../../../../src/query-contract.ts";
 import type { Ownership } from "../../../../model/policy";
+import {
+  latestPresences,
+  MAX_ASSOCIATED_ADDRESS_BYTES,
+  MAX_ASSOCIATION_BYTES,
+  type Subscriber,
+} from "../../../../model/policy/subscriptions";
 import { orientationFallback } from "./orientation";
 
 export interface JoinInput {

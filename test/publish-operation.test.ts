@@ -9,6 +9,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Message } from "@agent-bus/protocol/messages";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Deferred, Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -18,7 +19,6 @@ import type {
   Posted,
   PublishInput,
 } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
-import { Message } from "../src/domain.ts";
 import { type Admission, type EntryRead, Ledger } from "../src/Ledger.ts";
 import {
   MAX_ENTRY_CARRIER_BYTES,

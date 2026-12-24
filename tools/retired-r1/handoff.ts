@@ -5,11 +5,11 @@ import { link, lstat, open, realpath, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { LedgerError } from "@agent-bus/protocol/errors";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { cursorWriterIsStopped } from "../../src/cursor-quiescence.ts";
-import { LedgerError } from "../../src/domain.ts";
 import { loadInstallation } from "../../src/installation.ts";
 import { Ledger } from "../../src/Ledger.ts";
 import {

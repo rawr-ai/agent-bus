@@ -63,7 +63,7 @@ export type PublicMessage = typeof PublicMessageSchema.Type;
 export const ACTIVITIES = ["active", "inactive", "unknown"] as const;
 export const ACTIVITY_REASONS = ["damaged-mail", "incomplete-scan"] as const;
 
-// The serve's mute scopes (src/domain.ts MuteScope); ids are checked for shape only, since the
+// The serve's mute scopes (@agent-bus/protocol/activity MuteScope); ids are checked for shape only, since the
 // serve already checked them.
 export const PublicMuteSchema = Schema.Union([
   Schema.Struct({ scope: Schema.Literal("programme") }),

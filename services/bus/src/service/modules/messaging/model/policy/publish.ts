@@ -1,20 +1,14 @@
 import type { AddressPermits } from "@agent-bus/coordination/contract";
-import { Effect, Option } from "effect";
 import {
   InvalidQuery,
-  isFor,
   LedgerError,
-  lackingWake,
-  latestPresences,
-  Message,
   NotJoined,
   NotOwner,
-  type Origin,
   type PresenceConflict,
-  type RecipientStanding,
-  type Subscriber,
-  validSession,
-} from "../../../../../../../../src/domain.ts";
+} from "@agent-bus/protocol/errors";
+import { validSession } from "@agent-bus/protocol/identity";
+import { Message, type Origin, type RecipientStanding } from "@agent-bus/protocol/messages";
+import { Effect, Option } from "effect";
 import { type Ledger, validEntryId } from "../../../../../../../../src/Ledger.ts";
 import {
   admitEntry,
@@ -23,6 +17,8 @@ import {
 } from "../../../../../../../../src/message-carrier.ts";
 import { canonicalJson } from "../../../../../../../../src/orientation-model.ts";
 import type { Ownership, StandingPolicy } from "../../../../model/policy";
+import { isFor, latestPresences, type Subscriber } from "../../../../model/policy/subscriptions";
+import { lackingWake } from "./wake-notice";
 
 export interface PublishInput {
   readonly from: string;

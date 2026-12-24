@@ -1,6 +1,6 @@
+import type { Runtime } from "@agent-bus/protocol/identity";
 import type { Effect } from "effect";
 import type { BusCallError, Sent } from "../../src/client.ts";
-import type { Runtime } from "../../src/domain.ts";
 import type { OrientationResult, OrientRequest } from "../../src/orientation-model.ts";
 import type { Joined, JoinInput, PublishInput } from "../../src/participant-operations-contract.ts";
 import type { Peers } from "../../src/query-contract.ts";

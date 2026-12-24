@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "@agent-bus/protocol"
+ownerProject = "@agent-bus/protocol"
+blueprint = "package"
+blueprintVersion = 1
+
+[roots]
+project = "packages/protocol"
+
+[selections]

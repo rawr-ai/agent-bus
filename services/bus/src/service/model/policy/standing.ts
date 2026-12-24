@@ -1,17 +1,12 @@
+import { type MuteScope } from "@agent-bus/protocol/activity";
+import { topicName } from "@agent-bus/protocol/identity";
+import { type Message } from "@agent-bus/protocol/messages";
 import { Effect } from "effect";
-import {
-  activityAt,
-  ambientRoutes,
-  foldStanding,
-  type Message,
-  type MuteScope,
-  needsScan,
-  type Subscriber,
-  topicName,
-} from "../../../../../../src/domain.ts";
 import type { Ledger } from "../../../../../../src/Ledger.ts";
 import type { Pin } from "../../../../../../src/Query.ts";
+import { activityAt, foldStanding, needsScan } from "./activity";
 import type { OrientationStore } from "./orientation-store";
+import { ambientRoutes, type Subscriber } from "./subscriptions";
 
 /** Concern topics by directory id at one commit; undefined where the designation is unreadable. */
 type Concerns = Map<

@@ -1,12 +1,13 @@
 import type { AddressPermits } from "@agent-bus/coordination/contract";
+import type { Message } from "@agent-bus/protocol/messages";
 import { Effect, Option } from "effect";
-import type { Message, Subscriber } from "../../../../../../src/domain.ts";
 import type { Ledger } from "../../../../../../src/Ledger.ts";
 import type { Pin } from "../../../../../../src/Query.ts";
 import type { WakeCoverage } from "../../../../../../src/wake-observation.ts";
 import type { makeMailboxAccess } from "./mailbox-access";
 import type { Ownership } from "./ownership";
 import type { StandingPolicy } from "./standing";
+import type { Subscriber } from "./subscriptions";
 
 type Coverage = Pick<WakeCoverage, "rung" | "cursor">;
 type WakeMessage = Pick<Message, "id" | "to" | "pierce">;

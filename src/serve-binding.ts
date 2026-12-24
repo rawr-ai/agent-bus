@@ -1,8 +1,8 @@
 import { constants } from "node:fs";
 import { link, lstat, mkdtemp, open, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { LedgerError } from "@agent-bus/protocol/errors";
 import { Effect, Schema } from "effect";
-import { LedgerError } from "./domain.ts";
 import { Ledger } from "./Ledger.ts";
 import {
   type MailboxBootstrapTarget,

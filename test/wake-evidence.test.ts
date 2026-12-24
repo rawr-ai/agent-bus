@@ -13,13 +13,13 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { bindWakeEvidence } from "@agent-bus/bus/client";
+import { Message } from "@agent-bus/protocol/messages";
 import type { WakeScanInput } from "@agent-bus/store/contract";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
 import {
   attachRequester,
   listenForEvidence,
 } from "../resources/store/providers/fluree/wake-evidence.ts";
-import { Message } from "../src/domain.ts";
 import { Ledger, type LocatedSlice, messageIri } from "../src/Ledger.ts";
 import type { ServeBinding } from "../src/serve-binding.ts";
 

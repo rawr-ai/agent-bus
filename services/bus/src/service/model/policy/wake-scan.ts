@@ -1,6 +1,7 @@
+import { LedgerError } from "@agent-bus/protocol/errors";
+import { Presence } from "@agent-bus/protocol/messages";
 import type { WakeScanInput, WakeScanResult } from "@agent-bus/store/contract";
 import { Effect } from "effect";
-import { LedgerError, Presence } from "../../../../../../src/domain.ts";
 import { messageIri, validEntryId } from "../../../../../../src/Ledger.ts";
 import {
   incompleteMailbox,

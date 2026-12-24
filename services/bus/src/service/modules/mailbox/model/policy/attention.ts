@@ -1,13 +1,8 @@
+import { InvalidQuery, LedgerError } from "@agent-bus/protocol/errors";
+import { type Message } from "@agent-bus/protocol/messages";
 import type { Route } from "@agent-bus/store/contract";
 import { HISTORY_DEADLINE } from "@agent-bus/store/contract";
 import { Effect } from "effect";
-import {
-  InvalidQuery,
-  isFor,
-  LedgerError,
-  type Message,
-  type Subscriber,
-} from "../../../../../../../../src/domain.ts";
 import { type Entry, type LocatedSlice, messageIri } from "../../../../../../../../src/Ledger.ts";
 import { ATTENTION_BYTES, ATTENTION_ITEMS } from "../../../../../../../../src/mailbox-contract.ts";
 import { expired } from "../../../../../../../../src/mailbox-deadline.ts";
@@ -19,6 +14,7 @@ import {
   type MailboxReader,
   readMailboxSlice,
 } from "../../../../model/policy/mailbox-read.ts";
+import { isFor, type Subscriber } from "../../../../model/policy/subscriptions";
 
 interface Item {
   readonly reason: "direct" | "pierce";

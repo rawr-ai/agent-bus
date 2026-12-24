@@ -1,5 +1,6 @@
+import { LedgerError } from "@agent-bus/protocol/errors";
+import { type Message } from "@agent-bus/protocol/messages";
 import { Effect, Schema } from "effect";
-import { LedgerError, type Message } from "../../../../../../src/domain.ts";
 import { type LocatedSlice, messageIri } from "../../../../../../src/Ledger.ts";
 import type { LocatedPresence } from "../../model/policy/activity-read";
 import { assertions } from "./mailbox-projections";

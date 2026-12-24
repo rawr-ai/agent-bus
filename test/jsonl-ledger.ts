@@ -1,13 +1,11 @@
+import { LedgerError } from "@agent-bus/protocol/errors";
+import { type Message, MessageJson } from "@agent-bus/protocol/messages";
+import { type DirectScan, type Logged } from "@agent-bus/store/contract";
 import { Effect, FileSystem, Layer, Option, Path, Schema, Semaphore, Stream } from "effect";
 import {
   AddressCommandJson,
-  type DirectScan,
-  LedgerError,
-  type Logged,
-  type Message,
-  MessageJson,
   qualifies,
-} from "../src/domain.ts";
+} from "../services/bus/src/service/model/policy/activity.ts";
 import {
   type Admission,
   type CommandRead,

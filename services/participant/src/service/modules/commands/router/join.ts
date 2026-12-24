@@ -1,6 +1,6 @@
+import { Association } from "@agent-bus/protocol/identity";
 import { Effect, Schema } from "effect";
 import * as Client from "../../../../../../../src/client.ts";
-import { Association } from "../../../../../../../src/domain.ts";
 import { module } from "../module";
 
 const associationsJson = Schema.fromJsonString(Schema.Array(Association));

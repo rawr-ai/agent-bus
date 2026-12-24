@@ -1,5 +1,7 @@
+import { LedgerError } from "@agent-bus/protocol/errors";
+import { OrientationId } from "@agent-bus/protocol/identity";
+import { MessageJson } from "@agent-bus/protocol/messages";
 import { Effect, Option, Schema } from "effect";
-import { LedgerError, MessageJson, OrientationId } from "../../../../../../src/domain.ts";
 import {
   type GuardedAppend,
   type Ledger,

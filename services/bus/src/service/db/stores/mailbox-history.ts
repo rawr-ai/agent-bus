@@ -1,6 +1,7 @@
+import { LedgerError } from "@agent-bus/protocol/errors";
+import { MessageJson } from "@agent-bus/protocol/messages";
 import type { MailboxHistoryMethods, MailboxHistorySource } from "@agent-bus/store/contract";
 import { Effect, Schema } from "effect";
-import { LedgerError, MessageJson } from "../../../../../../src/domain.ts";
 import type { LocatedSlice, Slice } from "../../../../../../src/Ledger.ts";
 import type { Pin } from "../../../../../../src/Query.ts";
 import { MAILBOX_WINDOW as READ_WINDOW } from "../../model/policy/mailbox-read";
