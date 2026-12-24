@@ -50,10 +50,11 @@
     "@agent-bus/app": "workspace:*",
     "@agent-bus/bus": "workspace:*",
     "@agent-bus/coordination": "workspace:*",
-    "@agent-bus/private-peer": "workspace:*",
+    "@agent-bus/history-contract": "workspace:*",
     "@agent-bus/pages": "workspace:*",
-    "@agent-bus/viewer": "workspace:*",
+    "@agent-bus/private-peer": "workspace:*",
     "@agent-bus/store": "workspace:*",
+    "@agent-bus/viewer": "workspace:*",
     "@effect/platform-bun": "4.2.2",
     "@habitat-ai/sdk": "0.26.3",
     "@orpc/client": "2.0.0-beta.54",
@@ -64,7 +65,6 @@
     "react-dom": "19.3.1",
     "react-markdown": "10.1.0",
     "remark-gfm": "4.0.1",
-    "sparqljs": "3.7.4",
     "typebox": "1.4.9"
   },
   "devDependencies": {
@@ -93,7 +93,8 @@
     "resources/*",
     "services/*",
     "apps/*",
-    "plugins/cli/topics/*"
+    "plugins/cli/topics/*",
+    "packages/*"
   ],
   "trustedDependencies": [
     "@getgrit/cli"

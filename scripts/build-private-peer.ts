@@ -139,7 +139,7 @@ async function bundle(root: string, out: string, isolated: boolean): Promise<Bui
     "src/native-wake.ts",
     "src/Ledger.ts",
     "src/Fluree.ts",
-    "src/sparql.ts",
+    "packages/history-contract/src/index.ts",
   ]) {
     if ((emitted.get(join(root, path)) ?? 0) > 0)
       throw new Error(`Private peer bundle contains native implementation from ${path}.`);

@@ -102,6 +102,9 @@ const resultNames = new Set(tools.flatMap(resultFieldsOf));
  */
 const mailboxReaderSource = "services/bus/src/service/modules/mailbox/model/policy/reader.ts";
 const querySources = [
+  "packages/history-contract/src/index.ts",
+  "services/bus/src/service/model/policy/sparql.ts",
+  "services/bus/src/service/model/policy/ranked-selections.ts",
   "services/bus/src/service/model/policy/catalogue.ts",
   "services/bus/src/service/model/policy/query-execution.ts",
 ];
@@ -131,7 +134,6 @@ const SOURCES = (() => {
     "installation-store",
     "Query",
     "query-contract",
-    "sparql",
     "message-carrier",
     "mailbox-read",
   ].map((file) => `src/${file}.ts`);

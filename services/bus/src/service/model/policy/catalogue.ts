@@ -1,3 +1,14 @@
+import {
+  canonicalHistoryCriteria,
+  duplicatesProblem,
+  HistoryArgs,
+  Limit,
+  Participants,
+  Token,
+  Tokens,
+  Window,
+  windowProblem,
+} from "@agent-bus/history-contract";
 import { Effect, Option, Schema } from "effect";
 import { activitiesAt, type Shown } from "../../../../../../src/activity-read.ts";
 import {
@@ -19,17 +30,6 @@ import {
   wakeStanding,
 } from "../../../../../../src/domain.ts";
 import { withSearchPhase } from "../../../../../../src/fluree-request-summary.ts";
-import {
-  duplicatesProblem,
-  HistoryArgs,
-  Limit,
-  normalizeHistoryArgs,
-  Participants,
-  Token,
-  Tokens,
-  Window,
-  windowProblem,
-} from "../../../../../../src/history-args.ts";
 import { messageIri } from "../../../../../../src/Ledger.ts";
 import { checkoutMatches, isAbsoluteCheckout } from "../../../../../../src/orientation-model.ts";
 import {
@@ -49,6 +49,7 @@ import {
   type QueryEnvelope,
   SavedQuery,
 } from "../../../../../../src/query-contract.ts";
+import { DAMAGE_MESSAGE, OrientationRecords, scopeIri } from "./orientation-store";
 import {
   checkBounds,
   HANDLE_LENGTH,
@@ -56,9 +57,8 @@ import {
   type Retained,
   type Selected,
   type Selection,
-} from "../../../../../../src/RankedSelections.ts";
-import { largestFitting, PREFIXES, READABLE_PREDICATES } from "../../../../../../src/sparql.ts";
-import { DAMAGE_MESSAGE, OrientationRecords, scopeIri } from "./orientation-store";
+} from "./ranked-selections.ts";
+import { largestFitting, PREFIXES, READABLE_PREDICATES } from "./sparql.ts";
 
 /**
  * The saved-query catalogue: each operation's metadata, argument and row
@@ -1184,10 +1184,14 @@ export const history = define({
   Row: EntryRow,
   example: { participants: ["#coordination"], direction: "backward", limit: 20 },
   normalize: (args) => {
-    const normalized = normalizeHistoryArgs(args);
+    const normalized = canonicalHistoryCriteria({
+      ...args,
+      kinds: args.kinds ?? ["message"],
+      direction: args.direction ?? "forward",
+    });
     return "problem" in normalized
       ? Effect.fail(invalid(normalized.problem))
-      : Effect.succeed(normalized.args);
+      : Effect.succeed({ ...normalized.criteria, limit: args.limit ?? 50 });
   },
   pageSize: (args) => args.limit ?? 50,
   start: (args, t) =>

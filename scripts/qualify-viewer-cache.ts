@@ -66,6 +66,8 @@ try {
     "plugins/web/app/viewer",
     "plugins/server/internal/viewer",
     "services/viewer",
+    "services/bus",
+    "packages/history-contract",
     "resources/pages",
     "test",
     "tests",
@@ -86,13 +88,16 @@ try {
     if (name === "@agent-bus" || (name.startsWith(".") && name !== ".bin")) continue;
     await symlink(join(source, "node_modules", name), join(modules, name), "dir");
   }
-  for (const workspace of ["services/viewer", "resources/pages"]) {
+  for (const workspace of ["services/viewer", "resources/pages", "packages/history-contract"]) {
     await symlink(
       join(sandbox, workspace),
       join(modules, "@agent-bus", basename(workspace)),
       "dir"
     );
   }
+  const busModules = "services/bus/node_modules";
+  await mkdir(join(sandbox, busModules), { recursive: true });
+  await symlink(join(source, busModules, "sparqljs"), join(sandbox, busModules, "sparqljs"), "dir");
   const viewerModules = "services/viewer/node_modules";
   await mkdir(join(sandbox, viewerModules), { recursive: true });
   await symlink(join(source, viewerModules, "@orpc"), join(sandbox, viewerModules, "@orpc"), "dir");
@@ -110,8 +115,8 @@ try {
   const css = await Bun.file(cssPath).text();
   await Bun.write(cssPath, `${css}\n/* cache qualification sentinel */\n`);
   await expectRun("CSS invalidates viewer build", target, "miss");
-  // The viewer imports the shared history arguments from core source.
-  const argsPath = join(sandbox, "src/history-args.ts");
+  // Exercise the copied wire contract used by both the viewer and the catalogue.
+  const argsPath = join(sandbox, "packages/history-contract/src/index.ts");
   const args = await Bun.file(argsPath).text();
   await Bun.write(argsPath, `${args}\n// shared arguments viewer sentinel\n`);
   await expectRun("shared history args invalidate viewer build", target, "miss");

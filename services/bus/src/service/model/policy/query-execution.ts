@@ -11,13 +11,6 @@ import {
   type SparqlInput,
 } from "../../../../../../src/query-contract.ts";
 import {
-  callScoped,
-  createSelections,
-  PROCESS_POLICY,
-  RankedSelections,
-} from "../../../../../../src/RankedSelections.ts";
-import { runSparql } from "../../../../../../src/sparql.ts";
-import {
   DEFAULT_HISTORY_LIMIT,
   SAVED_QUERY_DEADLINE_SECONDS,
 } from "../../../../../../src/timing.ts";
@@ -30,6 +23,13 @@ import {
   search as searchQuery,
 } from "./catalogue.ts";
 import { OrientationRecords } from "./orientation-store";
+import {
+  callScoped,
+  createSelections,
+  PROCESS_POLICY,
+  RankedSelections,
+} from "./ranked-selections.ts";
+import { runSparql } from "./sparql.ts";
 
 const PRESET_PAGE = 200;
 

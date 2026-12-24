@@ -138,6 +138,9 @@ test("bus_query refuses forbidden and malformed queries before reading head or q
     "SELECT * WHERE { GRAPH <urn:other> { ?s ?p ?o } }",
     "SELECT * WHERE {",
     "SELECT ?j WHERE { ?m bus:json ?j }",
+    "SELECT ?j WHERE { ?m bus:mailboxRecord ?j }",
+    "SELECT ?j WHERE { ?m bus:mailboxHead ?j }",
+    "SELECT ?j WHERE { ?m bus:command ?j }",
     "SELECT * WHERE { ?s ?p ?o }",
     marker.repeat(4096),
   ]) {

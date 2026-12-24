@@ -1,8 +1,12 @@
 import { Effect } from "effect";
 import SparqlJs from "sparqljs";
-import { InvalidQuery, LedgerError } from "./domain.ts";
-import { QueryGateway } from "./Query.ts";
-import { MAX_ENVELOPE_BYTES, MAX_QUERY_LENGTH, MAX_SPARQL_ROWS } from "./query-contract.ts";
+import { InvalidQuery, LedgerError } from "../../../../../../src/domain.ts";
+import { QueryGateway } from "../../../../../../src/Query.ts";
+import {
+  MAX_ENVELOPE_BYTES,
+  MAX_QUERY_LENGTH,
+  MAX_SPARQL_ROWS,
+} from "../../../../../../src/query-contract.ts";
 
 export const BUS = "https://rawr.ai/ns/agent-bus#";
 

@@ -19,7 +19,7 @@
     "ui": [
       "{workspaceRoot}/viewer/src/**/*",
       "{workspaceRoot}/viewer/shared/**/*",
-      "{workspaceRoot}/src/history-args.ts"
+      "{workspaceRoot}/packages/history-contract/**/*"
     ],
     "default": [
       "{projectRoot}/**/*",

@@ -14,13 +14,13 @@ import { Clock, Context, Duration, Effect, Layer, ManagedRuntime, Schema } from 
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { CATALOGUE_VERSION } from "../services/bus/src/service/model/policy/catalogue.ts";
+import { READABLE_PREDICATES, runSparql } from "../services/bus/src/service/model/policy/sparql.ts";
 import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { operationNames } from "../src/query-contract.ts";
 import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
-import { READABLE_PREDICATES, runSparql } from "../src/sparql.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { boundary, chunked, padded, stallBeforeHeaders, stallMidBody } from "./fluree-boundary.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";

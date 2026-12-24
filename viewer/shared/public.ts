@@ -1,5 +1,5 @@
+import { canonicalHistoryCriteria, HistoryArgs } from "@agent-bus/history-contract";
 import { Option, Schema } from "effect";
-import { HistoryArgs, normalizeHistoryArgs } from "../../src/history-args.ts";
 import {
   INVESTIGATION_PAGE_SIZE,
   MAX_CONTINUATION_LENGTH,
@@ -269,9 +269,9 @@ export const checkReference = (value: unknown): ReferenceCheck =>
     if (Option.isNone(decoded) || Object.hasOwn(decoded.value, "limit")) {
       return { refused: "invalid" };
     }
-    const normalized = normalizeHistoryArgs({ ...decoded.value, limit: 1 });
+    const normalized = canonicalHistoryCriteria(decoded.value);
     if ("problem" in normalized) return { refused: "invalid" };
-    const { limit: _, ...echoed } = normalized.args;
+    const echoed = normalized.criteria;
     if (canonical(echoed) !== canonical(decoded.value)) return { refused: "invalid" };
     const reference = decodeReference(value, { onExcessProperty: "error" });
     if (Option.isSome(reference)) return { reference: reference.value };

@@ -6,6 +6,8 @@ Use this reference to interpret what the local viewer shows. Start or recover it
 
 The viewer runs on loopback and reads public history and peers through the existing `serve`. Live history is a bounded observation. A conversation reads an explicit reply tree. A pinned investigation follows an agent's reference at its designated commit. Each view carries its own criteria and evidence limits. Browsing leaves inboxes unread.
 
+The viewer and the Bus use the same [history contract](../../packages/history-contract/src/index.ts) to validate criteria and their canonical order. The Bus selects request defaults. A pinned viewer reference must already contain the explicit kinds and direction returned by the Bus.
+
 The viewer serves built React assets and four fixed oRPC procedures for history, peers, a conversation's reply tree, and one page of a pinned investigation. Their Effect MCP reader uses only [`bus_run_query`](interfaces.md#bus_run_query). It shares a reference-counted client and its discovered tool list. Each page takes one call. An observation follows pages at the first page's commit under a single permit and deadline for the traversal.
 
 Cancellation aborts the in-flight page and stops traversal. After failed discovery or a missing tool, the next read discovers the server again. A superseded client closes when its last read finishes. The viewer imports no core Bus, ledger, cursor or wake implementation.

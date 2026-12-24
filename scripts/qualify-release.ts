@@ -119,7 +119,7 @@ facts.commit = commit;
 facts.worktreeClean = dirty === "";
 
 // This checkout is only read; these are compared once the qualifier is done.
-const realInstalled = join(repo, "node_modules/sparqljs/sparql.js");
+const realInstalled = join(repo, "services/bus/node_modules/sparqljs/sparql.js");
 const realBefore = {
   sha256: fileSha256(realInstalled),
   mtimeMs: statSync(realInstalled).mtimeMs,
@@ -158,7 +158,7 @@ try {
   );
   check("cloneHasNoPrivateHost", !existsSync(join(clone, "node_modules/mcp-openapi")));
   const marker = `agent-bus-qualify-${crypto.randomUUID()}`;
-  markInstalled(join(clone, "node_modules/sparqljs/sparql.js"), marker);
+  markInstalled(join(clone, "services/bus/node_modules/sparqljs/sparql.js"), marker);
   const probe = join(root, "clone-bundle.js");
   bundle({ src: clone, entry: "src/bin.ts", outfile: probe, bun });
   check("patchedCloneBundleCarriesMarker", readFileSync(probe, "utf8").includes(marker));

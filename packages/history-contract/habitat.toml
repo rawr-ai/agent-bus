@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "@agent-bus/history-contract"
+ownerProject = "@agent-bus/history-contract"
+blueprint = "package"
+blueprintVersion = 1
+
+[roots]
+project = "packages/history-contract"
+
+[selections]

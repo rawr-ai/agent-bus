@@ -59,7 +59,7 @@ for (const artifact of Object.values(server.metafile.outputs)) {
     ];
     if (
       path !== "src/service-wire.ts" &&
-      path !== "src/history-args.ts" &&
+      path !== "packages/history-contract/src/index.ts" &&
       !allowed.some((root) => path.startsWith(root))
     ) {
       throw new Error(`Unexpected implementation in the viewer server: ${path}`);
