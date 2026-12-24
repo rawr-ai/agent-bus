@@ -1,9 +1,9 @@
-import { WatchAuthority } from "../../src/private-web/watch-authority.ts";
+import { openWatch } from "../hosted-watch";
 
 const [eventsPath, resource, mode] = Bun.argv.slice(2);
 if (eventsPath === undefined || resource === undefined) throw new Error("Missing fixture input.");
 try {
-  const authority = new WatchAuthority({ eventsPath, resource });
+  const authority = openWatch({ eventsPath, resource });
   if (mode === "try") {
     console.log("acquired");
     await authority.close();

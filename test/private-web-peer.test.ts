@@ -10,6 +10,7 @@ import { Message, Origin } from "@agent-bus/protocol/messages";
 import { Messages } from "@agent-bus/protocol/participant";
 import { WakeBinding } from "@agent-bus/protocol/wake";
 import { Ledger } from "@agent-bus/store/contract";
+import { initializeWatchAuthority } from "@agent-bus/watches/providers/sqlite";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema, Scope } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -23,10 +24,10 @@ import { type PeerActor, peerTools } from "../apps/private-peer/src/tools.ts";
 import { hostedTools } from "../scripts/fixtures/hosted-tools.ts";
 import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
 import { decodeServiceConfig, hostConfig } from "../src/private-web/service.ts";
-import { initializeWatchAuthority, WatchAuthority } from "../src/private-web/watch-authority.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { accessFor, PEER_PERMISSION, resolveFor } from "./hosted-identity.ts";
+import { type OpenWatch, openWatch } from "./hosted-watch";
 import * as Serve from "./serve.ts";
 
 const key = new Uint8Array(32).fill(42);
@@ -671,7 +672,7 @@ test("hosted reads drain a carrier larger than the loopback ceiling without losi
 
 test("real Fluree wake capture and continuing authority survive reads but fence a new run", async () => {
   const peer = await busPeer({ busPort: port, expectedBusVersion: "hosted-fixture" });
-  let authority: WatchAuthority | undefined;
+  let authority: OpenWatch | undefined;
   try {
     const name = "chatgpt/events-native";
     const sender = "fixture/events-sender";
@@ -707,7 +708,7 @@ test("real Fluree wake capture and continuing authority survive reads but fence 
     const eventsPath = join(dir, "native-events.sqlite");
     writeFileSync(eventsPath, "", { mode: 0o600, flag: "wx" });
     initializeWatchAuthority({ eventsPath, resource });
-    authority = new WatchAuthority({ eventsPath, resource });
+    authority = openWatch({ eventsPath, resource });
     const prepare = prepareWatchTool({ identity: identityService, wake: peer.wake, authority });
     const prepared = await prepare.execute({ address: name }, { ...invocation, actor });
     expect(prepared.isError).not.toBe(true);

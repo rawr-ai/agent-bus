@@ -1,7 +1,12 @@
 import type { WakePort } from "@agent-bus/forwarding/contract";
-import { occurrenceIdentity, previousCoverage, scopedBinding } from "@agent-bus/hosted/client";
+import {
+  occurrenceIdentity,
+  previousCoverage,
+  scopedBinding,
+  type WatchAuthority,
+} from "@agent-bus/hosted/client";
 import { MAX_WAKE_OBSERVATION_BYTES } from "@agent-bus/protocol/wake";
-import type { Watches } from "@agent-bus/watches/contract";
+import { WATCH_EVENT as EVENT } from "@agent-bus/watches/contract";
 import { Schema } from "effect";
 import type { DirectTool, EventsProgram, InvocationIdentity } from "mcp-openapi";
 import type { PeerActor } from "./tools";
@@ -15,7 +20,6 @@ interface WatchAccess {
   readonly checkAccountGrant: (principal: string, signal: AbortSignal) => Promise<boolean>;
 }
 
-const EVENT = "mail.wake";
 const Filter = Schema.Struct({
   address: Schema.String.check(Schema.isStartingWith("chatgpt/"), Schema.isMinLength(9)),
 });
@@ -80,7 +84,7 @@ export const authorizationDiagnostics = (
 export const prepareWatchTool = (options: {
   readonly identity: Pick<WatchAccess, "resolveAuthorized">;
   readonly wake: WakePort;
-  readonly authority: Pick<Watches, "prepare">;
+  readonly authority: Pick<WatchAuthority, "prepare">;
 }): DirectTool<PeerActor> => ({
   name: "bus_prepare_watch",
   description:
@@ -136,7 +140,7 @@ export const eventsProgram = (options: {
   readonly identity: WatchAccess;
   readonly wake: WakePort;
   readonly resource: string;
-  readonly authority: Pick<Watches, "resolve">;
+  readonly authority: Pick<WatchAuthority, "resolve">;
   readonly diagnostics?: AuthorizationDiagnosticObserver | undefined;
   readonly storage: {
     readonly path: string;
