@@ -3,7 +3,6 @@ import type { RouterContractClient } from "@orpc/contract";
 import { createRouterClient } from "@orpc/server";
 import { Context as NativeContext, Stream } from "effect";
 import { Ledger } from "../../../src/Ledger.ts";
-import { QueryGateway } from "../../../src/Query.ts";
 import { type Context, definition } from "./service/base";
 import { type Contract, contract } from "./service/contract";
 import { writerStores } from "./service/middleware/stores";
@@ -24,8 +23,7 @@ type CreateClientOptions = Pick<Context, "deps" | "scope" | "invocation">;
 
 // Bind once per writer, outside both the invocation and request context factories.
 function writerScope({ store, coordination, native }: Context["deps"]): Context["scope"] {
-  const ledger = NativeContext.get(store.context, Ledger);
-  const gateway = NativeContext.get(store.context, QueryGateway);
+  const { ledger, gateway } = store;
   // Stop new notifications during drain. An in-flight acknowledgement still settles.
   const changes = ledger.changes.pipe(Stream.interruptWhen(coordination.draining));
   const writer = Ledger.of({ ...ledger, changes });

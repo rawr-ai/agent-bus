@@ -1,6 +1,6 @@
 import { memoryProvider } from "@agent-bus/coordination/providers/memory";
 import { codexProvider } from "@agent-bus/native/providers/codex";
-import { flureeProvider } from "@agent-bus/store/providers/fluree";
+import { changesProvider, flureeProvider } from "@agent-bus/store/providers/fluree";
 import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
 import { defineOpenTelemetryNodeRuntimeProvider } from "@habitat-ai/sdk/telemetry";
 import type { Effect } from "effect";
@@ -24,6 +24,7 @@ export const writerProfile = (
         config: { kind: "runtime.config", key: "telemetry" },
       }),
       providerSelection({ provider: flureeProvider(store) }),
+      providerSelection({ provider: changesProvider }),
       providerSelection({ provider: memoryProvider(draining) }),
       providerSelection({ provider: codexProvider(codex) }),
     ],

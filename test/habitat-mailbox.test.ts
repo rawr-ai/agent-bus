@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { existsSync, lstatSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { run as runWriter } from "@agent-bus/app/server";
 import { busService } from "@agent-bus/bus/client";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
@@ -9,18 +12,7 @@ import { createMcpHarness } from "@habitat-ai/sdk/runtime/harnesses/mcp";
 import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
 import { defineOpenTelemetryNodeRuntimeProvider } from "@habitat-ai/sdk/telemetry";
-import {
-  Cause,
-  Context,
-  Deferred,
-  Effect,
-  Exit,
-  Fiber,
-  Layer,
-  Queue,
-  Schema,
-  Stream,
-} from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Queue, Schema, Stream } from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import { writerTelemetry } from "../apps/agent-bus/runtime/telemetry.ts";
@@ -29,8 +21,8 @@ import { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
 import { memoryProvider } from "../resources/coordination/providers/memory/index.ts";
 import { coordinationResource } from "../resources/coordination/runtime.ts";
 import { codexProvider } from "../resources/native/providers/codex/index.ts";
-import { flureeProvider } from "../resources/store/providers/fluree/index.ts";
-import { storeResource } from "../resources/store/runtime.ts";
+import { changesProvider, flureeProvider } from "../resources/store/providers/fluree/index.ts";
+import { storeChanges, storeResource } from "../resources/store/runtime.ts";
 import { modernHttp } from "../scripts/private-modern-http.ts";
 import { formatNudge } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
 import { layerFluree } from "../src/Fluree.ts";
@@ -58,7 +50,10 @@ const writer = requireResource({
 });
 const store = requireResource({ resource: storeResource, reason: "Check durable position" });
 
+const feed = requireResource({ resource: storeChanges, reason: "Observe the change subscription" });
+
 type Scenario =
+  | { readonly listenerRoot: string }
   | ReturnType<typeof queryProof>
   | "orientation"
   | "participant"
@@ -69,7 +64,11 @@ type Scenario =
   | "position";
 
 async function fixture(scenario?: Scenario) {
-  const query = typeof scenario === "object" ? scenario : undefined;
+  const query = typeof scenario === "object" && "layer" in scenario ? scenario : undefined;
+  const serving =
+    typeof scenario === "object" && "listenerRoot" in scenario
+      ? { role: "serve" as const, root: scenario.listenerRoot, peer: crypto.randomUUID() }
+      : undefined;
   const config = await freshLedger("habitat-mailbox");
   const pin = await createFixtureLedger(config);
   const binding: ServeBinding = {
@@ -128,9 +127,10 @@ async function fixture(scenario?: Scenario) {
       }))
     ),
   }));
-  const existing = layerFluree(config, { existingOnly: true }).pipe(
-    Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer))
-  );
+  const existing = layerFluree(config, {
+    existingOnly: true,
+    unfilteredHistory: serving !== undefined,
+  }).pipe(Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer)));
   const instrumented = Layer.effect(Ledger)(
     Effect.gen(function* () {
       const ledger = yield* Ledger;
@@ -217,15 +217,36 @@ async function fixture(scenario?: Scenario) {
   const local = defineServerLocalPlugin({
     capability: "mailbox",
     services: { bus: useService(busService) },
-    resourceRequirements: [writer, store],
+    resourceRequirements: [writer, store, feed],
     subscribe: () => Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown),
     run: ({ clients, resources }) =>
       Effect.gen(function* () {
         events.push("entered");
         const { permits, pool } = resources.get(writer);
         const owner = clients.bus.withInvocation({ invocation: { actor: "interactive" } });
-        const ledger = Context.get(resources.get(store).context, Ledger);
+        const { ledger, gateway, listen } = resources.get(store);
         yield* Deferred.await(initial);
+        if (serving) {
+          const socket = join(serving.root, "scan.sock");
+          expect(resources.get(feed)).toBe(ledger.changes);
+          if (!listen) throw new Error("Missing paired listener");
+          expect(existsSync(socket)).toBe(false);
+          yield* Effect.scoped(
+            listen.pipe(
+              Effect.andThen(() =>
+                Effect.sync(() => {
+                  expect(lstatSync(socket).isSocket()).toBe(true);
+                })
+              )
+            )
+          );
+          expect(existsSync(socket)).toBe(false);
+          expect(yield* gateway.pin).toEqual({
+            head: yield* ledger.end,
+            incarnation: ledger.instance,
+          });
+          return;
+        }
         if (scenario === "position") {
           const holder = { address: inbox, session: sessionFor(inbox) };
           const joined = yield* owner.membership.join({
@@ -854,8 +875,9 @@ async function fixture(scenario?: Scenario) {
               config: { kind: "runtime.config", key: "telemetry" },
             }),
             providerSelection({
-              provider: flureeProvider([saved, provider, verifyServeHistory(saved)]),
+              provider: flureeProvider([saved, provider, verifyServeHistory(saved), serving]),
             }),
+            providerSelection({ provider: changesProvider }),
             providerSelection({ provider: memoryProvider(Effect.never) }),
             providerSelection({ provider: native }),
           ],
@@ -920,12 +942,23 @@ async function exercise(scenario?: Scenario) {
     expect(events.slice(1).sort()).toEqual(["entered", "listening"]);
   } finally {
     await Effect.runPromise(Deferred.succeed(release, undefined));
-    if (typeof scenario === "object")
+    if (typeof scenario === "object" && "release" in scenario)
       await Effect.runPromise(Deferred.succeed(scenario.release, undefined));
     await started.stop();
   }
   return { events, codex };
 }
+
+test("the paired listener closes before the shared writer store is released", async () => {
+  const listenerRoot = mkdtempSync("/tmp/bus-listener-");
+  try {
+    writeFileSync(join(listenerRoot, "key"), randomBytes(32).toString("hex"), { mode: 0o600 });
+    const { events } = await exercise({ listenerRoot });
+    expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
+  } finally {
+    rmSync(listenerRoot, { recursive: true, force: true });
+  }
+}, 30_000);
 
 test("Habitat wake observation reconfirms the owner's empty scan before reporting no mail", async () => {
   const { events } = await exercise("position");
