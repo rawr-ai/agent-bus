@@ -51,6 +51,8 @@ Codex asks approval for an MCP call, or refuses it under approval policy `never`
 
 The separate hosted peer forwards participation and lookup tools to loopback `serve`; it has no Fluree access. Its owner chooses whether to connect it to a Bus, knowing the exposure below. An actual ChatGPT client exercised a sealed build against a disposable ledger, not the live Bus ([platforms](../platforms/mcp-openapi.md#direct-host-and-http-admission)). Its local verification procedure is in [qualify private peer](../runbooks/qualify-private-peer.md).
 
+The protected host admits the HTTP request. `apps/private-peer` binds the provider token to a lookup for that invocation. The Clerk provider in `resources/identity` verifies the upstream subject, derives opaque identifiers and reads private files. The access module in `services/hosted` matches the subject to a configured account and decides whether the operation needs a current [grant](interfaces.md). A tool receives only the opaque session when conversation correlation is valid. The provider token, raw subject and grant stay out of tool arguments and the loopback exchange.
+
 Its opt-in [Events program](interfaces.md#hosted-events) adds one address-only mail-availability definition without exposing either internal native observation tool. Account control, resource/conversation binding, fresh capture eligibility and continuing delivery authority remain distinct. The shared host, not another Bus scheduler, owns protected subscription state, finite native authorization/leases and signed callback delivery. A qualified callback fixture is not evidence that an actual hosted client subscribes, retrieves mail or runs a response.
 
 ## Rules

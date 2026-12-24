@@ -2,10 +2,10 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { readPrivateJson } from "@agent-bus/identity/providers/clerk";
 import { authorizationDiagnostics } from "../../src/private-web/events.ts";
 import type * as PeerBundle from "../../src/private-web/main.ts";
 import type { wakePort } from "../../src/private-web/peer.ts";
-import { readPrivateJson } from "../../src/private-web/service.ts";
 
 const config = JSON.parse(readFileSync(process.argv.at(-1) ?? "", "utf8")) as {
   readonly entry: string;
@@ -28,12 +28,12 @@ const isPeerBundle = (
   value: unknown
 ): value is Pick<
   typeof PeerBundle,
-  "clerkPeerIdentity" | "servePeer" | "prepareWatchTool" | "eventsProgram"
+  "identityEvidence" | "servePeer" | "prepareWatchTool" | "eventsProgram"
 > =>
   typeof value === "object" &&
   value !== null &&
-  "clerkPeerIdentity" in value &&
-  typeof value.clerkPeerIdentity === "function" &&
+  "identityEvidence" in value &&
+  typeof value.identityEvidence === "function" &&
   "servePeer" in value &&
   typeof value.servePeer === "function" &&
   "prepareWatchTool" in value &&
@@ -44,7 +44,7 @@ if (!isPeerBundle(candidate)) throw new Error("Invalid relocated peer bundle.");
 const base = `http://127.0.0.1:${config.hostPort}`;
 const upstream = `http://127.0.0.1:${config.providerPort}`;
 const resource = `${base}/mcp`;
-const identity = candidate.clerkPeerIdentity({
+const identity = candidate.identityEvidence({
   issuer: "https://synthetic-issuer.invalid",
   principals: [
     { subject: "fixture-first", grantFile: config.firstGrant },

@@ -4,8 +4,8 @@ import { BunHttpServer } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
 import { HttpRouter } from "effect/http";
-import { clerkPeerResolver, PEER_PERMISSION } from "../src/private-web/identity.ts";
 import { busPeer, peerTools } from "../src/private-web/peer.ts";
+import { PEER_PERMISSION, resolveFor } from "./hosted-identity.ts";
 
 const freePort = () => {
   const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
@@ -77,7 +77,7 @@ const CONVERSATION = "SENTINEL-CONVERSATION-4d8e";
 const BODY = "SENTINEL-BODY-b6e0";
 const resource = "https://fixture.invalid/mcp";
 const signal = new AbortController().signal;
-const actor = await clerkPeerResolver({
+const actor = await resolveFor({
   issuer: "https://fixture.invalid",
   principals: [{ subject: PRINCIPAL, grantFile: "/grant" }],
   resource,

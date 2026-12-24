@@ -11,6 +11,7 @@
     "@agent-bus/forwarding": "workspace:*",
     "@agent-bus/protocol": "workspace:*",
     "@agent-bus/identity": "workspace:*",
-    "@agent-bus/watches": "workspace:*"
+    "@agent-bus/watches": "workspace:*",
+    "@agent-bus/hosted": "workspace:*"
   }
 }

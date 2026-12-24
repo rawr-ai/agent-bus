@@ -10,13 +10,13 @@ import {
   eventsProgram,
   prepareWatchTool,
 } from "../src/private-web/events.ts";
-import { clerkPeerIdentity, PEER_PERMISSION } from "../src/private-web/identity.ts";
 import { wakePort } from "../src/private-web/peer.ts";
 import {
   initializeWatchAuthority,
   WatchAuthority,
   watchAuthorityPath,
 } from "../src/private-web/watch-authority.ts";
+import { accessFor, PEER_PERMISSION } from "./hosted-identity.ts";
 
 const signal = new AbortController().signal;
 const issuer = "https://identity.invalid";
@@ -54,7 +54,7 @@ const fixture = async (diagnostics?: AuthorizationDiagnosticObserver) => {
     ["/first", { subject: "first", resource, permissions: [PEER_PERMISSION] }],
     ["/second", { subject: "second", resource, permissions: [PEER_PERMISSION] }],
   ]);
-  const identity = clerkPeerIdentity({
+  const identity = accessFor({
     issuer,
     resource,
     key: new Uint8Array(32).fill(42),

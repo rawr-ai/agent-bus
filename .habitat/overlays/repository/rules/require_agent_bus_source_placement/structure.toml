@@ -20,7 +20,6 @@ kind = "directory"
 mode = "closed"
 required = [
   "events.ts",
-  "identity.ts",
   "main.ts",
   "peer.ts",
   "service.ts",

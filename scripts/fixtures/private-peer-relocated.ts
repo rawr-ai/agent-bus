@@ -6,7 +6,6 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Schema } from "effect";
 import type { InvocationIdentity, ToolInvocation } from "mcp-openapi";
-import type * as Identity from "../../src/private-web/identity.ts";
 import type * as Service from "../../src/private-web/service.ts";
 import { type ModernHttp, modernHttp } from "../private-modern-http.ts";
 import { verifySkillWire } from "../skill-wire.ts";
@@ -83,7 +82,7 @@ const running = bundle.runPrivatePeer({
     // the production tool invocation just as resolveContext does for ordinary tools.
     const fixtureTools = tools.map((tool) => ({
       ...tool,
-      execute: (input: unknown, context: ToolInvocation<Identity.PeerActor>) =>
+      execute: (input: unknown, context: ToolInvocation<typeof first>) =>
         tool.execute(input, {
           ...context,
           auth:
@@ -97,7 +96,7 @@ const running = bundle.runPrivatePeer({
     }));
     return serveTools({ ...config, serverAuth: { type: "apiKey", key } }, fixtureTools, {
       ...ordinaryLifecycle,
-      resolveContext: (value: Identity.PeerInvocation) =>
+      resolveContext: (value: Parameters<typeof lifecycle.resolveContext>[0]) =>
         lifecycle.resolveContext({
           ...value,
           auth:

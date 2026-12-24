@@ -1,10 +1,10 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { openClerk, Provider, readPrivateJson } from "@agent-bus/identity/providers/clerk";
 import { type PeerEvents, servePeer } from "@agent-bus/private-peer/server";
 import { mailGuidance } from "@agent-bus/protocol/guidance";
 import { Schema } from "effect";
 import { authorizationDiagnostics, eventsProgram, prepareWatchTool } from "./events.ts";
-import { clerkPeerIdentity, discoverProvider, identifyOwner, Provider } from "./identity.ts";
 import {
   initializeWatchAuthority as initializeAuthority,
   watchAuthorityPath,
@@ -51,27 +51,6 @@ const invalid = () => new Error("Invalid private peer configuration.");
 const within = (parent: string, child: string) => {
   const path = relative(parent, child);
   return path === "" || (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path));
-};
-
-/** Private runtime files are explicit, bounded regular files of this OS user, never dotenv. */
-export const readPrivateJson = (path: string, maximum = 32_768): unknown => {
-  if (!isAbsolute(path)) throw invalid();
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const stat = fstatSync(fd);
-    if (
-      !stat.isFile() ||
-      (stat.mode & 0o077) !== 0 ||
-      stat.uid !== process.getuid?.() ||
-      stat.size > maximum
-    )
-      throw invalid();
-    const bytes = readFileSync(fd);
-    if (bytes.byteLength > maximum) throw invalid();
-    return JSON.parse(bytes.toString("utf8"));
-  } finally {
-    closeSync(fd);
-  }
 };
 
 export const decodeServiceConfig = (input: unknown) => {
@@ -304,20 +283,13 @@ export const runPrivatePeer = async (options: {
       busPort: selected.port,
       expectedBusVersion: selected.expectedBusVersion,
       cwd: process.cwd(),
-      identity: async (runtime) => {
-        const provider = await runtime.runPromise(discoverProvider(config.provider), {
-          signal: options.signal,
-        });
-        return clerkPeerIdentity({
-          issuer: provider.issuer,
-          principals: config.principals,
-          resource: config.resource,
-          key: sessionKey,
-          identify: (token, signal) =>
-            runtime.runPromise(identifyOwner(provider, token), { signal }),
-          readGrant: async (grantFile) => readPrivateJson(grantFile, 4096),
-        });
-      },
+      identity: openClerk({
+        provider: config.provider,
+        principals: config.principals,
+        resource: config.resource,
+        key: sessionKey,
+        signal: options.signal,
+      }),
       ...(watch ? { events: watch } : {}),
       runHost: (tools, lifecycle) => options.runHost(hostConfig(config), tools, lifecycle),
       ...(options.signal === undefined ? {} : { signal: options.signal }),

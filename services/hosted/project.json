@@ -1,0 +1,10 @@
+{
+  "name": "@agent-bus/hosted",
+  "projectType": "library",
+  "tags": ["type:service", "role:servicepackage"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
+}

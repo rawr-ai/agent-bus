@@ -1,9 +1,9 @@
 import { isAbsolute } from "node:path";
 import { runPrivatePeer } from "./service.ts";
 
+export { identityEvidence } from "@agent-bus/identity/providers/clerk";
 export { servePeer } from "@agent-bus/private-peer/server";
 export { eventsProgram, prepareWatchTool } from "./events.ts";
-export { clerkPeerIdentity, clerkPeerResolver } from "./identity.ts";
 export { busPeer } from "./peer.ts";
 export {
   decodeServiceConfig,

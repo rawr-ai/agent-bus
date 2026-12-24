@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "@agent-bus/hosted"
+ownerProject = "@agent-bus/hosted"
+blueprint = "service"
+blueprintVersion = 7
+
+[roots]
+project = "services/hosted"
+
+[selections]

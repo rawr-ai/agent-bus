@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { identityEvidence, peerSession } from "@agent-bus/identity/providers/clerk";
 import { type PeerEvents, type PeerOptions, servePeer } from "@agent-bus/private-peer/server";
 import { Message, Origin } from "@agent-bus/protocol/messages";
 import { Messages } from "@agent-bus/protocol/participant";
@@ -19,18 +20,12 @@ import {
   eventsProgram,
   prepareWatchTool,
 } from "../src/private-web/events.ts";
-import {
-  clerkPeerIdentity,
-  clerkPeerResolver,
-  PEER_PERMISSION,
-  type PeerActor,
-  peerSession,
-} from "../src/private-web/identity.ts";
-import { busPeer, peerTools } from "../src/private-web/peer.ts";
+import { busPeer, type PeerActor, peerTools } from "../src/private-web/peer.ts";
 import { decodeServiceConfig, hostConfig } from "../src/private-web/service.ts";
 import { initializeWatchAuthority, WatchAuthority } from "../src/private-web/watch-authority.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
+import { accessFor, PEER_PERMISSION, resolveFor } from "./hosted-identity.ts";
 import * as Serve from "./serve.ts";
 
 const key = new Uint8Array(32).fill(42);
@@ -40,7 +35,7 @@ const secondSubject = "synthetic-second";
 const resource = "https://fixture.invalid/mcp";
 const signal = new AbortController().signal;
 const grant = { subject, resource, permissions: [PEER_PERMISSION] };
-const resolve = clerkPeerResolver({
+const resolve = resolveFor({
   issuer,
   principals: [
     { subject, grantFile: "/first" },
@@ -59,7 +54,7 @@ const identity = (chat?: string, token = "good") => ({
 });
 
 test("principal and conversation are separated, stable and never raw", async () => {
-  const original = clerkPeerResolver({
+  const original = accessFor({
     issuer,
     principals: [{ subject, grantFile: "/first" }],
     resource,
@@ -67,10 +62,16 @@ test("principal and conversation are separated, stable and never raw", async () 
     identify: async () => subject,
     readGrant: async () => grant,
   });
-  const a = await original(identity("a"));
-  expect(a.session).toBe("hosted-a45ca60824f2619b325d780fb12037ecf75d08348d5e01bcd1a91e0964579779");
+  const account = {
+    principal: "hosted-account-ef929068cd373cfaeea3141bad44f464c2689d7c19a941e79df50fc0461c0d42",
+  };
+  const session = "hosted-a45ca60824f2619b325d780fb12037ecf75d08348d5e01bcd1a91e0964579779";
+  const a = await original.resolvePeer(identity("a"));
+  expect(await original.resolveAccount(identity())).toEqual(account);
+  expect(await original.resolveAuthorized(identity("a"))).toEqual({ ...account, session });
+  expect(a).toEqual({ session });
   expect(await resolve(identity("a"))).toEqual(a);
-  const restarted = clerkPeerResolver({
+  const restarted = accessFor({
     issuer,
     principals: [
       { subject, grantFile: "/first" },
@@ -82,8 +83,13 @@ test("principal and conversation are separated, stable and never raw", async () 
     readGrant: async () => grant,
   });
   expect(
-    await restarted({ ...identity("a"), auth: { authType: "oauth", accessToken: "rotated" } })
+    await restarted.resolvePeer({
+      ...identity("a"),
+      auth: { authType: "oauth", accessToken: "rotated" },
+    })
   ).toEqual(a);
+  expect(await restarted.resolveAccount(identity("b", "rotated"))).toEqual(account);
+  expect(await restarted.checkAccountGrant(account.principal, signal)).toBe(true);
   expect(a.session).not.toBe((await resolve(identity("b"))).session);
   expect(a.session).not.toBe((await resolve(identity("a", "second"))).session);
   expect(a.session).not.toBe(peerSession(key, `${issuer}/other`, subject, "a"));
@@ -96,7 +102,7 @@ test("principal and conversation are separated, stable and never raw", async () 
   await expect(
     resolve({ ...identity("a"), auth: { authType: "oauth", accessToken: "bad" } })
   ).rejects.toThrow();
-  const denied = clerkPeerResolver({
+  const denied = resolveFor({
     issuer,
     principals: [{ subject, grantFile: "/first" }],
     resource,
@@ -645,7 +651,7 @@ test("real Fluree wake capture and continuing authority survive reads but fence 
   try {
     const name = "chatgpt/events-native";
     const sender = "fixture/events-sender";
-    const identityService = clerkPeerIdentity({
+    const identityService = accessFor({
       issuer,
       resource,
       key,
@@ -1021,7 +1027,7 @@ const wireSurface = async (client: ModernHttp) => {
   return structuredClone({ discovered, tools: tools.tools, resources });
 };
 
-const identityService = clerkPeerIdentity({
+const evidence = identityEvidence({
   issuer,
   resource,
   key,
@@ -1043,7 +1049,7 @@ const trackedPeer = (
         Effect.sync(() => order.push("released"))
       )
     );
-    return identityService;
+    return evidence;
   },
 });
 
@@ -1071,7 +1077,7 @@ test("private shutdown reports a provider close failure without exposing the cau
     ...trackedPeer([]),
     identity: async (http) => {
       await Effect.runPromise(Scope.addFinalizer(http.scope, Effect.die("sensitive detail")));
-      return identityService;
+      return evidence;
     },
     signal: shutdown.signal,
     runHost: async (_, lifecycle) => {
@@ -1152,7 +1158,7 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
       busPort: port,
       expectedBusVersion: "hosted-fixture",
       cwd: process.cwd(),
-      identity: async () => identityService,
+      identity: async () => evidence,
       signal: shutdown.signal,
       ...(profile === "events" ? { events } : {}),
       runHost: async (tools, lifecycle) => {
@@ -1204,6 +1210,7 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
     return {
       client,
       tools,
+      resolveContext: lifecycle.resolveContext,
       surface: () => hostedSurface(tools, lifecycle),
       wire: async () => (client === undefined ? undefined : wireSurface(client)),
       close: () => {
@@ -1269,7 +1276,7 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
           const tool = first.tools.find((candidate) => candidate.name === name);
           if (!tool) throw new Error(`missing ${name}`);
           const result = await tool.execute(args, {
-            actor: await identityService.resolvePeer(identity(correlation)),
+            actor: await first.resolveContext(identity(correlation)),
             signal,
             auth: undefined,
             client: { version: undefined },

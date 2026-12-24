@@ -1,0 +1,16 @@
+{
+  "name": "@agent-bus/hosted",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./client": "./src/client.ts"
+  },
+  "dependencies": {
+    "@habitat-ai/sdk": "0.28.0",
+    "effect": "4.2.2",
+    "@orpc/contract": "2.0.0-beta.54",
+    "@orpc/server": "2.0.0-beta.54",
+    "typebox": "1.4.9",
+    "@agent-bus/identity": "workspace:*"
+  }
+}

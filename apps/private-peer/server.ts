@@ -35,3 +35,5 @@ export async function servePeer(options: PeerOptions) {
   if (started.catalog().providers.some((provider) => provider.releaseStatus === "failed"))
     throw new Error("Private peer resource cleanup failed.");
 }
+
+export { bindIdentity, type PeerInvocation } from "./src/identity";
