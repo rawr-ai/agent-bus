@@ -13,7 +13,7 @@ import { defineServerMcpPlugin, useService } from "@habitat-ai/sdk/plugins/serve
 import { type InferClientError, isDefinedError } from "@orpc/client";
 import { Effect, Layer, Schema } from "effect";
 import { McpServer } from "effect/ai";
-import { BusToolkit as tools } from "../../../../../src/mcp-toolkit.ts";
+import { BusToolkit as tools } from "./toolkit.ts";
 
 const isAddress = Schema.is(Schema.Struct({ address: Schema.String }));
 const isRecovery = Schema.is(Schema.Struct({ code: InvalidQuery.fields.code }));

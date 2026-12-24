@@ -1,7 +1,6 @@
+import { carrierBytes } from "@agent-bus/protocol/carrier";
 import { InvalidQuery, LedgerError } from "@agent-bus/protocol/errors";
 import { validSession } from "@agent-bus/protocol/identity";
-import { Duration, Effect, Option, Schema, Stream } from "effect";
-import type { Pin } from "../../../../../../../../src/Query.ts";
 import {
   CheckWakeBindingRequest,
   MAX_WAKE_COVERAGE_IDS,
@@ -11,8 +10,9 @@ import {
   type WakeBinding,
   WakeBindingCheck,
   WakeObservation,
-  wakeObservationCarrierBytes,
-} from "../../../../../../../../src/wake-observation.ts";
+} from "@agent-bus/protocol/wake";
+import { Duration, Effect, Option, Schema, Stream } from "effect";
+import type { Pin } from "../../../../../../../../src/Query.ts";
 import type { WakeAccess } from "../../../../model/policy";
 import { latestPresences, runOf, type Subscriber } from "../../../../model/policy/subscriptions";
 
@@ -97,7 +97,7 @@ export function makeWakeObserver({
       }
       const current = yield* currentWakeHolding(checked.address, checked.session, first);
       const result = { binding: current.binding, observationCut: current.cut };
-      if (wakeObservationCarrierBytes(result) > MAX_WAKE_OBSERVATION_BYTES) {
+      if (carrierBytes(result) > MAX_WAKE_OBSERVATION_BYTES) {
         return yield* new InvalidQuery({
           message:
             "The complete wake binding result exceeds this observer's capacity; nothing was changed.",
@@ -193,7 +193,7 @@ export function makeWakeObserver({
       };
       if (
         (nextCoverage?.rung.length ?? 0) > MAX_WAKE_COVERAGE_IDS ||
-        wakeObservationCarrierBytes(result) > (input.maxResultBytes ?? MAX_WAKE_OBSERVATION_BYTES)
+        carrierBytes(result) > (input.maxResultBytes ?? MAX_WAKE_OBSERVATION_BYTES)
       ) {
         return yield* refuse(
           "Complete wake coverage exceeds this observer's capacity; no partial evidence was returned and nothing was changed. Read mail or reduce backlog before retrying."

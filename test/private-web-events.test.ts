@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { WakeBinding } from "@agent-bus/protocol/wake";
 import type { EventsValue, InvocationIdentity } from "mcp-openapi";
 import {
   type AuthorizationDiagnosticObserver,
@@ -16,7 +17,6 @@ import {
   WatchAuthority,
   watchAuthorityPath,
 } from "../src/private-web/watch-authority.ts";
-import type { WakeBinding } from "../src/wake-observation.ts";
 
 const signal = new AbortController().signal;
 const issuer = "https://identity.invalid";

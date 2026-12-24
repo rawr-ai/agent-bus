@@ -390,7 +390,7 @@ A bus of your own lets you call tools, join addresses and break things without t
      --tool-name bus_join --tool-arg address=claude/check runtime=claude session=check cwd=$PWD
    ```
 
-   Expect the native tools (currently 21, the toolkit in `src/mcp-toolkit.ts`; listed in [interfaces](../architecture/interfaces.md#mcp-tools)), then a join result with a `cursor`. The Inspector exits with status 5 when a tool returns `isError`. `test/mcp-official.test.ts` makes the same kind of calls with the official TypeScript SDK on every `bun run check`. *Rehearsed 2026-10-28*, when there were ten tools, with the package from the local `npx` cache (`--offline`); a first run downloads it. The current count is read in code, not rehearsed.
+   Expect the native tools (currently 21, the toolkit in `plugins/server/mcp/bus/src/toolkit.ts`; listed in [interfaces](../architecture/interfaces.md#mcp-tools)), then a join result with a `cursor`. The Inspector exits with status 5 when a tool returns `isError`. `test/mcp-official.test.ts` makes the same kind of calls with the official TypeScript SDK on every `bun run check`. *Rehearsed 2026-10-28*, when there were ten tools, with the package from the local `npx` cache (`--offline`); a first run downloads it. The current count is read in code, not rehearsed.
 
 3. Stop both by pid, and move the directory to the Trash.
 

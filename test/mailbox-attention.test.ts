@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
+import { carrierBytes } from "@agent-bus/protocol/carrier";
 import { ATTENTION_BYTES } from "@agent-bus/protocol/mailbox";
 import { Message } from "@agent-bus/protocol/messages";
 import { Effect } from "effect";
 import { admitEntry } from "../services/bus/src/service/model/policy/entry-admission.ts";
-import { carrierBytes } from "../services/bus/src/service/model/policy/message-projection.ts";
 import { attentionWindow } from "../services/bus/src/service/modules/mailbox/model/policy/attention.ts";
 
 const entry = (end: number, id: string, to: string[], pierce: string[], body = "same") => ({

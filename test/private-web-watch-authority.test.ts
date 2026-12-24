@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { WakeBinding } from "@agent-bus/protocol/wake";
 import {
   initializeWatchAuthority,
   MAX_WATCH_DB_BYTES,
@@ -26,7 +27,6 @@ import {
   WatchAuthority,
   watchAuthorityPath,
 } from "../src/private-web/watch-authority.ts";
-import type { WakeBinding } from "../src/wake-observation.ts";
 import { firstLine, identify, killOwned, ownership } from "./processes.ts";
 import { spawnSupervised } from "./supervised.ts";
 
@@ -152,13 +152,8 @@ test("binding fields, principal and resource are exact; foreign tickets never se
   const authority = open(f);
   let current = binding;
   let ticket = (await prepare(authority, current)).ticket;
-  const variants: WakeBinding[] = [
-    { ...binding, session: "second-session" },
-    { ...binding, installation: "second-installation" },
-    { ...binding, incarnation: "second-incarnation" },
-    { ...binding, run: "second-run" },
-  ];
-  for (const next of variants) {
+  for (const field of ["session", "installation", "incarnation", "run"] as const) {
+    const next = { ...current, [field]: `second-${field}` };
     const old = ticket;
     ticket = (await prepare(authority, next)).ticket;
     expect(ticket).not.toBe(old);

@@ -1,6 +1,6 @@
-import { Runtime } from "@agent-bus/protocol/identity";
-import { MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
 import { Schema } from "effect";
+import { Runtime } from "./identity.ts";
+import { MAX_WAIT_SECONDS } from "./limits.ts";
 
 /** Bounds complete input arguments and the duplicated MCP result carrier, never a prefix. */
 export const MAX_WAKE_OBSERVATION_BYTES = 65_536;
@@ -136,16 +136,3 @@ export const sameWakeBinding = (a: WakeBinding, b: WakeBinding) =>
   a.installation === b.installation &&
   a.incarnation === b.incarnation &&
   a.run === b.run;
-
-/** Includes escaping and both structured and compatibility text channels; not JSON-RPC framing. */
-export const wakeObservationCarrierBytes = (
-  structuredContent: WakeObservation | WakeBindingCheck
-) =>
-  Buffer.byteLength(
-    JSON.stringify({
-      content: [{ type: "text", text: JSON.stringify(structuredContent) }],
-      structuredContent,
-      isError: false,
-    }),
-    "utf8"
-  );

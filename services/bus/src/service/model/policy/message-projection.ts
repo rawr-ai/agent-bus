@@ -1,3 +1,4 @@
+import { carrierBytes } from "@agent-bus/protocol/carrier";
 import type { Message } from "@agent-bus/protocol/messages";
 
 /** The complete message as shown in inboxes and ordinary history. */
@@ -30,21 +31,6 @@ export const publicMessages = (messages: ReadonlyArray<Message>) => ({
         }),
   })),
 });
-
-/**
- * Exact JSON bytes of a duplicated public MCP result, excluding the JSON-RPC envelope: the
- * structured content once as itself and once as escaped text, both counted. Key order does not
- * change the count.
- */
-export const carrierBytes = (structuredContent: object) =>
-  Buffer.byteLength(
-    JSON.stringify({
-      content: [{ type: "text", text: JSON.stringify(structuredContent) }],
-      structuredContent,
-      isError: false,
-    }),
-    "utf8"
-  );
 
 /** Exact JSON bytes of a carrier of messages alone: the single-message bound every writer checks. */
 export const messageCarrierBytes = (messages: ReadonlyArray<Message>) =>

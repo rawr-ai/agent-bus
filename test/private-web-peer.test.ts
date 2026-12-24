@@ -6,6 +6,7 @@ import { layerFluree } from "@agent-bus/app/ledger";
 import { type PeerEvents, type PeerOptions, servePeer } from "@agent-bus/private-peer/server";
 import { Message, Origin } from "@agent-bus/protocol/messages";
 import { Messages } from "@agent-bus/protocol/participant";
+import { WakeBinding } from "@agent-bus/protocol/wake";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema, Scope } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -28,7 +29,6 @@ import {
 import { busPeer, peerTools } from "../src/private-web/peer.ts";
 import { decodeServiceConfig, hostConfig } from "../src/private-web/service.ts";
 import { initializeWatchAuthority, WatchAuthority } from "../src/private-web/watch-authority.ts";
-import { WakeBinding } from "../src/wake-observation.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import * as Serve from "./serve.ts";

@@ -1,3 +1,4 @@
+import { carrierBytes } from "@agent-bus/protocol/carrier";
 import {
   InvalidQuery,
   LedgerError,
@@ -23,7 +24,6 @@ import {
   type MailboxAccess,
   type MailboxBasis,
 } from "../../../../model/policy/mailbox-read.ts";
-import { carrierBytes } from "../../../../model/policy/message-projection";
 import { latestPresences, runOf, type Subscriber } from "../../../../model/policy/subscriptions";
 import { readAttention } from "./attention";
 import { longestPrefix, type Prefix, servedPrefix } from "./prefix";

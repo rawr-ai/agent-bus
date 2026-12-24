@@ -27,8 +27,6 @@ required = [
   "mailbox-model.ts",
   "managed-codex.ts",
   "markdown.d.ts",
-  "mcp-toolkit.ts",
-  "mcp-tools.ts",
   "operator.ts",
   "private-web",
   "rollout.ts",
@@ -37,7 +35,6 @@ required = [
   "skill.ts",
   "timing.ts",
   "version.ts",
-  "wake-observation.ts",
 ]
 allowed = []
 

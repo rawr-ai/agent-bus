@@ -1,3 +1,5 @@
+import { Context, Schema } from "effect";
+import { Tool } from "effect/ai";
 import {
   ActivityInput,
   ActivityResult,
@@ -10,9 +12,7 @@ import {
   PublishInput,
   PublishResult,
   TakeoverInput,
-  WakeInput,
-  Woken,
-} from "@agent-bus/protocol/commands";
+} from "./commands.ts";
 import {
   InvalidAssociations,
   InvalidQuery,
@@ -22,8 +22,12 @@ import {
   NotOwner,
   PresenceConflict,
   QueryCapacity,
-} from "@agent-bus/protocol/errors";
-import { MAX_ENTRY_CARRIER_BYTES, MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
+} from "./errors.ts";
+import {
+  MAX_ENTRY_CARRIER_BYTES,
+  MAX_WAIT_SECONDS,
+  SAVED_QUERY_DEADLINE_SECONDS,
+} from "./limits.ts";
 import {
   AckInput,
   AckResult,
@@ -34,15 +38,15 @@ import {
   ReadInput,
   ReadResult,
   WaitInput,
-} from "@agent-bus/protocol/mailbox";
+} from "./mailbox.ts";
 import {
   BulletinUpdate,
   DirectoryUpdate,
   OrientationResult,
   OrientRequest,
   WriteResult,
-} from "@agent-bus/protocol/orientation";
-import { Messages } from "@agent-bus/protocol/participant";
+} from "./orientation.ts";
+import { Messages } from "./participant.ts";
 import {
   CatalogueResult,
   HistoryInput,
@@ -53,21 +57,9 @@ import {
   SavedQueryInput,
   SparqlInput,
   SparqlResult,
-} from "@agent-bus/protocol/query";
-import { Context, Schema } from "effect";
-import { Tool } from "effect/ai";
-import { SAVED_QUERY_DEADLINE_SECONDS } from "./timing.ts";
-import {
-  CheckWakeBindingRequest,
-  MAX_WAKE_COVERAGE_IDS,
-  MAX_WAKE_OBSERVATION_BYTES,
-  ObserveWakeRequest,
-  WakeBindingCheck,
-  WakeObservation,
-} from "./wake-observation.ts";
-
+} from "./query.ts";
 /** Native tool contracts shared by the loopback server and its forwarding clients. */
-const Failure = Schema.Union([
+export const Failure = Schema.Union([
   LedgerError,
   NotJoined,
   NotOwner,
@@ -83,9 +75,9 @@ const Failure = Schema.Union([
  * each call outside full access, or refuses it under approval policy never,
  * which would leave a nudged thread unable to read or answer its mail.
  */
-const Local = Context.make(Tool.Destructive, false).pipe(Context.add(Tool.OpenWorld, false));
+export const Local = Context.make(Tool.Destructive, false).pipe(Context.add(Tool.OpenWorld, false));
 /** Tools that change nothing, not even what is unread. */
-const Lookup = Local.pipe(Context.add(Tool.Readonly, true));
+export const Lookup = Local.pipe(Context.add(Tool.Readonly, true));
 
 // Not destructive: it claims a free address, or reconnects the session that holds it.
 export const Join = Tool.make("bus_join", {
@@ -184,32 +176,6 @@ export const Ack = Tool.make("bus_ack", {
     "Mark read exactly the mail a bus_read with peek: true returned, by passing its receipt back unchanged. Refused, with nothing written, if the read position, holding, subscription or ledger is no longer the one the peek read: any join, leave or read since the peek refuses it, so peek again. Repeating it with the same receipt returns replayed: true and writes nothing. If its result is lost, repeat it with the same receipt. Without bus_ack in your tool list, the server has no peek.",
   parameters: AckInput,
   success: AckResult,
-  failure: Failure,
-}).annotateMerge(Local);
-
-export const ObserveWake = Tool.make("bus_observe_wake", {
-  description: `Internal loopback wake-source observation, not a subscription or mail read. Returns native binding, cut, ready/news and complete proposed coverage. latestEligibleAt is the chronologically latest currently eligible recorded message time, not the observation clock; it is absent when not ready, and an invalid eligible timestamp refuses. Capture only when ready && news, atomically with coverage in the caller's store; serialize observation through capture or CAS a retained revision. Preserve coverage behind unresolved notices. Same-run renewals retain binding; leave, takeover, replay/new run or ledger replacement fence it. No cursor, activity, hook, waiter or native wake mark changes. Empty/suppressed observations preserve previous coverage. Arguments fit ${MAX_WAKE_OBSERVATION_BYTES} UTF-8 JSON bytes; complete results fit maxResultBytes (default/max ${MAX_WAKE_OBSERVATION_BYTES}), including duplicated text/structured channels, excluding JSON-RPC framing; at most ${MAX_WAKE_COVERAGE_IDS} rung ids, never truncated. Excess or primary message/presence damage refuses. Auxiliary activity/directory uncertainty follows the unchanged native wake law, not proof every auxiliary record was readable. Freshly observe on activation, restart, pending resolution and bounded-wait expiry, since a peek, a replay or an empty read emits no ledger change. Recheck binding/access at external send admission; this cut is not lasting authority. Not exposed by the hosted peer.`,
-  parameters: ObserveWakeRequest,
-  success: WakeObservation,
-  failure: Failure,
-})
-  .annotateMerge(Lookup)
-  .annotate(Tool.Strict, true);
-
-export const CheckWakeBinding = Tool.make("bus_check_wake_binding", {
-  description: `Internal loopback check of a complete captured native holding, not mail observation or subscription authority by itself. Returns binding and observationCut only after current session/runtime/local-installation/history/run checks. Ordinary renewal preserves the run; leave/rejoin, takeover, replay, runtime or history change refuses the captured binding. No mail, cursor, activity or mute eligibility is read; no state, native marks, hooks or waiters change. Already captured notices are not invalidated by later read, mute, inactivity or oversized unread backlog. Primary presence damage or unavailable authority refuses, never substitutes a new binding. Complete arguments and duplicated text/structured result carrier each fit ${MAX_WAKE_OBSERVATION_BYTES} UTF-8 JSON bytes, excluding JSON-RPC framing. A later cross-machine change can race this cut; external sends must also pass current grants, finite lease and callback checks. Not exposed by the hosted peer.`,
-  parameters: CheckWakeBindingRequest,
-  success: WakeBindingCheck,
-  failure: Failure,
-})
-  .annotateMerge(Lookup)
-  .annotate(Tool.Strict, true);
-
-// Not read-only: it moves the mark of what the session was woken for.
-export const Wake = Tool.make("bus_wake", {
-  description: `For agent-bus's Claude Code hook, which wakes the session; sessions don't call this. Waits up to ${MAX_WAIT_SECONDS} seconds for previously unwoken mail to an address the session joined as Claude from this bus installation, and returns those addresses. A compact hook uses fresh to ring unchanged unread mail again and exits after its first nonempty response. Returns no message bodies and acknowledges no mail; a newer call from the same session ends this one.`,
-  parameters: WakeInput,
-  success: Woken,
   failure: Failure,
 }).annotateMerge(Local);
 
