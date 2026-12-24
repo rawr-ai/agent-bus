@@ -1,6 +1,5 @@
-import { randomBytes } from "node:crypto";
 import { Clock, Context, Effect, Option } from "effect";
-import { QueryCapacity } from "./domain.ts";
+import { QueryCapacity } from "../../../../../../src/domain.ts";
 
 /**
  * Ranked search's selections. Fluree scores full text from statistics that a pinned `t` does not
@@ -159,7 +158,7 @@ export const createSelections = (policy: Policy) => {
             const record: Retained = {
               ...selection,
               ...binding,
-              handle: randomBytes(16).toString("base64url"),
+              handle: Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64url"),
               expiresAt: now + policy.ttlMillis,
             };
             held.set(record.handle, record);

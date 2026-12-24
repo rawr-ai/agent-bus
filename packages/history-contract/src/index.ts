@@ -1,10 +1,7 @@
 import { Schema } from "effect";
 
-/**
- * The saved-query argument primitives and the `history` arguments, with their pure checks and
- * normalisation. The catalogue and the viewer both import this module, so they cannot disagree
- * about what a valid `history` argument is. It depends on nothing but Effect Schema.
- */
+/** Browser-safe history arguments and the canonical criteria echoed on each
+ * page. Only the Bus service selects defaults for an incoming request. */
 
 const Int = Schema.Int;
 const Text = Schema.String;
@@ -89,26 +86,22 @@ export const windowProblem = (window: {
 
 const sorted = <A extends string>(values: ReadonlyArray<A>) => [...values].sort();
 
-/**
- * Decoded `history` arguments in the form the bus runs and echoes: participants and kinds
- * sorted, defaults filled. The problem, when the arguments are refused.
- */
-export const normalizeHistoryArgs = (
-  args: HistoryArgs
-): { readonly args: HistoryArgs } | { readonly problem: string } => {
+/** The page limit is independent of the criteria a pinned reference records. */
+export const canonicalHistoryCriteria = (args: HistoryArgs) => {
   const problem =
     duplicatesProblem("participants", args.participants) ??
     duplicatesProblem("kinds", args.kinds) ??
     windowProblem(args);
-  if (problem !== undefined) return { problem };
+  if (problem !== undefined) return { problem } as const;
+  if (args.kinds === undefined || args.direction === undefined)
+    return { problem: "History criteria require kinds and direction." } as const;
   return {
-    args: {
+    criteria: {
       ...(args.participants === undefined ? {} : { participants: sorted(args.participants) }),
       ...(args.fromTs === undefined ? {} : { fromTs: args.fromTs }),
       ...(args.toTs === undefined ? {} : { toTs: args.toTs }),
-      kinds: sorted(args.kinds ?? ["message"]),
-      direction: args.direction ?? "forward",
-      limit: args.limit ?? 50,
+      kinds: sorted(args.kinds),
+      direction: args.direction,
     },
-  };
+  } as const;
 };

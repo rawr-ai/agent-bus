@@ -8,6 +8,7 @@
         "@agent-bus/app": "workspace:*",
         "@agent-bus/bus": "workspace:*",
         "@agent-bus/coordination": "workspace:*",
+        "@agent-bus/history-contract": "workspace:*",
         "@agent-bus/pages": "workspace:*",
         "@agent-bus/private-peer": "workspace:*",
         "@agent-bus/store": "workspace:*",
@@ -22,7 +23,6 @@
         "react-dom": "19.3.1",
         "react-markdown": "10.1.0",
         "remark-gfm": "4.0.1",
-        "sparqljs": "3.7.4",
         "typebox": "1.4.9",
       },
       "devDependencies": {
@@ -74,6 +74,12 @@
       "dependencies": {
         "@agent-bus/pages": "workspace:*",
         "@habitat-ai/sdk": "0.26.3",
+        "effect": "4.2.2",
+      },
+    },
+    "packages/history-contract": {
+      "name": "@agent-bus/history-contract",
+      "dependencies": {
         "effect": "4.2.2",
       },
     },
@@ -164,6 +170,7 @@
       "name": "@agent-bus/bus",
       "dependencies": {
         "@agent-bus/coordination": "workspace:*",
+        "@agent-bus/history-contract": "workspace:*",
         "@agent-bus/native": "workspace:*",
         "@agent-bus/store": "workspace:*",
         "@habitat-ai/sdk": "0.26.3",
@@ -172,6 +179,7 @@
         "@orpc/effect": "2.0.0-beta.54",
         "@orpc/server": "2.0.0-beta.54",
         "effect": "4.2.2",
+        "sparqljs": "3.7.4",
         "typebox": "1.4.9",
       },
     },
@@ -231,6 +239,8 @@
     "@agent-bus/coordination": ["@agent-bus/coordination@workspace:resources/coordination"],
 
     "@agent-bus/forwarding": ["@agent-bus/forwarding@workspace:resources/forwarding"],
+
+    "@agent-bus/history-contract": ["@agent-bus/history-contract@workspace:packages/history-contract"],
 
     "@agent-bus/identity": ["@agent-bus/identity@workspace:resources/identity"],
 

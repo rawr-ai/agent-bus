@@ -1,12 +1,23 @@
 // Search's kept rankings, over a stub gateway whose scores move on every evaluation: the
 // Fluree behaviour that let offset pages repeat or omit matches, made certain.
 import { expect, test } from "bun:test";
-import { Clock, Deferred, Effect, Exit, Fiber, Layer, ManagedRuntime, Schema } from "effect";
+import {
+  Clock,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  ManagedRuntime,
+  Schema,
+  Semaphore,
+} from "effect";
 import { TestClock } from "effect/testing";
 import { history, search } from "../services/bus/src/service/model/policy/catalogue.ts";
-import { historyPreset } from "../services/bus/src/service/model/policy/query-execution.ts";
-import { LedgerError, Message, MessageJson } from "../src/domain.ts";
-import { QueryGateway } from "../src/Query.ts";
+import {
+  historyPreset,
+  makeQueryExecution,
+} from "../services/bus/src/service/model/policy/query-execution.ts";
 import {
   CALL_ENTRIES,
   callScoped,
@@ -15,7 +26,9 @@ import {
   PROCESS_POLICY,
   RankedSelections,
   make as selectionStore,
-} from "../src/RankedSelections.ts";
+} from "../services/bus/src/service/model/policy/ranked-selections.ts";
+import { LedgerError, Message, MessageJson } from "../src/domain.ts";
+import { QueryGateway } from "../src/Query.ts";
 import { ledgerReads } from "./query-observations.ts";
 
 const encodeJson = Schema.encodeSync(MessageJson);
@@ -306,6 +319,26 @@ test("a bad transaction beyond the selection or in extra hydration data cannot s
   }
 });
 
+test("only the issuing writer can resume a ranking at the same commit", async () => {
+  const ledger = stubLedger(3);
+  const writer = () =>
+    makeQueryExecution(ledger.gateway, Semaphore.makeUnsafe(4), {
+      directoryAt: () => Effect.die("unexpected directory lookup"),
+      bulletinAt: () => Effect.die("unexpected bulletin lookup"),
+    });
+  const issuing = writer();
+  const input = { name: "search", args: { text: "kiwi", limit: 1 } } as const;
+  const { next } = await Effect.runPromise(issuing.run(input));
+  if (next === undefined) throw new Error("expected a ranked continuation");
+  const more = { ...input, cursor: next };
+  expect(await Effect.runPromise(Effect.flip(writer().run(more)))).toMatchObject({
+    code: "RANKING_UNAVAILABLE",
+  });
+  expect(ledger.hydrated).toEqual([1]);
+  expect((await Effect.runPromise(issuing.run(more))).rows).toHaveLength(1);
+  expect(ledger.evaluations()).toBe(1);
+});
+
 test("a replacement at the same height cannot reuse a ranking, even with a fresh cursor", async () => {
   let commit = "first";
   const ledger = stubLedger(3);
@@ -336,7 +369,28 @@ test("a replacement at the same height cannot reuse a ranking, even with a fresh
     const stillHeld = await runtime.runPromise(
       Effect.flatMap(RankedSelections, (store) => store.lookup(held))
     );
-    expect(stillHeld).toMatchObject({ _tag: "Some", value: { handle: held } });
+    expect(held).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(Buffer.from(held, "base64url")).toHaveLength(16);
+    expect(stillHeld._tag).toBe("Some");
+    if (stillHeld._tag === "Some") {
+      expect(Object.keys(stillHeld.value).sort()).toEqual([
+        "entries",
+        "expiresAt",
+        "handle",
+        "hash",
+        "size",
+        "snapshot",
+        "truncated",
+      ]);
+      expect(stillHeld.value.hash).toMatch(/^[A-Za-z0-9_-]{22}$/);
+      expect(stillHeld.value.snapshot).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(stillHeld.value.entries).toEqual(
+        (ledger.orderings[0] ?? []).map((entry) => ({
+          ...entry,
+          subjects: [`urn:agent-bus:message:${entry.id}`],
+        }))
+      );
+    }
     const spliced = reencode(fresh, (decoded) => ({ ...decoded, s: held }));
     expect(await refusal(spliced)).toMatchObject({ code: "RANKING_UNAVAILABLE" });
     expect(ledger.hydrated).toEqual([1, 1]);

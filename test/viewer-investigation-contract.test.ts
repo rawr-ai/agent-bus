@@ -2,10 +2,10 @@
 // page is checked against its reference. Traversal across pages, the server procedure and the
 // real bus are covered where they are built.
 import { describe, expect, test } from "bun:test";
+import { HistoryArgs } from "@agent-bus/history-contract";
 import { Effect, Exit, Schema } from "effect";
 import { history } from "../services/bus/src/service/model/policy/catalogue.ts";
 import { projectInvestigationPage } from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
-import { HistoryArgs } from "../src/history-args.ts";
 import { QueryGateway } from "../src/Query.ts";
 import {
   checkReference,

@@ -6,15 +6,15 @@ import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { history, search } from "../services/bus/src/service/model/policy/catalogue.ts";
-import { Message, MessageJson, Origin } from "../src/domain.ts";
-import { layerFluree, toNode } from "../src/Fluree.ts";
-import { Ledger } from "../src/Ledger.ts";
-import { QueryGateway } from "../src/Query.ts";
 import {
   PROCESS_POLICY,
   RankedSelections,
   make as selectionStore,
-} from "../src/RankedSelections.ts";
+} from "../services/bus/src/service/model/policy/ranked-selections.ts";
+import { Message, MessageJson, Origin } from "../src/domain.ts";
+import { layerFluree, toNode } from "../src/Fluree.ts";
+import { Ledger } from "../src/Ledger.ts";
+import { QueryGateway } from "../src/Query.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
