@@ -16,6 +16,7 @@ import {
   identifyOwner,
   readPrivateJson,
 } from "@agent-bus/identity/providers/clerk";
+import { SqliteWatchStore, watchAuthorityPath } from "@agent-bus/watches/providers/sqlite";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
@@ -26,7 +27,6 @@ import {
   hostConfig,
   initializeWatchAuthority,
 } from "../src/private-web/service.ts";
-import { WatchAuthority, watchAuthorityPath } from "../src/private-web/watch-authority.ts";
 import { PEER_PERMISSION, resolveFor } from "./hosted-identity.ts";
 
 const provider = {
@@ -701,7 +701,7 @@ test("offline bundle initializer exclusively creates watch schema and refuses ex
     initializeWatchAuthority(configFile);
     const watchPath = watchAuthorityPath(storagePath);
     expect(statSync(watchPath).mode & 0o777).toBe(0o600);
-    const owner = new WatchAuthority({ eventsPath: storagePath, resource: config.resource });
+    const owner = new SqliteWatchStore({ eventsPath: storagePath, resource: config.resource });
     await owner.close();
     const previous = readFileSync(watchPath);
     expect(() => initializeWatchAuthority(configFile)).toThrow(

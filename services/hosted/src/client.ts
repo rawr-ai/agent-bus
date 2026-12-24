@@ -14,11 +14,13 @@ export function createClient({ deps, invocation }: Pick<Context, "deps" | "invoc
   });
 }
 
-// Synchronous policy for the protected host's tool and Events callbacks.
+// Policy for the protected host's tool and Events callbacks.
 export {
+  bindWatchAuthority,
   hiddenFields,
   occurrenceIdentity,
   prepareHostedCall,
   previousCoverage,
   scopedBinding,
+  type WatchAuthority,
 } from "./service/modules/access/model/policy";

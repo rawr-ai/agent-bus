@@ -21,7 +21,6 @@ mode = "closed"
 required = [
   "main.ts",
   "service.ts",
-  "watch-authority.ts",
 ]
 allowed = []
 

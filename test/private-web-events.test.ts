@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { wakePort } from "@agent-bus/forwarding/providers/loopback";
 import type { WakeBinding } from "@agent-bus/protocol/wake";
+import { initializeWatchAuthority, watchAuthorityPath } from "@agent-bus/watches/providers/sqlite";
 import type { EventsValue, InvocationIdentity } from "mcp-openapi";
 import {
   type AuthorizationDiagnosticObserver,
@@ -11,12 +12,8 @@ import {
   eventsProgram,
   prepareWatchTool,
 } from "../apps/private-peer/src/events.ts";
-import {
-  initializeWatchAuthority,
-  WatchAuthority,
-  watchAuthorityPath,
-} from "../src/private-web/watch-authority.ts";
 import { accessFor, PEER_PERMISSION } from "./hosted-identity.ts";
+import { type OpenWatch, openWatch } from "./hosted-watch";
 
 const signal = new AbortController().signal;
 const issuer = "https://identity.invalid";
@@ -29,7 +26,7 @@ const invocation = (token = "first", chat?: string): InvocationIdentity => ({
   ...(chat === undefined ? {} : { requestMeta: { "openai/session": chat } }),
 });
 
-const fixtures: Array<{ dir: string; authority?: WatchAuthority }> = [];
+const fixtures: Array<{ dir: string; authority?: OpenWatch }> = [];
 afterEach(async () => {
   let failed = false;
   for (const { dir, authority } of fixtures.splice(0)) {
@@ -112,12 +109,12 @@ const fixture = async (diagnostics?: AuthorizationDiagnosticObserver) => {
     };
   });
   const dir = mkdtempSync(join(tmpdir(), "agent-bus-watch-events-"));
-  const owned: { dir: string; authority?: WatchAuthority } = { dir };
+  const owned: { dir: string; authority?: OpenWatch } = { dir };
   fixtures.push(owned);
   const eventsPath = join(dir, "events.sqlite");
   writeFileSync(eventsPath, "", { mode: 0o600, flag: "wx" });
   initializeWatchAuthority({ eventsPath, resource });
-  const authority = new WatchAuthority({ eventsPath, resource });
+  const authority = openWatch({ eventsPath, resource });
   owned.authority = authority;
   const prepare = prepareWatchTool({ identity, wake, authority });
   const prepared = await prepare.execute({ address }, { ...invocation("first", "chat"), actor });

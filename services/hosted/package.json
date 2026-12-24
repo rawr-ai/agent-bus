@@ -13,6 +13,7 @@
     "typebox": "1.4.9",
     "@agent-bus/identity": "workspace:*",
     "@agent-bus/forwarding": "workspace:*",
-    "@agent-bus/protocol": "workspace:*"
+    "@agent-bus/protocol": "workspace:*",
+    "@agent-bus/watches": "workspace:*"
   }
 }

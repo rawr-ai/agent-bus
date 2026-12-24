@@ -18,15 +18,14 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WakeBinding } from "@agent-bus/protocol/wake";
+import { MAX_WATCH_ROW_BYTES, WATCH_EVENT } from "@agent-bus/watches/contract";
 import {
   initializeWatchAuthority,
   MAX_WATCH_DB_BYTES,
-  MAX_WATCH_ROW_BYTES,
   MAX_WATCH_ROWS,
-  WATCH_EVENT,
-  WatchAuthority,
   watchAuthorityPath,
-} from "../src/private-web/watch-authority.ts";
+} from "@agent-bus/watches/providers/sqlite";
+import { type OpenWatch, openWatch } from "./hosted-watch";
 import { firstLine, identify, killOwned, ownership } from "./processes.ts";
 import { spawnSupervised } from "./supervised.ts";
 
@@ -42,7 +41,7 @@ const binding: WakeBinding = {
 };
 const signal = () => new AbortController().signal;
 const directories = new Set<string>();
-const authorities = new Set<WatchAuthority>();
+const authorities = new Set<OpenWatch>();
 
 const fixture = () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), "watch-authority-"));
@@ -53,17 +52,17 @@ const fixture = () => {
 };
 const provision = (f: ReturnType<typeof fixture>) => initializeWatchAuthority(f);
 const open = (f: { readonly eventsPath: string; readonly resource: string }) => {
-  const authority = new WatchAuthority(f);
+  const authority = openWatch(f);
   authorities.add(authority);
   return authority;
 };
-const prepare = (authority: WatchAuthority, value: WakeBinding, account = principal) =>
+const prepare = (authority: OpenWatch, value: WakeBinding, account = principal) =>
   authority.prepare(
     { address: value.address, principal: account, session: value.session },
     async () => value,
     signal()
   );
-const resolve = (authority: WatchAuthority, ticket: string, value = binding, account = principal) =>
+const resolve = (authority: OpenWatch, ticket: string, value = binding, account = principal) =>
   authority.resolve({ address: value.address, principal: account, ticket }, signal());
 const hash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const deferred = () => {
@@ -122,6 +121,7 @@ test("overlapping preparations share a random canonical ticket and survive reope
     expect(calls).toBe(1);
     gate.release();
     const [a, b] = await Promise.all([first, second]);
+    expect(calls).toBe(2);
     expect(a).toEqual(b);
     expect(Object.keys(a)).toEqual(["ticket"]);
     expect(a.ticket).toMatch(/^[A-Za-z0-9_-]{22}$/);
@@ -132,9 +132,23 @@ test("overlapping preparations share a random canonical ticket and survive reope
     await authority.close();
     const rows = inspectRows(f.watchPath);
     expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ revision: 1 });
     const reopened = open(f);
-    expect(await prepare(reopened, binding)).toEqual(a);
+    expect(
+      await reopened.prepare(
+        { address: binding.address, principal, session: binding.session },
+        async () => {
+          calls++;
+          return binding;
+        },
+        signal()
+      )
+    ).toEqual(a);
+    expect(calls).toBe(3);
     expect(await resolve(reopened, a.ticket)).toEqual(binding);
+
+    await reopened.close();
+    expect(inspectRows(f.watchPath)).toEqual(rows);
 
     const secondFile = fixture();
     provision(secondFile);
@@ -143,6 +157,41 @@ test("overlapping preparations share a random canonical ticket and survive reope
   } finally {
     gate.release();
     await first.catch(() => undefined);
+  }
+});
+
+test("cancelling one observation preserves its predecessor and leaves the queue usable", async () => {
+  const f = fixture();
+  provision(f);
+  const authority = open(f);
+  const first = await prepare(authority, binding);
+  const controller = new AbortController();
+  const replacement = { ...binding, run: "later" };
+  const started = Promise.withResolvers<AbortSignal>();
+  const release = deferred();
+  const job = authority.prepare(
+    { address: binding.address, principal, session: binding.session },
+    async (active) => {
+      started.resolve(active);
+      await release.promise;
+      return replacement;
+    },
+    controller.signal
+  );
+  try {
+    const signal = await started.promise;
+    expect(signal.aborted).toBe(false);
+    controller.abort();
+    expect(signal.aborted).toBe(true);
+    release.release();
+    await expect(job).rejects.toThrow("Watch authority unavailable.");
+    expect(await resolve(authority, first.ticket)).toEqual(binding);
+    expect(await prepare(authority, binding)).toEqual(first);
+    await authority.close();
+    expect(inspectRows(f.watchPath)).toMatchObject([{ revision: 1, ticket: first.ticket }]);
+  } finally {
+    release.release();
+    await job.catch(() => undefined);
   }
 });
 

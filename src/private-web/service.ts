@@ -9,12 +9,11 @@ import {
   servePeer,
 } from "@agent-bus/private-peer/server";
 import { mailGuidance } from "@agent-bus/protocol/guidance";
-import { Schema } from "effect";
-
 import {
   initializeWatchAuthority as initializeAuthority,
   watchAuthorityPath,
-} from "./watch-authority.ts";
+} from "@agent-bus/watches/providers/sqlite";
+import { Schema } from "effect";
 
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048));
 const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));

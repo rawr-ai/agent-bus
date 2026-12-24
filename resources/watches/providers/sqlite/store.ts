@@ -2,12 +2,18 @@ import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, constants, lstatSync, openSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { sameWakeBinding, WakeBinding } from "@agent-bus/protocol/wake";
+import { WakeBinding } from "@agent-bus/protocol/wake";
 import { Schema } from "effect";
+import {
+  MAX_WATCH_ROW_BYTES,
+  validWatchText as validString,
+  WATCH_EVENT,
+  type WatchChange,
+  type WatchRecord,
+  type WatchStore,
+} from "../../contract.ts";
 
-export const WATCH_EVENT = "mail.wake";
 export const MAX_WATCH_ROWS = 256;
-export const MAX_WATCH_ROW_BYTES = 16_384;
 export const MAX_WATCH_DB_BYTES = 1_048_576;
 
 const VERSION = 1;
@@ -46,16 +52,8 @@ const owners = new Set<string>();
 const ownerPaths = new Set<string>();
 
 type Options = { readonly eventsPath: string; readonly resource: string };
-type Prepare = { readonly address: string; readonly principal: string; readonly session: string };
-type Resolve = { readonly address: string; readonly principal: string; readonly ticket: string };
 type FileIdentity = { readonly dev: number; readonly ino: number };
 type Row = Omit<typeof StoredRow.Type, "binding"> & { readonly binding: WakeBinding };
-
-const validString = (value: unknown): value is string =>
-  typeof value === "string" &&
-  value.length > 0 &&
-  Buffer.byteLength(value, "utf8") <= MAX_WATCH_ROW_BYTES &&
-  Buffer.from(value, "utf8").toString("utf8") === value;
 
 const validTicket = (value: unknown): value is string => {
   if (typeof value !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(value)) return false;
@@ -260,14 +258,12 @@ export const initializeWatchAuthority = (options: Options): void => {
 };
 
 /** Owns a separate SQLite connection until every submitted preparation has actually settled. */
-export class WatchAuthority {
-  readonly sqliteVersion: string;
+export class SqliteWatchStore implements WatchStore {
   readonly #database: Database;
   readonly #location: ReturnType<typeof paths>;
   readonly #file: FileIdentity;
   readonly #ownerKey: string;
   readonly #ownerPath: string;
-  readonly #resource: string;
   readonly #lifetime = new AbortController();
   #queue: Promise<void> = Promise.resolve();
   #closing = false;
@@ -326,13 +322,11 @@ export class WatchAuthority {
         throw unavailable();
       }
       if (!sameFile(privateEntry(location.watchPath, "file"), file)) throw unavailable();
-      this.sqliteVersion = version;
       this.#database = database;
       this.#location = location;
       this.#file = fileIdentity(file);
       this.#ownerKey = key;
       this.#ownerPath = location.watchPath;
-      this.#resource = options.resource;
     } catch {
       try {
         database?.close(true);
@@ -357,50 +351,26 @@ export class WatchAuthority {
     validateSidecars(this.#location.watchPath);
   }
 
-  prepare(
-    request: Prepare,
-    observe: (signal: AbortSignal) => Promise<WakeBinding>,
-    signal: AbortSignal
+  update(
+    address: string,
+    signal: AbortSignal,
+    prepare: (signal: AbortSignal) => Promise<WatchChange>
   ): Promise<{ ticket: string }> {
-    const address = request.address;
-    const principal = request.principal;
-    const session = request.session;
-    if (
-      this.#closing ||
-      this.#fatal ||
-      signal.aborted ||
-      !validString(address) ||
-      !validString(principal) ||
-      !validString(session)
-    )
+    if (this.#closing || this.#fatal || signal.aborted || !validString(address))
       return Promise.reject(unavailable());
     const job = this.#queue.then(async () => {
       this.#check(signal);
       const previous = readRow(this.#database, address);
-      const binding = decodeBinding(
-        await observe(AbortSignal.any([signal, this.#lifetime.signal]))
-      );
+      const decide = await prepare(AbortSignal.any([signal, this.#lifetime.signal]));
       this.#check(signal);
-      if (
-        binding.address !== address ||
-        binding.session !== session ||
-        binding.runtime !== "other" ||
-        Object.values(binding).some((part) => !validString(part))
-      )
-        throw unavailable();
-
       run(this.#database, "BEGIN IMMEDIATE");
       let committing = false;
       try {
         const current = readRow(this.#database, address);
         if (current?.revision !== previous?.revision) throw unavailable();
-        if (
-          current !== undefined &&
-          current.principal === principal &&
-          current.resource === this.#resource &&
-          current.event === WATCH_EVENT &&
-          sameWakeBinding(current.binding, binding)
-        ) {
+        const decision = decide(current);
+        if (decision.kind === "keep") {
+          if (!current) throw unavailable();
           run(this.#database, "ROLLBACK");
           return { ticket: current.ticket };
         }
@@ -417,10 +387,10 @@ export class WatchAuthority {
           address,
           revision,
           ticket,
-          principal,
-          resource: this.#resource,
-          event: WATCH_EVENT,
-          binding: JSON.stringify(binding),
+          principal: decision.record.principal,
+          resource: decision.record.resource,
+          event: decision.record.event,
+          binding: JSON.stringify(decision.record.binding),
         };
         materialize(stored);
         const changed =
@@ -473,28 +443,18 @@ export class WatchAuthority {
     });
   }
 
-  async resolve(request: Resolve, signal: AbortSignal): Promise<WakeBinding> {
-    try {
-      this.#check(signal);
-      if (
-        !validString(request.address) ||
-        !validString(request.principal) ||
-        !validTicket(request.ticket)
-      )
-        throw unavailable();
-      const row = readRow(this.#database, request.address);
-      if (
-        row === undefined ||
-        !timingSafeEqual(Buffer.from(request.ticket, "ascii"), Buffer.from(row.ticket, "ascii")) ||
-        row.principal !== request.principal ||
-        row.resource !== this.#resource ||
-        row.event !== WATCH_EVENT
-      )
-        throw unavailable();
-      return row.binding;
-    } catch {
-      throw unavailable();
-    }
+  match(address: string, ticket: string, signal: AbortSignal): WatchRecord | undefined {
+    this.#check(signal);
+    if (!validString(address) || !validTicket(ticket)) return;
+    const row = readRow(this.#database, address);
+    if (!row || !timingSafeEqual(Buffer.from(ticket, "ascii"), Buffer.from(row.ticket, "ascii")))
+      return;
+    return {
+      principal: row.principal,
+      resource: row.resource,
+      event: row.event,
+      binding: row.binding,
+    };
   }
 
   close(): Promise<void> {

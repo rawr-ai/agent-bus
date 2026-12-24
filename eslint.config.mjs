@@ -54,15 +54,6 @@ export default [
   // Retire these exact links as BUS-78 moves the peer and viewer.
   boundaries(["src/private-web/{main,service}.ts"], /@agent-bus\/private-peer\/server/),
   boundaries(
-    ["resources/watches/contract.ts"],
-    /(?:\.\.\/){2}src\/private-web\/watch-authority\.ts/
-  ),
-  boundaries(
-    ["resources/watches/providers/sqlite/index.ts"],
-    parent,
-    /(?:\.\.\/){4}src\/private-web\/watch-authority\.ts/
-  ),
-  boundaries(
     ["apps/viewer/src/host.ts"],
     /(?:\.\.\/){3}viewer\/(?:server\/port|shared\/limits)\.ts/
   ),
