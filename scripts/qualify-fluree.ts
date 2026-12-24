@@ -33,6 +33,7 @@
  * The server requires a token, as the installed one does. It runs under a supervisor, so a
  * run killed before its cleanup still stops it ([supervised](../test/supervised.ts)).
  */
+import { layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Fiber, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -102,7 +103,7 @@ const platform = Layer.mergeAll(
 );
 const busLayer = (store: Fluree.FlureeConfig = config) =>
   layerBus("qualification-installation").pipe(
-    Layer.provideMerge(Fluree.layerFluree(store)),
+    Layer.provideMerge(layerFluree(store)),
     Layer.provide(platform)
   );
 const withBus = <A, E>(

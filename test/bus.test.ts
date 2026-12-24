@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import { layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Clock, Deferred, Duration, Effect, Fiber, Layer, Logger, Option, Schema } from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
@@ -36,7 +37,6 @@ import { claudeWake, formatWake } from "../src/claude.ts";
 import * as Client from "../src/client.ts";
 import { appServerQueue, daemonBorrower, startDaemon } from "../src/codex.ts";
 import { LedgerError, Message, MessageJson, Origin, Presence } from "../src/domain.ts";
-import * as Fluree from "../src/Fluree.ts";
 import * as Ledger from "../src/Ledger.ts";
 import * as Mcp from "../src/mcp-tools.ts";
 import { QueryGateway } from "../src/Query.ts";
@@ -108,9 +108,7 @@ const fluree = async () => {
   const config = await freshLedger();
   return {
     config,
-    layer: busOn(Fluree.layerFluree(config).pipe(Layer.provide(platform))).pipe(
-      Layer.provide(platform)
-    ),
+    layer: busOn(layerFluree(config).pipe(Layer.provide(platform))).pipe(Layer.provide(platform)),
   };
 };
 
@@ -713,7 +711,7 @@ for (const backend of backends) {
 describe("fluree ledger", () => {
   test("a second process sees appends and is woken by the event stream", async () => {
     const first = await fluree();
-    const second = busOn(Fluree.layerFluree(first.config).pipe(Layer.provide(platform))).pipe(
+    const second = busOn(layerFluree(first.config).pipe(Layer.provide(platform))).pipe(
       Layer.provide(platform)
     );
     await Effect.runPromise(

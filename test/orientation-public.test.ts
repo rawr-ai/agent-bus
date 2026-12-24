@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -17,7 +18,6 @@ import {
   witnessIri,
 } from "../services/bus/src/service/model/policy/orientation-store.ts";
 import { InvalidQuery, LedgerError } from "../src/domain.ts";
-import * as Fluree from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
@@ -98,7 +98,7 @@ const fixture = async () => {
   const port = Number(probe.url.port);
   probe.stop(true);
   const bus = layerBus("test-installation").pipe(
-    Layer.provideMerge(Fluree.layerFluree(config)),
+    Layer.provideMerge(layerFluree(config)),
     Layer.provide(platform)
   );
   const runtime = ManagedRuntime.make(

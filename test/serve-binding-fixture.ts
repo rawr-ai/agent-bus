@@ -1,7 +1,8 @@
+import { createFlureeLedgerOnce, layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { createFlureeLedgerOnce, type FlureeConfig, layerFluree } from "../src/Fluree.ts";
+import { type FlureeConfig } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 
 export async function createFixtureLedger(config: FlureeConfig) {

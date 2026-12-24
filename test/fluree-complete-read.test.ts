@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Exit, Fiber, Layer, Logger } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { PRESENCE_NODES } from "../src/activity-read.ts";
-import { layerFluree } from "../src/Fluree.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import { mailboxFactOf } from "../src/mailbox-model.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";

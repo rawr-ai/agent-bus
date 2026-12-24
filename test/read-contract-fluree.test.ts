@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { layerFluree } from "@agent-bus/app/ledger";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
@@ -16,7 +17,7 @@ import {
   type ReadOutcome,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { Message, Origin } from "../src/domain.ts";
-import { layerFluree, toNode } from "../src/Fluree.ts";
+import { toNode } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { MIN_READ_RESULT_BYTES, ReadResult } from "../src/mcp-tools.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";

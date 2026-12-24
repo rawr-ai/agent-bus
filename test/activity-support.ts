@@ -20,13 +20,13 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { CodexError, type Daemon, type Queue, type Queued } from "../resources/native/contract.ts";
 import type { OrientationRecords } from "../services/bus/src/service/model/policy/orientation-store";
 import { BUS } from "../services/bus/src/service/model/policy/sparql.ts";
-import * as Fluree from "../src/Fluree.ts";
 import * as Ledger from "../src/Ledger.ts";
 import type { QueryGateway } from "../src/Query.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
@@ -69,7 +69,7 @@ export const serveOn = async (store: Store): Promise<Serve> => {
 
 export const jsonlStore = (file: string): Store => layerJsonl(file).pipe(Layer.provide(platform));
 export const flureeStore = (config: FlureeConfig, url = config.url): Store =>
-  Fluree.layerFluree({ ...config, url }).pipe(Layer.provide(platform));
+  layerFluree({ ...config, url }).pipe(Layer.provide(platform));
 
 /** A new empty ledger on the shared throwaway Fluree server (test/fluree-server.ts). */
 export const freshFluree = async (name = "activity"): Promise<FlureeConfig> =>

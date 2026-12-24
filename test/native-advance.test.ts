@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
+import { layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { Message, MessageJson } from "../src/domain.ts";
-import { layerFluree, toNode } from "../src/Fluree.ts";
+import { toNode } from "../src/Fluree.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import type { Pin } from "../src/Query.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";

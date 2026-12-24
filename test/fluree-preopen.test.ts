@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
+import { createFlureeLedgerOnce, layerFluree } from "@agent-bus/app/ledger";
 import { Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { createFlureeLedgerOnce, flureeLedgerExists, layerFluree } from "../src/Fluree.ts";
+import { flureeLedgerExists } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { boundary } from "./fluree-boundary.ts";
 import { freshLedger } from "./fluree-server.ts";

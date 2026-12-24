@@ -17,6 +17,9 @@ import {
 } from "../../../../../../src/Ledger.ts";
 import type { Pin } from "../../../../../../src/Query.ts";
 
+/** Windows begin at the reader's actual position, including on tail replay. */
+export const MAILBOX_WINDOW = 500;
+
 export const incompleteMailbox = (t: number) =>
   new LedgerError({
     message: `The complete mailbox group at t=${t} could not be established; nothing was acknowledged.`,

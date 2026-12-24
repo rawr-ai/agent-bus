@@ -2,6 +2,7 @@
 // an entry's typed nodes, and whether each node's identity survives into a later call at t.
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -12,7 +13,7 @@ import {
   make as selectionStore,
 } from "../services/bus/src/service/model/policy/ranked-selections.ts";
 import { Message, MessageJson, Origin } from "../src/domain.ts";
-import { layerFluree, toNode } from "../src/Fluree.ts";
+import { toNode } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";

@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
+import { layerFluree } from "@agent-bus/app/ledger";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { messageTypes } from "../services/bus/src/service/db/stores/mailbox-projections.ts";
 import { Message, MessageJson } from "../src/domain.ts";
-import { layerFluree, toNode } from "../src/Fluree.ts";
-import { messageTypes } from "../src/FlureeHistory.ts";
+import { toNode } from "../src/Fluree.ts";
 import { ownershipEra } from "../src/FlureePresence.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import { type FileFlureeServer, startFileFlureeServer } from "./fluree-file-server.ts";

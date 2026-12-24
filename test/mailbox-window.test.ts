@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
+import { mailboxWindow } from "../services/bus/src/service/db/stores/mailbox-window.ts";
 import { LedgerError, Message, Presence } from "../src/domain.ts";
 import { messageIri } from "../src/Ledger.ts";
-import { mailboxWindow } from "../src/mailbox-window.ts";
 
 test("a failed or malformed carrier read does not trigger a wider presence query", async () => {
   const capacity = new LedgerError({ message: "capacity" });

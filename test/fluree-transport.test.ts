@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
+import { createFlureeLedgerOnce, layerFluree } from "@agent-bus/app/ledger";
 import { Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
-import { createFlureeLedgerOnce, layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
 

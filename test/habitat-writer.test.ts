@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "@habitat-ai/sdk/app";
 import { defineServerLocalPlugin } from "@habitat-ai/sdk/plugins/server/local";
@@ -16,10 +17,11 @@ import { flureeProvider } from "../resources/store/providers/fluree/index.ts";
 import { storeResource } from "../resources/store/runtime.ts";
 import { modernHttp } from "../scripts/private-modern-http.ts";
 import { scanWake } from "../services/bus/src/service/model/policy/wake-scan.ts";
-import { layerFluree } from "../src/Fluree.ts";
+import { Message, MessageJson } from "../src/domain.ts";
+import { toNode } from "../src/Fluree.ts";
 import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
 import { BUILD } from "../src/version.ts";
-import { freshLedger } from "./fluree-server.ts";
+import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
 import { childrenOf, ownership } from "./processes.ts";
 import { createFixtureLedger, fixtureAttach } from "./serve-binding-fixture.ts";
 import { KILL_AFTER_MS, spawnSupervised } from "./supervised.ts";
@@ -331,6 +333,19 @@ test("the optional writer socket agrees with a direct scan and a path conflict l
       to: [address],
       body: "content remains local",
     });
+    const siblings = [Bun.randomUUIDv7(), Bun.randomUUIDv7()].sort().map(
+      (id) =>
+        new Message({
+          id,
+          ts: "2026-01-01T00:00:00.000Z",
+          from: sender.address,
+          kind: "message",
+          to: [address],
+          body: "private sibling",
+        })
+    );
+    const nodes = siblings.map((m) => toNode(m, Schema.encodeSync(MessageJson)(m)));
+    await insertRaw(config, { "@graph": [...nodes].reverse() });
     expect((await lstat(socket)).isSocket()).toBe(true);
     const binding: ServeBinding = {
       version: 1,
@@ -361,9 +376,41 @@ test("the optional writer socket agrees with a direct scan and a path conflict l
           const commit = yield* ledger.sourceCommitAt(cut);
           const input = { cut, from: pin.head, address, topics: [] };
           const direct = yield* scanWake(ledger, input);
-          expect(direct.routes.map((r) => r.message.id)).toEqual([operation]);
+          expect(direct.routes.map((r) => r.message.id)).toEqual([
+            operation,
+            ...siblings.map((m) => m.id),
+          ]);
+          expect(direct.routes.slice(1)).toEqual(
+            siblings.map(({ id, ts, to }) => ({ end: cut.head, message: { id, ts, to } }))
+          );
           if (!ledger.remoteWakeScan) throw new Error("The requester has no wake evidence client.");
           expect(yield* ledger.remoteWakeScan(input, commit, "fixture")).toEqual(direct);
+          // Retracting one route invalidates the group and withholds even the earlier valid mail.
+          const node = nodes[0]!;
+          yield* Effect.promise(async () => {
+            const r = await flureeFetch("/v1/fluree/update?ledger=" + encodeURIComponent(name), {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                "@context": node["@context"],
+                delete: [{ "@id": node["@id"], "bus:to": address }],
+              }),
+            });
+            await r.arrayBuffer();
+            expect(r.ok).toBe(true);
+          });
+          const { cut: later } = yield* ledger.presenceAt();
+          expect(later.head).toBe(cut.head + 1);
+          const damaged = { ...input, cut: later };
+          const laterCommit = yield* ledger.sourceCommitAt(later);
+          expect((yield* Effect.flip(scanWake(ledger, damaged))).message).toContain(
+            "at t=" + cut.head
+          );
+          expect(
+            (yield* Effect.flip(ledger.remoteWakeScan(damaged, laterCommit, "fixture"))).message
+          ).toBe("The private wake scan could not be verified.");
+          expect(yield* ledger.remoteWakeScan(input, commit, "fixture")).toEqual(direct);
+          expect(yield* ledger.end).toBe(later.head);
         }).pipe(
           Effect.timeout("10 seconds"),
           Effect.exit,
