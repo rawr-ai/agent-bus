@@ -10,7 +10,7 @@
  * killed before then cannot run it, so the server runs under a supervisor that stops it when
  * the test process is gone ([supervised](./supervised.ts)).
  */
-import type { FlureeConfig } from "../src/Fluree.ts";
+import type { FlureeConfig } from "@agent-bus/store/contract";
 import { flureePort, waitForFluree } from "./fluree-listener.ts";
 import { type Supervised, spawnSupervised } from "./supervised.ts";
 

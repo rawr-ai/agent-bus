@@ -308,7 +308,7 @@ mem:decision-01m5y0xfhgx4cre4rg53xnyzwh a mem:Decision ;
     mem:tag "ledger" ;
     mem:tag "store" ;
     mem:scope mem:repo ;
-    mem:artifactRef "src/Fluree.ts" ;
+    mem:artifactRef "resources/store/providers/fluree/adapter.ts" ;
     mem:artifactRef "src/Query.ts" ;
     mem:artifactRef "src/bin.ts" ;
     mem:artifactRef "test/fluree-server.ts" ;
@@ -372,7 +372,7 @@ mem:fact-01m5x1ztcfrgxg1r3zcbxt5s0f a mem:Fact ;
     mem:tag "security" ;
     mem:scope mem:repo ;
     mem:artifactRef "scripts/install-launch-agents.sh" ;
-    mem:artifactRef "src/Fluree.ts" ;
+    mem:artifactRef "resources/store/providers/fluree/adapter.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-26T21:31:14.191984Z"^^xsd:dateTime ;
     mem:rationale "Each of these was found by a failing write or test during setup." .

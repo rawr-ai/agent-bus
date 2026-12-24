@@ -6,11 +6,11 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
+import type { FlureeConfig } from "@agent-bus/store/contract";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { ownershipEra } from "../services/bus/src/service/db/stores/ownership.ts";
-import * as Fluree from "../src/Fluree.ts";
 import { initializeInstallation } from "../src/installation.ts";
 import * as Ledger from "../src/Ledger.ts";
 import {
@@ -117,7 +117,7 @@ const candidateCommand = (home: string): ReadonlyArray<string> => {
 };
 
 const platform = Layer.mergeAll(BunServices.layer, FetchHttpClient.layer);
-const prepareLedger = (config: Fluree.FlureeConfig) =>
+const prepareLedger = (config: FlureeConfig) =>
   Effect.runPromise(
     Effect.gen(function* () {
       const ledger = yield* Ledger.Ledger;
@@ -265,7 +265,7 @@ const refusal = async (bus: string, home: string, args: ReadonlyArray<string> = 
   }
 };
 
-const actualHead = async (config: Fluree.FlureeConfig & { readonly token: string }) => {
+const actualHead = async (config: FlureeConfig & { readonly token: string }) => {
   const response = await fetch(
     `${config.url}/v1/fluree/info/${encodeURIComponent(config.ledger)}`,
     {
@@ -285,7 +285,7 @@ const writeCounts = (calls: ReadonlyArray<string>) => ({
 
 const bindingFile = ".serve-binding-v1";
 
-const commitAt = async (config: Fluree.FlureeConfig & { readonly token: string }, head: number) => {
+const commitAt = async (config: FlureeConfig & { readonly token: string }, head: number) => {
   const response = await fetch(
     `${config.url}/v1/fluree/show/${encodeURIComponent(config.ledger)}?commit=t%3A${head}`,
     { headers: { authorization: `Bearer ${config.token}` } }
@@ -389,7 +389,10 @@ for (const lost of ["create", "update"] as const) {
 test("a new grant creates once, binds the real incarnation and restarts existing-only", async () => {
   const actual = await freshLedger("bootstrap-created-once");
   const root = await newRoot();
-  const proxy = await createProxy(actual.url, () => undefined);
+  let refuseProbe = true;
+  const proxy = await createProxy(actual.url, (method, path) =>
+    refuseProbe && method === "GET" && path.startsWith("/v1/fluree/exists/") ? "missing" : undefined
+  );
   const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
   const port = Number(probe.url.port);
   probe.stop(true);
@@ -403,6 +406,21 @@ test("a new grant creates once, binds the real incarnation and restarts existing
       stderr: "",
     });
     expect(proxy.calls).toEqual([]);
+    // Only an explicit negative answer can spend this grant on creation.
+    const grant = join(root.bus, MAILBOX_BOOTSTRAP_GRANT_FILE);
+    const before = readFileSync(grant);
+    expect((await refusal(root.bus, root.home)).code).toBe(1);
+    expect(proxy.wasMissing()).toBe(true);
+    expect(writeCounts(proxy.calls)).toEqual({ creates: 0, updates: 0 });
+    expect(readFileSync(grant)).toEqual(before);
+    for (const name of [
+      MAILBOX_BOOTSTRAP_SPENT_FILE,
+      MAILBOX_BOOTSTRAP_COMPLETE_FILE,
+      bindingFile,
+    ]) {
+      expect(existsSync(join(root.bus, name))).toBe(false);
+    }
+    refuseProbe = false;
     for (let restart = 0; restart < 2; restart++) {
       const owned = ownership();
       const child = owned.supervisor(start(root.bus, root.home, port));

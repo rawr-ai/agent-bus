@@ -128,7 +128,6 @@ const SOURCES = (() => {
   const rootFiles = [
     "mcp-tools",
     "Ledger",
-    "Fluree",
     "client",
     "bin",
     "installation-store",
@@ -138,6 +137,7 @@ const SOURCES = (() => {
   ].map((file) => `src/${file}.ts`);
   const sources = [
     ...rootFiles,
+    "resources/store/providers/fluree/adapter.ts",
     ...querySources,
     "services/bus/src/service/db/stores/activity.ts",
     "services/bus/src/service/db/stores/entry.ts",

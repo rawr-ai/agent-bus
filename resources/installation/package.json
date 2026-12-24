@@ -8,6 +8,7 @@
     "./providers/files": "./providers/files/index.ts"
   },
   "dependencies": {
+    "@agent-bus/store": "workspace:*",
     "@habitat-ai/sdk": "0.26.3",
     "effect": "4.2.2"
   }

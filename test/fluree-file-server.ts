@@ -1,7 +1,7 @@
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FlureeConfig } from "../src/Fluree.ts";
+import type { FlureeConfig } from "@agent-bus/store/contract";
 import { flureePort, waitForFluree } from "./fluree-listener.ts";
 import { type Supervised, spawnSupervised } from "./supervised.ts";
 
