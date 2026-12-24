@@ -19,7 +19,12 @@ export function cliProof(url: URL, ledger: Ledger["Service"]) {
     const run = (args: string[], warning = "", status = 0) =>
       Effect.promise(async (signal) => {
         const child = Bun.spawn(
-          [process.execPath, "--no-env-file", join(import.meta.dir, "../src/bin.ts"), ...args],
+          [
+            process.execPath,
+            "--no-env-file",
+            join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
+            ...args,
+          ],
           {
             cwd: home,
             env: {

@@ -83,7 +83,7 @@ Only for the first upgrade from hostname-based wake routing. Do not repeat it on
 1. After the approved source and locked dependencies are in place, initialize each machine's state using its own approved Bun and source. Do not copy the ID between machines. For the default state directory:
 
    ```sh
-   AGENT_BUS_DIR="$HOME/.agent-bus" "$approved_bun" --no-env-file "$primary/src/bin.ts" initialize-installation
+   AGENT_BUS_DIR="$HOME/.agent-bus" "$approved_bun" --no-env-file "$primary/apps/agent-bus/src/bin.ts" initialize-installation
    test -f "$HOME/.agent-bus/installation-id"
    ```
 

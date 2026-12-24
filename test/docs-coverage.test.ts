@@ -155,9 +155,8 @@ const participantSources = [
   "services/bus/src/service/modules/membership/model/policy/orientation.ts",
 ];
 const SOURCES = (() => {
-  const rootFiles = ["bin"].map((file) => `src/${file}.ts`);
   const sources = [
-    ...rootFiles,
+    "apps/agent-bus/src/bin.ts",
     "apps/agent-bus/src/installation.ts",
     "resources/upstream/providers/loopback/transport.ts",
     "services/participant/src/service/modules/commands/model/policy/caller.ts",

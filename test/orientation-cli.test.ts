@@ -20,7 +20,7 @@ const joinCli = async (
   const child = Bun.spawn(
     [
       process.execPath,
-      join(import.meta.dir, "../src/bin.ts"),
+      join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
       "join",
       "--address",
       "other/cli",
@@ -98,13 +98,16 @@ test("a failed post-join orientation reports the committed join and retries read
         return { head: yield* ledger.end, cursor: yield* mailboxPosition("other/cli") };
       })
     );
-    const retry = Bun.spawn([process.execPath, join(import.meta.dir, "../src/bin.ts"), "orient"], {
-      timeout: 20_000,
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-      env: { ...process.env, AGENT_BUS_PORT: String(port) },
-    });
+    const retry = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "../apps/agent-bus/src/bin.ts"), "orient"],
+      {
+        timeout: 20_000,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, AGENT_BUS_PORT: String(port) },
+      }
+    );
     const [code, stdout] = await Promise.all([retry.exited, new Response(retry.stdout).text()]);
     expect(code).toBe(0);
     expect(stdout).toContain('"status":"UNAVAILABLE"');
@@ -359,7 +362,12 @@ test("explicit callers publish once despite a new wake standing and inherited id
   const { server, calls, requests } = recordingServer("publish");
   const invoke = async (...args: string[]) => {
     const child = Bun.spawn(
-      [process.execPath, "--no-env-file", join(import.meta.dir, "../src/bin.ts"), ...args],
+      [
+        process.execPath,
+        "--no-env-file",
+        join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
+        ...args,
+      ],
       {
         stdin: "ignore",
         stdout: "pipe",

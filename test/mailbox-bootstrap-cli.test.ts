@@ -39,7 +39,11 @@ let verifiedCandidate: ReadonlyArray<string> | undefined;
 const candidateCommand = (home: string): ReadonlyArray<string> => {
   const [root, anchor, commit, tree] = candidateValues;
   if (root === undefined || anchor === undefined || commit === undefined || tree === undefined) {
-    return [process.execPath, "--no-env-file", join(import.meta.dir, "../src/bin.ts")];
+    return [
+      process.execPath,
+      "--no-env-file",
+      join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
+    ];
   }
   if (verifiedCandidate !== undefined) return verifiedCandidate;
   if (

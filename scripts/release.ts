@@ -431,6 +431,24 @@ export function removeOwned(path: string) {
   rmSync(path, { recursive: true, force: true });
 }
 
+// Rehearsal builds both revisions with this tool. Each export selects its own
+// executable. Reject stale layouts before running the install or build.
+export function sourceEntry(root: string) {
+  const bin = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).bin?.["agent-bus"];
+  const present = ["apps/agent-bus/src/bin.ts", "src/bin.ts"].filter((path) =>
+    lstatSync(join(root, path), { throwIfNoEntry: false })
+  );
+  const [entry] = present;
+  if (
+    !entry ||
+    present.length !== 1 ||
+    bin !== `./${entry}` ||
+    !lstatSync(join(root, entry)).isFile()
+  )
+    throw new Error("Expected one matching agent-bus source entry");
+  return entry;
+}
+
 /**
  * Bundles one entry of a source tree for Bun, as a release ships it: no
  * environment inlined, and with `id` the release identity the CLI reports.
@@ -533,6 +551,7 @@ export function build(options: {
     );
     must(["/usr/bin/tar", "-xf", archive, "-C", src], "unpacking the export");
     const pkg = JSON.parse(readFileSync(join(src, "package.json"), "utf8"));
+    const entry = sourceEntry(src);
     const pin = pkg.engines?.bun;
     const bunVersion = must([bun, "--version"], "reading the Bun version").trim();
     if (pin !== bunVersion || pkg.packageManager !== `bun@${pin}`)
@@ -564,7 +583,7 @@ export function build(options: {
     staged = stage;
     mkdirSync(join(stage, "app/dist"), { recursive: true });
     mkdirSync(join(stage, "runtime"));
-    bundle({ src, entry: "src/bin.ts", outfile: join(stage, "app/cli.js"), bun, env, id });
+    bundle({ src, entry, outfile: join(stage, "app/cli.js"), bun, env, id });
     // The release's own activation tools: this script bundled, and the installer.
     bundle({ src, entry: "scripts/release.ts", outfile: join(stage, "app/release.js"), bun, env });
     writeFileSync(

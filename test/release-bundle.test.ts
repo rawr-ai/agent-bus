@@ -27,7 +27,7 @@ import { Effect, Layer, Schema } from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
 import { modernHttp, modernRequest } from "../scripts/private-modern-http.ts";
-import { bundle, externalImports, removeOwned } from "../scripts/release.ts";
+import { bundle, externalImports, removeOwned, sourceEntry } from "../scripts/release.ts";
 import { authoredSkill, verifySkillWire } from "../scripts/skill-wire.ts";
 import { flureeServer, ledgerOn } from "./fluree-server.ts";
 import { sourceIsolated, sourceIsolationRefusesRead } from "./source-isolation.ts";
@@ -60,7 +60,7 @@ const cleanEnv = (server: Server) => ({
 });
 
 const entryOf = (kind: "source" | "bundle") =>
-  kind === "source" ? join(repo, "src/bin.ts") : cliJs;
+  kind === "source" ? join(repo, "apps/agent-bus/src/bin.ts") : cliJs;
 
 async function run(
   kind: "source" | "bundle",
@@ -170,12 +170,22 @@ async function start(kind: "source" | "bundle", ledger: ReturnType<typeof ledger
   );
 }
 
+function copyApp(destination: string) {
+  const app = join(repo, "apps/agent-bus");
+  cpSync(app, destination, {
+    recursive: true,
+    filter: (path) => path !== join(app, "node_modules"),
+  });
+  symlinkSync(join(app, "node_modules"), join(destination, "node_modules"), "dir");
+}
+
 beforeAll(async () => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "agent-bus-release-bundle-")));
   // Build from a disposable source copy, then remove the source and stage before running.
   const sourceCopy = join(root, "source");
   mkdirSync(sourceCopy);
-  cpSync(join(repo, "src"), join(sourceCopy, "src"), { recursive: true });
+  copyApp(join(sourceCopy, "apps/agent-bus"));
+  symlinkSync(join(repo, "plugins"), join(sourceCopy, "plugins"), "dir");
   cpSync(join(repo, "plugin"), join(sourceCopy, "plugin"), { recursive: true });
   cpSync(join(repo, "package.json"), join(sourceCopy, "package.json"));
   symlinkSync(join(repo, "node_modules"), join(sourceCopy, "node_modules"), "dir");
@@ -183,7 +193,7 @@ beforeAll(async () => {
   mkdirSync(stage);
   bundle({
     src: sourceCopy,
-    entry: "src/bin.ts",
+    entry: sourceEntry(sourceCopy),
     outfile: join(stage, "cli.js"),
     bun: process.execPath,
     id: ID,
@@ -209,6 +219,10 @@ beforeAll(async () => {
     join(decoy, "node_modules/effect/index.js"),
     `require("node:fs").writeFileSync(${JSON.stringify(poisonMark)}, "loaded");\n`
   );
+  for (const path of ["src", "apps/agent-bus/src"]) {
+    mkdirSync(join(decoy, path), { recursive: true });
+    cpSync(join(decoy, "node_modules/effect/index.js"), join(decoy, path, "bin.ts"));
+  }
   mkdirSync(join(root, "home"));
   const ledger = ledgerOn(await flureeServer(), "release-bundle");
   await start("bundle", ledger);
@@ -296,6 +310,33 @@ test("the bundle reports its release and the source reports itself as source", a
   expect(servers.bundle!.client.getServerVersion()?.version).toBe(ID);
   expect(servers.source!.client.getServerVersion()?.version).toBe(`${VERSION}+source`);
 });
+
+test("hooks, help, parsing failures and helper lookup need neither command host nor writer", () => {
+  const copy = join(root, "lazy");
+  copyApp(copy);
+  // Distinct exit codes make evaluation observable even if the host catches a defect.
+  writeFileSync(join(copy, "cli.ts"), "process.exit(73);");
+  writeFileSync(join(copy, "src/serve.ts"), "process.exit(74);");
+  const probe = (...args: string[]) =>
+    Bun.spawnSync([process.execPath, "--no-env-file", join(copy, "src/bin.ts"), ...args], {
+      cwd: decoy,
+      env: cleanEnv(servers.source!),
+      stdin: Buffer.from("{}"),
+      timeout: 5000,
+    });
+  for (const args of [
+    ["--help"],
+    ["codex-path"],
+    ["claude-wake"],
+    ["compact-context", "--runtime", "codex"],
+  ])
+    expect(probe(...args).exitCode).toBe(0);
+  const malformed = probe("join");
+  expect(malformed.exitCode).toBe(1);
+  expect(malformed.stderr.toString() + malformed.stdout.toString()).toContain("--address");
+  expect(probe("peers").exitCode).toBe(73);
+  expect(probe("serve").exitCode).toBe(74);
+}, 20_000);
 
 test("codex-path follows the selected source or relocated bundle even in a decoy directory", async () => {
   const source = await run("source", ["codex-path"]);

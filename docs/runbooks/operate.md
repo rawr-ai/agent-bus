@@ -370,10 +370,10 @@ A bus of your own lets you call tools, join addresses and break things without t
    fluree server run --memory --listen-addr 127.0.0.1:18095 &
    fluree_pid=$!
    dir=$(mktemp -d)
-   AGENT_BUS_DIR="$dir" bun --no-env-file src/bin.ts initialize-installation \
+   AGENT_BUS_DIR="$dir" bun --no-env-file apps/agent-bus/src/bin.ts initialize-installation \
      --fluree-url http://127.0.0.1:18095 --fluree-ledger check:main
    echo '{ "fluree": { "url": "http://127.0.0.1:18095", "ledger": "check:main" } }' > "$dir/config.json"
-   AGENT_BUS_DIR=$dir AGENT_BUS_PORT=8196 bun src/bin.ts serve &
+   AGENT_BUS_DIR=$dir AGENT_BUS_PORT=8196 bun apps/agent-bus/src/bin.ts serve &
    serve_pid=$!
    curl -fsS http://127.0.0.1:8196/health
    ```

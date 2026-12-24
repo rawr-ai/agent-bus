@@ -41,7 +41,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { flureeServer, ledgerOn, stopFlureeServer } from "../test/fluree-server.ts";
 import { createFixtureLedger, fixtureAttach } from "../test/serve-binding-fixture.ts";
-import { build, fileSha256, releaseCommands, removeOwned, sha256 } from "./release.ts";
+import { build, fileSha256, releaseCommands, removeOwned, sha256, sourceEntry } from "./release.ts";
 
 const repo = resolve(import.meta.dir, "..");
 const bun = realpathSync(process.execPath);
@@ -454,7 +454,9 @@ async function bound(step: string, expected: string, viaTool: Built) {
   const serve = commandOf(loadedPid(LABEL)) ?? "";
   check(
     `${step}: running serve is the bound code`,
-    exact === null ? serve.endsWith(`${source}/src/bin.ts serve`) : serve === exact.serve
+    exact === null
+      ? serve.endsWith(`${source}/${sourceEntry(source)} serve`)
+      : serve === exact.serve
   );
   check(`${step}: store binding unchanged`, stateDigest() === facts.stateDigest);
   check(`${step}: viewer serves`, await healthy(`http://127.0.0.1:${viewerPort}/`));
@@ -645,8 +647,11 @@ try {
   mkdirSync(busDir, { recursive: true, mode: 0o700 });
   // Initialize the new identity in an empty root before preparing its attachment.
   if (
-    run([bun, "--no-env-file", join(source, "src/bin.ts"), "initialize-installation"], {}, source)
-      .status !== 0 ||
+    run(
+      [bun, "--no-env-file", join(source, sourceEntry(source)), "initialize-installation"],
+      {},
+      source
+    ).status !== 0 ||
     !existsSync(join(busDir, "installation-id"))
   )
     throw new Error("could not initialize the installation identity");
@@ -659,7 +664,7 @@ try {
     [
       bun,
       "--no-env-file",
-      join(source, "src/bin.ts"),
+      join(source, sourceEntry(source)),
       ...fixtureAttach(readFileSync(join(busDir, "installation-id"), "utf8"), pin),
     ],
     {},
@@ -1034,7 +1039,7 @@ try {
 
   // 8. A → source (decision 17), guidance first: the clients' marketplace returns to the
   // checkout by remove-and-add, the viewer is restored from its first record, then
-  // the runtime-only rollback with A's installer.
+  // the runtime-only rollback with B's verified installer for the source export of B.
   preflight("A to source");
   if (clients)
     check("A→source: clients back on the checkout", removeClients() && addClients(source));
@@ -1059,7 +1064,7 @@ try {
   );
   check(
     "A→source: runtime-only rollback",
-    run(["/bin/sh", knownInstaller(A), "--runtime-only", "--bun", bun], {
+    run(["/bin/sh", knownInstaller(B), "--runtime-only", "--bun", bun], {
       AGENT_BUS_REPO: source,
     }).status === 0
   );

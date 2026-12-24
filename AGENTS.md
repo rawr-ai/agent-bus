@@ -114,5 +114,5 @@ bun --no-env-file run bootstrap:private-artifact
 bun install                 # also clones the Effect source into .repos/effect
 bun run check
 bun run qualify:fluree      # after upgrading Fluree
-bun src/bin.ts --help       # the CLI, from the checkout
+bun apps/agent-bus/src/bin.ts --help       # the CLI, from the checkout
 ```

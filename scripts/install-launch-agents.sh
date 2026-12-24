@@ -136,7 +136,13 @@ if [ -z "$release" ]; then
   source_root="${AGENT_BUS_REPO:-$(cd "$(dirname "$0")/.." && pwd -P)}"
   case "$source_root" in /*) ;; *) fail "AGENT_BUS_REPO must name an absolute source root" ;; esac
   repo_dir=$(cd "$source_root" && pwd -P) || fail "source root does not exist: $source_root"
-  [ -f "$repo_dir/src/bin.ts" ] || fail "source entry does not exist: $repo_dir/src/bin.ts"
+  entry="$repo_dir/apps/agent-bus/src/bin.ts"
+  legacy="$repo_dir/src/bin.ts"
+  if [ -e "$legacy" ] || [ -L "$legacy" ]; then
+    if [ -e "$entry" ] || [ -L "$entry" ]; then fail "ambiguous source entry"; fi
+    entry="$legacy"
+  fi
+  [ -f "$entry" ] && [ ! -L "$entry" ] || fail "expected a regular source entry: $entry"
   if [ -z "$bun_bin" ]; then
     bun_bin=$(command -v bun) || fail "bun is not on PATH; supply --bun /absolute/path/to/bun"
     bun_bin="$(cd "$(dirname "$bun_bin")" && pwd -P)/$(basename "$bun_bin")"
@@ -215,7 +221,7 @@ fi
 # Recognition is the exact generated shape, not merely the marker or an executable bit.
 # An explicit empty config: Bun would otherwise apply a bunfig.toml (and its preload) from here.
 if [ -n "$release" ]; then mode=release pins="$release/manifest.json" entry=""
-else mode=source pins="$repo_dir/package.json" entry="$repo_dir/src/bin.ts"; fi
+else mode=source pins="$repo_dir/package.json"; fi
 # The script is given with -e, never as stdin after "-": Bun reads the next argument as a
 # possible subcommand, so an argument such as "a" would run `bun add`.
 validation_js=$(cat <<'JS'
@@ -233,11 +239,16 @@ if (mode === "release") {
   if (!/^\d+\.\d+\.\d+$/.test(pin ?? "") || manifest.packageManager !== `bun@${pin}`)
     fail(`Source must pin the same exact Bun in engines.bun and packageManager: ${manifestPath}`);
   if (Bun.version !== pin) fail(`Selected Bun ${Bun.version} does not match source pin ${pin}`);
+  if (manifest.bin?.["agent-bus"] !== `.${entry.slice(dirname(manifestPath).length)}`)
+    fail("Source entry disagrees with the agent-bus package bin");
 }
-// A source binding is owned for this checkout entry, or in release mode for any source
-// entry, since activating a release replaces whichever checkout was bound.
+// An upgrade may have removed the old target. Recognize either exact spelling
+// in this checkout. Release activation still replaces a binding from any checkout.
 const ownsEntry = (path) =>
-  mode === "release" ? isAbsolute(path) && normalize(path) === path && path.endsWith("/src/bin.ts") : path === entry;
+  mode === "release"
+    ? isAbsolute(path) && normalize(path) === path && path.endsWith("/src/bin.ts")
+    : path === resolve(dirname(manifestPath), "apps/agent-bus/src/bin.ts") ||
+      path === resolve(dirname(manifestPath), "src/bin.ts");
 let info;
 try { info = lstatSync(launcher); }
 catch (error) {
@@ -299,7 +310,7 @@ validate_launcher
 if [ -z "$release" ]; then
   (cd / && env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
     BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
-    "$bun_bin" --no-env-file "$repo_dir/src/bin.ts" --help >/dev/null) || fail "Selected runtime cannot run $repo_dir/src/bin.ts --help"
+    "$bun_bin" --no-env-file "$entry" --help >/dev/null) || fail "Selected runtime cannot run $entry --help"
 fi
 
 # Activation changes only what the launcher runs, so an existing serve job is kept as it is:
@@ -503,7 +514,7 @@ install_runtime() {
       printf '#!/bin/sh\n# agent-bus managed runtime launcher v1\nexec '
       shell_quote "$bun_bin"
       printf ' --no-env-file '
-      shell_quote "$repo_dir/src/bin.ts"
+      shell_quote "$entry"
       printf ' "$@"\n'
     } > "$launcher_tmp"
   fi

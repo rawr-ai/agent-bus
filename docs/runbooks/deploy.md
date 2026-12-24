@@ -61,7 +61,9 @@ read-only verifier. For a package:
 ```
 
 For verified source, run the same command using the exact approved Bun and
-`--config=/dev/null "$verified_source/src/bin.ts"`. Expect exit 0 and no output
+`--config=/dev/null "$verified_source/apps/agent-bus/src/bin.ts"` for the current
+layout. For a retained checkout declaring `./src/bin.ts` as the `agent-bus` bin in
+`package.json`, use that exact path under the verified checkout instead. Expect exit 0 and no output
 from the comparison. The managed installer independently repeats this check;
 a missing or inconclusive binding refuses before activation. Do not substitute
 a health response, a version string or the provider's self-reported current head.

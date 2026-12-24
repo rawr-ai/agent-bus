@@ -21,7 +21,7 @@ Use this procedure for an established installation with a valid delivery identit
      --bun "$approved_bun" --out "$releases" --commit "$candidate"
    ```
 
-   The builder reads the version from the selected commit’s [protocol package](../../packages/protocol/src/version.ts). When building a predecessor that lacks that file, it reads the same declaration from the earlier location in that export. The checkout’s version never overrides the selected commit.
+   The builder reads the version from the selected commit’s [protocol package](../../packages/protocol/src/version.ts). When building a predecessor that lacks that file, it reads the same declaration from the earlier location in that export. The builder also checks that the selected export contains exactly one supported CLI entry matching its package bin. The current app uses `apps/agent-bus/src/bin.ts`. Earlier exports use `src/bin.ts`. Both produce `app/cli.js`.
 
    Record the printed id and manifest digest in the release decision. Copy the complete read-only directory, preserving modes. Set `R` to its absolute destination root and `D` to that externally recorded digest, not a freshly trusted value read from the candidate. Before executing any bundled code, use system tools:
 
@@ -154,7 +154,7 @@ Do not bypass the current guarding installer.
 
    Expected: the locked install completes without changing the lockfile. The development-only Effect vendor preparation is not needed by the running server. A frozen-lockfile mismatch is a failure, not permission to update the lock. *Rehearsed 2026-11-02* for both selected and previous cohorts on the disposable installation.
 
-6. **Apply the reviewed service change.** Do not use this restarting lane to cross the cursor format boundary. On the first upgrade from hostname routing, use [the cohort procedure](deploy-transitions.md#switch-to-stable-native-delivery) instead of restarting the machines separately. Otherwise, if only source changed and the existing launcher and service configuration remain correct, restart just `serve` with `launchctl kickstart -k gui/$(id -u)/ai.rawr.agent-bus`. If the runtime binding changes, use the retained, qualified upgraded installer, not the old whole installer:
+6. **Apply the reviewed service change.** Do not use this restarting lane to cross the cursor format boundary. On the first upgrade from hostname routing, use [the cohort procedure](deploy-transitions.md#switch-to-stable-native-delivery) instead of restarting the machines separately. Otherwise, if only source changed and the existing launcher and service configuration remain correct, restart just `serve` with `launchctl kickstart -k gui/$(id -u)/ai.rawr.agent-bus`. A change to the source entry path also changes the runtime binding. Use the retained, qualified installer that recognizes both the previous launcher and the target checkout’s package bin.
 
    ```sh
    AGENT_BUS_REPO="$primary" "$retained_installer" --runtime-only --bun "$approved_bun"
