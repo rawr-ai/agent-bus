@@ -7,17 +7,15 @@ import {
   type PresenceConflict,
 } from "@agent-bus/protocol/errors";
 import { validSession } from "@agent-bus/protocol/identity";
+import { WAKE_LISTED_BYTES } from "@agent-bus/protocol/limits";
 import { Message, type Origin, type RecipientStanding } from "@agent-bus/protocol/messages";
 import { Effect, Option } from "effect";
 import { type Ledger, validEntryId } from "../../../../../../../../src/Ledger.ts";
-import {
-  admitEntry,
-  readableEntry,
-  WAKE_LISTED_BYTES,
-} from "../../../../../../../../src/message-carrier.ts";
 import type { Ownership, StandingPolicy } from "../../../../model/policy";
 import { canonicalJson } from "../../../../model/policy/canonical";
+import { admitEntry } from "../../../../model/policy/entry-admission";
 import { isFor, latestPresences, type Subscriber } from "../../../../model/policy/subscriptions";
+import { readableEntry } from "./stored-entry";
 import { lackingWake } from "./wake-notice";
 
 export interface PublishInput {

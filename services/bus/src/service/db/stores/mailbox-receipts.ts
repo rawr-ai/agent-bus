@@ -19,8 +19,8 @@ import {
   mailboxReceiptIri,
   validMailboxFactAt,
 } from "../../../../../../src/mailbox-model.ts";
-import { storable } from "../../../../../../src/message-carrier.ts";
 import type { Pin } from "../../../../../../src/Query.ts";
+import { storable } from "../../model/policy/entry-admission";
 import { toGuardedNode } from "./message-entry";
 import { type Ownership, predecessor, successor, vacantSuccessor } from "./ownership";
 

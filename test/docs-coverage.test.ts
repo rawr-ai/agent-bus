@@ -11,11 +11,12 @@
 // - a tool's section in interfaces.md is a `#### \`bus_x\`` heading with a "Parameter" table;
 // - a refusal is the text between a row's first and last double quote, where a `<placeholder>`
 //   or an ellipsis stands for any text the code interpolates;
-// - delivery.md's table names each constant of src/timing.ts in backticks.
+// - delivery.md's table names each timing constant and the public wait ceiling in backticks.
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
 import { DEFAULT_HISTORY_LIMIT } from "@agent-bus/protocol/query";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -23,11 +24,12 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { Duration, Effect, Layer, ManagedRuntime } from "effect";
 import { prepareWatchTool } from "../src/private-web/events.ts";
-import * as Timing from "../src/timing.ts";
+import * as timing from "../src/timing.ts";
 import { layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import * as Serve from "./serve.ts";
 
+const Timing = { ...timing, MAX_WAIT_SECONDS };
 const root = resolve(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
 
@@ -127,17 +129,14 @@ const participantSources = [
   "services/bus/src/service/modules/membership/model/policy/orientation.ts",
 ];
 const SOURCES = (() => {
-  const rootFiles = [
-    "mcp-tools",
-    "Ledger",
-    "client",
-    "bin",
-    "installation-store",
-    "Query",
-    "message-carrier",
-  ].map((file) => `src/${file}.ts`);
+  const rootFiles = ["mcp-tools", "Ledger", "client", "bin", "installation-store", "Query"].map(
+    (file) => `src/${file}.ts`
+  );
   const sources = [
     ...rootFiles,
+    "packages/protocol/src/limits.ts",
+    "services/bus/src/service/model/policy/entry-admission.ts",
+    "services/bus/src/service/modules/messaging/model/policy/stored-entry.ts",
     "resources/store/providers/fluree/adapter.ts",
     ...querySources,
     "services/bus/src/service/db/stores/activity.ts",
@@ -706,7 +705,7 @@ const quantities = (cell: string) => {
     .reverse();
 };
 
-/** An export of timing.ts in the same units: a Duration in seconds, a count as it is. */
+/** A timing constant in the same units: a Duration in seconds, a count as it is. */
 const exported = (value: unknown): ReadonlyArray<number> =>
   Array.isArray(value)
     ? value.flatMap(exported)
@@ -733,7 +732,7 @@ describe("delivery.md's timeouts and schedules", () => {
   }));
   const code = Object.entries(Timing);
 
-  test("every export of src/timing.ts has a row, and every row names an export", () => {
+  test("every timing constant has a row, and every row names a constant", () => {
     const named = rows.flatMap(({ names }) => names);
     expect(code.map(([name]) => name).filter((name) => !named.includes(name))).toEqual([]);
     expect(named.filter((name) => !code.some(([exportName]) => exportName === name))).toEqual([]);

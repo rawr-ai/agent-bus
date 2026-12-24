@@ -1,14 +1,14 @@
-import { Effect } from "effect";
-import { withRequestOrigin } from "../../../../../../../../src/fluree-request-summary.ts";
+import { MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
 import type {
   AckInput,
   AttentionInput,
   ReadInput,
   ReadResult,
   WaitInput,
-} from "../../../../../../../../src/mailbox-contract.ts";
-import { inboxResult } from "../../../../../../../../src/message-carrier.ts";
-import { MAX_WAIT_SECONDS } from "../../../../../../../../src/timing.ts";
+} from "@agent-bus/protocol/mailbox";
+import { Effect } from "effect";
+import { withRequestOrigin } from "../../../../../../../../src/fluree-request-summary.ts";
+import { inboxResult } from "./read-result";
 import type { makeMailboxReader, ReadOutcome } from "./reader";
 
 // Render only after the Bus admits the batch using its durable v1 carrier.

@@ -1,7 +1,7 @@
+import type { Woken as WakeResult } from "@agent-bus/protocol/commands";
 import { validSession } from "@agent-bus/protocol/identity";
 import { Deferred, Duration, Effect, Exit, Option, Stream } from "effect";
 import { type Ledger, NativePresenceRead } from "../../../../../../../../src/Ledger.ts";
-import type { Woken as WakeResult } from "../../../../../../../../src/participant-operations-contract.ts";
 import type { Ownership } from "../../../../model/policy";
 import { type Subscriber } from "../../../../model/policy/subscriptions";
 import type { Coverage, NativeDelivery } from "./delivery";

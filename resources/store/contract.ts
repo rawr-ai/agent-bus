@@ -8,6 +8,13 @@ import type { Pin, QueryGateway } from "../../src/Query.ts";
 
 export const HISTORY_DEADLINE = "10 seconds";
 
+/**
+ * The most bytes the ledger's point read of one entry reads (Fluree's whole-entry JSON-LD
+ * bound). A retried send is settled by that read, so an entry it can't read back can't be
+ * retried: every new send is sized against it before its write.
+ */
+export const ENTRY_READ_BYTES = 32 * 1024 * 1024;
+
 type StoreIO<A> = Effect.Effect<A, LedgerError>;
 
 export interface FlureeConfig {

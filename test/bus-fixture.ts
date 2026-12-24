@@ -16,6 +16,7 @@ import {
 import { OrientationRecords } from "../services/bus/src/service/model/policy/orientation-store";
 import { makeMembership } from "../services/bus/src/service/modules/membership/model/policy/index.ts";
 import { makeMessaging } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
+import { MAX_STORED_ENTRY_BYTES } from "../services/bus/src/service/modules/messaging/model/policy/stored-entry.ts";
 import { makeDesignation } from "../services/bus/src/service/modules/orientation/model/policy/index.ts";
 import {
   makeDelivery,
@@ -23,7 +24,6 @@ import {
   makeWakeObserver,
 } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
 import { Ledger } from "../src/Ledger.ts";
-import { MAX_STORED_ENTRY_BYTES } from "../src/message-carrier.ts";
 import { QueryGateway } from "../src/Query.ts";
 
 export type { JoinInput } from "../services/bus/src/service/modules/membership/model/policy/index.ts";

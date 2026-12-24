@@ -5,18 +5,19 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, truncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MIN_READ_RESULT_BYTES } from "@agent-bus/protocol/mailbox";
 import { Message, Presence } from "@agent-bus/protocol/messages";
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Result, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { runOf } from "../services/bus/src/service/model/policy/subscriptions.ts";
 import {
   type AckInput,
+  mailboxOperations,
   makeMailboxReader,
   type ReadOutcome,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { type MailboxAck, mailboxServedDigest, mailboxTopicsDigest } from "../src/mailbox-model.ts";
-import { EMPTY_READ_RESULT_BYTES } from "../src/message-carrier.ts";
 import type { WakeCoverage } from "../src/wake-observation.ts";
 import { BusFixture } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
@@ -55,6 +56,24 @@ import {
 import { incumbentWidth } from "./read-wire-fixture.ts";
 
 const TIMEOUT = 60_000;
+
+test("wait defaults to 50 seconds and preserves zero and fractional deadlines", async () => {
+  const times: Array<number | undefined> = [];
+  const unused = () => Effect.die("unexpected mailbox operation");
+  const ops = mailboxOperations({
+    read: unused,
+    attention: unused,
+    ack: unused,
+    wait: ({ timeoutSeconds }) => {
+      times.push(timeoutSeconds);
+      return Effect.succeed({ messages: [], nextReadId: Bun.randomUUIDv7() });
+    },
+  });
+  for (const params of [{}, { timeoutSeconds: 0 }, { timeoutSeconds: 0.25 }]) {
+    await Effect.runPromise(ops.wait({ address: "fixture/inbox", session: "fixture", ...params }));
+  }
+  expect(times).toEqual([50, 0, 0.25]);
+});
 
 /** A fresh JSONL ledger and one installation's Bus over it, removed however the test ends. */
 const fixture = async (
@@ -789,9 +808,9 @@ test(
       await send(a, inbox, "consumed first");
       await read(a);
       expect(await position(a)).toBeGreaterThan(30_000);
-      const empty = await read(a, { maxResultBytes: EMPTY_READ_RESULT_BYTES });
+      const empty = await read(a, { maxResultBytes: MIN_READ_RESULT_BYTES });
       expect(empty.messages).toEqual([]);
-      expect(bytesOf(empty)).toBe(EMPTY_READ_RESULT_BYTES);
+      expect(bytesOf(empty)).toBe(MIN_READ_RESULT_BYTES);
     }),
   TIMEOUT
 );

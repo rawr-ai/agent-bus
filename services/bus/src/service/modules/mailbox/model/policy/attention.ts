@@ -1,12 +1,11 @@
 import { InvalidQuery, LedgerError } from "@agent-bus/protocol/errors";
+import { ATTENTION_BYTES, ATTENTION_ITEMS } from "@agent-bus/protocol/mailbox";
 import { type Message } from "@agent-bus/protocol/messages";
 import type { Route } from "@agent-bus/store/contract";
 import { HISTORY_DEADLINE } from "@agent-bus/store/contract";
 import { Effect } from "effect";
 import { type Entry, type LocatedSlice, messageIri } from "../../../../../../../../src/Ledger.ts";
-import { ATTENTION_BYTES, ATTENTION_ITEMS } from "../../../../../../../../src/mailbox-contract.ts";
 import { expired } from "../../../../../../../../src/mailbox-deadline.ts";
-import { carrierBytes, conversationMessage } from "../../../../../../../../src/message-carrier.ts";
 import type { Pin } from "../../../../../../../../src/Query.ts";
 import { pairedScan } from "../../../../model/policy";
 import {
@@ -14,6 +13,7 @@ import {
   type MailboxReader,
   readMailboxSlice,
 } from "../../../../model/policy/mailbox-read.ts";
+import { carrierBytes, conversationMessage } from "../../../../model/policy/message-projection";
 import { isFor, type Subscriber } from "../../../../model/policy/subscriptions";
 
 interface Item {

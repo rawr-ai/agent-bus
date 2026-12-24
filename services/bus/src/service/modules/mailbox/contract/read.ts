@@ -1,6 +1,6 @@
+import { ReadInput, ReadResult } from "@agent-bus/protocol/mailbox";
 import { standard } from "@habitat-ai/sdk/service/schema";
 import { oc } from "@orpc/contract";
-import { ReadInput, ReadResult } from "../../../../../../../src/mailbox-contract.ts";
 import { refusals, wire } from "../../../model/dto";
 
 const input = wire(ReadInput);

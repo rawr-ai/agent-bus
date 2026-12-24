@@ -1,9 +1,10 @@
-import { Message } from "@agent-bus/protocol/messages";
-import { Address, ConversationMessage, Messages, Session } from "@agent-bus/protocol/participant";
 import { Schema } from "effect";
-import { EMPTY_READ_RESULT_BYTES, READ_ID } from "./message-carrier.ts";
-import { MAX_WAIT_SECONDS } from "./timing.ts";
+import { MAX_WAIT_SECONDS } from "./limits.ts";
+import { Message } from "./messages.ts";
+import { Address, ConversationMessage, Messages, Session } from "./participant.ts";
 
+/** A read id: a lowercase UUIDv7, always 36 ASCII characters. */
+export const READ_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const ReadId = Schema.String.check(Schema.isPattern(READ_ID));
 const Position = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 export const NextReadId = ReadId.annotate({
@@ -58,8 +59,8 @@ const PeekReceipt = Schema.Struct({
   served: peekFields.served,
 }).annotate({ description: "The receipt a bus_read with peek: true returned, unchanged." });
 
-/** The smallest complete read result, an empty one with its nextReadId; computed, not chosen. */
-export const MIN_READ_RESULT_BYTES = EMPTY_READ_RESULT_BYTES;
+/** Both v1 MCP copies of an empty inbox with its 36-character nextReadId. */
+export const MIN_READ_RESULT_BYTES = 216;
 const ReadResultBytes = Schema.Int.check(Schema.isGreaterThanOrEqualTo(MIN_READ_RESULT_BYTES));
 const ReadAllowance = ReadResultBytes.annotate({
   description: `UTF-8 JSON byte allowance for both text and structured copies, receipt and nextReadId. Admission conservatively counts origin even though the inbox omits it. Whole oldest messages only; if the first commit cannot fit, the call names the required allowance without advancing. Minimum ${MIN_READ_RESULT_BYTES}.`,

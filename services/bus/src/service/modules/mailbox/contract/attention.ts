@@ -1,6 +1,6 @@
+import { AttentionInput, AttentionResult } from "@agent-bus/protocol/mailbox";
 import { standard } from "@habitat-ai/sdk/service/schema";
 import { oc } from "@orpc/contract";
-import { AttentionInput, AttentionResult } from "../../../../../../../src/mailbox-contract.ts";
 import { refusals, wire } from "../../../model/dto";
 
 const input = wire(AttentionInput);

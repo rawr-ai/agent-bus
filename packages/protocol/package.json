@@ -4,8 +4,11 @@
   "type": "module",
   "exports": {
     "./activity": "./src/activity.ts",
+    "./commands": "./src/commands.ts",
     "./errors": "./src/errors.ts",
     "./identity": "./src/identity.ts",
+    "./limits": "./src/limits.ts",
+    "./mailbox": "./src/mailbox.ts",
     "./messages": "./src/messages.ts",
     "./orientation": "./src/orientation.ts",
     "./participant": "./src/participant.ts",
