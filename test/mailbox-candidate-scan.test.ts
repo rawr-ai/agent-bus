@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
+import { LedgerError } from "@agent-bus/protocol/errors";
 import { Effect } from "effect";
 import { scanMailboxCandidates } from "../services/bus/src/service/db/stores/mailbox-candidate-scan.ts";
-import { LedgerError } from "../src/domain.ts";
 
 const overflow = new LedgerError({ message: "routing response exceeded byte limit" });
 const invalid = () => new LedgerError({ message: "invalid response" });

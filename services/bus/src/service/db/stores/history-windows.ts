@@ -1,5 +1,5 @@
+import type { LedgerError } from "@agent-bus/protocol/errors";
 import { Effect } from "effect";
-import type { LedgerError } from "../../../../../../src/domain.ts";
 
 /** One ascending scan, one pin, one projection. Callers still ask for their original,
  * cursor-relative windows. Only unrestricted history can change the query's end t. */

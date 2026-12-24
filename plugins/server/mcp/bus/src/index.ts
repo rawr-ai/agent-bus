@@ -1,8 +1,4 @@
 import { busService, type Client } from "@agent-bus/bus/client";
-import { defineServerMcpPlugin, useService } from "@habitat-ai/sdk/plugins/server/mcp";
-import { type InferClientError, isDefinedError } from "@orpc/client";
-import { Effect, Layer, Schema } from "effect";
-import { McpServer } from "effect/ai";
 import {
   InvalidAssociations,
   InvalidQuery,
@@ -12,7 +8,11 @@ import {
   NotOwner,
   PresenceConflict,
   QueryCapacity,
-} from "../../../../../src/domain.ts";
+} from "@agent-bus/protocol/errors";
+import { defineServerMcpPlugin, useService } from "@habitat-ai/sdk/plugins/server/mcp";
+import { type InferClientError, isDefinedError } from "@orpc/client";
+import { Effect, Layer, Schema } from "effect";
+import { McpServer } from "effect/ai";
 import { BusToolkit as tools } from "../../../../../src/mcp-toolkit.ts";
 
 const isAddress = Schema.is(Schema.Struct({ address: Schema.String }));

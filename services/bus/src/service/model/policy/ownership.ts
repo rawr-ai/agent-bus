@@ -1,15 +1,9 @@
+import { LedgerError, NotJoined, NotOwner, PresenceConflict } from "@agent-bus/protocol/errors";
+import { validSession } from "@agent-bus/protocol/identity";
 import { Clock, Effect } from "effect";
-import {
-  LedgerError,
-  latestPresences,
-  NotJoined,
-  NotOwner,
-  PresenceConflict,
-  type Subscriber,
-  validSession,
-} from "../../../../../../src/domain.ts";
 import type { Ledger } from "../../../../../../src/Ledger.ts";
 import type { MailboxUnresolved } from "../../../../../../src/mailbox-model.ts";
+import { latestPresences, type Subscriber } from "./subscriptions";
 
 const sessionHelp =
   "Pass your runtime's own session id as `session` ($CODEX_THREAD_ID or $CLAUDE_CODE_SESSION_ID from your Codex/Claude Code shell, or your own conversation or session id for other clients, never another session's).";

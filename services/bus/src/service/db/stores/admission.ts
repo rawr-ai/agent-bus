@@ -1,6 +1,7 @@
+import { LedgerError } from "@agent-bus/protocol/errors";
+import { type Message } from "@agent-bus/protocol/messages";
 import type { AdmissionMethods, GuardedSource } from "@agent-bus/store/contract";
 import { Effect, Option, Schema } from "effect";
-import { LedgerError, type Message } from "../../../../../../src/domain.ts";
 import {
   type Admission,
   type Ledger,

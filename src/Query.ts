@@ -1,5 +1,5 @@
+import { LedgerError } from "@agent-bus/protocol/errors";
 import { Context, Effect, Layer, Schema } from "effect";
-import { LedgerError } from "./domain.ts";
 
 /** The ledger's identity at one moment: its head commit and the incarnation it belongs to. */
 export interface Pin {

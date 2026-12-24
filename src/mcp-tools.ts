@@ -1,5 +1,3 @@
-import { Context, Schema } from "effect";
-import { Tool } from "effect/ai";
 import {
   InvalidAssociations,
   InvalidQuery,
@@ -9,7 +7,9 @@ import {
   NotOwner,
   PresenceConflict,
   QueryCapacity,
-} from "./domain.ts";
+} from "@agent-bus/protocol/errors";
+import { Context, Schema } from "effect";
+import { Tool } from "effect/ai";
 import {
   AckInput,
   AckResult,

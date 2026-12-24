@@ -1,5 +1,5 @@
+import { InvalidQuery, LedgerError, type QueryCapacity } from "@agent-bus/protocol/errors";
 import { Clock, Effect, Schema, type Semaphore } from "effect";
-import { InvalidQuery, LedgerError, type QueryCapacity } from "../../../../../../src/domain.ts";
 import {
   bulletinView,
   jsonBytes,

@@ -1,6 +1,6 @@
+import { LedgerError } from "@agent-bus/protocol/errors";
 import type { ActivitySource, GuardedSource } from "@agent-bus/store/contract";
 import { Effect, Latch, Option } from "effect";
-import { LedgerError } from "../../../../../../src/domain.ts";
 import {
   type Ledger,
   NativePresenceRead,

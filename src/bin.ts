@@ -1,5 +1,6 @@
 #!/usr/bin/env -S bun --no-env-file
 import type { Commands, OperatorCommands } from "@agent-bus/app/cli";
+import { Runtime } from "@agent-bus/protocol/identity";
 import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { Console, Effect, Layer, Logger, Option } from "effect";
 import { Command, Flag } from "effect/cli";
@@ -7,7 +8,6 @@ import { FetchHttpClient } from "effect/http";
 import { claudeWake } from "./claude.ts";
 import * as Client from "./client.ts";
 import { compactRecovery, readCompactInput } from "./compact.ts";
-import { Runtime } from "./domain.ts";
 import { defaultCodex } from "./managed-codex.ts";
 import { BUILD } from "./version.ts";
 

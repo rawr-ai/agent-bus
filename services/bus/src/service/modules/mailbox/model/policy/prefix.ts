@@ -1,8 +1,8 @@
 import { Effect } from "effect";
-import type { Subscriber } from "../../../../../../../../src/domain.ts";
 import type { Entry, Ledger } from "../../../../../../../../src/Ledger.ts";
 import type { Pin } from "../../../../../../../../src/Query.ts";
 import { incompleteMailbox, readMailboxSlice } from "../../../../model/policy/mailbox-read.ts";
+import type { Subscriber } from "../../../../model/policy/subscriptions";
 
 /** The lengths of every whole-commit prefix of an ordered slice, shortest first. */
 const groupEnds = (entries: ReadonlyArray<Entry>) => {

@@ -1,15 +1,12 @@
-import { Duration, Effect, Option, Stream } from "effect";
 import {
   InvalidQuery,
   LedgerError,
-  latestPresences,
-  type Message,
   type NotJoined,
   type NotOwner,
-  runOf,
-  type Subscriber,
-  validSession,
-} from "../../../../../../../../src/domain.ts";
+} from "@agent-bus/protocol/errors";
+import { validSession } from "@agent-bus/protocol/identity";
+import { type Message } from "@agent-bus/protocol/messages";
+import { Duration, Effect, Option, Stream } from "effect";
 import {
   type MailboxAck,
   type MailboxFact,
@@ -32,6 +29,7 @@ import {
   type MailboxAccess,
   type MailboxBasis,
 } from "../../../../model/policy/mailbox-read.ts";
+import { latestPresences, runOf, type Subscriber } from "../../../../model/policy/subscriptions";
 import { readAttention } from "./attention";
 import { longestPrefix, type Prefix, servedPrefix } from "./prefix";
 

@@ -4,13 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { type PeerEvents, type PeerOptions, servePeer } from "@agent-bus/private-peer/server";
+import { Message, Origin } from "@agent-bus/protocol/messages";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema, Scope } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { type DirectTool, type EventsProgram, type StaticSkill, serveTools } from "mcp-openapi";
 import { hostedTools } from "../scripts/fixtures/hosted-tools.ts";
 import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
-import { Message, Origin } from "../src/domain.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { Messages } from "../src/mcp-tools.ts";
 import {

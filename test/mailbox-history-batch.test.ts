@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { Message, Presence } from "@agent-bus/protocol/messages";
 import type { WakeScanInput } from "@agent-bus/store/contract";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -12,7 +13,6 @@ import {
   servedPrefix,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { advancingWakeReader } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
-import { Message, Presence } from "../src/domain.ts";
 import { type HistoryKind, makeRequestSummary } from "../src/fluree-request-summary.ts";
 import { type Entry, Ledger, messageIri } from "../src/Ledger.ts";
 import { DeadlineLog } from "../src/mailbox-deadline.ts";

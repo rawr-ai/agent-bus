@@ -1,5 +1,5 @@
+import type { LedgerError } from "@agent-bus/protocol/errors";
 import type { Effect } from "effect";
-import type { LedgerError } from "../../src/domain.ts";
 import type { InstallationError } from "../../src/installation.ts";
 import type { NoStore } from "../../src/installation-store.ts";
 import type { MailboxBootstrapTarget } from "../../src/mailbox-bootstrap.ts";

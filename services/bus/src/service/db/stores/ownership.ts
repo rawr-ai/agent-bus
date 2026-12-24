@@ -1,5 +1,5 @@
+import { LedgerError } from "@agent-bus/protocol/errors";
 import { Effect, Schema } from "effect";
-import { LedgerError } from "../../../../../../src/domain.ts";
 import { messageIri } from "../../../../../../src/Ledger.ts";
 import type { Pin } from "../../../../../../src/Query.ts";
 

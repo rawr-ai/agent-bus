@@ -1,5 +1,5 @@
+import type { Logged } from "@agent-bus/store/contract";
 import { Schema } from "effect";
-import type { Logged } from "../../../../../../src/domain.ts";
 import { messageIri, validEntryId } from "../../../../../../src/Ledger.ts";
 import { mailboxReceiptIri } from "../../../../../../src/mailbox-model.ts";
 

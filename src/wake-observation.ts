@@ -1,5 +1,5 @@
+import { Runtime } from "@agent-bus/protocol/identity";
 import { Schema } from "effect";
-import { Runtime } from "./domain.ts";
 import { MAX_WAIT_SECONDS } from "./timing.ts";
 
 /** Bounds complete input arguments and the duplicated MCP result carrier, never a prefix. */

@@ -9,25 +9,16 @@ import {
   Window,
   windowProblem,
 } from "@agent-bus/history-contract";
-import { Effect, Option, Schema } from "effect";
+import { ACTIVITY_REASONS, MuteScope } from "@agent-bus/protocol/activity";
+import { InvalidQuery, LedgerError, QueryCapacity } from "@agent-bus/protocol/errors";
 import {
-  ACTIVITY_REASONS,
   Association,
   canonicalAssociations,
-  InvalidQuery,
-  LedgerError,
-  latestPresences,
-  MAX_ASSOCIATED_ADDRESS_BYTES,
-  MAX_ASSOCIATION_BYTES,
-  type Message,
-  MessageJson,
-  MuteScope,
   OrientationId,
-  QueryCapacity,
   Runtime,
-  WakeStanding,
-  wakeStanding,
-} from "../../../../../../src/domain.ts";
+} from "@agent-bus/protocol/identity";
+import { type Message, MessageJson, WakeStanding } from "@agent-bus/protocol/messages";
+import { Effect, Option, Schema } from "effect";
 import { withSearchPhase } from "../../../../../../src/fluree-request-summary.ts";
 import { messageIri } from "../../../../../../src/Ledger.ts";
 import { checkoutMatches, isAbsoluteCheckout } from "../../../../../../src/orientation-model.ts";
@@ -59,6 +50,12 @@ import {
   type Selection,
 } from "./ranked-selections.ts";
 import { largestFitting, PREFIXES, READABLE_PREDICATES } from "./sparql.ts";
+import {
+  latestPresences,
+  MAX_ASSOCIATED_ADDRESS_BYTES,
+  MAX_ASSOCIATION_BYTES,
+  wakeStanding,
+} from "./subscriptions";
 
 /**
  * The saved-query catalogue: each operation's metadata, argument and row

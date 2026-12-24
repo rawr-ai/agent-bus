@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { Message, Presence } from "@agent-bus/protocol/messages";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import { Message, Presence } from "../src/domain.ts";
 import { Ledger } from "../src/Ledger.ts";
 import {
   encodeMailboxFact,

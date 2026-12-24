@@ -1,5 +1,5 @@
+import { Message } from "@agent-bus/protocol/messages";
 import { Schema } from "effect";
-import { Message } from "./domain.ts";
 import { EMPTY_READ_RESULT_BYTES, READ_ID } from "./message-carrier.ts";
 import { Address, ConversationMessage, Messages, Session } from "./participant-contract.ts";
 import { MAX_WAIT_SECONDS } from "./timing.ts";

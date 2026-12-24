@@ -1,5 +1,5 @@
+import type { LedgerError } from "@agent-bus/protocol/errors";
 import { Effect } from "effect";
-import type { LedgerError } from "../src/domain.ts";
 import type { Pin, QueryGateway } from "../src/Query.ts";
 
 /** Feed both the head-only and saved-page routes from the same scripted ledger. */

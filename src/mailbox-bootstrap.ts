@@ -1,8 +1,8 @@
 import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import { LedgerError } from "@agent-bus/protocol/errors";
 import { Effect, FileSystem, Schema } from "effect";
-import { LedgerError } from "./domain.ts";
 
 export const MAILBOX_BOOTSTRAP_GRANT_FILE = ".mailbox-bootstrap-grant-v1";
 export const MAILBOX_BOOTSTRAP_INIT_FILE = ".mailbox-bootstrap-init-v1";

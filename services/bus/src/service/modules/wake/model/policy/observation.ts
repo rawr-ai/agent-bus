@@ -1,12 +1,6 @@
+import { InvalidQuery, LedgerError } from "@agent-bus/protocol/errors";
+import { validSession } from "@agent-bus/protocol/identity";
 import { Duration, Effect, Option, Schema, Stream } from "effect";
-import {
-  InvalidQuery,
-  LedgerError,
-  latestPresences,
-  runOf,
-  type Subscriber,
-  validSession,
-} from "../../../../../../../../src/domain.ts";
 import type { Pin } from "../../../../../../../../src/Query.ts";
 import {
   CheckWakeBindingRequest,
@@ -20,6 +14,7 @@ import {
   wakeObservationCarrierBytes,
 } from "../../../../../../../../src/wake-observation.ts";
 import type { WakeAccess } from "../../../../model/policy";
+import { latestPresences, runOf, type Subscriber } from "../../../../model/policy/subscriptions";
 
 export function makeWakeObserver({
   ownedIn,

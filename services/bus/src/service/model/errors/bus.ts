@@ -1,5 +1,3 @@
-import type { ORPCErrorConstructorMap } from "@orpc/contract";
-import { Cause, Effect } from "effect";
 import type {
   InvalidAssociations,
   InvalidQuery,
@@ -9,7 +7,9 @@ import type {
   NotOwner,
   PresenceConflict,
   QueryCapacity,
-} from "../../../../../../src/domain.ts";
+} from "@agent-bus/protocol/errors";
+import type { ORPCErrorConstructorMap } from "@orpc/contract";
+import { Cause, Effect } from "effect";
 import type { failures } from "../dto";
 
 type Domain = {

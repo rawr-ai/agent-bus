@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { LedgerError } from "@agent-bus/protocol/errors";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Deferred, Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import type { Holds } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
-import { LedgerError } from "../src/domain.ts";
 import { makeRequestSummary } from "../src/fluree-request-summary.ts";
 import { Ledger, NativePresenceRead } from "../src/Ledger.ts";
 import { fakeCodex } from "./activity-support.ts";

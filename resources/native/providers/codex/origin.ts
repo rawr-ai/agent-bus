@@ -1,6 +1,6 @@
 import { hostname } from "node:os";
+import { Origin } from "@agent-bus/protocol/messages";
 import { Duration, Effect } from "effect";
-import { Origin } from "../../../../src/domain.ts";
 
 /** Optional origin metadata must not hold the address lock for seconds
  * when the OS stalls Git while opening a working directory. */

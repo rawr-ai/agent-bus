@@ -1,5 +1,5 @@
+import { Runtime } from "@agent-bus/protocol/identity";
 import { Type } from "typebox";
-import { Runtime } from "../../../../../../../../src/domain.ts";
 import { OrientRequest } from "../../../../../../../../src/orientation-model.ts";
 import { wire } from "../../../../../../../../src/service-wire.ts";
 

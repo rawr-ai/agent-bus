@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
+import { LedgerError } from "@agent-bus/protocol/errors";
+import { Message, Presence } from "@agent-bus/protocol/messages";
 import { Effect } from "effect";
 import { mailboxWindow } from "../services/bus/src/service/db/stores/mailbox-window.ts";
-import { LedgerError, Message, Presence } from "../src/domain.ts";
 import { messageIri } from "../src/Ledger.ts";
 
 test("a failed or malformed carrier read does not trigger a wider presence query", async () => {

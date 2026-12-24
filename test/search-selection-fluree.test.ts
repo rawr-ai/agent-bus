@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { Message, MessageJson, Origin } from "@agent-bus/protocol/messages";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -13,7 +14,6 @@ import {
   RankedSelections,
   make as selectionStore,
 } from "../services/bus/src/service/model/policy/ranked-selections.ts";
-import { Message, MessageJson, Origin } from "../src/domain.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";

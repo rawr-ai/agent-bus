@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -22,7 +23,6 @@ import type {
   Posted,
   PublishInput,
 } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
-import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import { decodeMailboxFact, type MailboxState } from "../src/mailbox-model.ts";
 import {

@@ -1,8 +1,8 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { LedgerError } from "@agent-bus/protocol/errors";
 import type { FlureeConfig, InstallationStore } from "@agent-bus/store/contract";
 import { Effect, FileSystem, Schema } from "effect";
-import { LedgerError } from "./domain.ts";
 import { loadInstallation } from "./installation.ts";
 import * as Ledger from "./Ledger.ts";
 import {

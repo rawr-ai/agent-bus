@@ -1,6 +1,6 @@
+import { InvalidQuery, LedgerError } from "@agent-bus/protocol/errors";
 import { Effect } from "effect";
 import SparqlJs from "sparqljs";
-import { InvalidQuery, LedgerError } from "../../../../../../src/domain.ts";
 import { QueryGateway } from "../../../../../../src/Query.ts";
 import {
   MAX_ENVELOPE_BYTES,

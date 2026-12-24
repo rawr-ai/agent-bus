@@ -1,6 +1,7 @@
+import { LedgerError } from "@agent-bus/protocol/errors";
+import { MessageJson } from "@agent-bus/protocol/messages";
 import type { GuardedSource } from "@agent-bus/store/contract";
 import { Effect, Option, Schema } from "effect";
-import { LedgerError, MessageJson } from "../../../../../../src/domain.ts";
 import {
   type CommandRead,
   commandIri,

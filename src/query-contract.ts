@@ -1,5 +1,7 @@
+import { ACTIVITY_REASONS, MuteScope } from "@agent-bus/protocol/activity";
+import { Runtime } from "@agent-bus/protocol/identity";
+import { WakeStanding } from "@agent-bus/protocol/messages";
 import { Schema } from "effect";
-import { ACTIVITY_REASONS, MuteScope, Runtime, WakeStanding } from "./domain.ts";
 import { Activity } from "./participant-contract.ts";
 import { DEFAULT_HISTORY_LIMIT } from "./timing.ts";
 

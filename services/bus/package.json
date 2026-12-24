@@ -6,6 +6,7 @@
     "./client": "./src/client.ts"
   },
   "dependencies": {
+    "@agent-bus/protocol": "workspace:*",
     "@agent-bus/coordination": "workspace:*",
     "@agent-bus/history-contract": "workspace:*",
     "@agent-bus/native": "workspace:*",

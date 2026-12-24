@@ -1,5 +1,6 @@
+import { InvalidQuery } from "@agent-bus/protocol/errors";
+import { type Message, MessageJson } from "@agent-bus/protocol/messages";
 import { Effect, Schema } from "effect";
-import { InvalidQuery, type Message, MessageJson } from "./domain.ts";
 
 /**
  * The most bytes one new message's full v1 public carrier may take: every creator of a message

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { Message } from "@agent-bus/protocol/messages";
 import { Effect, Fiber, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
@@ -13,7 +14,6 @@ import {
   scopeIri,
   witnessIri,
 } from "../services/bus/src/service/model/policy/orientation-store.ts";
-import { Message } from "../src/domain.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import { canonicalJson } from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";

@@ -1,3 +1,4 @@
+import { LedgerError } from "@agent-bus/protocol/errors";
 import {
   defineEntrypoint,
   isStartAppAbort,
@@ -6,7 +7,6 @@ import {
 } from "@habitat-ai/sdk/app";
 import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
 import { Deferred, Effect, Exit } from "effect";
-import { LedgerError } from "../../src/domain.ts";
 import { POLL_INTERVAL } from "../../src/timing.ts";
 import { RELEASE } from "../../src/version.ts";
 import { app } from "./agent-bus.app";

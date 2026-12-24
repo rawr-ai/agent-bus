@@ -1,10 +1,6 @@
+import { type LedgerError } from "@agent-bus/protocol/errors";
+import { type Message } from "@agent-bus/protocol/messages";
 import { Effect } from "effect";
-import {
-  type LedgerError,
-  latestPresences,
-  type Message,
-  type Subscriber,
-} from "../../../../../../../../src/domain.ts";
 import { type Ledger, NativePresenceRead } from "../../../../../../../../src/Ledger.ts";
 import type { Pin } from "../../../../../../../../src/Query.ts";
 import type { makeMailboxAccess, WakeAccess } from "../../../../model/policy";
@@ -13,6 +9,7 @@ import {
   type MailboxBasis,
   type MailboxReader,
 } from "../../../../model/policy/mailbox-read.ts";
+import { latestPresences, type Subscriber } from "../../../../model/policy/subscriptions";
 import { advancingWakeReader, encodeProof } from "./proof";
 
 /** Process-wide retained routing bytes and keys for native Codex wake. */

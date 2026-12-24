@@ -1,5 +1,5 @@
+import type { Origin } from "@agent-bus/protocol/messages";
 import { Duration, Effect, Schema, type Scope } from "effect";
-import type { Origin } from "../../src/domain.ts";
 import type { readEligibility, Stored } from "../../src/rollout.ts";
 
 export class CodexError extends Schema.TaggedError<CodexError>()("CodexError", {

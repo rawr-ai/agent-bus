@@ -1,7 +1,8 @@
 import type { AddressPermits } from "@agent-bus/coordination/contract";
 import type { Native } from "@agent-bus/native/contract";
+import { InvalidQuery } from "@agent-bus/protocol/errors";
+import { Message } from "@agent-bus/protocol/messages";
 import { Clock, Effect } from "effect";
-import { InvalidQuery, Message } from "../../../../../../../../src/domain.ts";
 import { admitEntry } from "../../../../../../../../src/message-carrier.ts";
 import {
   BULLETIN_BODY_BYTES,

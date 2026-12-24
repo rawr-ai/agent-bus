@@ -3,12 +3,12 @@ import {
   installationTopic,
 } from "@agent-bus/plugin-installation";
 import { type Commands, participantTopic } from "@agent-bus/plugin-participant";
+import { LedgerError } from "@agent-bus/protocol/errors";
 import { defineEntrypoint } from "@habitat-ai/sdk/app";
 import { ORPCError } from "@orpc/client";
 import { Effect, FileSystem } from "effect";
 import { HttpClient } from "effect/http";
 import { BusCallError } from "../../src/client.ts";
-import { LedgerError } from "../../src/domain.ts";
 import { InstallationError } from "../../src/installation.ts";
 import { NoStore } from "../../src/installation-store.ts";
 import { app } from "./agent-bus.app";

@@ -47,6 +47,7 @@
     "includedScripts": []
   },
   "dependencies": {
+    "@agent-bus/protocol": "workspace:*",
     "@agent-bus/app": "workspace:*",
     "@agent-bus/bus": "workspace:*",
     "@agent-bus/coordination": "workspace:*",

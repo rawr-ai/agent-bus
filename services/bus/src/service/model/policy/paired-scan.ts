@@ -1,6 +1,6 @@
+import { LedgerError } from "@agent-bus/protocol/errors";
 import type { WakeScanHandler } from "@agent-bus/store/contract";
 import { Effect } from "effect";
-import { LedgerError } from "../../../../../../src/domain.ts";
 import type { Ledger } from "../../../../../../src/Ledger.ts";
 import type { Pin } from "../../../../../../src/Query.ts";
 import { scanWake } from "./wake-scan";

@@ -1,6 +1,7 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { InvalidQuery } from "@agent-bus/protocol/errors";
+import { OrientationId, topicName } from "@agent-bus/protocol/identity";
 import { Effect, Schema } from "effect";
-import { InvalidQuery, OrientationId, topicName } from "./domain.ts";
 import { PageEnvelope } from "./query-contract.ts";
 
 export const DIRECTORY_BYTES = 16_384;

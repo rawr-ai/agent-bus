@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { layerFluree } from "@agent-bus/app/ledger";
+import type { Logged } from "@agent-bus/store/contract";
 import { Effect, Exit, Layer, ManagedRuntime, Scheduler } from "effect";
 import { FetchHttpClient } from "effect/http";
 import {
@@ -7,7 +8,6 @@ import {
   orderedActivity,
   unchangedActivity,
 } from "../services/bus/src/service/model/policy/native-activity.ts";
-import type { Logged } from "../src/domain.ts";
 import { commandIri, Ledger, messageIri, NativePresenceRead } from "../src/Ledger.ts";
 import { mailboxIri, mailboxReceiptIri } from "../src/mailbox-model.ts";
 

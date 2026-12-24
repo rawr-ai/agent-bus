@@ -1,6 +1,8 @@
+import type { AddressCommand } from "@agent-bus/protocol/activity";
+import type { LedgerError } from "@agent-bus/protocol/errors";
+import type { Message } from "@agent-bus/protocol/messages";
 import type { Duration, Effect, Layer, Option, Scope } from "effect";
 import type { HttpClient } from "effect/http";
-import type { LedgerError, Message } from "../../src/domain.ts";
 import type { Ledger } from "../../src/Ledger.ts";
 import type { Pin, QueryGateway } from "../../src/Query.ts";
 
@@ -109,6 +111,26 @@ export type AdmissionMethods = Pick<
 >;
 
 type NativeCommit = { readonly id: string; readonly raw: unknown };
+/** A presence entry or a command node at its commit. */
+export type Logged =
+  | { readonly kind: "presence"; readonly t: number; readonly message: Message }
+  | {
+      readonly kind: "command";
+      readonly t: number;
+      readonly operation: string;
+      readonly command: AddressCommand;
+    };
+
+/**
+ * The direct candidates committed after an anchor: the first qualifying message, and whether
+ * any candidate could not be decoded or the scan stopped short of the cut.
+ */
+export interface DirectScan {
+  readonly found?: { readonly ts: string; readonly t: number } | undefined;
+  readonly damaged: boolean;
+  readonly complete: boolean;
+}
+
 export interface ActivitySource {
   readonly retainedBytes: number;
   readonly reuseUnchanged: boolean;

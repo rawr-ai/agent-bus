@@ -5,6 +5,7 @@ import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { Message, MessageJson } from "@agent-bus/protocol/messages";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "@habitat-ai/sdk/app";
 import { defineServerLocalPlugin } from "@habitat-ai/sdk/plugins/server/local";
@@ -18,7 +19,6 @@ import { storeResource } from "../resources/store/runtime.ts";
 import { modernHttp } from "../scripts/private-modern-http.ts";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { scanWake } from "../services/bus/src/service/model/policy/wake-scan.ts";
-import { Message, MessageJson } from "../src/domain.ts";
 import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
 import { BUILD } from "../src/version.ts";
 import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";

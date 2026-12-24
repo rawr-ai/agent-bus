@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
+import { LedgerError } from "@agent-bus/protocol/errors";
+import { Message } from "@agent-bus/protocol/messages";
 import { Effect } from "effect";
 import {
   makeMailboxReceipts,
   type ReceiptSource,
 } from "../services/bus/src/service/db/stores/mailbox-receipts.ts";
-import { LedgerError, Message } from "../src/domain.ts";
 import { messageIri } from "../src/Ledger.ts";
 import { encodeMailboxFact, mailboxFactOf, mailboxReceiptIri } from "../src/mailbox-model.ts";
 

@@ -25,7 +25,7 @@ Tool names, page sizes and admission settings are adjustable implementation choi
 
 ## Surface and identity
 
-The [native tools](../../test/serve.ts) and [runtime model](../../src/domain.ts) support the following projection. "Supported" describes native and documented client capability, not completed actual-host proof.
+The [native tools](../../test/serve.ts) and [runtime model](https://github.com/rawr-ai/agent-bus/blob/437fadc9c9b7f713d1cc7ae1a89a6968520965ab/src/domain.ts) support the following projection. "Supported" describes native and documented client capability, not completed actual-host proof.
 
 | Capability | Disposition |
 | --- | --- |

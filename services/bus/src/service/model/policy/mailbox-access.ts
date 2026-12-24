@@ -1,6 +1,6 @@
 import type { AddressPermits } from "@agent-bus/coordination/contract";
+import { LedgerError, NotJoined } from "@agent-bus/protocol/errors";
 import { Effect } from "effect";
-import { LedgerError, NotJoined, runOf, type Subscriber } from "../../../../../../src/domain.ts";
 import type { Ledger } from "../../../../../../src/Ledger.ts";
 import {
   encodeMailboxFact,
@@ -18,6 +18,7 @@ import {
   readMailboxSlice,
 } from "./mailbox-read.ts";
 import type { Ownership } from "./ownership";
+import { runOf, type Subscriber } from "./subscriptions";
 
 /** One writer shares empty scans between owner reads and delivery. Only the owner can acknowledge. */
 export function makeMailboxAccess(

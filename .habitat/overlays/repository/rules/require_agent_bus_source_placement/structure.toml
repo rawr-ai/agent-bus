@@ -16,7 +16,6 @@ required = [
   "client.ts",
   "codex.ts",
   "compact.ts",
-  "domain.ts",
   "fluree-request-summary.ts",
   "fluree-request-window.ts",
   "installation-store.ts",

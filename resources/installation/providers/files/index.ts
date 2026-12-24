@@ -1,9 +1,9 @@
+import { LedgerError } from "@agent-bus/protocol/errors";
 import type { InstallationStore } from "@agent-bus/store/contract";
 import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
 import { Effect, FileSystem } from "effect";
 import { HttpClient } from "effect/http";
-import { LedgerError } from "../../../../src/domain.ts";
 import { InstallationError, initializeInstallation } from "../../../../src/installation.ts";
 import {
   admitFirstUse,

@@ -1,6 +1,7 @@
+import { LedgerError } from "@agent-bus/protocol/errors";
+import { type Message, MessageJson } from "@agent-bus/protocol/messages";
 import type { GuardedSource } from "@agent-bus/store/contract";
 import { Effect, Option, Schema } from "effect";
-import { LedgerError, type Message, MessageJson } from "../../../../../../src/domain.ts";
 import type { Admission, MailboxReceiptRead, MailboxWrite } from "../../../../../../src/Ledger.ts";
 import { expired } from "../../../../../../src/mailbox-deadline.ts";
 import {
