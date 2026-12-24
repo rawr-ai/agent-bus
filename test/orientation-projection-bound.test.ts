@@ -5,8 +5,12 @@ import { join } from "node:path";
 import { InvalidQuery } from "@agent-bus/protocol/errors";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Context, Effect, Layer } from "effect";
+import {
+  BULLETIN_UNIT_BYTES,
+  bulletinView,
+  jsonBytes,
+} from "../services/bus/src/service/model/policy/orientation-rules.ts";
 import { Ledger } from "../src/Ledger.ts";
-import { BULLETIN_UNIT_BYTES, bulletinView, jsonBytes } from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";

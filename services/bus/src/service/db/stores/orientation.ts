@@ -1,26 +1,27 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { MessageJson } from "@agent-bus/protocol/messages";
+import { type BulletinScope, OperationId } from "@agent-bus/protocol/orientation";
 import { Context, Effect, Schema } from "effect";
 import { type Ledger, messageIri } from "../../../../../../src/Ledger.ts";
+import { QueryGateway } from "../../../../../../src/Query.ts";
+import { canonicalJson } from "../../model/policy/canonical";
 import {
-  BULLETIN_BODY_BYTES,
   type BulletinRecord,
   BulletinRecord as BulletinRecordSchema,
-  type BulletinScope,
-  bulletinFits,
-  canonicalJson,
-  DIRECTORY_METADATA_BYTES,
   type DirectoryRecord,
   DirectoryRecord as DirectoryRecordSchema,
+  OrientationIntent,
+} from "../../model/policy/orientation-records";
+import {
+  BULLETIN_BODY_BYTES,
+  bulletinFits,
+  DIRECTORY_METADATA_BYTES,
   jsonBytes,
   normalizeAudience,
   normalizeDirectory,
-  OperationId,
-  OrientationIntent,
   textBytes,
   utcInstant,
-} from "../../../../../../src/orientation-model.ts";
-import { QueryGateway } from "../../../../../../src/Query.ts";
+} from "../../model/policy/orientation-rules";
 import {
   DAMAGE_MESSAGE,
   type DesignationScope,

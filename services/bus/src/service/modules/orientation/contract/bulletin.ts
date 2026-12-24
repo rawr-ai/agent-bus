@@ -1,6 +1,6 @@
+import { BulletinUpdate, WriteResult } from "@agent-bus/protocol/orientation";
 import { standard } from "@habitat-ai/sdk/service/schema";
 import { oc } from "@orpc/contract";
-import { BulletinUpdate, WriteResult } from "../../../../../../../src/orientation-model.ts";
 import { refusals, wire } from "../../../model/dto";
 
 const input = wire(BulletinUpdate);

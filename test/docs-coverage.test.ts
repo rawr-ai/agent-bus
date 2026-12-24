@@ -16,6 +16,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DEFAULT_HISTORY_LIMIT } from "@agent-bus/protocol/query";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -102,6 +103,7 @@ const resultNames = new Set(tools.flatMap(resultFieldsOf));
  */
 const mailboxReaderSource = "services/bus/src/service/modules/mailbox/model/policy/reader.ts";
 const querySources = [
+  "packages/protocol/src/query.ts",
   "packages/history-contract/src/index.ts",
   "services/bus/src/service/model/policy/sparql.ts",
   "services/bus/src/service/model/policy/ranked-selections.ts",
@@ -132,7 +134,6 @@ const SOURCES = (() => {
     "bin",
     "installation-store",
     "Query",
-    "query-contract",
     "message-carrier",
   ].map((file) => `src/${file}.ts`);
   const sources = [
@@ -484,6 +485,13 @@ describe("interfaces.md covers the toolkit", () => {
       const set = hints.map((hint) => String(toolNamed(name)?.annotations?.[hint]));
       expect([name, stated]).toEqual([name, set]);
     }
+  });
+
+  test("bus_history documents the limit used when callers omit it", () => {
+    const limit = tablesOf(toolSection("bus_history")?.lines ?? [])
+      .flatMap((table) => records(table, ["Parameter", "Default"]))
+      .find((row) => ticked(row.Parameter)[0] === "limit");
+    expect(Number.parseInt(limit?.Default ?? "", 10)).toBe(DEFAULT_HISTORY_LIMIT);
   });
 
   test("every parameter of every tool is in its table, and the table names nothing else", () => {

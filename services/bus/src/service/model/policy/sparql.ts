@@ -1,12 +1,8 @@
 import { InvalidQuery, LedgerError } from "@agent-bus/protocol/errors";
+import { MAX_ENVELOPE_BYTES, MAX_QUERY_LENGTH, MAX_SPARQL_ROWS } from "@agent-bus/protocol/query";
 import { Effect } from "effect";
 import SparqlJs from "sparqljs";
 import { QueryGateway } from "../../../../../../src/Query.ts";
-import {
-  MAX_ENVELOPE_BYTES,
-  MAX_QUERY_LENGTH,
-  MAX_SPARQL_ROWS,
-} from "../../../../../../src/query-contract.ts";
 
 export const BUS = "https://rawr.ai/ns/agent-bus#";
 

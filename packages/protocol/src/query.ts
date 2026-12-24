@@ -1,9 +1,11 @@
-import { ACTIVITY_REASONS, MuteScope } from "@agent-bus/protocol/activity";
-import { Runtime } from "@agent-bus/protocol/identity";
-import { WakeStanding } from "@agent-bus/protocol/messages";
 import { Schema } from "effect";
-import { Activity } from "./participant-contract.ts";
-import { DEFAULT_HISTORY_LIMIT } from "./timing.ts";
+import { ACTIVITY_REASONS, MuteScope } from "./activity.ts";
+import { Runtime } from "./identity.ts";
+import { WakeStanding } from "./messages.ts";
+import { Activity } from "./participant.ts";
+
+/** `bus_history`'s default number of messages. */
+export const DEFAULT_HISTORY_LIMIT = 50;
 
 /** The UTF-8 JSON cap on query and orientation results, including a join that requests it. */
 export const MAX_ENVELOPE_BYTES = 65_536;

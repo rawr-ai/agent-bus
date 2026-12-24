@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, Origin, Presence } from "@agent-bus/protocol/messages";
+import { Messages } from "@agent-bus/protocol/participant";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -19,7 +20,6 @@ import { serveTools } from "mcp-openapi";
 import { modernRequest } from "../scripts/private-modern-http.ts";
 import { makePublicationStore } from "../services/bus/src/service/db/stores/publication.ts";
 import { Ledger } from "../src/Ledger.ts";
-import { Messages } from "../src/mcp-tools.ts";
 import {
   MAX_ENTRY_CARRIER_BYTES,
   MAX_INDEXED_FIELD_BYTES,

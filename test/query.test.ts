@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
+import { operationNames } from "@agent-bus/protocol/query";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -20,7 +21,6 @@ import { CATALOGUE_VERSION } from "../services/bus/src/service/model/policy/cata
 import { READABLE_PREDICATES, runSparql } from "../services/bus/src/service/model/policy/sparql.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
-import { operationNames } from "../src/query-contract.ts";
 import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { boundary, chunked, padded, stallBeforeHeaders, stallMidBody } from "./fluree-boundary.ts";

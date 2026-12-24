@@ -1,25 +1,25 @@
 import { expect, test } from "bun:test";
 import { LedgerError } from "@agent-bus/protocol/errors";
+import { MAX_ENVELOPE_BYTES } from "@agent-bus/protocol/query";
 import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { orient } from "../services/bus/src/service/model/policy";
+import { canonicalJson } from "../services/bus/src/service/model/policy/canonical.ts";
+import { type BulletinRecord } from "../services/bus/src/service/model/policy/orientation-records.ts";
+import {
+  BULLETIN_BODY_BYTES,
+  BULLETIN_UNIT_BYTES,
+  bulletinView,
+  DIRECTORY_BYTES,
+  jsonBytes,
+} from "../services/bus/src/service/model/policy/orientation-rules.ts";
 import {
   revisionIri,
   scopeIri,
   witnessIri,
 } from "../services/bus/src/service/model/policy/orientation-store.ts";
 import { messageIri } from "../src/Ledger.ts";
-import {
-  BULLETIN_BODY_BYTES,
-  BULLETIN_UNIT_BYTES,
-  type BulletinRecord,
-  bulletinView,
-  canonicalJson,
-  DIRECTORY_BYTES,
-  jsonBytes,
-} from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";
-import { MAX_ENVELOPE_BYTES } from "../src/query-contract.ts";
 import { recordLayer } from "./orientation.ts";
 import { ledgerReads } from "./query-observations.ts";
 

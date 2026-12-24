@@ -8,6 +8,25 @@ import {
   PresenceConflict,
   QueryCapacity,
 } from "@agent-bus/protocol/errors";
+import {
+  BulletinUpdate,
+  DirectoryUpdate,
+  OrientationResult,
+  OrientRequest,
+  WriteResult,
+} from "@agent-bus/protocol/orientation";
+import { Messages } from "@agent-bus/protocol/participant";
+import {
+  CatalogueResult,
+  HistoryInput,
+  MAX_ENVELOPE_BYTES,
+  MAX_SPARQL_ROWS,
+  Peers,
+  QueryEnvelope,
+  SavedQueryInput,
+  SparqlInput,
+  SparqlResult,
+} from "@agent-bus/protocol/query";
 import { Context, Schema } from "effect";
 import { Tool } from "effect/ai";
 import {
@@ -23,14 +42,6 @@ import {
 } from "./mailbox-contract.ts";
 import { MAX_ENTRY_CARRIER_BYTES } from "./message-carrier.ts";
 import {
-  BulletinUpdate,
-  DirectoryUpdate,
-  OrientationResult,
-  OrientRequest,
-  WriteResult,
-} from "./orientation-model.ts";
-import { Messages } from "./participant-contract.ts";
-import {
   ActivityInput,
   ActivityResult,
   CurrentJoined,
@@ -45,17 +56,6 @@ import {
   WakeInput,
   Woken,
 } from "./participant-operations-contract.ts";
-import {
-  CatalogueResult,
-  HistoryInput,
-  MAX_ENVELOPE_BYTES,
-  MAX_SPARQL_ROWS,
-  Peers,
-  QueryEnvelope,
-  SavedQueryInput,
-  SparqlInput,
-  SparqlResult,
-} from "./query-contract.ts";
 import { MAX_WAIT_SECONDS, SAVED_QUERY_DEADLINE_SECONDS } from "./timing.ts";
 import {
   CheckWakeBindingRequest,
@@ -67,7 +67,6 @@ import {
 } from "./wake-observation.ts";
 
 export { MIN_READ_RESULT_BYTES, ReadResult } from "./mailbox-contract.ts";
-export { Messages } from "./participant-contract.ts";
 export {
   Joined,
   Left,
@@ -75,7 +74,6 @@ export {
   Published,
   Woken,
 } from "./participant-operations-contract.ts";
-export { Peers } from "./query-contract.ts";
 
 /** Native tool contracts shared by the loopback server and its forwarding clients. */
 const Failure = Schema.Union([

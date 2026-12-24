@@ -9,7 +9,6 @@ import { InvalidQuery, NotJoined, NotOwner } from "@agent-bus/protocol/errors";
 import { validSession } from "@agent-bus/protocol/identity";
 import { Effect, Option, Schema } from "effect";
 import type { CommandRead, Ledger } from "../../../../../../../../src/Ledger.ts";
-import { canonicalJson } from "../../../../../../../../src/orientation-model.ts";
 import type { Pin } from "../../../../../../../../src/Query.ts";
 import type { Ownership } from "../../../../model/policy";
 import {
@@ -20,6 +19,7 @@ import {
   needsScan,
   type Standing,
 } from "../../../../model/policy/activity";
+import { canonicalJson } from "../../../../model/policy/canonical";
 import { runOf } from "../../../../model/policy/subscriptions";
 import { normalizeMutes } from "./mutes";
 

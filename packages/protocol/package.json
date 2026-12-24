@@ -6,7 +6,10 @@
     "./activity": "./src/activity.ts",
     "./errors": "./src/errors.ts",
     "./identity": "./src/identity.ts",
-    "./messages": "./src/messages.ts"
+    "./messages": "./src/messages.ts",
+    "./orientation": "./src/orientation.ts",
+    "./participant": "./src/participant.ts",
+    "./query": "./src/query.ts"
   },
   "dependencies": {
     "effect": "4.2.2"

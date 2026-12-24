@@ -1,5 +1,5 @@
+import { DirectoryUpdate } from "@agent-bus/protocol/orientation";
 import { Effect, Schema } from "effect";
-import { DirectoryUpdate } from "../../../../../../../src/orientation-model.ts";
 import { busFailure } from "../../../model/errors";
 import { module } from "../module";
 

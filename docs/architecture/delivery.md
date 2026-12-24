@@ -249,7 +249,6 @@ Every timeout, retry, delay, schedule and limit of the deliverer, the Claude wak
 | `RECIPIENT_HINT_TIMEOUT` | 2 s | `services/bus/src/service/modules/wake/model/policy/codex.ts` | Maximum wait for one optional recipient lookup during a slow Codex sweep |
 | `RECONNECT_INTERVAL` | 5 s | `resources/store/providers/fluree/adapter.ts` | The pause before reconnecting Fluree's event stream; each reconnection wakes readers once |
 | `MAX_WAIT_SECONDS` | 50 s | `services/bus/src/service/modules/wake/model/policy/operations.ts`, `services/bus/src/service/modules/mailbox/model/policy/operations.ts` | How long one `bus_wake` call waits, and how long `bus_wait` can wait for arrivals after its first read |
-| `DEFAULT_HISTORY_LIMIT` | 50 | `services/bus/src/service/model/policy/query-execution.ts` | `bus_history`'s default number of messages |
 | `IDLE_TIMEOUT_SECONDS` | 65 s | `src/local-http.ts` | The HTTP server's explicit `idleTimeout`, `MAX_WAIT_SECONDS` + 15, so a long `bus_wake` or `bus_wait` isn't closed while idle connections remain bounded |
 | `CALL_TIMEOUT_SECONDS` | 30 s | `src/client.ts` | The deadline of one CLI call to `serve` |
 | `SAVED_QUERY_DEADLINE_SECONDS` | 15 s | `services/bus/src/service/model/policy/query-execution.ts` | [Saved-query deadline](interfaces.md#bus_run_query), including permit wait |

@@ -1,6 +1,6 @@
 import { Runtime } from "@agent-bus/protocol/identity";
+import { OrientRequest } from "@agent-bus/protocol/orientation";
 import { Type } from "typebox";
-import { OrientRequest } from "../../../../../../../../src/orientation-model.ts";
 import { wire } from "../../../../../../../../src/service-wire.ts";
 
 // Keep omissions distinct from empty strings until the command interprets them.
