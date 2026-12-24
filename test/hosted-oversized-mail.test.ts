@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { busPeer } from "@agent-bus/forwarding/providers/loopback";
 import {
   MAX_ENTRY_CARRIER_BYTES,
   MAX_INDEXED_FIELD_BYTES,
@@ -23,11 +24,11 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { serveTools } from "mcp-openapi";
+import { type PeerActor, peerTools } from "../apps/private-peer/src/tools.ts";
 import { modernRequest } from "../scripts/private-modern-http.ts";
 import { makePublicationStore } from "../services/bus/src/service/db/stores/publication.ts";
 import { messageCarrierBytes } from "../services/bus/src/service/model/policy/message-projection.ts";
 import { servedCarrierBytes } from "../services/bus/src/service/modules/mailbox/model/policy/read-result.ts";
-import { busPeer, type PeerActor, peerTools } from "../src/private-web/peer.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { flureeFetch, freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";

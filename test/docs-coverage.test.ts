@@ -27,6 +27,7 @@ import { HEALTH_INTERVAL } from "../apps/agent-bus/server.ts";
 import { WAKE_FAILING_FOR, WAKE_RETRY } from "../apps/agent-bus/src/claude.ts";
 import { COMPACT_DEADLINE, COMPACT_OUTPUT_BYTES } from "../apps/agent-bus/src/compact.ts";
 import { IDLE_TIMEOUT_SECONDS } from "../apps/agent-bus/src/listener.ts";
+import { prepareWatchTool } from "../apps/private-peer/src/events.ts";
 import { RELEASE_SECONDS } from "../resources/native/contract.ts";
 import * as nativeLimits from "../resources/native/providers/codex/limits.ts";
 import { POLL_INTERVAL } from "../resources/store/contract.ts";
@@ -34,7 +35,6 @@ import { RECONNECT_INTERVAL } from "../resources/store/providers/fluree/adapter.
 import { WAKE_CALL_TIMEOUT_SECONDS } from "../resources/upstream/providers/loopback/hooks.ts";
 import { CALL_TIMEOUT_SECONDS } from "../resources/upstream/providers/loopback/transport.ts";
 import * as wakeTiming from "../services/bus/src/service/modules/wake/model/policy/timing.ts";
-import { prepareWatchTool } from "../src/private-web/events.ts";
 import { layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import * as Serve from "./serve.ts";

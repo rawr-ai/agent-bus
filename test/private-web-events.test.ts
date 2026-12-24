@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { wakePort } from "@agent-bus/forwarding/providers/loopback";
 import type { WakeBinding } from "@agent-bus/protocol/wake";
 import type { EventsValue, InvocationIdentity } from "mcp-openapi";
 import {
@@ -9,8 +10,7 @@ import {
   authorizationDiagnostics,
   eventsProgram,
   prepareWatchTool,
-} from "../src/private-web/events.ts";
-import { wakePort } from "../src/private-web/peer.ts";
+} from "../apps/private-peer/src/events.ts";
 import {
   initializeWatchAuthority,
   WatchAuthority,
@@ -934,6 +934,11 @@ test("rung ordering does not change occurrence identity and checkpoints retain n
   const second = await sample();
   if (first.kind !== "occurrence" || second.kind !== "occurrence")
     throw new Error("Missing occurrence.");
+  // The same binding and sorted rung set on the preceding hosted release.
+  expect(first.occurrence).toMatchObject({
+    partition: "c35b18459fbecc4fcf5d8104f3be293b38e335d59d5fa8c9543d65d09b7e2c81",
+    id: "4638e5500e34a60fb0e965c0c3479075f995da143c1d1f5c3c33bbd2cbe9cd1a",
+  });
   expect(first.occurrence).toEqual(second.occurrence);
   expect(first.nextCheckpoint).toEqual(firstCoverage);
   expect(second.nextCheckpoint).toEqual(secondCoverage);
@@ -1022,6 +1027,13 @@ test("samples preserve complete coverage and pass fresh observation revision, ge
   await expect(sample("activation", large)).rejects.toThrow();
   f.state.observation = { ...f.state.observation, nextCoverage: undefined };
   await expect(sample("activation", large)).rejects.toThrow();
+  for (const nextCoverage of [
+    { ...f.coverage, cursor: 16 },
+    { ...f.coverage, rung: ["dup", "dup"] },
+  ]) {
+    f.state.observation = { ...f.state.observation, nextCoverage };
+    await expect(sample("restart", f.coverage)).rejects.toThrow("Invalid wake observation.");
+  }
   f.state.observation = { ...f.state.observation, nextCoverage: f.coverage, extra: true };
   await expect(sample("activation")).rejects.toThrow();
   delete f.state.observation.extra;

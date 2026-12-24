@@ -36,4 +36,5 @@ export async function servePeer(options: PeerOptions) {
     throw new Error("Private peer resource cleanup failed.");
 }
 
+export { authorizationDiagnostics, eventsProgram, prepareWatchTool } from "./src/events";
 export { bindIdentity, type PeerInvocation } from "./src/identity";

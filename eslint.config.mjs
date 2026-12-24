@@ -53,13 +53,6 @@ export default [
 
   // Retire these exact links as BUS-78 moves the peer and viewer.
   boundaries(["src/private-web/{main,service}.ts"], /@agent-bus\/private-peer\/server/),
-  boundaries(["apps/private-peer/src/host.ts"], /(?:\.\.\/){3}src\/private-web\/peer\.ts/),
-  boundaries(["resources/forwarding/contract.ts"], /(?:\.\.\/){2}src\/private-web\/peer\.ts/),
-  boundaries(
-    ["resources/forwarding/providers/loopback/index.ts"],
-    parent,
-    /(?:\.\.\/){4}src\/private-web\/peer\.ts/
-  ),
   boundaries(
     ["resources/watches/contract.ts"],
     /(?:\.\.\/){2}src\/private-web\/watch-authority\.ts/

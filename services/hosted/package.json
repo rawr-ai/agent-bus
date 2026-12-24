@@ -11,6 +11,8 @@
     "@orpc/contract": "2.0.0-beta.54",
     "@orpc/server": "2.0.0-beta.54",
     "typebox": "1.4.9",
-    "@agent-bus/identity": "workspace:*"
+    "@agent-bus/identity": "workspace:*",
+    "@agent-bus/forwarding": "workspace:*",
+    "@agent-bus/protocol": "workspace:*"
   }
 }

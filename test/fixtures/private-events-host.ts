@@ -2,10 +2,9 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import type { WakePort } from "@agent-bus/forwarding/contract";
 import { readPrivateJson } from "@agent-bus/identity/providers/clerk";
-import { authorizationDiagnostics } from "../../src/private-web/events.ts";
 import type * as PeerBundle from "../../src/private-web/main.ts";
-import type { wakePort } from "../../src/private-web/peer.ts";
 
 const config = JSON.parse(readFileSync(process.argv.at(-1) ?? "", "utf8")) as {
   readonly entry: string;
@@ -28,10 +27,16 @@ const isPeerBundle = (
   value: unknown
 ): value is Pick<
   typeof PeerBundle,
-  "identityEvidence" | "servePeer" | "prepareWatchTool" | "eventsProgram"
+  | "authorizationDiagnostics"
+  | "identityEvidence"
+  | "servePeer"
+  | "prepareWatchTool"
+  | "eventsProgram"
 > =>
   typeof value === "object" &&
   value !== null &&
+  "authorizationDiagnostics" in value &&
+  typeof value.authorizationDiagnostics === "function" &&
   "identityEvidence" in value &&
   typeof value.identityEvidence === "function" &&
   "servePeer" in value &&
@@ -61,7 +66,7 @@ const identity = candidate.identityEvidence({
   readGrant: async (file) => readPrivateJson(file, 4096),
 });
 let capturedBinding = false;
-const traceWake = (wake: ReturnType<typeof wakePort>) => ({
+const traceWake = (wake: WakePort) => ({
   ...wake,
   observe: async (...args: Parameters<typeof wake.observe>) => {
     const coverage = args[0].previousCoverage;
@@ -118,7 +123,7 @@ await candidate.servePeer({
           wake: tracedWake,
           authority,
           resource,
-          diagnostics: authorizationDiagnostics(true, (line) =>
+          diagnostics: candidate.authorizationDiagnostics(true, (line) =>
             appendFileSync(config.authorizationTrace, `${line}\n`)
           ),
           storage: {
