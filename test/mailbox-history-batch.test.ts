@@ -1298,17 +1298,73 @@ test("a failed final confirmation cannot install progress and eviction is bounde
         control.refuse = 505;
         yield* Effect.flip(check(505));
         control.refuse = 0;
-        yield* check(505);
-        yield* check(505, second);
-        yield* check(505, second);
-        yield* check(505);
+        const firstRoutes = yield* check(505);
         expect(f.ranges("carrier")).toEqual([
           [4, 504],
           [504, 505],
           [504, 505],
-          [4, 505],
-          [4, 505],
         ]);
+
+        // Only one fits. A repeated sweep must keep one hit, even when the other
+        // inbox comes first. A later commit can displace the old proof.
+        f.requests.length = 0;
+        const secondRoutes = yield* check(505, second);
+        expect(secondRoutes.map((r) => r.message.id)).toEqual([uid(2)]);
+        expect(firstRoutes.map((r) => r.message.id)).toEqual([uid(1)]);
+        expect(f.ranges("carrier")).toEqual([[4, 505]]);
+        for (let pass = 0; pass < 2; pass++) {
+          f.requests.length = 0;
+          expect(yield* check(505, second)).toEqual(secondRoutes);
+          expect(f.ranges("carrier")).toEqual([[4, 505]]);
+          expect(yield* check(505)).toEqual(firstRoutes);
+          expect(f.ranges("carrier")).toEqual([[4, 505]]);
+        }
+        f.requests.length = 0;
+        expect(yield* check(506, second)).toEqual(secondRoutes);
+        expect(yield* check(506, second)).toEqual(secondRoutes);
+        expect(f.ranges("carrier")).toEqual([[4, 506]]);
+      }),
+    unfiltered
+  );
+});
+
+test("wide wake routes fit together losslessly but a single oversized proof stays cold", async () => {
+  const second = "claude/other";
+  const wide = Array.from({ length: 60 }, (_, i) => `other/téam-member-${i}`);
+  const entries = [address, second].map((target, i) => ({
+    t: 8,
+    message: new Message({
+      ...mail(8, uid(i + 1)).message,
+      to: [target, "#build", ...wide],
+      pierce: [target],
+    }),
+  }));
+  const f = fixture({ cutAt: 4004, entries });
+  await f.run(
+    (service) =>
+      Effect.gen(function* () {
+        let calls = 0;
+        const withPeer = {
+          ...service,
+          remoteWakeScan: (input: WakeScanInput) => {
+            calls++;
+            return scanWake(service, input);
+          },
+        };
+        const { check } = wake(withPeer, 2200);
+        for (let pass = 0; pass < 2; pass++) {
+          for (const [i, target] of [address, second].entries()) {
+            const { id, ts, to } = entries[i]!.message;
+            expect(yield* check(4004, target)).toEqual([
+              { end: 8, message: { id, ts, to, pierce: [target] } },
+            ]);
+          }
+          expect(calls).toBe(2);
+        }
+        const small = wake(withPeer, 1024);
+        const cold = yield* small.check(4004);
+        expect(yield* small.check(4004)).toEqual(cold);
+        expect(calls).toBe(4);
       }),
     unfiltered
   );
