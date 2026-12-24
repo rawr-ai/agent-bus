@@ -3,5 +3,5 @@ import type { InstallationFiles } from "./contract.ts";
 export const filesResource = defineRuntimeResource<"bus.installation", InstallationFiles>({
   id: "bus.installation",
   title: "Local installation",
-  purpose: "Verify and publish exclusive installation records for the selected operator",
+  purpose: "Read private installation records and publish them exclusively",
 });

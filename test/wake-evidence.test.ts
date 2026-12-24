@@ -16,12 +16,12 @@ import { bindWakeEvidence } from "@agent-bus/bus/client";
 import { Message } from "@agent-bus/protocol/messages";
 import { Ledger, type LocatedSlice, type WakeScanInput } from "@agent-bus/store/contract";
 import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
+import type { ServeBinding } from "../resources/installation/contract.ts";
 import {
   attachRequester,
   listenForEvidence,
 } from "../resources/store/providers/fluree/wake-evidence.ts";
 import { messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
-import type { ServeBinding } from "../src/serve-binding.ts";
 
 const serving = "70400000-0000-4000-8000-000000000001";
 const requesting = "70400000-0000-4000-8000-000000000002";

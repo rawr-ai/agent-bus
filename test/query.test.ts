@@ -18,15 +18,16 @@ import type { JsonSchemaType } from "@modelcontextprotocol/sdk/validation/types.
 import { Clock, Context, Duration, Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
+import type { ServeBinding } from "../resources/installation/contract.ts";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { CATALOGUE_VERSION } from "../services/bus/src/service/model/policy/catalogue.ts";
 import { atCommit } from "../services/bus/src/service/model/policy/query-page.ts";
 import { READABLE_PREDICATES, runSparql } from "../services/bus/src/service/model/policy/sparql.ts";
-import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { boundary, chunked, padded, stallBeforeHeaders, stallMidBody } from "./fluree-boundary.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
+import { verifyServeHistory } from "./installation-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 import { ledgerReads } from "./query-observations.ts";

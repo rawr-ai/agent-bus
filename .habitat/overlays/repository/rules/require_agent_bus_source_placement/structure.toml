@@ -11,13 +11,9 @@ mode = "closed"
 required = [
   "bin.ts",
   "codex.ts",
-  "installation-store.ts",
-  "installation.ts",
-  "mailbox-bootstrap.ts",
   "managed-codex.ts",
   "private-web",
   "rollout.ts",
-  "serve-binding.ts",
   "timing.ts",
 ]
 allowed = []

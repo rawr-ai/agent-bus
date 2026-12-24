@@ -1,23 +1,116 @@
-import type { LedgerError } from "@agent-bus/protocol/errors";
-import type { Effect } from "effect";
-import type { InstallationError } from "../../src/installation.ts";
-import type { NoStore } from "../../src/installation-store.ts";
-import type { MailboxBootstrapTarget } from "../../src/mailbox-bootstrap.ts";
-import type { ServeBinding } from "../../src/serve-binding.ts";
+import { LedgerError } from "@agent-bus/protocol/errors";
+import { Effect, Schema } from "effect";
+export class InstallationError extends Schema.TaggedError<InstallationError>()(
+  "InstallationError",
+  {
+    message: Schema.String,
+  }
+) {}
+
+/** `config.json` names no Fluree ledger, so the store can't open. */
+export class NoStore extends Schema.TaggedError<NoStore>()("NoStore", { message: Schema.String }) {}
+
+export interface MailboxBootstrapTarget {
+  readonly url: string;
+  readonly ledger: string;
+}
+
+export type MailboxBootstrapState =
+  | { readonly kind: "ungranted" }
+  | { readonly kind: "identity-only" }
+  | { readonly kind: "attachment-spent" }
+  | { readonly kind: "unspent" }
+  | { readonly kind: "complete"; readonly incarnation: string };
+
+export const validBootstrapTarget = (target: MailboxBootstrapTarget) => {
+  if (target.url.length > 2048 || target.ledger.length === 0 || target.ledger.length > 1024)
+    return false;
+  try {
+    const url = new URL(target.url);
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      url.username === "" &&
+      url.password === "" &&
+      url.pathname === "/" &&
+      url.search === "" &&
+      url.hash === ""
+    );
+  } catch {
+    return false;
+  }
+};
+
+export const cid = Schema.String.check(Schema.isPattern(/^b[a-z2-7]{1,255}$/));
+const height = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+const Binding = Schema.Struct({
+  version: Schema.Literal(1),
+  installation: Schema.String.check(
+    Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  ),
+  url: Schema.String,
+  ledger: Schema.String,
+  incarnation: cid,
+  era: height,
+  anchor: Schema.Struct({ head: height, commit: cid }),
+});
+export type ServeBinding = typeof Binding.Type;
+export const bindingRefused = () =>
+  new LedgerError({
+    message:
+      "Cannot verify the serving binding to this installation and ledger history. Keep serve stopped and recover the original binding and store.",
+  });
+
+const encode = (value: ServeBinding) => JSON.stringify(value);
+export const decodeBinding = (text: string) =>
+  Effect.gen(function* () {
+    const value = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Binding), {
+      onExcessProperty: "error",
+    })(text).pipe(Effect.mapError(bindingRefused));
+    if (
+      encode(value) !== text ||
+      !validBootstrapTarget(value) ||
+      value.era > value.anchor.head ||
+      (value.anchor.head === 1 && value.anchor.commit !== value.incarnation)
+    )
+      return yield* bindingRefused();
+    return value;
+  });
+
+export const sameServeBinding = (actual: ServeBinding | undefined, expected: ServeBinding) =>
+  actual !== undefined && encode(actual) === encode(expected);
 
 export type Refusal = InstallationError | LedgerError | NoStore;
 type Operation<A> = Effect.Effect<A, Refusal>;
 export interface InstallationFiles {
-  readonly initialize: (target?: MailboxBootstrapTarget) => Operation<void>;
-  readonly verify: (
-    allowFirstCreate: boolean,
-    recovery?: ServeBinding["anchor"]
-  ) => Operation<"bound" | "reserved">;
-  readonly attach: (pin: {
-    readonly expectedInstallation: string;
-    readonly expectedIncarnation: string;
-    readonly expectedHead: number;
-    readonly expectedCommit: string;
-  }) => Operation<void>;
-  readonly admit?: Operation<string>;
+  readonly identity: Operation<string | undefined>;
+  readonly checkIdentity: (
+    installation: string,
+    target?: MailboxBootstrapTarget
+  ) => Operation<void>;
+  readonly ensureDirectory: Operation<void>;
+  readonly reserveIdentity: (target: MailboxBootstrapTarget) => Operation<void>;
+  readonly linkIdentity: Operation<void>;
+  readonly inspect: (
+    installation: string,
+    target: MailboxBootstrapTarget
+  ) => Operation<MailboxBootstrapState>;
+  readonly readBinding: (
+    installation: string,
+    target: MailboxBootstrapTarget
+  ) => Operation<ServeBinding | undefined>;
+  readonly spendAttachment: (
+    installation: string,
+    target: MailboxBootstrapTarget
+  ) => Operation<void>;
+  readonly spendGrant: (
+    installation: string,
+    target: MailboxBootstrapTarget,
+    exists: boolean
+  ) => Operation<void>;
+  readonly complete: (
+    installation: string,
+    target: MailboxBootstrapTarget,
+    incarnation: string
+  ) => Operation<void>;
+  readonly persist: (binding: ServeBinding) => Operation<void>;
 }

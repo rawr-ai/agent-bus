@@ -26,6 +26,7 @@ import { reconcile } from "../plugins/server/local/reconcile/src/index.ts";
 import { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
 import { memoryProvider } from "../resources/coordination/providers/memory/index.ts";
 import { coordinationResource } from "../resources/coordination/runtime.ts";
+import type { ServeBinding } from "../resources/installation/contract.ts";
 import { codexProvider } from "../resources/native/providers/codex/index.ts";
 import { changesProvider, flureeProvider } from "../resources/store/providers/fluree/index.ts";
 import { attachRequester } from "../resources/store/providers/fluree/wake-evidence.ts";
@@ -34,12 +35,12 @@ import { modernHttp } from "../scripts/private-modern-http.ts";
 import { mailboxRunRef } from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { formatNudge } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
 import { readEligibility } from "../src/rollout.ts";
-import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
 import { fakeCodex } from "./activity-support.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import { cliProof } from "./habitat-cli-support.ts";
 import { participantProof } from "./habitat-participant-support.ts";
 import { queryProof } from "./habitat-query-support.ts";
+import { verifyServeHistory } from "./installation-fixture.ts";
 import { createFixtureLedger } from "./serve-binding-fixture.ts";
 
 test("Bus callers see only refusals available to their procedure", () => {

@@ -4,11 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunFileSystem } from "@effect/platform-bun";
 import { Effect, type FileSystem } from "effect";
-import { initializeInstallation, loadInstallation } from "../src/installation.ts";
 import {
   MAILBOX_BOOTSTRAP_IDENTITY_COMPLETE_FILE,
   MAILBOX_BOOTSTRAP_INIT_FILE,
-} from "../src/mailbox-bootstrap.ts";
+} from "../resources/installation/providers/files/bootstrap.ts";
+import { initializeInstallation, loadInstallation } from "./installation-fixture.ts";
 import { spawnSupervised } from "./supervised.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>

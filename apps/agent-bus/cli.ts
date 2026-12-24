@@ -1,3 +1,4 @@
+import { InstallationError, NoStore } from "@agent-bus/installation-files/contract";
 import {
   type Commands as InstallationCommands,
   installationTopic,
@@ -9,8 +10,6 @@ import { defineEntrypoint } from "@habitat-ai/sdk/app";
 import { ORPCError } from "@orpc/client";
 import { Effect, FileSystem } from "effect";
 import { HttpClient } from "effect/http";
-import { InstallationError } from "../../src/installation.ts";
-import { NoStore } from "../../src/installation-store.ts";
 import { app } from "./agent-bus.app";
 import { processes } from "./runtime/processes";
 import { type FirstUse, installationProfile } from "./runtime/profiles/installation";

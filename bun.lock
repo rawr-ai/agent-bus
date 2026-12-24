@@ -51,6 +51,7 @@
       "dependencies": {
         "@agent-bus/bus": "workspace:*",
         "@agent-bus/coordination": "workspace:*",
+        "@agent-bus/installation": "workspace:*",
         "@agent-bus/installation-files": "workspace:*",
         "@agent-bus/native": "workspace:*",
         "@agent-bus/plugin-installation": "workspace:*",
@@ -141,7 +142,6 @@
       "name": "@agent-bus/installation-files",
       "dependencies": {
         "@agent-bus/protocol": "workspace:*",
-        "@agent-bus/store": "workspace:*",
         "@habitat-ai/sdk": "0.27.1",
         "effect": "4.2.2",
       },
@@ -164,6 +164,7 @@
     "resources/store": {
       "name": "@agent-bus/store",
       "dependencies": {
+        "@agent-bus/installation-files": "workspace:*",
         "@agent-bus/protocol": "workspace:*",
         "@habitat-ai/sdk": "0.27.1",
         "effect": "4.2.2",
@@ -206,6 +207,8 @@
       "name": "@agent-bus/installation",
       "dependencies": {
         "@agent-bus/installation-files": "workspace:*",
+        "@agent-bus/protocol": "workspace:*",
+        "@agent-bus/store": "workspace:*",
         "@habitat-ai/sdk": "0.27.1",
         "@orpc/client": "2.0.0-beta.54",
         "@orpc/contract": "2.0.0-beta.54",

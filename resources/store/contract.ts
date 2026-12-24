@@ -1,3 +1,4 @@
+import type { MailboxBootstrapTarget, Refusal } from "@agent-bus/installation-files/contract";
 import type { AddressCommand } from "@agent-bus/protocol/activity";
 import type { InvalidQuery, LedgerError } from "@agent-bus/protocol/errors";
 import type { Message } from "@agent-bus/protocol/messages";
@@ -521,4 +522,28 @@ export interface Store {
   readonly ledger: Ledger["Service"];
   readonly gateway: QueryGateway["Service"];
   readonly listen?: (scan: WakeScanHandler) => Effect.Effect<void, LedgerError, Scope.Scope>;
+}
+
+/** Admission can check history without receiving append or general query access. */
+export class InstallationReader extends Context.Service<
+  InstallationReader,
+  Pick<Ledger["Service"], "instance" | "ownershipEraAt" | "sourceCommitAt"> &
+    Pick<QueryGateway["Service"], "pin">
+>()("agent-bus/InstallationReader") {}
+
+/** Bound to the exact installation and configuration read by the launcher.
+ * The bearer stays inside the selected store and its recheck. */
+export interface SelectedHistory {
+  readonly installation: string;
+  readonly target: MailboxBootstrapTarget;
+  readonly unchanged: Effect.Effect<void, Refusal>;
+  readonly existing: Layer.Layer<InstallationReader, LedgerError>;
+}
+export interface FirstUseHistory extends SelectedHistory {
+  readonly exists: Effect.Effect<boolean, LedgerError>;
+  readonly createOnce: Effect.Effect<FlureeCreation>;
+}
+export interface InstallationHistory {
+  readonly selected: Effect.Effect<SelectedHistory, Refusal>;
+  readonly firstUse?: FirstUseHistory;
 }

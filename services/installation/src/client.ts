@@ -34,3 +34,9 @@ export const installationService = sealService(definition, {
 });
 
 export { inputs } from "./service/modules/binding/model/dto";
+
+export {
+  nativeServeBinding,
+  noServingBinding,
+  verifyServingLedger,
+} from "./service/modules/binding/model/policy";

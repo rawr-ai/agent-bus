@@ -1,44 +1,50 @@
 import { join } from "node:path";
-import { LedgerError } from "@agent-bus/protocol/errors";
-import { Effect, FileSystem, Layer, Option } from "effect";
-import { HttpClient } from "effect/http";
-import { InstallationError } from "../../../src/installation.ts";
 import {
-  busDir,
-  NoStore,
   nativeServeBinding,
   noServingBinding,
-  serveInputs,
   verifyServingLedger,
-} from "../../../src/installation-store.ts";
-import { readServeBinding, sameServeBinding } from "../../../src/serve-binding.ts";
+} from "@agent-bus/installation/client";
+import {
+  InstallationError,
+  NoStore,
+  sameServeBinding,
+} from "@agent-bus/installation-files/contract";
+import { recordsAt } from "@agent-bus/installation-files/providers/files";
+import { LedgerError } from "@agent-bus/protocol/errors";
+import { installationReader } from "@agent-bus/store/providers/fluree";
+import { Effect, FileSystem, Layer, Option } from "effect";
+import { HttpClient } from "effect/http";
 import { admit } from "../cli";
 import { run } from "../server";
+import { busDir, selectedSource, serveInputs } from "./installation";
 import { fluree, observeRequests } from "./ledger";
 
 // Complete first use and stop its CLI process before the existing-only writer opens.
 // Keep the exact authorized binding here. Neither config nor credentials cross the command wire.
 const preServeAdmission = Effect.gen(function* () {
   const input = yield* serveInputs;
-  const read = readServeBinding(busDir, input.installation, input.config);
+  const fs = yield* FileSystem.FileSystem;
+  const files = recordsAt(busDir, fs);
+  const { installation, config, unchanged } = selectedSource(fs, input);
+  const selection = { installation, target: { url: config.url, ledger: config.ledger }, unchanged };
+  const read = files.readBinding(installation, selection.target);
   const saved = yield* read;
-  if (saved) return { ...input, binding: saved };
+  if (saved) return { ...input, binding: saved, files, selection };
   const incarnation = yield* admit(input);
   const persisted = yield* read;
   if (
     typeof incarnation !== "string" ||
     !persisted ||
-    !sameServeBinding(persisted, nativeServeBinding(input, incarnation))
+    !sameServeBinding(persisted, nativeServeBinding(selection, incarnation))
   )
     return yield* noServingBinding();
-  return { ...input, binding: persisted };
+  return { ...input, binding: persisted, files, selection };
 });
 
 export const serve = (input: { readonly codex: Option.Option<string> }, port: number) =>
   Effect.gen(function* () {
     const serving = yield* preServeAdmission;
     const requestSummary = yield* observeRequests(serving.flureeRequestSummaryStart);
-    const fs = yield* FileSystem.FileSystem;
     const http = yield* HttpClient.HttpClient;
     const existing = fluree
       .openExisting(serving.config, {
@@ -47,8 +53,8 @@ export const serve = (input: { readonly codex: Option.Option<string> }, port: nu
         ...(requestSummary === undefined ? {} : { requestSummary }),
       })
       .pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient)(http)));
-    const verify = verifyServingLedger(serving).pipe(
-      Effect.provideService(FileSystem.FileSystem, fs)
+    const verify = verifyServingLedger(serving.files, serving.selection, serving.binding).pipe(
+      Effect.provide(installationReader)
     );
     return yield* run(
       port,

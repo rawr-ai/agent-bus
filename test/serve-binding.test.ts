@@ -3,7 +3,11 @@ import { chmod, lstat, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { persistServeBinding, readServeBinding, type ServeBinding } from "../src/serve-binding.ts";
+import type { ServeBinding } from "../resources/installation/contract.ts";
+import {
+  persistServeBinding,
+  readServeBinding,
+} from "../resources/installation/providers/files/binding.ts";
 
 const original: ServeBinding = {
   version: 1,

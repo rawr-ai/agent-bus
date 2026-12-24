@@ -5,11 +5,11 @@
   "exports": {
     "./runtime": "./runtime.ts",
     "./contract": "./contract.ts",
-    "./providers/files": "./providers/files/index.ts"
+    "./providers/files": "./providers/files/index.ts",
+    "./private-record": "./private-record.ts"
   },
   "dependencies": {
     "@agent-bus/protocol": "workspace:*",
-    "@agent-bus/store": "workspace:*",
     "@habitat-ai/sdk": "0.27.1",
     "effect": "4.2.2"
   }

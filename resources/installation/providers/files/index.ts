@@ -1,64 +1,53 @@
-import { LedgerError } from "@agent-bus/protocol/errors";
-import type { InstallationStore } from "@agent-bus/store/contract";
 import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
 import { Effect, FileSystem } from "effect";
-import { HttpClient } from "effect/http";
-import { InstallationError, initializeInstallation } from "../../../../src/installation.ts";
-import {
-  admitFirstUse,
-  attachExistingLedger,
-  busDir,
-  checkBinding,
-  NoStore,
-  type ServeInputs,
-} from "../../../../src/installation-store.ts";
-import type { InstallationFiles, Refusal } from "../../contract.ts";
+import { InstallationError, type InstallationFiles } from "../../contract.ts";
 import { filesResource } from "../../runtime.ts";
+import { persistServeBinding, readServeBinding } from "./binding.ts";
+import {
+  checkExistingMailboxBootstrap,
+  completeMailboxBootstrap,
+  initializeIdentityOnly,
+  initializeTargetedMailboxIdentity,
+  inspectMailboxBootstrap,
+  spendExistingAttachment,
+  spendMailboxBootstrap,
+} from "./bootstrap.ts";
+import { readIdentity } from "./identity.ts";
 
-type Local = FileSystem.FileSystem | HttpClient.HttpClient;
-export type FirstUse = ServeInputs;
-function refusal(error: unknown): Refusal {
-  if (
-    error instanceof LedgerError ||
-    error instanceof InstallationError ||
-    error instanceof NoStore
-  )
-    return error;
-  return new InstallationError({ message: "Could not read the local installation configuration." });
-}
+export { loadInstallation } from "./identity.ts";
 
-// Borrow the launcher's platform services. Merely selecting a profile performs no I/O.
-export const filesProvider = (
-  store: InstallationStore,
-  fs: FileSystem.FileSystem,
-  http: HttpClient.HttpClient,
-  firstUse?: FirstUse
-) => {
-  const local = <A, E>(operation: Effect.Effect<A, E, Local>) =>
-    operation.pipe(
-      Effect.provideService(FileSystem.FileSystem, fs),
-      Effect.provideService(HttpClient.HttpClient, http),
-      Effect.mapError(refusal)
-    );
-  const files: InstallationFiles = {
-    initialize: (target) => local(initializeInstallation(busDir, target)),
-    verify: (allow, recovery) => local(checkBinding(store, allow, recovery)),
-    attach: (pin) => local(attachExistingLedger(store, pin)),
-    ...(firstUse
-      ? {
-          admit: local(admitFirstUse(store, firstUse)).pipe(
-            Effect.map((binding) => binding.incarnation)
-          ),
-        }
-      : {}),
+export function recordsAt(root: string, fs: FileSystem.FileSystem): InstallationFiles {
+  const local = Effect.provideService(FileSystem.FileSystem, fs);
+  return {
+    identity: readIdentity(root).pipe(local),
+    checkIdentity: (id, target) => checkExistingMailboxBootstrap(root, id, target),
+    ensureDirectory: fs
+      .makeDirectory(root, { recursive: true })
+      .pipe(
+        Effect.mapError(
+          () => new InstallationError({ message: "Could not initialize installation-id." })
+        )
+      ),
+    reserveIdentity: (target) => initializeTargetedMailboxIdentity(root, target).pipe(local),
+    linkIdentity: initializeIdentityOnly(root).pipe(local),
+    inspect: (id, target) => inspectMailboxBootstrap(root, id, target),
+    readBinding: (id, target) => readServeBinding(root, id, target),
+    spendAttachment: (id, target) => spendExistingAttachment(root, id, target),
+    spendGrant: (id, target, exists) => spendMailboxBootstrap(root, id, target, exists),
+    complete: (id, target, incarnation) => completeMailboxBootstrap(root, id, target, incarnation),
+    persist: (binding) => persistServeBinding(root, binding),
   };
-  return defineRuntimeProvider({
+}
+export const filesProvider = (root: string, fs: FileSystem.FileSystem) =>
+  defineRuntimeProvider({
     id: "bus.installation.files",
-    title: "Installation records and existing history",
+    title: "Exclusive installation records",
     provides: filesResource,
     requires: [],
     build: () =>
-      providerFx.acquireRelease({ acquire: Effect.succeed(files), release: () => Effect.void }),
+      providerFx.acquireRelease({
+        acquire: Effect.sync(() => recordsAt(root, fs)),
+        release: () => Effect.void,
+      }),
   });
-};

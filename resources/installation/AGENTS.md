@@ -1,4 +1,5 @@
 # Installation files
 
-Keep file and HTTP capabilities local to the operator. Never expose credentials or
-infer a missing binding. Only an explicit first-use admission may create a ledger.
+Own private file access and exclusive publication. Preserve the on-disk format
+and reject partial or foreign evidence. The installation service owns admission.
+The files provider has no database connection or creation authority.
