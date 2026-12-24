@@ -15,7 +15,10 @@ import { McpClient, McpProtocol } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
 import type { StandardJSONSchemaV1 } from "effect/StandardSchema";
 import type { DirectToolResult } from "mcp-openapi";
-import type { PeerActor } from "./identity.ts";
+
+export interface PeerActor {
+  readonly session?: string | undefined;
+}
 
 const specs = [
   [native.Join, ["session", "runtime", "cwd", "codexThreadId"], true],

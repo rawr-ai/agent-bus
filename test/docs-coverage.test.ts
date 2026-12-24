@@ -100,12 +100,7 @@ const notExecuted = async (): Promise<never> => {
   throw new Error("Docs catalogue only.");
 };
 const hostedPreparation = prepareWatchTool({
-  identity: {
-    resolveAccount: notExecuted,
-    resolveAuthorized: notExecuted,
-    checkAccountGrant: notExecuted,
-    resolvePeer: notExecuted,
-  },
+  identity: { resolveAuthorized: notExecuted },
   wake: { observe: notExecuted, check: notExecuted },
   authority: { prepare: notExecuted },
 });

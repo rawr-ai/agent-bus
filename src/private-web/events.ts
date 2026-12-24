@@ -6,10 +6,17 @@ import {
   WakeCoverage,
 } from "@agent-bus/protocol/wake";
 import { Schema } from "effect";
-import type { DirectTool, EventsProgram } from "mcp-openapi";
-import type { clerkPeerIdentity, PeerActor } from "./identity.ts";
-import { type wakePort, wire } from "./peer.ts";
+import type { DirectTool, EventsProgram, InvocationIdentity } from "mcp-openapi";
+import { type PeerActor, type wakePort, wire } from "./peer.ts";
 import type { WatchAuthority } from "./watch-authority.ts";
+
+interface WatchAccess {
+  readonly resolveAccount: (call: InvocationIdentity) => Promise<{ principal: string }>;
+  readonly resolveAuthorized: (
+    call: InvocationIdentity
+  ) => Promise<PeerActor & { principal: string }>;
+  readonly checkAccountGrant: (principal: string, signal: AbortSignal) => Promise<boolean>;
+}
 
 const EVENT = "mail.wake";
 const Filter = Schema.Struct({
@@ -86,7 +93,7 @@ export const authorizationDiagnostics = (
 
 /** Only a normal owning tool invocation can mint or replace explicit watch authority. */
 export const prepareWatchTool = (options: {
-  readonly identity: ReturnType<typeof clerkPeerIdentity>;
+  readonly identity: Pick<WatchAccess, "resolveAuthorized">;
   readonly wake: ReturnType<typeof wakePort>;
   readonly authority: Pick<WatchAuthority, "prepare">;
 }): DirectTool<PeerActor> => ({
@@ -141,7 +148,7 @@ export const prepareWatchTool = (options: {
 
 /** The host owns leases, pending notices and delivery; this adapter owns Bus authority and evidence. */
 export const eventsProgram = (options: {
-  readonly identity: ReturnType<typeof clerkPeerIdentity>;
+  readonly identity: WatchAccess;
   readonly wake: ReturnType<typeof wakePort>;
   readonly resource: string;
   readonly authority: Pick<WatchAuthority, "resolve">;

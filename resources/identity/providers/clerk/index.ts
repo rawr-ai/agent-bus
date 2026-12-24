@@ -12,7 +12,7 @@ export type OpenIdentity = (
 export const identityProvider = (open: OpenIdentity, requires: readonly ResourceRequirement[]) =>
   defineRuntimeProvider({
     id: "bus.identity.clerk",
-    title: "Hosted identity and grants",
+    title: "Clerk identity and private evidence",
     provides: identityResource,
     requires,
     build: () => {
@@ -24,3 +24,7 @@ export const identityProvider = (open: OpenIdentity, requires: readonly Resource
       });
     },
   });
+
+export { identityEvidence, openClerk, peerSession } from "./evidence.ts";
+export { readPrivateJson } from "./files.ts";
+export { discoverProvider, identifyOwner, Provider } from "./provider.ts";

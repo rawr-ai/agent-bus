@@ -11,24 +11,23 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  discoverProvider,
+  identifyOwner,
+  readPrivateJson,
+} from "@agent-bus/identity/providers/clerk";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
-import {
-  clerkPeerResolver,
-  discoverProvider,
-  identifyOwner,
-  PEER_PERMISSION,
-} from "../src/private-web/identity.ts";
 import {
   decodeEventsKey,
   decodeServiceConfig,
   decodeSessionKey,
   hostConfig,
   initializeWatchAuthority,
-  readPrivateJson,
 } from "../src/private-web/service.ts";
 import { WatchAuthority, watchAuthorityPath } from "../src/private-web/watch-authority.ts";
+import { PEER_PERMISSION, resolveFor } from "./hosted-identity.ts";
 
 const provider = {
   issuer: "https://identity.invalid",
@@ -150,12 +149,23 @@ test("stalled UserInfo is interrupted by deadline and caller cancellation", asyn
         entered = resolve;
       });
       const abort = new AbortController();
-      const result = runtime
-        .runPromise(identifyOwner(provider, "token"), { signal: abort.signal })
-        .then(
-          () => false,
-          () => true
-        );
+      const resolve = resolveFor({
+        issuer: provider.issuer,
+        resource: "https://bus.invalid/mcp",
+        key: new Uint8Array(32),
+        principals: [],
+        readGrant: async () => {
+          throw new Error("unexpected grant read");
+        },
+        identify: (token, signal) => runtime.runPromise(identifyOwner(provider, token), { signal }),
+      });
+      const result = resolve({
+        auth: { authType: "oauth", accessToken: "token" },
+        signal: abort.signal,
+      }).then(
+        () => false,
+        () => true
+      );
       await started;
       if (cancel) abort.abort();
       else await runtime.runPromise(TestClock.adjust("5 seconds"));
@@ -172,7 +182,7 @@ test("provider identity, exact host resource and application grant remain indepe
   let subject = "owner";
   let grant: unknown = { subject, resource, permissions: [PEER_PERMISSION] };
   let accepted = 0;
-  const resolve = clerkPeerResolver({
+  const resolve = resolveFor({
     issuer: provider.issuer,
     key: new Uint8Array(32).fill(1),
     principals: [{ subject: "owner", grantFile: "/owner" }],
@@ -232,7 +242,7 @@ test("each verified principal reads only its own grant and revokes independently
     writeFileSync(path, JSON.stringify(value), { mode: 0o600 });
   const reads: string[] = [];
   let identities = 0;
-  const resolve = clerkPeerResolver({
+  const resolve = resolveFor({
     issuer: provider.issuer,
     key: new Uint8Array(32).fill(1),
     principals,
@@ -300,11 +310,53 @@ test("each verified principal reads only its own grant and revokes independently
   }
 });
 
+test("a late grant cannot authorize an interrupted call or affect a concurrent principal", async () => {
+  const entered = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<unknown>();
+  const resource = "https://bus.invalid/mcp";
+  const grant = (subject: string) => ({ subject, resource, permissions: [PEER_PERMISSION] });
+  const resolve = resolveFor({
+    issuer: provider.issuer,
+    key: new Uint8Array(32),
+    resource,
+    principals: [
+      { subject: "one", grantFile: "/one" },
+      { subject: "two", grantFile: "/two" },
+    ],
+    identify: async (token) => token,
+    readGrant: async (file) => {
+      if (file === "/two") return grant("two");
+      entered.resolve();
+      return pending.promise;
+    },
+  });
+  const call = (accessToken: string, signal: AbortSignal) =>
+    resolve({
+      signal,
+      auth: { authType: "oauth", accessToken },
+      requestMeta: { "openai/session": "same" },
+    });
+  const abort = new AbortController();
+  let dispatched = false;
+  const first = call("one", abort.signal).then(() => {
+    dispatched = true;
+  });
+  const denial = first.catch((cause: unknown) => cause);
+  await entered.promise;
+  abort.abort();
+  expect((await call("two", new AbortController().signal)).session).toStartWith("hosted-");
+  pending.resolve(grant("one"));
+  expect(await denial).toEqual(new Error("Peer access denied."));
+  expect(dispatched).toBe(false);
+});
+
 test("overlapping identity and grant reads retain the corresponding principal", async () => {
   const first = Promise.withResolvers<string>();
   const second = Promise.withResolvers<string>();
   const firstGrant = Promise.withResolvers<unknown>();
   const secondGrant = Promise.withResolvers<unknown>();
+  const bothLookupsEntered = Promise.withResolvers<void>();
+  let lookups = 0;
   const bothGrantReadsEntered = Promise.withResolvers<void>();
   const reads: string[] = [];
   const resource = "https://bus.invalid/mcp";
@@ -314,12 +366,15 @@ test("overlapping identity and grant reads retain the corresponding principal", 
   ];
   const grant = (subject: string) => ({ subject, resource, permissions: [PEER_PERMISSION] });
   const key = new Uint8Array(32).fill(1);
-  const resolve = clerkPeerResolver({
+  const resolve = resolveFor({
     issuer: provider.issuer,
     key,
     principals,
     resource,
-    identify: (token) => (token === "first-token" ? first.promise : second.promise),
+    identify: (token) => {
+      if (++lookups === 2) bothLookupsEntered.resolve();
+      return token === "first-token" ? first.promise : second.promise;
+    },
     readGrant: async (path) => {
       reads.push(path);
       if (reads.length === 2) bothGrantReadsEntered.resolve();
@@ -333,6 +388,7 @@ test("overlapping identity and grant reads retain the corresponding principal", 
   });
   const a = resolve(invocation("first-token"));
   const b = resolve(invocation("second-token"));
+  await bothLookupsEntered.promise;
   second.resolve("second");
   first.resolve("first");
   await bothGrantReadsEntered.promise;
@@ -341,7 +397,7 @@ test("overlapping identity and grant reads retain the corresponding principal", 
   const actorB = await b;
   firstGrant.resolve(grant("first"));
   const actorA = await a;
-  const sequential = clerkPeerResolver({
+  const sequential = resolveFor({
     issuer: provider.issuer,
     key,
     principals,
@@ -533,6 +589,9 @@ test("private config and app-grant files refuse symlinks and permissive access",
     writeFileSync(path, JSON.stringify({ ...config, requestDiagnostics: true }), { mode: 0o600 });
     expect(decodeServiceConfig(readPrivateJson(path)).binding).toBe("fixture");
     expect(decodeServiceConfig(readPrivateJson(path)).requestDiagnostics).toBe(true);
+    const size = statSync(path).size;
+    expect(readPrivateJson(path, size)).toEqual({ ...config, requestDiagnostics: true });
+    expect(() => readPrivateJson(path, size - 1)).toThrow();
     const link = join(dir, "link.json");
     symlinkSync(path, link);
     expect(() => readPrivateJson(link)).toThrow();

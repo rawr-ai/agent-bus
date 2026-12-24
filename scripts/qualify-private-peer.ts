@@ -7,18 +7,15 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { identityEvidence, peerSession } from "@agent-bus/identity/providers/clerk";
+import type { PeerInvocation } from "@agent-bus/private-peer/server";
 import { servePeer } from "@agent-bus/private-peer/server";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
-import {
-  clerkPeerIdentity,
-  PEER_PERMISSION,
-  type PeerInvocation,
-  peerSession,
-} from "../src/private-web/identity.ts";
+
 import { decodeServiceConfig, hostConfig } from "../src/private-web/service.ts";
 import { layerBus } from "../test/bus-fixture.ts";
 import { freshLedger, stopFlureeServer } from "../test/fluree-server.ts";
@@ -150,7 +147,7 @@ try {
   const slowEntered = new Promise<void>((resolve) => {
     reportSlow = resolve;
   });
-  const identity = clerkPeerIdentity({
+  const identity = identityEvidence({
     issuer,
     principals: [{ subject, grantFile: join(dir, "grant") }],
     resource,
@@ -161,7 +158,7 @@ try {
     },
     readGrant: async () => {
       grantChecks++;
-      return { subject, resource, permissions: permitted ? [PEER_PERMISSION] : [] };
+      return { subject, resource, permissions: permitted ? ["agent-bus:peer"] : [] };
     },
   });
   const fixtureConfig = decodeServiceConfig({
