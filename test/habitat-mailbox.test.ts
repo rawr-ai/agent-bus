@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { run as runWriter } from "@agent-bus/app/server";
-import { busService } from "@agent-bus/bus/client";
+import { bindWakeEvidence, busService } from "@agent-bus/bus/client";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "@habitat-ai/sdk/app";
 import { defineServerLocalPlugin, useService } from "@habitat-ai/sdk/plugins/server/local";
@@ -22,6 +22,7 @@ import { memoryProvider } from "../resources/coordination/providers/memory/index
 import { coordinationResource } from "../resources/coordination/runtime.ts";
 import { codexProvider } from "../resources/native/providers/codex/index.ts";
 import { changesProvider, flureeProvider } from "../resources/store/providers/fluree/index.ts";
+import { attachRequester } from "../resources/store/providers/fluree/wake-evidence.ts";
 import { storeChanges, storeResource } from "../resources/store/runtime.ts";
 import { modernHttp } from "../scripts/private-modern-http.ts";
 import { formatNudge } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
@@ -231,15 +232,40 @@ async function fixture(scenario?: Scenario) {
           expect(resources.get(feed)).toBe(ledger.changes);
           if (!listen) throw new Error("Missing paired listener");
           expect(existsSync(socket)).toBe(false);
-          yield* Effect.scoped(
-            listen.pipe(
-              Effect.andThen(() =>
-                Effect.sync(() => {
-                  expect(lstatSync(socket).isSocket()).toBe(true);
-                })
-              )
-            )
+          const peer = yield* attachRequester(
+            ledger,
+            { ...binding, installation: serving.peer },
+            { root: serving.root, role: "request", peer: binding.installation }
           );
+          const request = peer.remoteWakeScan;
+          if (!request) throw new Error("Missing paired requester");
+          const handle = bindWakeEvidence({
+            ...ledger,
+            readAt: (from, cut) =>
+              ledger.readAt(from, cut).pipe(
+                Effect.tap(() => Deferred.succeed(waiting, undefined)),
+                Effect.andThen(Effect.never),
+                Effect.onInterrupt(() => Deferred.succeed(canceled, undefined))
+              ),
+          });
+          const scanning = yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* listen(handle);
+              expect(lstatSync(socket).isSocket()).toBe(true);
+              const range = {
+                from: 0,
+                cut: { incarnation: pin.incarnation, head: pin.head },
+                address: inbox,
+                topics: [],
+              };
+              const fiber = yield* Effect.forkChild(request(range, pin.commit, "test basis"));
+              yield* Deferred.await(waiting);
+              return fiber;
+            })
+          );
+          expect(yield* Deferred.isDone(canceled)).toBe(true);
+          expect((yield* Effect.flip(Fiber.join(scanning)))._tag).toBe("LedgerError");
+          expect(appends).toBe(0);
           expect(existsSync(socket)).toBe(false);
           expect(yield* gateway.pin).toEqual({
             head: yield* ledger.end,

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { readMailboxSlice } from "../services/bus/src/service/model/policy/mailbox-read.ts";
 import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { ownershipEra } from "../src/FlureePresence.ts";
@@ -22,7 +23,6 @@ import {
   mailboxServedDigest,
   mailboxTopicsDigest,
 } from "../src/mailbox-model.ts";
-import { readMailboxSlice } from "../src/mailbox-read.ts";
 import type { Pin } from "../src/Query.ts";
 import { boundary } from "./fluree-boundary.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";

@@ -7,15 +7,15 @@ import {
   type NotOwner,
   runOf,
   type Subscriber,
-} from "./domain.ts";
+} from "../../../../../../src/domain.ts";
 import {
   type Entry,
   type Ledger,
   type LocatedSlice,
   type MailboxCandidate,
   messageIri,
-} from "./Ledger.ts";
-import type { Pin } from "./Query.ts";
+} from "../../../../../../src/Ledger.ts";
+import type { Pin } from "../../../../../../src/Query.ts";
 
 export const incompleteMailbox = (t: number) =>
   new LedgerError({

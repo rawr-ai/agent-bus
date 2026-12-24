@@ -7,6 +7,7 @@
     "./server": "./server.ts"
   },
   "dependencies": {
+    "@agent-bus/bus": "workspace:*",
     "@habitat-ai/sdk": "0.26.3",
     "effect": "4.2.2",
     "@agent-bus/upstream": "workspace:*",

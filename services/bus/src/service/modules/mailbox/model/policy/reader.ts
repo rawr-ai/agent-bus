@@ -19,12 +19,6 @@ import {
   mailboxTopicsDigest,
 } from "../../../../../../../../src/mailbox-model.ts";
 import {
-  hintBasis,
-  incompleteMailbox,
-  type MailboxAccess,
-  type MailboxBasis,
-} from "../../../../../../../../src/mailbox-read.ts";
-import {
   carrierBytes,
   READ_ID,
   type ReadReceipt,
@@ -32,6 +26,12 @@ import {
   servedCarrierBytes,
 } from "../../../../../../../../src/message-carrier.ts";
 import type { Pin } from "../../../../../../../../src/Query.ts";
+import {
+  hintBasis,
+  incompleteMailbox,
+  type MailboxAccess,
+  type MailboxBasis,
+} from "../../../../model/policy/mailbox-read.ts";
 import { readAttention } from "./attention";
 import { longestPrefix, type Prefix, servedPrefix } from "./prefix";
 

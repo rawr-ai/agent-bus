@@ -135,11 +135,14 @@ const SOURCES = (() => {
     "Query",
     "query-contract",
     "message-carrier",
-    "mailbox-read",
   ].map((file) => `src/${file}.ts`);
-  const sources = [...rootFiles, ...querySources, mailboxReaderSource, ...participantSources].map(
-    (file) => read(file).replaceAll('\\"', '"')
-  );
+  const sources = [
+    ...rootFiles,
+    ...querySources,
+    "services/bus/src/service/model/policy/mailbox-read.ts",
+    mailboxReaderSource,
+    ...participantSources,
+  ].map((file) => read(file).replaceAll('\\"', '"'));
   const constants = new Map(
     sources.flatMap((text) =>
       [...text.matchAll(/^(?:export )?const ([A-Z_]+) = ("[^"]*"|[\d_]+);$/gm)].map(

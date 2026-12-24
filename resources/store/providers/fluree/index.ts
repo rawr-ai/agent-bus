@@ -5,8 +5,9 @@ import { Context, Effect, Exit, Layer, Scope } from "effect";
 import { Ledger } from "../../../../src/Ledger.ts";
 import { QueryGateway } from "../../../../src/Query.ts";
 import type { ServeBinding } from "../../../../src/serve-binding.ts";
+import type { WakeScanHandler } from "../../contract.ts";
 import { storeChanges, storeResource } from "../../runtime.ts";
-import { attachWakeEvidence, type WakeEvidence } from "./wake-evidence.ts";
+import { attachRequester, listenForEvidence, type WakeEvidence } from "./wake-evidence.ts";
 
 const source = requireResource({
   resource: storeResource,
@@ -52,13 +53,16 @@ export const flureeProvider = <E, F>([binding, existing, verify, evidence]: read
               const gateway = Context.get(context, QueryGateway);
               const store = { installation: binding.installation, ledger, gateway };
               if (!evidence) return store;
-              const attach = attachWakeEvidence(ledger, binding, evidence);
               // The requester shares one permit across calls. The server socket
               // instead lives only as long as the local listener's scope.
               if (evidence.role === "request") {
-                return { ...store, ledger: yield* Scope.provide(attach, scope) };
+                return { ...store, ledger: yield* attachRequester(ledger, binding, evidence) };
               }
-              return { ...store, listen: Effect.asVoid(attach) };
+              return {
+                ...store,
+                listen: (scan: WakeScanHandler) =>
+                  listenForEvidence(ledger, binding, evidence, scan),
+              };
             })
           ),
           Effect.onError((cause) =>
