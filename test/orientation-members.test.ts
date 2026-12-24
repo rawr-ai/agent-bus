@@ -14,9 +14,14 @@ import {
   history,
   orientationAssociations,
 } from "../services/bus/src/service/model/policy/catalogue.ts";
+import {
+  revisionIri,
+  scopeIri,
+  witnessIri,
+} from "../services/bus/src/service/model/policy/orientation-store.ts";
 import { Message, Presence } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
-import { Ledger, messageIri, revisionIri, scopeIri, witnessIri } from "../src/Ledger.ts";
+import { Ledger, messageIri } from "../src/Ledger.ts";
 import { canonicalJson } from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";

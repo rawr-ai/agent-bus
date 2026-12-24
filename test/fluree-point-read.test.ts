@@ -121,6 +121,19 @@ test("a failed command projection stays unavailable even if the subject exists",
   }
 });
 
+test("a witness response over the point-read limit cannot prove absence", async () => {
+  const operation = Bun.randomUUIDv7();
+  const read = Effect.flatMap(Ledger, (l) => makePublicationStore(l).readWitness(operation));
+  try {
+    reply = () => new Response("[]".padEnd(256 * 1024));
+    expect((await runtime.runPromise(read)).status).toBe("ABSENT");
+    reply = () => new Response("[]".padEnd(256 * 1024 + 1));
+    expect((await runtime.runPromise(read)).status).toBe("UNAVAILABLE");
+  } finally {
+    reply = undefined;
+  }
+});
+
 test("a point read distinguishes an absent subject, a partial result and a replaced ledger", async () => {
   const id = Bun.randomUUIDv7();
   const readers = [

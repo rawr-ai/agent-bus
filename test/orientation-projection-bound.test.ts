@@ -47,7 +47,7 @@ test("publication refuses an oversized projection even when its stored record fi
           ...ledger,
           guardedPoint: (_, read) =>
             read({ head: 1, incarnation: "jsonl" }, () => Effect.succeed([])),
-          dispatchDesignation: () =>
+          appendGuarded: () =>
             Effect.sync(() => {
               writes += 1;
               return undefined;

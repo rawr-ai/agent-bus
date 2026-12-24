@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { layerFluree } from "../src/Fluree.ts";
+import { Ledger } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
@@ -31,8 +32,12 @@ const projections = Effect.gen(function* () {
   };
 });
 
-for (const kind of ["directory", "programme"] as const) {
-  test(`${kind} publication fences a takeover at the update and preserves an earlier receipt`, async () => {
+for (const [kind, takeover] of [
+  ["directory", "at dispatch"],
+  ["programme", "at dispatch"],
+  ["programme", "before slot preparation"],
+] as const) {
+  test(`${kind} publication fences a takeover ${takeover} and preserves an earlier receipt`, async () => {
     const config = await freshLedger("orientation-ownership");
     let beforeUpdate: (() => Promise<unknown>) | undefined;
     // Interleave at dispatch, after even a last-moment ownership check. Require the
@@ -99,9 +104,25 @@ for (const kind of ["directory", "programme"] as const) {
         notices: [[`urn:agent-bus:message:${original.notification.id}`]],
       });
 
-      beforeUpdate = () => b.runPromise(join(from, "successor", holder));
+      const transfer = () => b.runPromise(join(from, "successor", holder));
       const replacement = Bun.randomUUIDv7();
-      const stale = await a.runPromise(publish("original", replacement, operation));
+      const attempt = publish("original", replacement, operation);
+      // A takeover after authorization can also precede slot resolution. The
+      // provider must never prepare against the new owner's position.
+      beforeUpdate = takeover === "at dispatch" ? transfer : async () => {};
+      const stale = await a.runPromise(
+        takeover === "at dispatch"
+          ? attempt
+          : attempt.pipe(
+              Effect.updateService(Ledger, (ledger) => ({
+                ...ledger,
+                appendGuarded: (...args) =>
+                  Effect.promise(transfer).pipe(
+                    Effect.andThen(() => ledger.appendGuarded(...args))
+                  ),
+              }))
+            )
+      );
       expect(responses).toEqual([200, 200]);
       expect({ status: stale.status, stored: await b.runPromise(projections) }).toEqual({
         status: "UNKNOWN",

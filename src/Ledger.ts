@@ -9,25 +9,6 @@ export const NativePresenceRead = Context.Reference<boolean>("agent-bus/NativePr
   defaultValue: () => false,
 });
 
-/** Server-selected namespaces: callers cannot name an arbitrary ledger subject. */
-export type DesignationScope =
-  | { readonly kind: "directory"; readonly directory: string }
-  | { readonly kind: "programme" }
-  | { readonly kind: "concern"; readonly directory: string; readonly concern: string };
-
-export const scopeIri = (scope: DesignationScope): string => {
-  switch (scope.kind) {
-    case "directory":
-      return `urn:agent-bus:orientation:directory:${encodeURIComponent(scope.directory)}`;
-    case "programme":
-      return "urn:agent-bus:orientation:programme";
-    case "concern":
-      return `urn:agent-bus:orientation:concern:${encodeURIComponent(scope.directory)}:${encodeURIComponent(scope.concern)}`;
-  }
-};
-
-export const revisionIri = (operation: string) => `urn:agent-bus:revision:${operation}`;
-export const witnessIri = (operation: string) => `urn:agent-bus:witness:${operation}`;
 export const messageIri = (id: string) => `urn:agent-bus:message:${id}`;
 /** A guarded entry id or operation: a lowercase UUIDv7, as Fluree's guarded writes require. */
 export const validEntryId = (id: string) =>
@@ -43,18 +24,12 @@ export type CommandRead =
   | { readonly status: "MALFORMED"; readonly cut: Pin }
   | { readonly status: "UNAVAILABLE" };
 
-export interface Designation {
-  readonly scope: DesignationScope;
-  readonly expected: string | null;
-  /** Lowercase UUIDv7, unique across every scope. */
-  readonly operation: string;
-  /** Already-canonicalized semantic intent, including the publisher address. */
-  readonly intent: string;
-  /** Complete encoded immutable record, understood by the caller. */
-  readonly record: string;
-  readonly notification: Message;
-  /** A concern write may also fence the containing directory's current revision. */
-  readonly directoryRevision?: string;
+/** A store's companion facts for one guarded message. The provider adds the
+ * message itself, its vacancy check and the sender's ownership fence. */
+export interface GuardedAppend {
+  readonly where: ReadonlyArray<unknown>;
+  readonly delete?: { readonly "@id": string; readonly [key: string]: string };
+  readonly insert: ReadonlyArray<{ readonly "@id": string; readonly [key: string]: unknown }>;
 }
 
 /** Read one subject and its required links. Partial subjects retain an unbound row. */
@@ -159,7 +134,7 @@ export class Ledger extends Context.Service<
     readonly instance: string;
     /**
      * Unconditional append for fixture entries; address operations use guarded writes.
-     * Fluree refuses over-limit indexed text before dispatch in append, admit and dispatchDesignation.
+     * Fluree refuses over-limit indexed text before dispatch in append, admit and appendGuarded.
      */
     readonly append: (message: Message) => Effect.Effect<void, LedgerError | InvalidQuery>;
     /** Run point reads at one transaction (latest if undefined), checking incarnation before and after. */
@@ -171,9 +146,10 @@ export class Ledger extends Context.Service<
      * Fence the publisher at its authorized basis and attempt the update once. Returns the
      * acknowledged transaction or undefined if uncertain. Neither outcome proves application.
      */
-    readonly dispatchDesignation: (
-      designation: Designation,
-      basis: Pin
+    readonly appendGuarded: (
+      entry: Message,
+      basis: Pin,
+      change: GuardedAppend
     ) => Effect.Effect<number | undefined, LedgerError | InvalidQuery>;
     readonly read: (from: number) => Effect.Effect<Slice, LedgerError>;
     /**

@@ -1,12 +1,44 @@
 import { Context, type Effect } from "effect";
 import type { InvalidQuery, LedgerError, Message } from "../../../../../../src/domain.ts";
-import type { Designation, DesignationScope } from "../../../../../../src/Ledger.ts";
 import type {
   BulletinRecord,
   BulletinScope,
   DirectoryRecord,
 } from "../../../../../../src/orientation-model.ts";
 import type { Pin, QueryGateway } from "../../../../../../src/Query.ts";
+
+/** Server-selected namespaces: callers cannot name an arbitrary ledger subject. */
+export type DesignationScope =
+  | BulletinScope
+  | { readonly kind: "directory"; readonly directory: string };
+
+export const scopeIri = (scope: DesignationScope): string => {
+  switch (scope.kind) {
+    case "directory":
+      return `urn:agent-bus:orientation:directory:${encodeURIComponent(scope.directory)}`;
+    case "programme":
+      return "urn:agent-bus:orientation:programme";
+    case "concern":
+      return `urn:agent-bus:orientation:concern:${encodeURIComponent(scope.directory)}:${encodeURIComponent(scope.concern)}`;
+  }
+};
+
+export const revisionIri = (operation: string) => `urn:agent-bus:revision:${operation}`;
+export const witnessIri = (operation: string) => `urn:agent-bus:witness:${operation}`;
+
+export interface Designation {
+  readonly scope: DesignationScope;
+  readonly expected: string | null;
+  /** Lowercase UUIDv7, unique across every scope. */
+  readonly operation: string;
+  /** Already-canonicalized semantic intent, including the publisher address. */
+  readonly intent: string;
+  /** Complete encoded immutable record, understood by the caller. */
+  readonly record: string;
+  readonly notification: Message;
+  /** A concern write may also fence the containing directory's current revision. */
+  readonly directoryRevision?: string;
+}
 
 export type WitnessRead =
   | {

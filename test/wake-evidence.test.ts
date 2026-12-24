@@ -70,7 +70,7 @@ const fixture = (overrides: Partial<Ledger["Service"]> = {}) =>
     instance: incarnation,
     append: unsupported,
     guardedPoint: unsupported,
-    dispatchDesignation: unsupported,
+    appendGuarded: unsupported,
     read: unsupported,
     readAt: () => Effect.succeed(slice),
     mailboxCandidatesAt: () =>

@@ -843,7 +843,7 @@ export const layerJsonl = (file: string) =>
         append,
         guardedPoint: () =>
           Effect.fail(new LedgerError({ message: "Guarded designations need Fluree." })),
-        dispatchDesignation: () =>
+        appendGuarded: () =>
           Effect.fail(new LedgerError({ message: "Guarded designations need Fluree." })),
         read,
         readAt,
