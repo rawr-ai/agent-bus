@@ -1,22 +1,21 @@
 import { expect, test } from "bun:test";
+import { Directory, OperationId } from "@agent-bus/protocol/orientation";
 import { Effect, Schema } from "effect";
+import { canonicalJson } from "../services/bus/src/service/model/policy/canonical.ts";
+import { checkoutMatches } from "../services/bus/src/service/model/policy/checkout.ts";
+import { type BulletinRecord } from "../services/bus/src/service/model/policy/orientation-records.ts";
 import {
   BULLETIN_BODY_BYTES,
   BULLETIN_UNIT_BYTES,
-  type BulletinRecord,
   bulletinFits,
   bulletinView,
-  canonicalJson,
-  checkoutMatches,
   DIRECTORY_BYTES,
-  Directory,
   jsonBytes,
   normalizeAudience,
   normalizeDirectory,
-  OperationId,
   textBytes,
   utcInstant,
-} from "../src/orientation-model.ts";
+} from "../services/bus/src/service/model/policy/orientation-rules.ts";
 
 test("representative public handoff fits proposed logical units without truncation", () => {
   const directory = Schema.decodeUnknownSync(Directory)({
@@ -202,4 +201,7 @@ test("checkout aliases match lexical descendants without sibling-prefix or symli
   expect(checkoutMatches("/workspace/repo", "/workspace/repo/../elsewhere")).toBe(false);
   expect(checkoutMatches("/", "/workspace/repo")).toBe(true);
   expect(checkoutMatches("relative", "/workspace/repo")).toBe(false);
+  expect(checkoutMatches("/", "relative")).toBe(false);
+  expect(checkoutMatches("/repo", "/../../repo//./a/../b")).toBe(true);
+  expect(checkoutMatches("/repo", "/repo/../repo-old")).toBe(false);
 });

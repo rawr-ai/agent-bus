@@ -18,10 +18,16 @@ import {
   Runtime,
 } from "@agent-bus/protocol/identity";
 import { type Message, MessageJson, WakeStanding } from "@agent-bus/protocol/messages";
+import {
+  MAX_QUERY_LENGTH,
+  MAX_SPARQL_ROWS,
+  operationNames,
+  type QueryEnvelope,
+  SavedQuery,
+} from "@agent-bus/protocol/query";
 import { Effect, Option, Schema } from "effect";
 import { withSearchPhase } from "../../../../../../src/fluree-request-summary.ts";
 import { messageIri } from "../../../../../../src/Ledger.ts";
-import { checkoutMatches, isAbsoluteCheckout } from "../../../../../../src/orientation-model.ts";
 import {
   assertionAt,
   atCommit,
@@ -32,14 +38,8 @@ import {
   type Snapshot,
   validEntryPage,
 } from "../../../../../../src/Query.ts";
-import {
-  MAX_QUERY_LENGTH,
-  MAX_SPARQL_ROWS,
-  operationNames,
-  type QueryEnvelope,
-  SavedQuery,
-} from "../../../../../../src/query-contract.ts";
 import { activitiesAt, type Shown } from "./activity-read";
+import { checkoutMatches, isAbsoluteCheckout } from "./checkout";
 import { DAMAGE_MESSAGE, OrientationRecords, scopeIri } from "./orientation-store";
 import {
   checkBounds,

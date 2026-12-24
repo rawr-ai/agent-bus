@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { MAX_ENVELOPE_BYTES } from "@agent-bus/protocol/query";
 import { Schema } from "effect";
 import {
   CATALOGUE_VERSION,
   operations,
 } from "../services/bus/src/service/model/policy/catalogue.ts";
 import { projectInvestigationPage } from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
-import { MAX_ENVELOPE_BYTES } from "../src/query-contract.ts";
 import {
   historyOf,
   peersOf,

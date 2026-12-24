@@ -12,6 +12,7 @@ import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { makePublicationStore } from "../services/bus/src/service/db/stores/publication.ts";
+import { canonicalJson } from "../services/bus/src/service/model/policy/canonical.ts";
 import {
   CATALOGUE_VERSION,
   history,
@@ -23,7 +24,6 @@ import {
   witnessIri,
 } from "../services/bus/src/service/model/policy/orientation-store.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
-import { canonicalJson } from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";

@@ -5,6 +5,7 @@ import { Effect, Fiber, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { makePublicationStore } from "../services/bus/src/service/db/stores/publication.ts";
+import { canonicalJson } from "../services/bus/src/service/model/policy/canonical.ts";
 import {
   listing,
   orientationDirectories,
@@ -15,7 +16,6 @@ import {
   witnessIri,
 } from "../services/bus/src/service/model/policy/orientation-store.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
-import { canonicalJson } from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { recordLayer } from "./orientation.ts";

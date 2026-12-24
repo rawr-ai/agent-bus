@@ -18,8 +18,6 @@ export const RECONNECT_INTERVAL = Duration.seconds(5);
 
 /** Maximum wait for news in `bus_wake` and for arrivals after the first read in `bus_wait`. */
 export const MAX_WAIT_SECONDS = 50;
-/** `bus_history`'s default number of messages. */
-export const DEFAULT_HISTORY_LIMIT = 50;
 /** The HTTP server's idle timeout, long enough for the longest wait; Bun's default is 10 s. */
 export const IDLE_TIMEOUT_SECONDS = MAX_WAIT_SECONDS + 15;
 /** The deadline of one CLI call to `serve`. */

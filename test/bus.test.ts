@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
+import { Messages } from "@agent-bus/protocol/participant";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Clock, Deferred, Duration, Effect, Fiber, Layer, Logger, Option, Schema } from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
@@ -5058,7 +5059,7 @@ describe("mcp over http", () => {
           });
           const { messages } = yield* client.callTool({
             tool: tool("bus_read"),
-            schema: Mcp.Messages,
+            schema: Messages,
             arguments: { address: "claude/a", session: sid("claude/a") },
           });
           expect(bodies(messages)).toEqual(["over http"]);
@@ -5356,7 +5357,7 @@ describe("mcp over http", () => {
         expect(refused.code).toBe(1);
         expect(refused.out).toContain("Each topic must have a non-empty name");
         expect(yield* cli()).toEqual(joined);
-        const read = yield* call("bus_read", Mcp.Messages, {
+        const read = yield* call("bus_read", Messages, {
           address: "other/cli",
           session: "cli",
         });
@@ -5634,7 +5635,7 @@ describe("mcp over http", () => {
           stderr: formatWake("claude/a"),
         });
         expect(yield* hook("session:nobody")).toEqual({ code: 0, stderr: "" });
-        const { messages } = yield* call("bus_read", Mcp.Messages, {
+        const { messages } = yield* call("bus_read", Messages, {
           address: "claude/a",
           session: sid("claude/a"),
         });

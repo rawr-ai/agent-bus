@@ -1,10 +1,10 @@
+import { OrientationResult } from "@agent-bus/protocol/orientation";
+import { Peers } from "@agent-bus/protocol/query";
 import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
 import { Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
 import * as Client from "../../../../src/client.ts";
-import { OrientationResult } from "../../../../src/orientation-model.ts";
-import { Peers } from "../../../../src/query-contract.ts";
 import type { Upstream } from "../../contract.ts";
 import { upstreamResource } from "../../runtime.ts";
 

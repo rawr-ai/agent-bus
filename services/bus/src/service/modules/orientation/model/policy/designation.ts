@@ -2,33 +2,36 @@ import type { AddressPermits } from "@agent-bus/coordination/contract";
 import type { Native } from "@agent-bus/native/contract";
 import { InvalidQuery } from "@agent-bus/protocol/errors";
 import { Message } from "@agent-bus/protocol/messages";
+import {
+  type BulletinScope,
+  type BulletinUpdate,
+  type DirectoryUpdate,
+} from "@agent-bus/protocol/orientation";
 import { Clock, Effect } from "effect";
 import { admitEntry } from "../../../../../../../../src/message-carrier.ts";
+import type { Pin } from "../../../../../../../../src/Query.ts";
+import type { Ownership } from "../../../../model/policy";
+import { canonicalJson } from "../../../../model/policy/canonical";
+import {
+  type BulletinRecord,
+  type DirectoryRecord,
+} from "../../../../model/policy/orientation-records";
 import {
   BULLETIN_BODY_BYTES,
   BULLETIN_UNIT_BYTES,
-  type BulletinRecord,
-  type BulletinScope,
-  type BulletinUpdate,
   bulletinFits,
-  bulletinIntent,
-  canonicalJson,
   DIRECTORY_METADATA_BYTES,
-  type DirectoryRecord,
-  type DirectoryUpdate,
-  directoryIntent,
   jsonBytes,
   normalizeAudience,
   normalizeDirectory,
   textBytes,
   utcInstant,
-} from "../../../../../../../../src/orientation-model.ts";
-import type { Pin } from "../../../../../../../../src/Query.ts";
-import type { Ownership } from "../../../../model/policy";
+} from "../../../../model/policy/orientation-rules";
 import type {
   DesignationResult,
   OrientationStore,
 } from "../../../../model/policy/orientation-store";
+import { bulletinIntent, directoryIntent } from "./intent";
 
 const invalid = (message: string) => new InvalidQuery({ message });
 

@@ -1,14 +1,12 @@
 import { InvalidQuery, LedgerError, type QueryCapacity } from "@agent-bus/protocol/errors";
-import { Clock, Effect, Schema, type Semaphore } from "effect";
 import {
-  bulletinView,
-  jsonBytes,
   type OrientationRecovery,
   OrientationRecovery as OrientationRecoverySchema,
   type OrientRequest,
-} from "../../../../../../src/orientation-model.ts";
+} from "@agent-bus/protocol/orientation";
+import { MAX_ENVELOPE_BYTES } from "@agent-bus/protocol/query";
+import { Clock, Effect, Schema, type Semaphore } from "effect";
 import { atCommit, QueryGateway } from "../../../../../../src/Query.ts";
-import { MAX_ENVELOPE_BYTES } from "../../../../../../src/query-contract.ts";
 import {
   CATALOGUE_VERSION,
   initialCut,
@@ -17,6 +15,7 @@ import {
   UnverifiedPage,
   verifySnapshot,
 } from "./catalogue.ts";
+import { bulletinView, jsonBytes } from "./orientation-rules";
 import { DAMAGE_MESSAGE, OrientationRecords } from "./orientation-store";
 
 const Candidates = Schema.Array(

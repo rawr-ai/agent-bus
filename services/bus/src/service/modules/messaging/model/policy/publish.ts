@@ -15,8 +15,8 @@ import {
   readableEntry,
   WAKE_LISTED_BYTES,
 } from "../../../../../../../../src/message-carrier.ts";
-import { canonicalJson } from "../../../../../../../../src/orientation-model.ts";
 import type { Ownership, StandingPolicy } from "../../../../model/policy";
+import { canonicalJson } from "../../../../model/policy/canonical";
 import { isFor, latestPresences, type Subscriber } from "../../../../model/policy/subscriptions";
 import { lackingWake } from "./wake-notice";
 

@@ -1,13 +1,6 @@
-import { isAbsolute, relative, resolve, sep } from "node:path";
-import { InvalidQuery } from "@agent-bus/protocol/errors";
-import { OrientationId, topicName } from "@agent-bus/protocol/identity";
-import { Effect, Schema } from "effect";
-import { PageEnvelope } from "./query-contract.ts";
-
-export const DIRECTORY_BYTES = 16_384;
-export const DIRECTORY_METADATA_BYTES = 4_096;
-export const BULLETIN_BODY_BYTES = 4_096;
-export const BULLETIN_UNIT_BYTES = 16_384;
+import { Schema } from "effect";
+import { OrientationId } from "./identity.ts";
+import { PageEnvelope } from "./query.ts";
 
 const Nonempty = Schema.String.check(Schema.isMinLength(1));
 const UuidV7 = Schema.String.check(
@@ -21,12 +14,12 @@ const NotificationId = UuidV7.annotate({
   description: "The UUIDv7 of the original ordinary notification.",
 });
 
-export const Reference = Schema.Struct({
+const Reference = Schema.Struct({
   label: Nonempty.annotate({ description: "What this authoritative reference identifies." }),
   target: Nonempty.annotate({ description: "Its URL or repository-relative path." }),
 });
 
-export const Concern = Schema.Struct({
+const Concern = Schema.Struct({
   id: OrientationId.annotate({ description: "The concern's stable id within this directory." }),
   name: Nonempty.annotate({ description: "The concern's name." }),
   topic: Nonempty.annotate({ description: "The topic used to notify this concern's subscribers." }),
@@ -125,83 +118,14 @@ const Provenance = {
   audience: Schema.Array(Nonempty).annotate({ description: "The original notification audience." }),
 };
 
-/** Immutable domain payload, kept separate from an ordinary notification message. */
-export const DirectoryRecord = Schema.Struct({
+/** Directory fields returned to the caller, including the original provenance. */
+export const DirectoryValue = Schema.Struct({
   kind: Schema.Literal("directory").annotate({
     description: "This record is a directory revision.",
   }),
   directory: Directory.annotate({ description: "The complete designated directory." }),
   ...Provenance,
 });
-export type DirectoryRecord = typeof DirectoryRecord.Type;
-
-/** Withdrawals keep their prior audience as a designated tombstone. */
-export const BulletinRecord = Schema.Struct({
-  kind: Schema.Literal("bulletin"),
-  scope: BulletinScope,
-  action: Schema.Literals(["publish", "withdraw"]),
-  body: Schema.optionalKey(Schema.String),
-  expiresAt: Schema.optionalKey(Schema.String),
-  ...Provenance,
-});
-export type BulletinRecord = typeof BulletinRecord.Type;
-
-/** The canonical semantic identity stored in an operation witness. */
-export const OrientationIntent = Schema.Union([
-  Schema.Struct({
-    action: Schema.Literal("replace"),
-    scope: Schema.Struct({ kind: Schema.Literal("directory"), directory: Schema.String }),
-    expected: Schema.NullOr(OperationId),
-    directory: Directory,
-    audience: Schema.Array(Schema.String),
-    publisher: Schema.String,
-  }),
-  Schema.Struct({
-    action: Schema.Literals(["publish", "withdraw"]),
-    scope: BulletinScope,
-    expected: Schema.NullOr(OperationId),
-    publisher: Schema.String,
-    body: Schema.optionalKey(Schema.String),
-    expiresAt: Schema.optionalKey(Schema.String),
-    audience: Schema.Union([
-      Schema.Struct({ previous: Schema.Literal(true) }),
-      Schema.Struct({ programme: Schema.Literal(true) }),
-      Schema.Struct({
-        concernTopic: Schema.Literal(true),
-        recipients: Schema.Array(Schema.String),
-      }),
-    ]),
-  }),
-]);
-export type OrientationIntent = typeof OrientationIntent.Type;
-
-export const directoryIntent = (
-  input: Omit<Extract<OrientationIntent, { readonly action: "replace" }>, "action">
-): OrientationIntent => ({ action: "replace", ...input });
-
-export const bulletinIntent = (input: {
-  readonly action: BulletinUpdate["action"];
-  readonly scope: BulletinScope;
-  readonly expected: string | null;
-  readonly publisher: string;
-  readonly body: string | undefined;
-  readonly expiresAt: string | undefined;
-  readonly recipients: ReadonlyArray<string> | undefined;
-}): OrientationIntent => ({
-  action: input.action,
-  scope: input.scope,
-  expected: input.expected,
-  publisher: input.publisher,
-  ...(input.body === undefined ? {} : { body: input.body }),
-  ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
-  audience:
-    input.action === "withdraw"
-      ? { previous: true }
-      : input.scope.kind === "programme"
-        ? { programme: true }
-        : { concernTopic: true, recipients: input.recipients ?? [] },
-});
-
 export const OrientRequest = Schema.Struct({
   directory: Schema.optionalKey(
     OrientationId.annotate({ description: "Select this directory by its stable id." })
@@ -254,7 +178,7 @@ export const OrientationRecovery = Schema.Union([
 ]);
 export type OrientationRecovery = typeof OrientationRecovery.Type;
 
-export const BulletinView = Schema.Struct({
+const BulletinView = Schema.Struct({
   state: Schema.Literals(["CURRENT", "EXPIRED", "WITHDRAWN", "MISSING"]).annotate({
     description:
       "Designation and freshness at the evaluation time; expiry does not replace a revision.",
@@ -278,11 +202,11 @@ export const BulletinView = Schema.Struct({
   ),
 });
 
-export const Cut = Schema.Struct({
+const Cut = Schema.Struct({
   head: Schema.Int.annotate({ description: "The ledger commit at this observation." }),
   incarnation: Nonempty.annotate({ description: "The ledger incarnation at this observation." }),
 });
-export const NotificationReceipt = Schema.Struct({
+const NotificationReceipt = Schema.Struct({
   id: NotificationId,
   ts: Nonempty.annotate({ description: "When the original notification was written." }),
   from: Nonempty.annotate({ description: "Its original sender address." }),
@@ -330,142 +254,6 @@ export const WriteResult = Schema.Struct({
   ),
 });
 
-const invalid = (message: string) => new InvalidQuery({ message });
-const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const uniqueSorted = (values: ReadonlyArray<string>) => [...new Set(values)].sort(compare);
-export const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
-export const textBytes = (value: string) => Buffer.byteLength(value, "utf8");
-
-/** Project one designated bulletin at an evaluation time, with full content only when selected. */
-export const bulletinView = (
-  revision: { readonly revision: string; readonly value: BulletinRecord } | undefined,
-  time: number,
-  full: boolean
-) => {
-  if (revision === undefined) return { state: "MISSING" as const };
-  const { value } = revision;
-  const state =
-    value.action === "withdraw"
-      ? ("WITHDRAWN" as const)
-      : value.expiresAt !== undefined && time >= Date.parse(value.expiresAt)
-        ? ("EXPIRED" as const)
-        : ("CURRENT" as const);
-  if (!full) {
-    return {
-      state,
-      revision: revision.revision,
-      ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt }),
-    };
-  }
-  return {
-    state,
-    revision: revision.revision,
-    publisher: value.publisher,
-    publishedAt: value.publishedAt,
-    notification: value.notification,
-    audience: value.audience,
-    ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt }),
-    ...(value.body === undefined ? {} : { body: value.body }),
-  };
-};
-
-/** Both the immutable record and its complete public projection must fit as whole units. */
-export const bulletinFits = (record: BulletinRecord, revision: string, time: number) => {
-  const expiry = record.expiresAt === undefined ? undefined : Date.parse(record.expiresAt);
-  const times = expiry === undefined ? [time] : [time, expiry - 1, expiry];
-  return (
-    jsonBytes(record) <= BULLETIN_UNIT_BYTES &&
-    times.every(
-      (at) => jsonBytes(bulletinView({ revision, value: record }, at, true)) <= BULLETIN_UNIT_BYTES
-    )
-  );
-};
-
-export const isAbsoluteCheckout = (path: string) => isAbsolute(path);
-
-/** Lexical checkout matching: never resolve symlinks or inspect a foreign path. */
-export const checkoutMatches = (alias: string, cwd: string) => {
-  if (!isAbsoluteCheckout(alias) || !isAbsoluteCheckout(cwd)) return false;
-  const suffix = relative(resolve(alias), resolve(cwd));
-  return (
-    suffix === "" || (suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix))
-  );
-};
-
-/** Stable JSON for validated intent; only arrays explicitly normalized as sets are reordered. */
-export const canonicalJson = (value: unknown): string => {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (typeof value === "object" && value !== null) {
-    return `{${Object.entries(value)
-      .filter(([, item]) => item !== undefined)
-      .sort(([a], [b]) => compare(a, b))
-      .map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "null";
-};
-
-/** Directory definitions and aliases are sets; reference order remains meaningful. */
-export const normalizeDirectory = (directory: Directory) =>
-  Effect.gen(function* () {
-    if (directory.aliases.some((alias) => !alias.startsWith("/") || alias.trim() !== alias)) {
-      return yield* invalid("Directory aliases must be absolute paths without outer whitespace.");
-    }
-    const concerns = [...directory.concerns];
-    if (new Set(concerns.map(({ id }) => id)).size !== concerns.length) {
-      return yield* invalid("Concern ids must be unique within a directory.");
-    }
-    const normalized = [];
-    for (const concern of concerns) {
-      const topic = topicName(concern.topic);
-      if (topic === undefined) return yield* invalid(`Concern ${concern.id} has an invalid topic.`);
-      const { references, ...rest } = concern;
-      normalized.push({
-        ...rest,
-        topic,
-        ...(references === undefined || references.length === 0 ? {} : { references }),
-      });
-    }
-    const { references, ...rest } = directory;
-    const result = {
-      ...rest,
-      ...(references === undefined || references.length === 0 ? {} : { references }),
-      aliases: uniqueSorted(directory.aliases.map((alias) => resolve(alias))),
-      concerns: normalized.sort((a, b) => compare(a.id, b.id)),
-    };
-    if (jsonBytes(result) > DIRECTORY_BYTES) {
-      return yield* invalid(`The directory exceeds ${DIRECTORY_BYTES} UTF-8 bytes.`);
-    }
-    return result;
-  });
-
-/** Publish recipients are literal; rejecting malformed tokens never silently changes delivery. */
-export const normalizeAudience = (
-  values: ReadonlyArray<string>,
-  directOnly = false
-): Effect.Effect<Array<string>, InvalidQuery> => {
-  if (
-    values.some(
-      (value) =>
-        value === "" ||
-        value.trim() !== value ||
-        (value.startsWith("#") && topicName(value) !== value.slice(1)) ||
-        (directOnly && (value === "*" || value.startsWith("#")))
-    )
-  ) {
-    return Effect.fail(invalid("The audience contains a malformed or disallowed recipient."));
-  }
-  return Effect.succeed(uniqueSorted(values));
-};
-
-/** Reject normalized invalid calendar dates, not only strings Date.parse accepts. */
-export const utcInstant = (value: string) => {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value)) return false;
-  const instant = Date.parse(value);
-  return (
-    Number.isFinite(instant) && new Date(instant).toISOString().slice(0, 19) === value.slice(0, 19)
-  );
-};
 export const OrientationResult = Schema.Struct({
   status: Schema.Literals(["COMPLETE", "INCOMPLETE", "UNAVAILABLE"]).annotate({
     description:
@@ -500,7 +288,7 @@ export const OrientationResult = Schema.Struct({
   directory: Schema.optionalKey(
     Schema.Struct({
       revision: Schema.String.annotate({ description: "The designated directory revision." }),
-      value: DirectoryRecord.annotate({
+      value: DirectoryValue.annotate({
         description: "The full directory and original provenance.",
       }),
     }).annotate({ description: "The selected directory, when resolved." })

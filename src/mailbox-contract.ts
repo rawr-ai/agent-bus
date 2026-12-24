@@ -1,7 +1,7 @@
 import { Message } from "@agent-bus/protocol/messages";
+import { Address, ConversationMessage, Messages, Session } from "@agent-bus/protocol/participant";
 import { Schema } from "effect";
 import { EMPTY_READ_RESULT_BYTES, READ_ID } from "./message-carrier.ts";
-import { Address, ConversationMessage, Messages, Session } from "./participant-contract.ts";
 import { MAX_WAIT_SECONDS } from "./timing.ts";
 
 const ReadId = Schema.String.check(Schema.isPattern(READ_ID));

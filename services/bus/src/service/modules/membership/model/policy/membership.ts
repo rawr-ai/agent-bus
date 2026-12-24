@@ -15,6 +15,7 @@ import {
   validSession,
 } from "@agent-bus/protocol/identity";
 import { Message, type Origin, Presence } from "@agent-bus/protocol/messages";
+import { MAX_ENVELOPE_BYTES } from "@agent-bus/protocol/query";
 import { Effect, Schema } from "effect";
 import type { Ledger } from "../../../../../../../../src/Ledger.ts";
 import {
@@ -29,7 +30,6 @@ import {
   presenceText,
   unjoinable,
 } from "../../../../../../../../src/message-carrier.ts";
-import { MAX_ENVELOPE_BYTES } from "../../../../../../../../src/query-contract.ts";
 import type { Ownership } from "../../../../model/policy";
 import {
   latestPresences,

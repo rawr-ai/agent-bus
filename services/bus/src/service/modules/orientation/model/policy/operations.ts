@@ -1,9 +1,9 @@
-import { withRequestOrigin } from "../../../../../../../../src/fluree-request-summary.ts";
 import type {
   BulletinUpdate,
   DirectoryUpdate,
   OrientRequest,
-} from "../../../../../../../../src/orientation-model.ts";
+} from "@agent-bus/protocol/orientation";
+import { withRequestOrigin } from "../../../../../../../../src/fluree-request-summary.ts";
 import type { orientationReader } from "../../../../model/policy";
 import type { makeDesignation } from "./designation";
 

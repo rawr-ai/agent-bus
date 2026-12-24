@@ -1,6 +1,6 @@
+import { OrientationResult, OrientRequest } from "@agent-bus/protocol/orientation";
 import { standard } from "@habitat-ai/sdk/service/schema";
 import { oc } from "@orpc/contract";
-import { OrientationResult, OrientRequest } from "../../../../../../../src/orientation-model.ts";
 import { refusals, wire } from "../../../model/dto";
 
 const input = wire(OrientRequest);

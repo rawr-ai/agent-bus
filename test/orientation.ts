@@ -1,8 +1,8 @@
+import type { BulletinUpdate, DirectoryUpdate } from "@agent-bus/protocol/orientation";
 import { Effect, Layer } from "effect";
 import { records } from "../services/bus/src/service/db/stores/orientation";
 import { OrientationRecords } from "../services/bus/src/service/model/policy/orientation-store";
 import { Ledger } from "../src/Ledger.ts";
-import type { BulletinUpdate, DirectoryUpdate } from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { BusFixture } from "./bus-fixture.ts";
 

@@ -1,19 +1,17 @@
 import { InvalidQuery, LedgerError, QueryCapacity } from "@agent-bus/protocol/errors";
-import { Effect, type Semaphore } from "effect";
-import { withRequestOrigin } from "../../../../../../src/fluree-request-summary.ts";
-import { conversationMessage } from "../../../../../../src/message-carrier.ts";
-import { QueryGateway } from "../../../../../../src/Query.ts";
 import {
+  DEFAULT_HISTORY_LIMIT,
   type HistoryInput,
   MAX_ENVELOPE_BYTES,
   type Peers,
   type SavedQueryInput,
   type SparqlInput,
-} from "../../../../../../src/query-contract.ts";
-import {
-  DEFAULT_HISTORY_LIMIT,
-  SAVED_QUERY_DEADLINE_SECONDS,
-} from "../../../../../../src/timing.ts";
+} from "@agent-bus/protocol/query";
+import { Effect, type Semaphore } from "effect";
+import { withRequestOrigin } from "../../../../../../src/fluree-request-summary.ts";
+import { conversationMessage } from "../../../../../../src/message-carrier.ts";
+import { QueryGateway } from "../../../../../../src/Query.ts";
+import { SAVED_QUERY_DEADLINE_SECONDS } from "../../../../../../src/timing.ts";
 import {
   byName,
   type EntryRow,

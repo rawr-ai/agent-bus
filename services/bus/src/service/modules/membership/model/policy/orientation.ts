@@ -1,5 +1,5 @@
+import { MAX_ENVELOPE_BYTES } from "@agent-bus/protocol/query";
 import { Effect } from "effect";
-import { MAX_ENVELOPE_BYTES } from "../../../../../../../../src/query-contract.ts";
 import type { orientationReader } from "../../../../model/policy";
 
 const ORIENTATION_JOIN_TOO_LARGE = "Orientation cannot fit alongside this committed join.";

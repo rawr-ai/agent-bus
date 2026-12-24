@@ -1,11 +1,11 @@
 import { expect } from "bun:test";
+import { QueryEnvelope, type SavedQueryInput } from "@agent-bus/protocol/query";
 import { Deferred, Effect, Fiber, Layer, Option, Schema } from "effect";
 import type { Coordination } from "../resources/coordination/contract.ts";
 import type { ModernHttp } from "../scripts/private-modern-http.ts";
 import { RequestOrigin } from "../src/fluree-request-summary.ts";
 import type { Ledger } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
-import { QueryEnvelope, type SavedQueryInput } from "../src/query-contract.ts";
 
 const recipient = "fixture/reader";
 const search = {

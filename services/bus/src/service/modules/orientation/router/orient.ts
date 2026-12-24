@@ -1,5 +1,5 @@
+import { OrientRequest } from "@agent-bus/protocol/orientation";
 import { Effect, Schema } from "effect";
-import { OrientRequest } from "../../../../../../../src/orientation-model.ts";
 import { busFailure } from "../../../model/errors";
 import { module } from "../module";
 
