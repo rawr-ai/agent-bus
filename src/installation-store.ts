@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import type { FlureeConfig, InstallationStore } from "@agent-bus/store/contract";
+import { QueryGateway } from "@agent-bus/store/contract";
 import { Effect, FileSystem, Schema } from "effect";
 import { loadInstallation } from "./installation.ts";
 import * as Ledger from "./Ledger.ts";
@@ -11,7 +12,6 @@ import {
   spendExistingAttachment,
   spendMailboxBootstrap,
 } from "./mailbox-bootstrap.ts";
-import { QueryGateway } from "./Query.ts";
 import {
   persistServeBinding,
   readServeBinding,

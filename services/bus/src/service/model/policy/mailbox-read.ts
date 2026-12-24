@@ -1,5 +1,6 @@
 import type { AddressPermits } from "@agent-bus/coordination/contract";
 import { LedgerError, type NotJoined, type NotOwner } from "@agent-bus/protocol/errors";
+import type { Pin } from "@agent-bus/store/contract";
 import { Effect } from "effect";
 import {
   type Entry,
@@ -8,7 +9,6 @@ import {
   type MailboxCandidate,
   messageIri,
 } from "../../../../../../src/Ledger.ts";
-import type { Pin } from "../../../../../../src/Query.ts";
 import { isFor, runOf, type Subscriber } from "./subscriptions";
 
 /** Windows begin at the reader's actual position, including on tail replay. */

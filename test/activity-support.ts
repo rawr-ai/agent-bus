@@ -21,6 +21,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
+import type { QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -28,7 +29,6 @@ import { CodexError, type Daemon, type Queue, type Queued } from "../resources/n
 import type { OrientationRecords } from "../services/bus/src/service/model/policy/orientation-store";
 import { BUS } from "../services/bus/src/service/model/policy/sparql.ts";
 import * as Ledger from "../src/Ledger.ts";
-import type { QueryGateway } from "../src/Query.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { flureeServer, ledgerOn } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";

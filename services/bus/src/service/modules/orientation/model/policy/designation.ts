@@ -7,8 +7,8 @@ import {
   type BulletinUpdate,
   type DirectoryUpdate,
 } from "@agent-bus/protocol/orientation";
+import type { Pin } from "@agent-bus/store/contract";
 import { Clock, Effect } from "effect";
-import type { Pin } from "../../../../../../../../src/Query.ts";
 import type { Ownership } from "../../../../model/policy";
 import { canonicalJson } from "../../../../model/policy/canonical";
 import { admitEntry } from "../../../../model/policy/entry-admission";

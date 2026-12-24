@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { QueryGateway } from "@agent-bus/store/contract";
 import { Effect } from "effect";
 import { revisionAt } from "../services/bus/src/service/db/stores/orientation.ts";
 import { DAMAGE_MESSAGE } from "../services/bus/src/service/model/policy/orientation-store";
@@ -8,7 +9,6 @@ import {
   witnessIri,
 } from "../services/bus/src/service/model/policy/orientation-store.ts";
 import { messageIri } from "../src/Ledger.ts";
-import { QueryGateway } from "../src/Query.ts";
 
 const revision = "01900000-0000-7000-8000-000000000001";
 const notification = "01900000-0000-7000-8000-000000000002";

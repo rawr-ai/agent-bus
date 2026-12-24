@@ -8,6 +8,7 @@ import {
 import { validSession } from "@agent-bus/protocol/identity";
 import { READ_ID } from "@agent-bus/protocol/mailbox";
 import { type Message } from "@agent-bus/protocol/messages";
+import type { Pin } from "@agent-bus/store/contract";
 import { Duration, Effect, Option, Stream } from "effect";
 import {
   type MailboxAck,
@@ -17,7 +18,6 @@ import {
   mailboxServedDigest,
   mailboxTopicsDigest,
 } from "../../../../../../../../src/mailbox-model.ts";
-import type { Pin } from "../../../../../../../../src/Query.ts";
 import {
   hintBasis,
   incompleteMailbox,

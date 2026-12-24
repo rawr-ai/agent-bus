@@ -11,8 +11,8 @@ import {
   WakeBindingCheck,
   WakeObservation,
 } from "@agent-bus/protocol/wake";
+import type { Pin } from "@agent-bus/store/contract";
 import { Duration, Effect, Option, Schema, Stream } from "effect";
-import type { Pin } from "../../../../../../../../src/Query.ts";
 import type { WakeAccess } from "../../../../model/policy";
 import { latestPresences, runOf, type Subscriber } from "../../../../model/policy/subscriptions";
 

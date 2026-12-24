@@ -1,6 +1,6 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { type Message } from "@agent-bus/protocol/messages";
-import type { AdmissionMethods, GuardedSource } from "@agent-bus/store/contract";
+import type { AdmissionMethods, GuardedSource, Pin } from "@agent-bus/store/contract";
 import { Effect, Option, Schema } from "effect";
 import {
   type Admission,
@@ -8,7 +8,6 @@ import {
   messageIri,
   validEntryId,
 } from "../../../../../../src/Ledger.ts";
-import type { Pin } from "../../../../../../src/Query.ts";
 import type { makeActivityStore } from "./activity";
 import { makeMailboxReceipts } from "./mailbox-receipts";
 import { encodeStorable, toGuardedNode, toNode } from "./message-entry";

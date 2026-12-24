@@ -1,6 +1,6 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { MessageJson } from "@agent-bus/protocol/messages";
-import type { GuardedSource } from "@agent-bus/store/contract";
+import type { GuardedSource, Pin } from "@agent-bus/store/contract";
 import { Effect, Option, Schema } from "effect";
 import {
   type CommandRead,
@@ -9,7 +9,6 @@ import {
   type Ledger,
   messageIri,
 } from "../../../../../../src/Ledger.ts";
-import type { Pin } from "../../../../../../src/Query.ts";
 
 const invalidResponse = () => new LedgerError({ message: "Fluree returned an invalid response." });
 const unavailable = () =>

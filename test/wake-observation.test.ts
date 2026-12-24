@@ -12,6 +12,7 @@ import {
   WakeBindingCheck,
   WakeObservation,
 } from "@agent-bus/protocol/wake";
+import { QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -20,7 +21,6 @@ import { FetchHttpClient } from "effect/http";
 import type { ActivityInput } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { peerTools } from "../src/private-web/peer.ts";
-import { QueryGateway } from "../src/Query.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";

@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { link, lstat, mkdtemp, open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { LedgerError } from "@agent-bus/protocol/errors";
+import { QueryGateway } from "@agent-bus/store/contract";
 import { Effect, Schema } from "effect";
 import { Ledger } from "./Ledger.ts";
 import {
@@ -10,7 +11,6 @@ import {
   syncInstallationDirectory,
   validBootstrapTarget,
 } from "./mailbox-bootstrap.ts";
-import { QueryGateway } from "./Query.ts";
 
 const file = ".serve-binding-v1";
 export const serveBindingCapability = "serve-binding-v1";

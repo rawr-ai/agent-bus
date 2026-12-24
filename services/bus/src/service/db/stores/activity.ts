@@ -1,12 +1,11 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
-import type { ActivitySource, GuardedSource } from "@agent-bus/store/contract";
+import type { ActivitySource, GuardedSource, Pin } from "@agent-bus/store/contract";
 import { Effect, Latch, Option } from "effect";
 import {
   type Ledger,
   NativePresenceRead,
   type PresenceRead,
 } from "../../../../../../src/Ledger.ts";
-import type { Pin } from "../../../../../../src/Query.ts";
 import {
   directAt,
   type LocatedPresence,

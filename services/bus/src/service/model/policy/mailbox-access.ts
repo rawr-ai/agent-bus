@@ -1,5 +1,6 @@
 import type { AddressPermits } from "@agent-bus/coordination/contract";
 import { LedgerError, NotJoined } from "@agent-bus/protocol/errors";
+import type { Pin } from "@agent-bus/store/contract";
 import { Effect } from "effect";
 import type { Ledger } from "../../../../../../src/Ledger.ts";
 import {
@@ -9,7 +10,6 @@ import {
   mailboxPresenceRef,
   mailboxRunRef,
 } from "../../../../../../src/mailbox-model.ts";
-import type { Pin } from "../../../../../../src/Query.ts";
 import {
   hintBasis,
   incompleteMailbox,

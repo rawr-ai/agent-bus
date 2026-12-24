@@ -10,7 +10,6 @@ import {
 } from "../../../../src/fluree-request-summary.ts";
 import { Ledger } from "../../../../src/Ledger.ts";
 import { type DeadlineStage, expired } from "../../../../src/mailbox-deadline.ts";
-import { type Observation, type Pin, QueryGateway } from "../../../../src/Query.ts";
 import { POLL_INTERVAL, RECONNECT_INTERVAL } from "../../../../src/timing.ts";
 import {
   ENTRY_READ_BYTES,
@@ -19,6 +18,9 @@ import {
   HISTORY_DEADLINE,
   type InstallationStore,
   type MailboxStores,
+  type Observation,
+  type Pin,
+  QueryGateway,
 } from "../../contract.ts";
 
 /** Agent JSON: a self-describing result envelope that Fluree trims to a byte budget. */

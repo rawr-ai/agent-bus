@@ -1,8 +1,8 @@
 import { type LedgerError } from "@agent-bus/protocol/errors";
 import { type Message } from "@agent-bus/protocol/messages";
+import type { Pin } from "@agent-bus/store/contract";
 import { Effect } from "effect";
 import { type Ledger, NativePresenceRead } from "../../../../../../../../src/Ledger.ts";
-import type { Pin } from "../../../../../../../../src/Query.ts";
 import type { makeMailboxAccess, WakeAccess } from "../../../../model/policy";
 import {
   hintBasis,

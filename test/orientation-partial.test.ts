@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { MAX_ENVELOPE_BYTES } from "@agent-bus/protocol/query";
+import { QueryGateway } from "@agent-bus/store/contract";
 import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { orient } from "../services/bus/src/service/model/policy";
@@ -19,7 +20,6 @@ import {
   witnessIri,
 } from "../services/bus/src/service/model/policy/orientation-store.ts";
 import { messageIri } from "../src/Ledger.ts";
-import { QueryGateway } from "../src/Query.ts";
 import { recordLayer } from "./orientation.ts";
 import { ledgerReads } from "./query-observations.ts";
 

@@ -1,9 +1,9 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { MessageJson } from "@agent-bus/protocol/messages";
 import { type BulletinScope, OperationId } from "@agent-bus/protocol/orientation";
+import { QueryGateway } from "@agent-bus/store/contract";
 import { Context, Effect, Schema } from "effect";
 import { type Ledger, messageIri } from "../../../../../../src/Ledger.ts";
-import { QueryGateway } from "../../../../../../src/Query.ts";
 import { canonicalJson } from "../../model/policy/canonical";
 import {
   type BulletinRecord,

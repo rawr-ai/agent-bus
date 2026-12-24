@@ -1,6 +1,6 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { type Message, MessageJson } from "@agent-bus/protocol/messages";
-import { type DirectScan, type Logged } from "@agent-bus/store/contract";
+import { type DirectScan, type Logged, type Pin } from "@agent-bus/store/contract";
 import { Effect, FileSystem, Layer, Option, Path, Schema, Semaphore, Stream } from "effect";
 import {
   AddressCommandJson,
@@ -33,7 +33,7 @@ import {
   type StoredMailboxRecord,
   validMailboxFactAt,
 } from "../src/mailbox-model.ts";
-import { type Pin, QueryGateway } from "../src/Query.ts";
+import { unavailableQueries } from "./query-observations.ts";
 
 const NEWLINE = 0x0a;
 const POLL_INTERVAL = "2 seconds";
@@ -865,5 +865,5 @@ export const layerJsonl = (file: string) =>
     })
   ).pipe(
     // No query engine: every query refuses, as the design keeps JSONL to delivery.
-    Layer.merge(QueryGateway.layerUnavailable)
+    Layer.merge(unavailableQueries)
   );

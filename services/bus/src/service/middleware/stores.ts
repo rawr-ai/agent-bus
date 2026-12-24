@@ -1,6 +1,5 @@
-import type { MailboxStores } from "@agent-bus/store/contract";
+import type { MailboxStores, QueryGateway } from "@agent-bus/store/contract";
 import type { Ledger } from "../../../../../src/Ledger.ts";
-import type { QueryGateway } from "../../../../../src/Query.ts";
 import { base } from "../base";
 import { makeActivityStore } from "../db/stores/activity";
 import { makeAdmission } from "../db/stores/admission";

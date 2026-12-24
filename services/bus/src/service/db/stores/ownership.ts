@@ -1,7 +1,7 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
+import type { Pin } from "@agent-bus/store/contract";
 import { Effect, Schema } from "effect";
 import { messageIri } from "../../../../../../src/Ledger.ts";
-import type { Pin } from "../../../../../../src/Query.ts";
 
 export interface Transition {
   readonly id: string;
