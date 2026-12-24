@@ -3,7 +3,6 @@ import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Exit, Fiber, Layer, Logger } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { PRESENCE_NODES } from "../src/activity-read.ts";
-import * as Bus from "../src/Bus.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import { mailboxFactOf } from "../src/mailbox-model.ts";
@@ -267,7 +266,7 @@ describe("complete Fluree reads", () => {
     try {
       await Effect.runPromise(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           const observe = bus.observeWake({ address: "codex/a", session: "owner" });
           f.set({
             head: 502,
@@ -299,7 +298,7 @@ describe("complete Fluree reads", () => {
   test("binding-only authority refuses malformed presence and same-head replacement without mail or cursor access", async () => {
     const f = fixture();
     const expectedBinding: Parameters<
-      Bus.Bus["Service"]["checkWakeBinding"]
+      BusFixture["Service"]["checkWakeBinding"]
     >[0]["expectedBinding"] = {
       address: "codex/a",
       session: "owner",
@@ -311,7 +310,7 @@ describe("complete Fluree reads", () => {
     try {
       await Effect.runPromise(
         Effect.gen(function* () {
-          const bus = yield* Bus.Bus;
+          const bus = yield* BusFixture;
           const check = bus.checkWakeBinding({
             address: "codex/a",
             session: "owner",

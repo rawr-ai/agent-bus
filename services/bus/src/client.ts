@@ -8,7 +8,12 @@ import { QueryGateway } from "../../../src/Query.ts";
 import { makeQueryExecution } from "../../../src/query-execution.ts";
 import { type Context, definition } from "./service/base";
 import { type Contract, contract } from "./service/contract";
-import { makeMailboxAccess, makeOwnership, makeStanding } from "./service/model/policy";
+import {
+  makeMailboxAccess,
+  makeOwnership,
+  makeStanding,
+  makeWakeAccess,
+} from "./service/model/policy";
 import { router } from "./service/router";
 
 export { type Contract, contract };
@@ -25,11 +30,13 @@ function writerScope({ store, coordination }: Context["deps"]): Context["scope"]
   const ownership = makeOwnership(store.installation, ledger);
   const { mailbox, delivery } = makeMailboxAccess(ownership, writer, coordination.permits);
   const standing = makeStanding(ledger, gateway);
+  const wake = makeWakeAccess(ownership, standing, writer, coordination.permits, delivery);
   return {
     ownership,
     standing,
     mailbox,
-    bus: makeBus(ownership, standing, writer, coordination.permits, delivery),
+    wake,
+    bus: makeBus(ownership, wake, writer, coordination.permits, delivery),
     queries: makeQueryExecution(gateway, coordination.pool),
     holds: new Map(),
   };

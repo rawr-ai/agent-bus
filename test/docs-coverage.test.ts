@@ -105,6 +105,8 @@ const mailboxReaderSource = "services/bus/src/service/modules/mailbox/model/poli
 const participantSources = [
   "services/bus/src/service/model/policy/ownership.ts",
   "services/bus/src/service/model/policy/mailbox-access.ts",
+  "services/bus/src/service/modules/wake/model/policy/observation.ts",
+  "services/bus/src/service/modules/wake/model/policy/operations.ts",
   "services/bus/src/service/modules/messaging/model/policy/publish.ts",
   "services/bus/src/service/modules/messaging/model/policy/activity.ts",
   "services/bus/src/service/modules/membership/model/policy/membership.ts",
