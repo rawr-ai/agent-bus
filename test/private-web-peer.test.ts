@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { busPeer } from "@agent-bus/forwarding/providers/loopback";
 import { identityEvidence, peerSession } from "@agent-bus/identity/providers/clerk";
 import { type PeerEvents, type PeerOptions, servePeer } from "@agent-bus/private-peer/server";
 import { Message, Origin } from "@agent-bus/protocol/messages";
@@ -13,14 +14,14 @@ import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema, Scope } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { type DirectTool, type EventsProgram, type StaticSkill, serveTools } from "mcp-openapi";
-import { hostedTools } from "../scripts/fixtures/hosted-tools.ts";
-import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
 import {
   authorizationDiagnostics,
   eventsProgram,
   prepareWatchTool,
-} from "../src/private-web/events.ts";
-import { busPeer, type PeerActor, peerTools } from "../src/private-web/peer.ts";
+} from "../apps/private-peer/src/events.ts";
+import { type PeerActor, peerTools } from "../apps/private-peer/src/tools.ts";
+import { hostedTools } from "../scripts/fixtures/hosted-tools.ts";
+import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
 import { decodeServiceConfig, hostConfig } from "../src/private-web/service.ts";
 import { initializeWatchAuthority, WatchAuthority } from "../src/private-web/watch-authority.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
@@ -227,7 +228,30 @@ test("hosted orientation forwards only an explicitly supplied lexical cwd and re
   expect(
     (await read.execute({ address: "chatgpt/test" }, { actor, signal: abort.signal })).isError
   ).toBe(true);
+  const takeover = { address: "chatgpt/test", holder: "held" };
+  const wait = { address: "chatgpt/test", timeoutSeconds: 0 };
+  for (const hidden of [
+    { session: actor.session },
+    { runtime: "other" },
+    { cwd: "/bridge" },
+    { codexThreadId: "native" },
+  ]) {
+    expect((await call("bus_takeover", { ...takeover, ...hidden })).isError).toBe(true);
+  }
+  const maxResultBytes = 4 * 1024 * 1024 - 64 * 1024;
+  for (const hidden of [{ session: actor.session }, { maxResultBytes }]) {
+    expect((await call("bus_wait", { ...wait, ...hidden })).isError).toBe(true);
+  }
   expect(calls).toHaveLength(5);
+  await call("bus_takeover", takeover);
+  await call("bus_wait", wait);
+  expect(calls.slice(5)).toEqual([
+    {
+      name: "bus_takeover",
+      args: { ...takeover, session: actor.session, runtime: "other", cwd: "/bridge" },
+    },
+    { name: "bus_wait", args: { ...wait, session: actor.session, maxResultBytes } },
+  ]);
 });
 
 const dir = mkdtempSync(join(tmpdir(), "agent-bus-hosted-peer-"));

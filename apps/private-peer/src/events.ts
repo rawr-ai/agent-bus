@@ -1,14 +1,11 @@
-import { createHash } from "node:crypto";
-import {
-  MAX_WAKE_OBSERVATION_BYTES,
-  sameWakeBinding,
-  WakeBinding,
-  WakeCoverage,
-} from "@agent-bus/protocol/wake";
+import type { WakePort } from "@agent-bus/forwarding/contract";
+import { occurrenceIdentity, previousCoverage, scopedBinding } from "@agent-bus/hosted/client";
+import { MAX_WAKE_OBSERVATION_BYTES } from "@agent-bus/protocol/wake";
+import type { Watches } from "@agent-bus/watches/contract";
 import { Schema } from "effect";
 import type { DirectTool, EventsProgram, InvocationIdentity } from "mcp-openapi";
-import { type PeerActor, type wakePort, wire } from "./peer.ts";
-import type { WatchAuthority } from "./watch-authority.ts";
+import type { PeerActor } from "./tools";
+import { wire } from "./wire";
 
 interface WatchAccess {
   readonly resolveAccount: (call: InvocationIdentity) => Promise<{ principal: string }>;
@@ -31,18 +28,6 @@ const SubscriptionInput = Schema.Struct({
 });
 const decodeFilter = Schema.decodeUnknownSync(Filter, { onExcessProperty: "error" });
 const decodeInput = Schema.decodeUnknownSync(SubscriptionInput, { onExcessProperty: "error" });
-const decodeBinding = Schema.decodeUnknownSync(WakeBinding, { onExcessProperty: "error" });
-const decodeCoverage = Schema.decodeUnknownSync(WakeCoverage, { onExcessProperty: "error" });
-const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const bindingKey = (binding: WakeBinding) => [
-  binding.address,
-  binding.session,
-  binding.runtime,
-  binding.installation,
-  binding.incarnation,
-  binding.run,
-];
-
 type AuthorizationOutcome =
   | ["account", "allowed" | "refused"]
   | [
@@ -94,8 +79,8 @@ export const authorizationDiagnostics = (
 /** Only a normal owning tool invocation can mint or replace explicit watch authority. */
 export const prepareWatchTool = (options: {
   readonly identity: Pick<WatchAccess, "resolveAuthorized">;
-  readonly wake: ReturnType<typeof wakePort>;
-  readonly authority: Pick<WatchAuthority, "prepare">;
+  readonly wake: WakePort;
+  readonly authority: Pick<Watches, "prepare">;
 }): DirectTool<PeerActor> => ({
   name: "bus_prepare_watch",
   description:
@@ -149,9 +134,9 @@ export const prepareWatchTool = (options: {
 /** The host owns leases, pending notices and delivery; this adapter owns Bus authority and evidence. */
 export const eventsProgram = (options: {
   readonly identity: WatchAccess;
-  readonly wake: ReturnType<typeof wakePort>;
+  readonly wake: WakePort;
   readonly resource: string;
-  readonly authority: Pick<WatchAuthority, "resolve">;
+  readonly authority: Pick<Watches, "resolve">;
   readonly diagnostics?: AuthorizationDiagnosticObserver | undefined;
   readonly storage: {
     readonly path: string;
@@ -268,8 +253,8 @@ export const eventsProgram = (options: {
           return { allowed: false };
         }
         const { address } = decodeInput(context.arguments);
-        const binding = decodeBinding(scope.binding);
-        if (binding.address !== address || binding.runtime !== "other") {
+        const binding = scopedBinding(options.resource, address, scope);
+        if (!binding) {
           record("delivery", "scope_refused");
           return { allowed: false };
         }
@@ -321,26 +306,16 @@ export const eventsProgram = (options: {
             signal,
           }) => {
             const { address } = decodeInput(filter);
-            const binding = decodeBinding(principal.binding);
+            const binding = scopedBinding(options.resource, address, principal);
             if (
               signal.aborted ||
-              principal.resource !== options.resource ||
-              binding.address !== address ||
-              binding.runtime !== "other" ||
+              !binding ||
               !Number.isFinite(waitMs) ||
               waitMs < 0 ||
               !(await options.identity.checkAccountGrant(principal.principal, signal))
             )
               throw new Error("Wake observation denied.");
-            const previous = checkpoint === undefined ? undefined : decodeCoverage(checkpoint);
-            if (
-              previous !== undefined &&
-              (!sameWakeBinding(previous.binding, binding) ||
-                new Set(previous.rung).size !== previous.rung.length ||
-                !Number.isSafeInteger(previous.cursor) ||
-                Buffer.byteLength(JSON.stringify(previous), "utf8") > MAX_WAKE_OBSERVATION_BYTES)
-            )
-              throw new Error("Invalid wake checkpoint.");
+            const previous = previousCoverage(checkpoint, binding);
             const observed = await options.wake.observe(
               {
                 address,
@@ -360,13 +335,7 @@ export const eventsProgram = (options: {
               kind: "occurrence",
               occurrence: {
                 source: EVENT,
-                partition: hash(bindingKey(binding)),
-                id: hash([
-                  bindingKey(binding),
-                  coverage.cursor,
-                  [...coverage.rung].sort(),
-                  observed.latestEligibleAt,
-                ]),
+                ...occurrenceIdentity(binding, coverage, observed.latestEligibleAt),
                 timestamp: observed.latestEligibleAt,
                 data: { address },
               },

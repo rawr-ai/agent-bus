@@ -1,5 +1,5 @@
+import type { WakePort } from "@agent-bus/forwarding/contract";
 import { forwardingResource } from "@agent-bus/forwarding/runtime";
-
 import type { OpenIdentity } from "@agent-bus/identity/providers/clerk";
 import { identityResource } from "@agent-bus/identity/runtime";
 import { busSkill } from "@agent-bus/protocol/guidance";
@@ -7,9 +7,9 @@ import type { Watches } from "@agent-bus/watches/contract";
 import { watchesResource } from "@agent-bus/watches/runtime";
 import type { NativeIntegrationHarness } from "@habitat-ai/sdk/runtime/harnesses";
 import type { DirectTool, EventsProgram, StaticSkill } from "mcp-openapi";
-import { type PeerActor, peerTools, wakePort } from "../../../src/private-web/peer.ts";
 import { harness } from "../runtime/processes";
 import { bindIdentity, type PeerAccess } from "./identity";
+import { type PeerActor, peerTools } from "./tools";
 
 export interface PeerEvents {
   readonly eventsPath: string;
@@ -17,7 +17,7 @@ export interface PeerEvents {
   readonly configure: (deps: {
     readonly identity: PeerAccess;
     readonly authority: Watches;
-    readonly wake: ReturnType<typeof wakePort>;
+    readonly wake: WakePort;
   }) => { readonly prepareWatch: DirectTool<PeerActor>; readonly events: EventsProgram };
 }
 export interface PeerOptions {
@@ -55,11 +55,11 @@ export function privateHost(options: PeerOptions) {
       if (mountReadyPayloads.length !== 0 || serving)
         throw new Error("Unexpected private host registration.");
       const identity = bindIdentity(processAccess.resource(identityResource));
-      const { exchange } = processAccess.resource(forwardingResource);
+      const { exchange, wake } = processAccess.resource(forwardingResource);
       const tools: DirectTool<PeerActor>[] = [...peerTools(exchange, options.cwd)];
       const watch = options.events?.configure({
         identity,
-        wake: wakePort(exchange),
+        wake,
         authority: processAccess.resource(watchesResource),
       });
       if (watch) tools.push(watch.prepareWatch);

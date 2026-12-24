@@ -1,10 +1,16 @@
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { openClerk, Provider, readPrivateJson } from "@agent-bus/identity/providers/clerk";
-import { type PeerEvents, servePeer } from "@agent-bus/private-peer/server";
+import {
+  authorizationDiagnostics,
+  eventsProgram,
+  type PeerEvents,
+  prepareWatchTool,
+  servePeer,
+} from "@agent-bus/private-peer/server";
 import { mailGuidance } from "@agent-bus/protocol/guidance";
 import { Schema } from "effect";
-import { authorizationDiagnostics, eventsProgram, prepareWatchTool } from "./events.ts";
+
 import {
   initializeWatchAuthority as initializeAuthority,
   watchAuthorityPath,

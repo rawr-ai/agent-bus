@@ -8,6 +8,7 @@
         "@agent-bus/app": "workspace:*",
         "@agent-bus/bus": "workspace:*",
         "@agent-bus/coordination": "workspace:*",
+        "@agent-bus/forwarding": "workspace:*",
         "@agent-bus/history-contract": "workspace:*",
         "@agent-bus/identity": "workspace:*",
         "@agent-bus/native": "workspace:*",
@@ -134,6 +135,7 @@
     "resources/forwarding": {
       "name": "@agent-bus/forwarding",
       "dependencies": {
+        "@agent-bus/protocol": "workspace:*",
         "@habitat-ai/sdk": "0.28.0",
         "effect": "4.2.2",
       },
@@ -213,7 +215,9 @@
     "services/hosted": {
       "name": "@agent-bus/hosted",
       "dependencies": {
+        "@agent-bus/forwarding": "workspace:*",
         "@agent-bus/identity": "workspace:*",
+        "@agent-bus/protocol": "workspace:*",
         "@habitat-ai/sdk": "0.28.0",
         "@orpc/contract": "2.0.0-beta.54",
         "@orpc/server": "2.0.0-beta.54",

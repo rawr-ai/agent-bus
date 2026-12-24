@@ -19,9 +19,7 @@ root = "src/private-web"
 kind = "directory"
 mode = "closed"
 required = [
-  "events.ts",
   "main.ts",
-  "peer.ts",
   "service.ts",
   "watch-authority.ts",
 ]

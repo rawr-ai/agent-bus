@@ -1,10 +1,19 @@
 import { expect, test } from "bun:test";
+import { busPeer } from "@agent-bus/forwarding/providers/loopback";
 import { MIN_READ_RESULT_BYTES } from "@agent-bus/protocol/mailbox";
+import { Lookup } from "@agent-bus/protocol/mcp";
+import {
+  CheckWakeBindingRequest,
+  MAX_WAKE_OBSERVATION_BYTES,
+  ObserveWakeRequest,
+  WakeBindingCheck,
+  WakeObservation,
+} from "@agent-bus/protocol/wake";
 import { BunHttpServer } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
 import { HttpRouter } from "effect/http";
-import { busPeer, peerTools } from "../src/private-web/peer.ts";
+import { peerTools } from "../apps/private-peer/src/tools.ts";
 import { PEER_PERMISSION, resolveFor } from "./hosted-identity.ts";
 
 const freePort = () => {
@@ -15,7 +24,7 @@ const freePort = () => {
 };
 
 /**
- * A stand-in native Bus serving only bus_read and bus_wait, counting every invocation.
+ * A stand-in native Bus with read and wait plus incompatible wake descriptors.
  * `hold` keeps an invoked call pending, so a test can fail the exchange after dispatch.
  */
 const fakeBus = async (options: {
@@ -41,7 +50,23 @@ const fakeBus = async (options: {
   const output = Schema.Struct({ messages: Schema.Array(Schema.Unknown) });
   const toolkit = Toolkit.make(
     Tool.make("bus_read", { parameters: input, success: output }),
-    Tool.make("bus_wait", { parameters: input, success: output })
+    Tool.make("bus_wait", { parameters: input, success: output }),
+    Tool.make("bus_observe_wake", {
+      parameters: Schema.Struct({
+        ...ObserveWakeRequest.fields,
+        maxResultBytes: Schema.optionalKey(
+          Schema.Int.check(Schema.isLessThanOrEqualTo(MAX_WAKE_OBSERVATION_BYTES - 1))
+        ),
+      }),
+      success: WakeObservation,
+    }).annotateMerge(Lookup),
+    Tool.make("bus_check_wake_binding", {
+      parameters: Schema.Struct({
+        ...CheckWakeBindingRequest.fields,
+        expectedBinding: Schema.optionalKey(CheckWakeBindingRequest.fields.expectedBinding),
+      }),
+      success: WakeBindingCheck,
+    }).annotateMerge(Lookup)
   );
   const state = { calls: 0 };
   const handle = () =>
@@ -50,8 +75,20 @@ const fakeBus = async (options: {
     }).pipe(
       Effect.andThen(options.hold === true ? Effect.never : Effect.succeed({ messages: [] }))
     );
+  const unexpectedWake = () =>
+    Effect.sync(() => {
+      state.calls++;
+      throw new Error("Unexpected wake dispatch.");
+    });
   const mcp = McpServer.toolkit(toolkit).pipe(
-    Layer.provide(toolkit.toLayer({ bus_read: handle, bus_wait: handle })),
+    Layer.provide(
+      toolkit.toLayer({
+        bus_read: handle,
+        bus_wait: handle,
+        bus_observe_wake: unexpectedWake,
+        bus_check_wake_binding: unexpectedWake,
+      })
+    ),
     Layer.provide(
       McpServer.layerHttp({
         name: "fixture-bus",
@@ -547,4 +584,69 @@ test("the released a18838d read descriptor is refused for every read before disp
     await peer.dispose();
     await bus.dispose();
   }
+});
+
+test("incompatible wake descriptors refuse before the writer observes a call", async () => {
+  const bus = await fakeBus({ version: "same-version" });
+  const lines: string[] = [];
+  const peer = await busPeer({
+    busPort: bus.port,
+    expectedBusVersion: "same-version",
+    diagnostics: (line) => lines.push(line),
+  });
+  try {
+    const address = "chatgpt/reader";
+    const expectedBinding = {
+      address,
+      session: SESSION,
+      runtime: "other",
+      installation: "fixture",
+      incarnation: "ledger",
+      run: "join",
+    };
+    for (const name of ["bus_observe_wake", "bus_check_wake_binding"] as const) {
+      await expect(
+        peer.exchange(name, { address, session: SESSION, expectedBinding }, signal)
+      ).rejects.toBeDefined();
+    }
+    expect(bus.state.calls).toBe(0);
+    expect(operatorRecords(lines).map((x) => x.reason)).toEqual(["unavailable", "unavailable"]);
+  } finally {
+    await peer.dispose();
+    await bus.dispose();
+  }
+});
+
+test("native refusals survive forwarding, lost results keep the operation's recovery advice", async () => {
+  const refusal = {
+    isError: true,
+    content: [{ type: "text", text: "Not the owner." }],
+    _meta: { code: "NOT_OWNER" },
+  };
+  const calls: string[] = [];
+  const tools = peerTools(async (name) => {
+    calls.push(name);
+    if (name === "bus_read") return refusal;
+    throw new Error(TOKEN);
+  }, "/bridge");
+  const run = async (name: string, args: Record<string, unknown>) => {
+    const tool = tools.find((t) => t.name === name);
+    if (!tool) throw new Error("Missing tool");
+    return tool.execute(args, { actor, signal });
+  };
+  const address = "chatgpt/reader";
+  expect(await run("bus_read", { address })).toEqual(refusal);
+  const receipt = {
+    readId: "01a20000-0000-7000-8000-000000000001",
+    from: 1,
+    through: 2,
+    basis: { ledger: "fixture", t: 2 },
+    served: { count: 1, digest: "0".repeat(64) },
+  };
+  const ack = publicText(await run("bus_ack", { address, receipt }));
+  const attention = publicText(await run("bus_attention", { address }));
+  expect(ack).toContain("repeat bus_ack with the same receipt");
+  expect(attention).toContain("Nothing was marked read");
+  expectNoSecrets(ack + attention);
+  expect(calls).toEqual(["bus_read", "bus_ack", "bus_attention"]);
 });
