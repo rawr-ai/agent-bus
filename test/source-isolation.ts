@@ -36,7 +36,7 @@ export const sourceIsolationRefusesRead = (
   additionalProbes: ReadonlyArray<string> = []
 ): boolean => {
   if (process.platform !== "darwin") return false;
-  return [join(repo, "src/skill.ts"), ...additionalProbes].every((probe) => {
+  return [join(repo, "packages/protocol/src/guidance.ts"), ...additionalProbes].every((probe) => {
     const file = realpathSync(probe);
     readFileSync(file);
     const result = Bun.spawnSync(sourceIsolated(["/bin/cat", file], repo, extra), {

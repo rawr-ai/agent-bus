@@ -1,8 +1,8 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { type PeerEvents, servePeer } from "@agent-bus/private-peer/server";
+import { mailGuidance } from "@agent-bus/protocol/guidance";
 import { Schema } from "effect";
-import { mailGuidance } from "../mail-guidance.ts";
 import { authorizationDiagnostics, eventsProgram, prepareWatchTool } from "./events.ts";
 import { clerkPeerIdentity, discoverProvider, identifyOwner, Provider } from "./identity.ts";
 import {

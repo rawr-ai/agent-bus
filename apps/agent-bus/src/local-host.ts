@@ -4,8 +4,8 @@ import type { NativeIntegrationHarness } from "@habitat-ai/sdk/runtime/harnesses
 import type { McpMountRecord } from "@habitat-ai/sdk/runtime/harnesses/mcp";
 import { Deferred, Effect, Layer } from "effect";
 import { busMcp } from "../../../plugins/server/mcp/bus/src/index.ts";
-import { listener } from "../../../src/local-http.ts";
 import { BUILD } from "../../../src/version.ts";
+import { listener } from "./listener";
 
 /** The installer and MCP share one guarded port. The stock MCP listener only serves /mcp. */
 export function localHost(

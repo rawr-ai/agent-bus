@@ -401,7 +401,7 @@ try {
     check(
       "relocatedSkillSourceDenied",
       sourceIsolationRefusesRead(repo, deniedSources, [
-        join(clone, "src/skill.ts"),
+        join(clone, "packages/protocol/src/guidance.ts"),
         join(rel, "plugin/skills/agent-bus/SKILL.md"),
       ])
     );

@@ -1,10 +1,12 @@
+import { busSkill, mailGuidance } from "@agent-bus/protocol/guidance";
+import { MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
 import { BunHttpServer } from "@effect/platform-bun";
 import { Effect, Layer } from "effect";
 import { McpProtocol, McpServer } from "effect/ai";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { mailGuidance } from "./mail-guidance.ts";
-import { busSkill } from "./skill.ts";
-import { IDLE_TIMEOUT_SECONDS } from "./timing.ts";
+
+/** The HTTP server's idle timeout, long enough for the longest wait; Bun's default is 10 s. */
+export const IDLE_TIMEOUT_SECONDS = MAX_WAIT_SECONDS + 15;
 
 /**
  * Rejects requests whose Host is not this loopback server, so a web page that

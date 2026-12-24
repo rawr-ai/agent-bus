@@ -9,6 +9,7 @@
     "@habitat-ai/sdk": "0.27.1",
     "effect": "4.2.2",
     "@agent-bus/forwarding": "workspace:*",
+    "@agent-bus/protocol": "workspace:*",
     "@agent-bus/identity": "workspace:*",
     "@agent-bus/watches": "workspace:*"
   }

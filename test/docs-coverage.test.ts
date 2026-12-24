@@ -23,13 +23,14 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { Duration, Effect, Layer, ManagedRuntime } from "effect";
+import { IDLE_TIMEOUT_SECONDS } from "../apps/agent-bus/src/listener.ts";
 import { prepareWatchTool } from "../src/private-web/events.ts";
 import * as timing from "../src/timing.ts";
 import { layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import * as Serve from "./serve.ts";
 
-const Timing = { ...timing, MAX_WAIT_SECONDS, SAVED_QUERY_DEADLINE_SECONDS };
+const Timing = { ...timing, IDLE_TIMEOUT_SECONDS, MAX_WAIT_SECONDS, SAVED_QUERY_DEADLINE_SECONDS };
 const root = resolve(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
 
@@ -739,7 +740,7 @@ describe("delivery.md's timeouts and schedules", () => {
     const named = rows.flatMap(({ names }) => names);
     expect(code.map(([name]) => name).filter((name) => !named.includes(name))).toEqual([]);
     expect(named.filter((name) => !code.some(([exportName]) => exportName === name))).toEqual([]);
-    // A value written in place has no name to check: name it in src/timing.ts.
+    // A value written in place has no name to check: name it at its owner and include it in Timing.
     expect(rows.filter(({ names }) => names.length === 0).map(({ value }) => value)).toEqual([]);
   });
 

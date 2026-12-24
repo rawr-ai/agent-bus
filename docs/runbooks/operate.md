@@ -85,7 +85,7 @@ How to read a log:
 
 ### What the lines of `serve` mean
 
-"Basis" uses the marks' words: **Rehearsed** (produced on a disposable instance), **Checked read-only** (seen in the running bus's log) or **Unverified** (read in `src/local-http.ts`, `services/bus/src/service/modules/wake/model/policy/`, `resources/store/providers/fluree/adapter.ts`, `src/codex.ts` and `src/rollout.ts`, not seen).
+"Basis" uses the marks' words: **Rehearsed** (produced on a disposable instance), **Checked read-only** (seen in the running bus's log) or **Unverified** (read in `apps/agent-bus/src/listener.ts`, `services/bus/src/service/modules/wake/model/policy/`, `resources/store/providers/fluree/adapter.ts`, `src/codex.ts` and `src/rollout.ts`, not seen).
 
 | Line | Means | Needs action? | Basis |
 | --- | --- | --- | --- |

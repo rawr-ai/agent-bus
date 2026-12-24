@@ -7,6 +7,7 @@
     "./carrier": "./src/carrier.ts",
     "./commands": "./src/commands.ts",
     "./errors": "./src/errors.ts",
+    "./guidance": "./src/guidance.ts",
     "./identity": "./src/identity.ts",
     "./limits": "./src/limits.ts",
     "./mailbox": "./src/mailbox.ts",

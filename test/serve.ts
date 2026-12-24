@@ -4,6 +4,7 @@ import { queryPool } from "@agent-bus/coordination/providers/memory/permits";
 import { Ledger, QueryGateway } from "@agent-bus/store/contract";
 import { Effect, Layer } from "effect";
 import { McpServer } from "effect/ai";
+import { listener } from "../apps/agent-bus/src/listener.ts";
 import { BusToolkit } from "../plugins/server/mcp/bus/src/toolkit.ts";
 import { records } from "../services/bus/src/service/db/stores/orientation.ts";
 import { orientationReader } from "../services/bus/src/service/model/policy/index.ts";
@@ -16,7 +17,6 @@ import { membershipOperations } from "../services/bus/src/service/modules/member
 import { messagingOperations } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
 import { orientationOperations } from "../services/bus/src/service/modules/orientation/model/policy/index.ts";
 import { wakeOperations } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
-import { listener } from "../src/local-http.ts";
 import { BusFixture } from "./bus-fixture.ts";
 import { runDeliverer } from "./delivery.ts";
 

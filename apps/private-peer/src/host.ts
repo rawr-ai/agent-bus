@@ -2,13 +2,13 @@ import { forwardingResource } from "@agent-bus/forwarding/runtime";
 import type { Identity } from "@agent-bus/identity/contract";
 import type { OpenIdentity } from "@agent-bus/identity/providers/clerk";
 import { identityResource } from "@agent-bus/identity/runtime";
+import { busSkill } from "@agent-bus/protocol/guidance";
 import type { Watches } from "@agent-bus/watches/contract";
 import { watchesResource } from "@agent-bus/watches/runtime";
 import type { NativeIntegrationHarness } from "@habitat-ai/sdk/runtime/harnesses";
 import type { DirectTool, EventsProgram, StaticSkill } from "mcp-openapi";
 import type { PeerActor } from "../../../src/private-web/identity.ts";
 import { peerTools, wakePort } from "../../../src/private-web/peer.ts";
-import { busSkill } from "../../../src/skill.ts";
 import { harness } from "../runtime/processes";
 
 export interface PeerEvents {
