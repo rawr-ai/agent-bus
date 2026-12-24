@@ -21,7 +21,8 @@ type Proof = {
   readonly commit: string;
   /** Greatest typed subject in the complete windows we can skip. */
   readonly upper: string | undefined;
-  readonly routes: Uint8Array;
+  readonly routes: Uint8Array<ArrayBuffer>;
+  readonly packed: boolean;
   readonly bytes: number;
 };
 
@@ -37,7 +38,19 @@ export const encodeProof = (routing: ReadonlyArray<Route>, budget: number) => {
   return new TextEncoder().encode(`[${parts.join(",")}]`);
 };
 
-const decode = (proof: Proof) => JSON.parse(new TextDecoder().decode(proof.routes)) as Array<Route>;
+// Pack only our own bounded encoding. Both cold admission and a single warm
+// decode stay within the original limit, even for highly repetitive audiences.
+const pack = (raw: Uint8Array<ArrayBuffer>) => {
+  if (raw.byteLength >= 1024) {
+    const compressed = Bun.deflateSync(raw, { level: 1 });
+    if (compressed.byteLength < raw.byteLength) return { routes: compressed, packed: true };
+  }
+  return { routes: raw, packed: false };
+};
+
+const decode = ({ routes, packed }: Proof) =>
+  JSON.parse(new TextDecoder().decode(packed ? Bun.inflateSync(routes) : routes)) as Array<Route>;
+
 /** One serving process, one explicitly unrestricted provider. The address lock serializes
  * updates for each inbox. Everything retained here is lost on restart. */
 export const advancingWakeReader = (
@@ -106,7 +119,7 @@ export const advancingWakeReader = (
         const overhead = Buffer.byteLength(
           JSON.stringify([address, basis, cut.head, commit, upper])
         );
-        const routes = encodeProof(routing, budget - overhead);
+        const raw = encodeProof(routing, budget - overhead);
         if (!(yield* matches(cut, commit))) {
           return yield* new LedgerError({
             message: "The native commit changed or could not be confirmed. Nothing was delivered.",
@@ -114,14 +127,20 @@ export const advancingWakeReader = (
         }
         // No yield between accounting and replacement, including concurrent inboxes.
         forget(address);
-        if (routes !== undefined && routes.byteLength + overhead <= budget) {
+        if (raw !== undefined && raw.byteLength + overhead <= budget) {
+          const { routes, packed } = pack(raw);
           const bytes = routes.byteLength + overhead;
-          while (retained + bytes > budget) {
-            const oldest = proofs.keys().next();
-            if (oldest.done) break;
-            forget(oldest.value);
+          // An ordered sweep just over capacity would otherwise evict every
+          // next inbox before its turn. Only other cuts give way under pressure.
+          if (retained + bytes > budget) {
+            for (const [other, proof] of proofs) {
+              if (proof.commit === commit && proof.head === cut.head) continue;
+              forget(other);
+              if (retained + bytes <= budget) break;
+            }
+            if (retained + bytes > budget) return routing;
           }
-          proofs.set(address, { basis, head: cut.head, commit, upper, routes, bytes });
+          proofs.set(address, { basis, head: cut.head, commit, upper, routes, packed, bytes });
           retained += bytes;
         }
       } else {
