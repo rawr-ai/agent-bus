@@ -1,32 +1,14 @@
-import { Cause, Console, Context, Effect, Exit, Predicate } from "effect";
+import { Cause, Console, Effect, Exit, Predicate } from "effect";
 import type { HttpClientResponse } from "effect/http";
+import { type origins, RequestOrigin } from "../../observation.ts";
 import {
   columns,
   cuts,
   historyKinds,
   makeLongWindow,
   operations,
-  origins,
-  originsV3,
   type Register,
-} from "./fluree-request-window.ts";
-
-export type RequestOrigin = (typeof originsV3)[number];
-
-export const RequestOrigin = Context.Reference<RequestOrigin>("agent-bus/FlureeRequestOrigin", {
-  defaultValue: () => "unclassified",
-});
-
-export const withRequestOrigin = (origin: RequestOrigin) =>
-  Effect.provideService(RequestOrigin, origin);
-
-/** Refine only the dispatch being measured. Direct catalogue callers keep their origin. */
-export const withSearchPhase = (phase: "rank" | "encodings") =>
-  Effect.updateService(
-    RequestOrigin,
-    (origin): RequestOrigin =>
-      origin === "bus_history_text" || origin === "bus_search" ? `${origin}_${phase}` : origin
-  );
+} from "./request-window.ts";
 
 // Project before registration so older profiles keep their exact counters and insertion order.
 const legacyOrigin = (origin: RequestOrigin): (typeof origins)[number] => {

@@ -5,6 +5,8 @@
   "exports": {
     "./contract": "./contract.ts",
     "./mailbox": "./mailbox.ts",
+    "./observation": "./observation.ts",
+    "./providers/fluree/request-summary": "./providers/fluree/request-summary.ts",
     "./runtime": "./runtime.ts",
     "./providers/fluree": "./providers/fluree/index.ts"
   },

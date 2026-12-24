@@ -1,5 +1,5 @@
+import { DeadlineLog } from "@agent-bus/store/observation";
 import { Effect } from "effect";
-import { DeadlineLog } from "../../../../../../src/mailbox-deadline.ts";
 import type { Context } from "../../base";
 
 export const withDeadlineLog = (telemetry: Context["deps"]["telemetry"]) =>

@@ -1,6 +1,6 @@
 import type { ActivityInput, PublishInput } from "@agent-bus/protocol/commands";
+import { withRequestOrigin } from "@agent-bus/store/observation";
 import { Effect } from "effect";
-import { withRequestOrigin } from "../../../../../../../../src/fluree-request-summary.ts";
 import type { makeMessaging } from "./messaging";
 
 export const messagingOperations = (messaging: ReturnType<typeof makeMessaging>) => ({

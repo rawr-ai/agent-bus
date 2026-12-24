@@ -251,7 +251,7 @@ Use a trusted loopback collector. It can see operation timing and failures. Keep
 
 Use this when process CPU or network traffic persists between writes and you need to identify which Agent Bus operations are sending requests. Choose a two-minute window for a short check or a [35-minute window](#count-short-bursts-over-35-minutes) to catch intermittent bursts. Both are off by default.
 
-Before comparing installations, check that the collector recognizes the [request kinds](../../src/fluree-request-window.ts) emitted by both releases. For example, `candidate_events` counts one combined request. Counting it as both a type request and a routing request doubles the dispatch count. *Unverified with a live collector for this request kind.*
+Before comparing installations, check that the collector recognizes the [request kinds](../../resources/store/providers/fluree/request-window.ts) emitted by both releases. For example, `candidate_events` counts one combined request. Counting it as both a type request and a routing request doubles the dispatch count. *Unverified with a live collector for this request kind.*
 
 If separate processes record the beginning and end of a phase on one host, verify that their clocks share an origin. A timer measured from process start cannot order observations across processes. Discard a comparison when the timing checks fail. *Checked read-only 2026-12-16 on a rejected comparison.*
 

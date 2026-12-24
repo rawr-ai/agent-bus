@@ -6,8 +6,8 @@ import type {
   ReadResult,
   WaitInput,
 } from "@agent-bus/protocol/mailbox";
+import { withRequestOrigin } from "@agent-bus/store/observation";
 import { Effect } from "effect";
-import { withRequestOrigin } from "../../../../../../../../src/fluree-request-summary.ts";
 import { inboxResult } from "./read-result";
 import type { makeMailboxReader, ReadOutcome } from "./reader";
 

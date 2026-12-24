@@ -8,8 +8,8 @@ import type {
   Pin,
 } from "@agent-bus/store/contract";
 import type { MailboxAck, MailboxFact, MailboxStart, MailboxState } from "@agent-bus/store/mailbox";
+import { expired } from "@agent-bus/store/observation";
 import { Effect, Option, Schema } from "effect";
-import { expired } from "../../../../../../src/mailbox-deadline.ts";
 import { storable } from "../../model/policy/entry-admission";
 import {
   admitsMailboxStart,

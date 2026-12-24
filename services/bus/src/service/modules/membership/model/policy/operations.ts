@@ -4,8 +4,8 @@ import type {
   OwnedInput,
   TakeoverInput,
 } from "@agent-bus/protocol/commands";
+import { withRequestOrigin } from "@agent-bus/store/observation";
 import { Effect } from "effect";
-import { withRequestOrigin } from "../../../../../../../../src/fluree-request-summary.ts";
 import type { makeMembership } from "./membership";
 import { enrichJoin } from "./orientation";
 

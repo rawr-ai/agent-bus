@@ -155,6 +155,7 @@ try {
   await Bun.write(protocolPath, protocol);
   await expectRun("restored protocol reuses the prior unit result", unitTarget, "hit");
   for (const [label, file] of [
+    ["request origin", "resources/store/observation.ts"],
     ["store contract", "resources/store/contract.ts"],
     ["entry identity", "services/bus/src/service/model/policy/entry-identity.ts"],
   ] as const) {

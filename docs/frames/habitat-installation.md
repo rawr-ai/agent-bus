@@ -12,7 +12,7 @@ from the launcher. It opens a store only when its operation requires one.
 Verification accepts either the paired recovery anchor or an explicit check for
 an unspent first-create reservation. The latter requires no Fluree request.
 
-The [launcher](../../src/operator.ts) uses a saved binding directly. If it is
+The [launcher](../../apps/agent-bus/src/serve.ts) uses a saved binding directly. If it is
 missing, the launcher supplies the intended installation and store to the
 installation profile and invokes the internal admission command. Only this
 profile can complete an interrupted publication or spend a targeted grant.

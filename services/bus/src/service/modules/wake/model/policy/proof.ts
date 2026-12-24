@@ -6,8 +6,8 @@ import {
   type Route,
   type WakeScanInput,
 } from "@agent-bus/store/contract";
+import { expired } from "@agent-bus/store/observation";
 import { Effect } from "effect";
-import { expired } from "../../../../../../../../src/mailbox-deadline.ts";
 import { pairedScan } from "../../../../model/policy";
 import type { MailboxReader } from "../../../../model/policy/mailbox-read.ts";
 import { MAILBOX_WINDOW } from "../../../../model/policy/mailbox-read.ts";

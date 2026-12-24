@@ -5,6 +5,7 @@
   "exports": {
     "./ledger": "./src/ledger.ts",
     "./cli": "./cli.ts",
+    "./serve": "./src/serve.ts",
     "./server": "./server.ts"
   },
   "dependencies": {

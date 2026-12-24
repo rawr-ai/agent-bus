@@ -3,7 +3,7 @@ import type {
   DirectoryUpdate,
   OrientRequest,
 } from "@agent-bus/protocol/orientation";
-import { withRequestOrigin } from "../../../../../../../../src/fluree-request-summary.ts";
+import { withRequestOrigin } from "@agent-bus/store/observation";
 import type { orientationReader } from "../../../../model/policy";
 import type { makeDesignation } from "./designation";
 
