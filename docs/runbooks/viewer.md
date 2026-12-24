@@ -241,7 +241,7 @@ Use the smallest relevant lane during development, then the full uncached check 
    bun --no-env-file run check
    ```
 
-   Expected: all core/storage, viewer, tooling and docs checks run, with no Nx wrapper or cached aggregate. Select the already qualified storage test tool explicitly when the shell has an older binary, as described below. Do not drop storage tests to make a UI loop faster. *Rehearsed 2026-11-01; 430 tests, types, lint and documentation passed, on a branch and on a detached HEAD.*
+   Expected: Habitat verifies the reviewed owners through Nx with caching disabled. The full check also runs the core, storage, viewer, tooling and docs checks. Select the already qualified storage test tool explicitly when the shell has an older binary, as described below. Do not drop storage tests to make a UI loop faster. *Rehearsed 2026-12-24 in a development worktree.*
 
 ## If it fails
 

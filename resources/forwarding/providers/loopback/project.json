@@ -1,5 +1,10 @@
 {
   "name": "provider-forwarding-loopback",
   "projectType": "library",
-  "tags": ["type:provider", "layer:resource-provider", "resource:forwarding", "provider:loopback"]
+  "tags": ["type:provider", "layer:resource-provider", "resource:forwarding", "provider:loopback"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
 }

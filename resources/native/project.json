@@ -1,5 +1,10 @@
 {
   "name": "@agent-bus/native",
   "projectType": "library",
-  "tags": ["type:resource", "layer:resource-contract", "resource:native"]
+  "tags": ["type:resource", "layer:resource-contract", "resource:native"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
 }

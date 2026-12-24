@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+# Nested Git work must discover its own repository.
+unset $(git rev-parse --local-env-vars)
+exec bun run check:workspace

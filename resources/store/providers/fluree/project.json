@@ -1,5 +1,10 @@
 {
   "name": "provider-store-fluree",
   "projectType": "library",
-  "tags": ["type:provider", "layer:resource-provider", "resource:store", "provider:fluree"]
+  "tags": ["type:provider", "layer:resource-provider", "resource:store", "provider:fluree"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
 }

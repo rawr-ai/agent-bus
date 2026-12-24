@@ -1,5 +1,10 @@
 {
   "name": "@agent-bus/app",
   "projectType": "application",
-  "tags": ["type:app", "role:cli"]
+  "tags": ["type:app", "role:cli"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
 }

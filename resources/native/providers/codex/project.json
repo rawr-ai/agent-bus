@@ -1,5 +1,10 @@
 {
   "name": "provider-native-codex",
   "projectType": "library",
-  "tags": ["type:provider", "layer:resource-provider", "resource:native", "provider:codex"]
+  "tags": ["type:provider", "layer:resource-provider", "resource:native", "provider:codex"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
 }

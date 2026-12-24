@@ -14,7 +14,9 @@
       "{workspaceRoot}/scripts/local-tool.ts",
       "{workspaceRoot}/scripts/tool-environment.ts",
       "{workspaceRoot}/scripts/task-identity.ts",
-      { "runtime": "bun --no-env-file scripts/task-identity.ts" }
+      {
+        "runtime": "bun --no-env-file scripts/task-identity.ts"
+      }
     ],
     "ui": [
       "{workspaceRoot}/viewer/src/**/*",
@@ -23,12 +25,52 @@
     ],
     "default": [
       "{projectRoot}/**/*",
-      "!{projectRoot}/dist/**/*",
-      "!{projectRoot}/.nx/**/*",
-      "!{projectRoot}/.repos/**/*",
-      "!{projectRoot}/.agents/**/*",
-      "!{projectRoot}/.fluree/**/*",
+      "!{projectRoot}/dist/**",
+      "!{projectRoot}/coverage/**",
       "toolchain"
+    ],
+    "bunToolchain": [
+      "{workspaceRoot}/package.json",
+      "{workspaceRoot}/bun.lock",
+      "{workspaceRoot}/bunfig.toml"
     ]
+  },
+  "plugins": [
+    "@habitat-ai/cli/nx-plugin",
+    {
+      "plugin": "@nx/eslint/plugin",
+      "options": {
+        "targetName": "check:boundaries"
+      }
+    }
+  ],
+  "targetDefaults": {
+    "check": {
+      "cache": false,
+      "dependsOn": [
+        {
+          "projects": ["habitat"],
+          "target": "lint"
+        },
+        "check:boundaries",
+        "typecheck",
+        "verify",
+        "check:policy",
+        "^check"
+      ],
+      "outputs": []
+    },
+    "check:boundaries": {
+      "inputs": [
+        "...",
+        "{workspaceRoot}/bun.lock",
+        {
+          "env": "NX_CACHE_PROJECT_GRAPH"
+        },
+        {
+          "env": "NX_WORKSPACE_DATA_DIRECTORY"
+        }
+      ]
+    }
   }
 }

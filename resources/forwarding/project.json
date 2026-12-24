@@ -1,5 +1,10 @@
 {
   "name": "@agent-bus/forwarding",
   "projectType": "library",
-  "tags": ["type:resource", "layer:resource-contract", "resource:forwarding"]
+  "tags": ["type:resource", "layer:resource-contract", "resource:forwarding"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
 }

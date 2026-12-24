@@ -1,0 +1,373 @@
+{
+  "schemaVersion": 1,
+  "owners": [
+    {
+      "owner": "@agent-bus/app",
+      "root": "apps/agent-bus",
+      "instance": {
+        "id": "agent-bus",
+        "blueprint": "app",
+        "version": 2,
+        "source": "@habitat-ai/sdk",
+        "sha256": "84fc8c80fa5bad1880e48bcdfc754a3d9d5248e9a7393930b72f469e4306a7e4"
+      }
+    },
+    {
+      "owner": "@agent-bus/bus",
+      "root": "services/bus",
+      "instance": {
+        "id": "@agent-bus/bus",
+        "blueprint": "service",
+        "version": 7,
+        "source": "@habitat-ai/sdk",
+        "sha256": "55fa6583bc0b3625bef6064944605a966b1be3b6f88bbf3ad735ca2d7715cc33"
+      }
+    },
+    {
+      "owner": "@agent-bus/coordination",
+      "root": "resources/coordination",
+      "instance": {
+        "id": "@agent-bus/coordination",
+        "blueprint": "resource",
+        "version": 3,
+        "source": "@habitat-ai/sdk",
+        "sha256": "a243c1c087fb3432086189ac5d1a49f250d6e6c120e210f977380b28fcac0cab"
+      }
+    },
+    {
+      "owner": "@agent-bus/forwarding",
+      "root": "resources/forwarding",
+      "instance": {
+        "id": "@agent-bus/forwarding",
+        "blueprint": "resource",
+        "version": 3,
+        "source": "@habitat-ai/sdk",
+        "sha256": "48ca320ed96b9dc0dad11599c281eb7fa48e5e295929b7200f6c01fec6df41ad"
+      }
+    },
+    {
+      "owner": "@agent-bus/history-contract",
+      "root": "packages/history-contract",
+      "instance": {
+        "id": "@agent-bus/history-contract",
+        "blueprint": "package",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "5e36c642a59840683b0a633069183d3855d4e57471fb2bad49b02e6bbaf9ba43"
+      }
+    },
+    {
+      "owner": "@agent-bus/identity",
+      "root": "resources/identity",
+      "instance": {
+        "id": "@agent-bus/identity",
+        "blueprint": "resource",
+        "version": 3,
+        "source": "@habitat-ai/sdk",
+        "sha256": "b8074c1c7f50836914b6137bb29806f7b1df06210c6c60729e0ef83be54966d4"
+      }
+    },
+    {
+      "owner": "@agent-bus/installation",
+      "root": "services/installation",
+      "instance": {
+        "id": "@agent-bus/installation",
+        "blueprint": "service",
+        "version": 6,
+        "source": "@habitat-ai/sdk",
+        "sha256": "b5522f5b675921a21723afb5c594928dbb6823bf017996de22fb8db427b80b42"
+      }
+    },
+    {
+      "owner": "@agent-bus/installation-files",
+      "root": "resources/installation",
+      "instance": {
+        "id": "@agent-bus/installation-files",
+        "blueprint": "resource",
+        "version": 3,
+        "source": "@habitat-ai/sdk",
+        "sha256": "406da25fa087df614a41bf36a8cead7f95e96f3f6c24c392bde8fde60ef99f4d"
+      }
+    },
+    {
+      "owner": "@agent-bus/native",
+      "root": "resources/native",
+      "instance": {
+        "id": "@agent-bus/native",
+        "blueprint": "resource",
+        "version": 3,
+        "source": "@habitat-ai/sdk",
+        "sha256": "531441b612220ded77dadec247fa43083c562905bc6dd1cd09cdba437add9d36"
+      }
+    },
+    {
+      "owner": "@agent-bus/pages",
+      "root": "resources/pages",
+      "instance": {
+        "id": "@agent-bus/pages",
+        "blueprint": "resource",
+        "version": 3,
+        "source": "@habitat-ai/sdk",
+        "sha256": "bcb905e9c1319885d4e8853f30fd6dc1d278678bc73cfb141fd8bdcdc82b1887"
+      }
+    },
+    {
+      "owner": "@agent-bus/participant",
+      "root": "services/participant",
+      "instance": {
+        "id": "@agent-bus/participant",
+        "blueprint": "service",
+        "version": 6,
+        "source": "@habitat-ai/sdk",
+        "sha256": "e28deccc42cb7a4a5340115ff3d110daf47b0be217361dd1d5c15f03c5393f21"
+      }
+    },
+    {
+      "owner": "@agent-bus/plugin-bus-mcp",
+      "root": "plugins/server/mcp/bus",
+      "instance": {
+        "id": "server.mcp.bus",
+        "blueprint": "plugin",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "cbaa9c4547f08708254f1ab42349d9124e582028a982a7687d2c7892ca5390a1"
+      }
+    },
+    {
+      "owner": "@agent-bus/plugin-installation",
+      "root": "plugins/cli/topics/installation",
+      "instance": {
+        "id": "plugin-installation",
+        "blueprint": "plugin-cli-topic",
+        "version": 2,
+        "source": "@habitat-ai/sdk",
+        "sha256": "a362edcb6042be9615c8db8608ca0a16921679a631e0d86fb494f9085bf162b4"
+      }
+    },
+    {
+      "owner": "@agent-bus/plugin-participant",
+      "root": "plugins/cli/topics/bus",
+      "instance": {
+        "id": "plugin-participant",
+        "blueprint": "plugin-cli-topic",
+        "version": 2,
+        "source": "@habitat-ai/sdk",
+        "sha256": "ffafbe5f62df34319740dd4ed0d0f13d0554e6e3c42c9fc8d38187900b84c189"
+      }
+    },
+    {
+      "owner": "@agent-bus/plugin-reconcile-local",
+      "root": "plugins/server/local/reconcile",
+      "instance": {
+        "id": "server.local.reconcile",
+        "blueprint": "plugin",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "0eed206aed169e4097696e778bf20b15610d8f952178e98a8d3564d8e2618e98"
+      }
+    },
+    {
+      "owner": "@agent-bus/plugin-viewer-server",
+      "root": "plugins/server/internal/viewer",
+      "instance": {
+        "id": "server.internal.viewer",
+        "blueprint": "plugin",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "9381d2956c62185a56e30c377e66d090caceb8fac9c45602175a4e6037775cc4"
+      }
+    },
+    {
+      "owner": "@agent-bus/plugin-viewer-web",
+      "root": "plugins/web/app/viewer",
+      "instance": {
+        "id": "web.app.viewer",
+        "blueprint": "plugin",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "0658132e6d68273a78dc89c09c08408947d5f1e27e2b63d672232db2e4df9358"
+      }
+    },
+    {
+      "owner": "@agent-bus/private-peer",
+      "root": "apps/private-peer",
+      "instance": {
+        "id": "private-peer",
+        "blueprint": "app",
+        "version": 2,
+        "source": "@habitat-ai/sdk",
+        "sha256": "9315de2b77d8ac8047bc0759ca00352f23556d20e724bbb83c7d18f26e638a3d"
+      }
+    },
+    {
+      "owner": "@agent-bus/protocol",
+      "root": "packages/protocol",
+      "instance": {
+        "id": "@agent-bus/protocol",
+        "blueprint": "package",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "d5cc7b6f6b3c75f9a6a66d614305f9c106442b768b1acc47253a543af72ded2a"
+      }
+    },
+    {
+      "owner": "@agent-bus/store",
+      "root": "resources/store",
+      "instance": {
+        "id": "@agent-bus/store",
+        "blueprint": "resource",
+        "version": 3,
+        "source": "@habitat-ai/sdk",
+        "sha256": "b6ad534a4d5570e0908bf43e4bfe1afd302acb90f0a439dcbfbe898b3c7572ae"
+      }
+    },
+    {
+      "owner": "@agent-bus/upstream",
+      "root": "resources/upstream",
+      "instance": {
+        "id": "@agent-bus/upstream",
+        "blueprint": "resource",
+        "version": 3,
+        "source": "@habitat-ai/sdk",
+        "sha256": "769becb4e25da9c3036d170d13bba186955623d4799af6d7494176e809cf5e4b"
+      }
+    },
+    {
+      "owner": "@agent-bus/viewer",
+      "root": "services/viewer",
+      "instance": {
+        "id": "@agent-bus/viewer",
+        "blueprint": "service",
+        "version": 6,
+        "source": "@habitat-ai/sdk",
+        "sha256": "5ea3794df3fbf84d7239ed9a19d7f025e6dd89668b2bb3c4c19a2fb5477ed815"
+      }
+    },
+    {
+      "owner": "@agent-bus/viewer-host",
+      "root": "apps/viewer",
+      "instance": {
+        "id": "viewer",
+        "blueprint": "app",
+        "version": 2,
+        "source": "@habitat-ai/sdk",
+        "sha256": "a29feec5774e708222f0bf3d5040acb2fb40a2a5336e2520a75e75a2f878b8ed"
+      }
+    },
+    {
+      "owner": "@agent-bus/watches",
+      "root": "resources/watches",
+      "instance": {
+        "id": "@agent-bus/watches",
+        "blueprint": "resource",
+        "version": 3,
+        "source": "@habitat-ai/sdk",
+        "sha256": "d96a55d2c4d20e8dbf9bcc4be521fc5926d5f073c1a368ced0ac995912b00e23"
+      }
+    },
+    {
+      "owner": "agent-bus",
+      "root": ".",
+      "overlay": "b52d464739c4ad9e1110b8b50624d935ab6f498b6bf5f91f0b41d11bd2f4c61d"
+    },
+    {
+      "owner": "provider-coordination-memory",
+      "root": "resources/coordination/providers/memory",
+      "instance": {
+        "id": "provider-coordination-memory",
+        "blueprint": "provider",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "1604dedc8fb3b9be6005a3b2e7d61b771be82897818c64ca59904312e394e693"
+      }
+    },
+    {
+      "owner": "provider-forwarding-loopback",
+      "root": "resources/forwarding/providers/loopback",
+      "instance": {
+        "id": "provider-forwarding-loopback",
+        "blueprint": "provider",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "00812ccbf37cd41998500f928fbf8ad583ade679ba33e2db93235383ee77b59a"
+      }
+    },
+    {
+      "owner": "provider-identity-clerk",
+      "root": "resources/identity/providers/clerk",
+      "instance": {
+        "id": "provider-identity-clerk",
+        "blueprint": "provider",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "312d9dba43e32fe8eb82a765bbbd6fff759e6d5f9bca44b4058002076796f3a7"
+      }
+    },
+    {
+      "owner": "provider-installation-files",
+      "root": "resources/installation/providers/files",
+      "instance": {
+        "id": "provider-installation-files",
+        "blueprint": "provider",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "5f1c0ef1fcdb3f27b15c41e2fe8f2d474f7151eaff2087bce0bd3b8bb9ae88d7"
+      }
+    },
+    {
+      "owner": "provider-native-codex",
+      "root": "resources/native/providers/codex",
+      "instance": {
+        "id": "provider-native-codex",
+        "blueprint": "provider",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "db680fb7ee05db2b90ea57dbaceb1ce29f458d06d4947c89b2e02e13b7914995"
+      }
+    },
+    {
+      "owner": "provider-pages-loopback",
+      "root": "resources/pages/providers/loopback",
+      "instance": {
+        "id": "provider-pages-loopback",
+        "blueprint": "provider",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "1da5c95ac4fa2f8ea4930e08f85f4eb62e7cc3e82482c1f86ac4e53549a20c61"
+      }
+    },
+    {
+      "owner": "provider-store-fluree",
+      "root": "resources/store/providers/fluree",
+      "instance": {
+        "id": "provider-store-fluree",
+        "blueprint": "provider",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "8e5fb0822e9c9087b4a033be15e1ee1ca7b26121562345d3074117de4eda131e"
+      }
+    },
+    {
+      "owner": "provider-upstream-loopback",
+      "root": "resources/upstream/providers/loopback",
+      "instance": {
+        "id": "provider-upstream-loopback",
+        "blueprint": "provider",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "f73d0f0e046f5753a6e02025d87dfec4069d14ef91b7e11c7275a0f8df6bd0ea"
+      }
+    },
+    {
+      "owner": "provider-watches-sqlite",
+      "root": "resources/watches/providers/sqlite",
+      "instance": {
+        "id": "provider-watches-sqlite",
+        "blueprint": "provider",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "6bde5b712e1e565bf254566c13c6eb04ad1b082042b0de8bc86a6657ce3c8768"
+      }
+    }
+  ]
+}

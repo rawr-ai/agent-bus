@@ -1,5 +1,10 @@
 {
   "name": "@agent-bus/coordination",
   "projectType": "library",
-  "tags": ["type:resource", "layer:resource-contract", "resource:coordination"]
+  "tags": ["type:resource", "layer:resource-contract", "resource:coordination"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
 }

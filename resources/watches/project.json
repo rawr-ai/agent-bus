@@ -1,5 +1,10 @@
 {
   "name": "@agent-bus/watches",
   "projectType": "library",
-  "tags": ["type:resource", "layer:resource-contract", "resource:watches"]
+  "tags": ["type:resource", "layer:resource-contract", "resource:watches"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
 }

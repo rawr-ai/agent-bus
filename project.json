@@ -3,6 +3,11 @@
   "name": "agent-bus",
   "root": ".",
   "targets": {
+    "check": { "executor": "nx:noop" },
+    "check:boundaries": {
+      "cache": false,
+      "options": { "command": "eslint ." }
+    },
     "typecheck": {
       "executor": "nx:run-commands",
       "cache": true,
@@ -21,6 +26,7 @@
         "{workspaceRoot}/scripts/**/*.ts",
         "{workspaceRoot}/viewer/**/*.ts",
         "{workspaceRoot}/viewer/**/*.tsx",
+        "{workspaceRoot}/stories/**/*.ts",
         "{workspaceRoot}/stories/**/*.tsx",
         "{workspaceRoot}/.storybook/**/*.ts",
         "{workspaceRoot}/.storybook/**/*.tsx"
