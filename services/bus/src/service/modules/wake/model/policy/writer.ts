@@ -1,5 +1,5 @@
 import type { CodexConnections } from "@agent-bus/native/contract";
-import type { Ledger } from "../../../../../../../../src/Ledger.ts";
+import type { Ledger } from "@agent-bus/store/contract";
 import type { makeMailboxAccess, Ownership, WakeAccess } from "../../../../model/policy";
 import { deliverOnce, type Holds } from "./codex";
 import { makeDelivery } from "./delivery";

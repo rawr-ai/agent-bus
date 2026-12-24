@@ -1,11 +1,12 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
-import type { ActivitySource, GuardedSource, Pin } from "@agent-bus/store/contract";
+import type {
+  ActivitySource,
+  GuardedSource,
+  Ledger,
+  Pin,
+  PresenceRead,
+} from "@agent-bus/store/contract";
 import { Effect, Latch, Option } from "effect";
-import {
-  type Ledger,
-  NativePresenceRead,
-  type PresenceRead,
-} from "../../../../../../src/Ledger.ts";
 import {
   directAt,
   type LocatedPresence,
@@ -18,6 +19,7 @@ import {
   orderedActivity,
   unchangedActivity,
 } from "../../model/policy/native-activity";
+import { NativePresenceRead } from "../../model/policy/native-activity.ts";
 import type { Transition } from "./ownership";
 
 const iri = (value: string) => ({ "@type": "@id", "@value": value });

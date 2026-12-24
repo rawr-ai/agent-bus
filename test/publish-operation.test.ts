@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_ENTRY_CARRIER_BYTES } from "@agent-bus/protocol/limits";
 import { Message } from "@agent-bus/protocol/messages";
+import { type Admission, type EntryRead, Ledger } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Deferred, Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -26,7 +27,6 @@ import {
   readableEntry,
   storedReadBytes,
 } from "../services/bus/src/service/modules/messaging/model/policy/stored-entry.ts";
-import { type Admission, type EntryRead, Ledger } from "../src/Ledger.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { takeMail } from "./mailbox-reader.ts";

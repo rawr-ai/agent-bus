@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { Ledger } from "@agent-bus/store/contract";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
-import { Ledger } from "../src/Ledger.ts";
 import { busOn, flureeStore, freshFluree, sid } from "./activity-support.ts";
 import * as Serve from "./serve.ts";
 

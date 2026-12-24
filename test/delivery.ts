@@ -1,3 +1,4 @@
+import { Ledger } from "@agent-bus/store/contract";
 import { Effect, Stream } from "effect";
 import type { Native } from "../resources/native/contract.ts";
 import {
@@ -6,7 +7,6 @@ import {
 } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
 import { codexConnections } from "../src/codex.ts";
 import { RequestOrigin } from "../src/fluree-request-summary.ts";
-import { Ledger } from "../src/Ledger.ts";
 import { readEligibility } from "../src/rollout.ts";
 import { BusFixture } from "./bus-fixture.ts";
 

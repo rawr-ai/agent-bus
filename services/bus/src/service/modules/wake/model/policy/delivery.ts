@@ -1,14 +1,14 @@
 import { type LedgerError } from "@agent-bus/protocol/errors";
 import { type Message } from "@agent-bus/protocol/messages";
-import type { Pin } from "@agent-bus/store/contract";
+import type { Ledger, Pin } from "@agent-bus/store/contract";
 import { Effect } from "effect";
-import { type Ledger, NativePresenceRead } from "../../../../../../../../src/Ledger.ts";
 import type { makeMailboxAccess, WakeAccess } from "../../../../model/policy";
 import {
   hintBasis,
   type MailboxBasis,
   type MailboxReader,
 } from "../../../../model/policy/mailbox-read.ts";
+import { NativePresenceRead } from "../../../../model/policy/native-activity.ts";
 import { latestPresences, type Subscriber } from "../../../../model/policy/subscriptions";
 import { advancingWakeReader, encodeProof } from "./proof";
 

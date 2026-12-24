@@ -16,7 +16,7 @@ import { Joined, Left, OwnedAddresses, Published } from "@agent-bus/protocol/com
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
 import { Messages } from "@agent-bus/protocol/participant";
-import { QueryGateway } from "@agent-bus/store/contract";
+import { Ledger, QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Clock, Deferred, Duration, Effect, Fiber, Layer, Logger, Option, Schema } from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
@@ -41,7 +41,6 @@ import {
 import { claudeWake, formatWake } from "../src/claude.ts";
 import * as Client from "../src/client.ts";
 import { appServerQueue, daemonBorrower, startDaemon } from "../src/codex.ts";
-import * as Ledger from "../src/Ledger.ts";
 import {
   eligibility,
   latestSettings,
@@ -64,7 +63,7 @@ import { spawnSupervised } from "./supervised.ts";
 const tempDir = () => mkdtempSync(join(tmpdir(), "agent-bus-test-"));
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 
-const busOn = (ledger: Layer.Layer<Ledger.Ledger | QueryGateway, unknown, never>) =>
+const busOn = (ledger: Layer.Layer<Ledger | QueryGateway, unknown, never>) =>
   layerBus("test-installation").pipe(Layer.provideMerge(ledger));
 
 const jsonl = () => {
@@ -126,7 +125,7 @@ const sid = (address: string) => `session:${address}`;
 const bodies = (messages: ReadonlyArray<{ readonly body: string }>) => messages.map((m) => m.body);
 
 for (const backend of backends) {
-  const run = async <A, E>(effect: Effect.Effect<A, E, BusFixture | Ledger.Ledger>) =>
+  const run = async <A, E>(effect: Effect.Effect<A, E, BusFixture | Ledger>) =>
     Effect.runPromise(Effect.provide(effect, (await backend.make()).layer));
 
   describe(`delivery (${backend.name})`, () => {
@@ -185,7 +184,7 @@ for (const backend of backends) {
       run(
         Effect.gen(function* () {
           const bus = yield* BusFixture;
-          const ledger = yield* Ledger.Ledger;
+          const ledger = yield* Ledger;
           const joining = {
             address: "claude/subscriber",
             runtime: "claude" as const,
@@ -223,7 +222,7 @@ for (const backend of backends) {
       run(
         Effect.gen(function* () {
           const bus = yield* BusFixture;
-          const ledger = yield* Ledger.Ledger;
+          const ledger = yield* Ledger;
           const joining = {
             address: "claude/subscriber",
             runtime: "claude" as const,
@@ -268,7 +267,7 @@ for (const backend of backends) {
       run(
         Effect.gen(function* () {
           const bus = yield* BusFixture;
-          const ledger = yield* Ledger.Ledger;
+          const ledger = yield* Ledger;
           const joining = {
             address: "codex/associated",
             runtime: "codex" as const,
@@ -349,7 +348,7 @@ for (const backend of backends) {
       run(
         Effect.gen(function* () {
           const bus = yield* BusFixture;
-          const ledger = yield* Ledger.Ledger;
+          const ledger = yield* Ledger;
           const joining = {
             address: `other/${"a".repeat(507)}`,
             runtime: "other" as const,
@@ -374,7 +373,7 @@ for (const backend of backends) {
       run(
         Effect.gen(function* () {
           const bus = yield* BusFixture;
-          const ledger = yield* Ledger.Ledger;
+          const ledger = yield* Ledger;
           const topics = ["x".repeat(66_000)];
           const legacy = {
             address: "other/large-topics",
@@ -399,7 +398,7 @@ for (const backend of backends) {
       run(
         Effect.gen(function* () {
           const bus = yield* BusFixture;
-          const ledger = yield* Ledger.Ledger;
+          const ledger = yield* Ledger;
           const joining = {
             address: "claude/subscriber",
             runtime: "claude" as const,
@@ -679,7 +678,7 @@ for (const backend of backends) {
         expect(message.origin).toEqual(
           new Origin({ host: hostname(), cwd: repo, repo, branch: "fixture/current" })
         );
-        const ledger = yield* Ledger.Ledger;
+        const ledger = yield* Ledger;
         const stored = (yield* ledger.read(0)).entries.at(-1)?.message;
         expect(stored?.origin).toEqual(message.origin);
 
@@ -813,7 +812,7 @@ describe("fluree ledger", () => {
     Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
-          const ledger = yield* Ledger.Ledger;
+          const ledger = yield* Ledger;
           expect(ledger.instance).toStartWith("bag");
         }),
         (await fluree()).layer
@@ -824,7 +823,7 @@ describe("fluree ledger", () => {
     Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
-          const ledger = yield* Ledger.Ledger;
+          const ledger = yield* Ledger;
           const head = yield* ledger.end;
           const error = yield* Effect.flip(ledger.read(head + 5));
           expect(error.message).toContain("ahead of");
@@ -1186,7 +1185,7 @@ describe("codex delivery", () => {
           return yield* bus.deliverWake(address, post, options);
         }),
     };
-    const sweep = (hints: NonNullable<Ledger.Ledger["Service"]["recentRecipients"]>) =>
+    const sweep = (hints: NonNullable<Ledger["Service"]["recentRecipients"]>) =>
       deliverOnce(openQueue, daemon, holds, hints).pipe(
         Effect.provideService(BusFixture, observed)
       );
@@ -3491,7 +3490,7 @@ describe("one address at a time", () => {
       Effect.provide(
         Effect.gen(function* () {
           const bus = yield* BusFixture;
-          const ledger = yield* Ledger.Ledger;
+          const ledger = yield* Ledger;
           yield* bus.join({
             address: "codex/a",
             runtime: "codex",
@@ -3593,7 +3592,7 @@ describe("one address at a time", () => {
       Effect.provide(
         Effect.gen(function* () {
           const bus = yield* BusFixture;
-          const ledger = yield* Ledger.Ledger;
+          const ledger = yield* Ledger;
           let nudged = 0;
           const nudge = () =>
             Effect.sync(() => {
@@ -3649,7 +3648,7 @@ describe("one address at a time", () => {
 
 describe("one session per address", () => {
   const cwd = process.cwd();
-  const run = <A, E>(effect: Effect.Effect<A, E, BusFixture | Ledger.Ledger>) =>
+  const run = <A, E>(effect: Effect.Effect<A, E, BusFixture | Ledger>) =>
     Effect.runPromise(Effect.provide(effect, jsonl().layer));
 
   /**
@@ -3663,7 +3662,7 @@ describe("one session per address", () => {
   ) =>
     Effect.gen(function* () {
       const bus = yield* BusFixture;
-      const ledger = yield* Ledger.Ledger;
+      const ledger = yield* Ledger;
       const snapshot = Effect.all({
         end: ledger.end,
         peers: bus.peers,
@@ -3708,7 +3707,7 @@ describe("one session per address", () => {
         origin: new Origin({ host: hostname(), cwd }),
         presence: new Presence({ runtime: "claude", status: "joined", topics: [], ...presence }),
       });
-      yield* (yield* Ledger.Ledger).append(message);
+      yield* (yield* Ledger).append(message);
       return message.id;
     });
 
@@ -4108,7 +4107,7 @@ describe("one session per address", () => {
         yield* Fiber.join(fiber);
         yield* Fiber.join(takeover);
         expect((yield* Fiber.join(send))._tag).toBe("NotOwner");
-        const ledger = yield* Ledger.Ledger;
+        const ledger = yield* Ledger;
         const sent = (yield* ledger.read(0)).entries.map((entry) => entry.message.body);
         expect(sent).not.toContain("late");
       })
@@ -4237,9 +4236,8 @@ describe("one session per address", () => {
 });
 
 describe("claude wake", () => {
-  const run = <A, E>(
-    effect: Effect.Effect<A, E, BusFixture | Ledger.Ledger | QueryGateway>
-  ): Promise<A> => Effect.runPromise(Effect.provide(effect, jsonl().layer));
+  const run = <A, E>(effect: Effect.Effect<A, E, BusFixture | Ledger | QueryGateway>): Promise<A> =>
+    Effect.runPromise(Effect.provide(effect, jsonl().layer));
   const a = sid("claude/a");
   const joinBoth = (bus: BusFixture["Service"]) =>
     Effect.gen(function* () {
@@ -4298,11 +4296,11 @@ describe("claude wake", () => {
     return run(
       Effect.gen(function* () {
         const bus = yield* BusFixture;
-        const ledger = yield* Ledger.Ledger;
+        const ledger = yield* Ledger;
         const gateway = yield* QueryGateway;
         const environment = Layer.mergeAll(
           Layer.succeed(BusFixture)(bus),
-          Layer.succeed(Ledger.Ledger)(ledger),
+          Layer.succeed(Ledger)(ledger),
           Layer.succeed(QueryGateway)(gateway)
         );
         const http = Serve.layerHttp({ port, version: "test" }).pipe(Layer.provide(environment));
@@ -4503,7 +4501,7 @@ describe("claude wake", () => {
     run(
       Effect.gen(function* () {
         const bus = yield* BusFixture;
-        const ledger = yield* Ledger.Ledger;
+        const ledger = yield* Ledger;
         yield* joinBoth(bus);
         yield* send(bus, "kept");
         expect((yield* soon(bus, a)).addresses).toEqual(["claude/a"]);
@@ -4522,7 +4520,7 @@ describe("claude wake", () => {
     run(
       Effect.gen(function* () {
         const bus = yield* BusFixture;
-        const ledger = yield* Ledger.Ledger;
+        const ledger = yield* Ledger;
         yield* joinBoth(bus);
         // The same session holding an address joined on another machine, and a Codex one.
         for (const [address, runtime, installation] of [
@@ -4677,10 +4675,10 @@ describe("claude wake", () => {
     const dir = tempDir();
     const planned: Array<"read" | "fail" | Deferred.Deferred<void>> = [];
     const ledger = Layer.effect(
-      Ledger.Ledger,
+      Ledger,
       Effect.gen(function* () {
-        const inner = yield* Ledger.Ledger;
-        return Ledger.Ledger.of({
+        const inner = yield* Ledger;
+        return Ledger.of({
           ...inner,
           readAt: (from, cut) =>
             Effect.suspend(() => {

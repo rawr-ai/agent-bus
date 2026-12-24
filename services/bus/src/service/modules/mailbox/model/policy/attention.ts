@@ -2,12 +2,17 @@ import { carrierBytes } from "@agent-bus/protocol/carrier";
 import { InvalidQuery, LedgerError } from "@agent-bus/protocol/errors";
 import { ATTENTION_BYTES, ATTENTION_ITEMS } from "@agent-bus/protocol/mailbox";
 import { type Message } from "@agent-bus/protocol/messages";
-import type { Pin, Route } from "@agent-bus/store/contract";
-import { HISTORY_DEADLINE } from "@agent-bus/store/contract";
+import {
+  type Entry,
+  HISTORY_DEADLINE,
+  type LocatedSlice,
+  type Pin,
+  type Route,
+} from "@agent-bus/store/contract";
 import { Effect } from "effect";
-import { type Entry, type LocatedSlice, messageIri } from "../../../../../../../../src/Ledger.ts";
 import { expired } from "../../../../../../../../src/mailbox-deadline.ts";
 import { pairedScan } from "../../../../model/policy";
+import { messageIri } from "../../../../model/policy/entry-identity.ts";
 import {
   incompleteMailbox,
   type MailboxReader,

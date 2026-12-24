@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Schema } from "effect";
 import { canonicalJson } from "../services/bus/src/service/model/policy/canonical.ts";
+import { messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
 import { OrientationIntent } from "../services/bus/src/service/model/policy/orientation-records.ts";
 import {
   revisionIri,
@@ -11,7 +12,6 @@ import {
   bulletinIntent,
   directoryIntent,
 } from "../services/bus/src/service/modules/orientation/model/policy/intent.ts";
-import { messageIri } from "../src/Ledger.ts";
 
 test("intent constructors preserve handwritten canonical witness bytes", () => {
   const directory = directoryIntent({

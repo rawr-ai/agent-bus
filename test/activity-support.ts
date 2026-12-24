@@ -21,14 +21,13 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
-import type { QueryGateway } from "@agent-bus/store/contract";
+import { Ledger, type QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { CodexError, type Daemon, type Queue, type Queued } from "../resources/native/contract.ts";
 import type { OrientationRecords } from "../services/bus/src/service/model/policy/orientation-store";
 import { BUS } from "../services/bus/src/service/model/policy/sparql.ts";
-import * as Ledger from "../src/Ledger.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { flureeServer, ledgerOn } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
@@ -43,8 +42,8 @@ export const uuid = () => Bun.randomUUIDv7();
 export const bodies = (messages: ReadonlyArray<{ readonly body: string }>) =>
   messages.map((message) => message.body);
 
-export type Services = BusFixture | Ledger.Ledger | QueryGateway | OrientationRecords;
-type Store = Layer.Layer<Ledger.Ledger | QueryGateway, unknown, never>;
+export type Services = BusFixture | Ledger | QueryGateway | OrientationRecords;
+type Store = Layer.Layer<Ledger | QueryGateway, unknown, never>;
 
 export interface FlureeConfig {
   readonly url: string;
@@ -189,7 +188,7 @@ export const rung = (target: string, sender: string, fresh = false) =>
   });
 
 /** The ledger's head position: commit t on Fluree, bytes on JSONL. Unchanged means nothing was written. */
-export const end = Effect.flatMap(Ledger.Ledger, (ledger) => ledger.end);
+export const end = Effect.flatMap(Ledger, (ledger) => ledger.end);
 
 // ---- Codex doubles -----------------------------------------------------------------------------
 

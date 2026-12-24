@@ -1,5 +1,5 @@
+import { Ledger } from "@agent-bus/store/contract";
 import { Effect, Option } from "effect";
-import { Ledger } from "../src/Ledger.ts";
 
 export const mailboxPosition = (address: string) =>
   Effect.gen(function* () {

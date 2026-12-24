@@ -1,15 +1,19 @@
 import { expect, test } from "bun:test";
 import { layerFluree } from "@agent-bus/app/ledger";
-import type { Logged } from "@agent-bus/store/contract";
+import { Ledger, type Logged } from "@agent-bus/store/contract";
 import { Effect, Exit, Layer, ManagedRuntime, Scheduler } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { commandIri, messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
+import {
+  mailboxIri,
+  mailboxReceiptIri,
+} from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import {
   datedPresences,
+  NativePresenceRead,
   orderedActivity,
   unchangedActivity,
 } from "../services/bus/src/service/model/policy/native-activity.ts";
-import { commandIri, Ledger, messageIri, NativePresenceRead } from "../src/Ledger.ts";
-import { mailboxIri, mailboxReceiptIri } from "../src/mailbox-model.ts";
 
 const id = (i: number) => `01a271d9-5c00-7000-8000-${i.toString().padStart(12, "0")}`;
 const subject = messageIri(id(1));

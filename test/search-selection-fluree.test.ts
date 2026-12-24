@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, MessageJson, Origin } from "@agent-bus/protocol/messages";
-import { QueryGateway } from "@agent-bus/store/contract";
+import { Ledger, QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -15,7 +15,6 @@ import {
   RankedSelections,
   make as selectionStore,
 } from "../services/bus/src/service/model/policy/ranked-selections.ts";
-import { Ledger } from "../src/Ledger.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);

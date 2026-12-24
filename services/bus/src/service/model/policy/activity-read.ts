@@ -1,9 +1,8 @@
 import { type ActivityReason, type MuteScope } from "@agent-bus/protocol/activity";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { type Message, MessageJson } from "@agent-bus/protocol/messages";
-import { type DirectScan, type Logged, type QueryGateway } from "@agent-bus/store/contract";
+import type { DirectScan, Logged, QueryGateway } from "@agent-bus/store/contract";
 import { Effect, Option, Schema } from "effect";
-import { COMMAND_PREFIX, messageIri } from "../../../../../../src/Ledger.ts";
 import {
   type Activity,
   AddressCommandJson,
@@ -12,6 +11,7 @@ import {
   needsScan,
   qualifies,
 } from "./activity";
+import { COMMAND_PREFIX, messageIri } from "./entry-identity.ts";
 import { assertionAt, type EntryPage, entryRowsAt, validEntryPage } from "./query-page";
 
 /**

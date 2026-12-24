@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { Ledger } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Cause, Context, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Stream } from "effect";
-import { Ledger } from "../src/Ledger.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 

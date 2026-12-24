@@ -17,16 +17,16 @@ import {
 import { MAX_INDEXED_FIELD_BYTES, MAX_ORIGIN_CWD_BYTES } from "@agent-bus/protocol/limits";
 import { Message, type Origin, Presence } from "@agent-bus/protocol/messages";
 import { MAX_ENVELOPE_BYTES } from "@agent-bus/protocol/query";
+import type { Ledger } from "@agent-bus/store/contract";
+import type { MailboxStart } from "@agent-bus/store/mailbox";
 import { Effect, Schema } from "effect";
-import type { Ledger } from "../../../../../../../../src/Ledger.ts";
-import {
-  canStartVacancy,
-  type MailboxStart,
-  mailboxInstallationRef,
-  mailboxPresenceRef,
-} from "../../../../../../../../src/mailbox-model.ts";
 import type { Ownership } from "../../../../model/policy";
 import { indexable } from "../../../../model/policy/entry-admission";
+import {
+  canStartVacancy,
+  mailboxInstallationRef,
+  mailboxPresenceRef,
+} from "../../../../model/policy/mailbox-record.ts";
 import {
   latestPresences,
   MAX_ASSOCIATED_ADDRESS_BYTES,

@@ -1,4 +1,10 @@
-import type { QueryGateway } from "@agent-bus/store/contract";
+import {
+  Ledger,
+  type MailboxReceiptRead,
+  type PresenceRead,
+  type QueryGateway,
+} from "@agent-bus/store/contract";
+import type { MailboxFact, MailboxState } from "@agent-bus/store/mailbox";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Deferred, Effect, Layer, ManagedRuntime, type Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -8,8 +14,6 @@ import {
   type ReadInput,
   type WaitInput,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import { Ledger, type MailboxReceiptRead, type PresenceRead } from "../src/Ledger.ts";
-import type { MailboxFact, MailboxState } from "../src/mailbox-model.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 
 export const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);

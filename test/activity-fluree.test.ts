@@ -8,7 +8,7 @@ import { describe, expect, test } from "bun:test";
 import { hostname } from "node:os";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
-import { QueryGateway } from "@agent-bus/store/contract";
+import { Ledger, QueryGateway } from "@agent-bus/store/contract";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -19,9 +19,8 @@ import {
   orientationAssociations,
   peers,
 } from "../services/bus/src/service/model/policy/catalogue.ts";
+import { messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
 import { scopeIri } from "../services/bus/src/service/model/policy/orientation-store.ts";
-import * as Ledger from "../src/Ledger.ts";
-import { messageIri } from "../src/Ledger.ts";
 import {
   act,
   type Serve as BusServe,
@@ -846,7 +845,7 @@ describe("legacy readers and rollback", () => {
         const run = await runOf(a, x);
         const legacyPresence = (presence: Presence) =>
           a.run(
-            Effect.flatMap(Ledger.Ledger, (ledger) =>
+            Effect.flatMap(Ledger, (ledger) =>
               ledger.append(
                 new Message({
                   id: uuid(),
@@ -953,7 +952,7 @@ describe("a damaged standing fails the read", () => {
   const positionOf = (serve: BusServe, address: string) =>
     serve.run(
       Effect.gen(function* () {
-        const ledger = yield* Ledger.Ledger;
+        const ledger = yield* Ledger;
         const pin = yield* Effect.flatMap(QueryGateway, (gateway) => gateway.pin);
         return yield* ledger.mailboxAt(address, pin);
       }).pipe(
@@ -1311,7 +1310,7 @@ describe("a damaged standing fails the read", () => {
         const a = await open(track, config);
         await a.run(joinAs(x));
         const presences = (at?: number) =>
-          a.run(Effect.flatMap(Ledger.Ledger, (ledger) => ledger.presenceAt(at)));
+          a.run(Effect.flatMap(Ledger, (ledger) => ledger.presenceAt(at)));
         const { cut } = await presences();
         const { "bus:id": _, ...record } = successorRecord();
         await insertRaw(config, record);
@@ -1332,7 +1331,7 @@ describe("a damaged standing fails the read", () => {
         });
         // The record carries x's sender and an entry after the basis, so the guard refuses.
         const admission = await a.run(
-          Effect.flatMap(Ledger.Ledger, (ledger) => ledger.admit(attempt, cut))
+          Effect.flatMap(Ledger, (ledger) => ledger.admit(attempt, cut))
         );
         expect(admission.status).toBe("REFUSED");
         if (admission.status !== "REFUSED") return;
@@ -1840,7 +1839,7 @@ describe("restart and store pins", () => {
         expect(expected.rows).toEqual([{ "?id": message.id, "?t": cut }]);
         for (const address of message.to) {
           const scan = await serve.run(
-            Effect.flatMap(Ledger.Ledger, (ledger) => ledger.direct(address, after, cut))
+            Effect.flatMap(Ledger, (ledger) => ledger.direct(address, after, cut))
           );
           expect(scan).toEqual({
             found: { t: cut, ts: message.ts },
@@ -1870,7 +1869,7 @@ describe("restart and store pins", () => {
         const head = await a.run(end);
         const written = await a.run(
           Effect.gen(function* () {
-            const ledger = yield* Ledger.Ledger;
+            const ledger = yield* Ledger;
             yield* ledger.append(message);
             return (yield* ledger.read(head)).entries.find(
               (entry) => entry.message.id === message.id

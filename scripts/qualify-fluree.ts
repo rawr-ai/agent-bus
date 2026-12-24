@@ -35,7 +35,7 @@
  */
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
-import type { FlureeConfig, QueryGateway } from "@agent-bus/store/contract";
+import { type FlureeConfig, Ledger, type QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Fiber, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -45,7 +45,6 @@ import { storable } from "../services/bus/src/service/model/policy/entry-admissi
 import { incompleteMailbox } from "../services/bus/src/service/model/policy/mailbox-read.ts";
 import * as Selections from "../services/bus/src/service/model/policy/ranked-selections.ts";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import { Ledger } from "../src/Ledger.ts";
 import { BusFixture, layerBus } from "../test/bus-fixture.ts";
 import { type Boundary, boundary, type Forwarded } from "../test/fluree-boundary.ts";
 import { startFileFlureeServer } from "../test/fluree-file-server.ts";

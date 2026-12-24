@@ -1,6 +1,5 @@
-import type { Pin } from "@agent-bus/store/contract";
+import type { Entry, Ledger, Pin } from "@agent-bus/store/contract";
 import { Effect } from "effect";
-import type { Entry, Ledger } from "../../../../../../../../src/Ledger.ts";
 import { incompleteMailbox, readMailboxSlice } from "../../../../model/policy/mailbox-read.ts";
 import type { Subscriber } from "../../../../model/policy/subscriptions";
 

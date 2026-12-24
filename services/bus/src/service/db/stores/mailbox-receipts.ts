@@ -1,25 +1,27 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { type Message, MessageJson } from "@agent-bus/protocol/messages";
-import type { GuardedSource, Pin } from "@agent-bus/store/contract";
+import type {
+  Admission,
+  GuardedSource,
+  MailboxReceiptRead,
+  MailboxWrite,
+  Pin,
+} from "@agent-bus/store/contract";
+import type { MailboxAck, MailboxFact, MailboxStart, MailboxState } from "@agent-bus/store/mailbox";
 import { Effect, Option, Schema } from "effect";
-import type { Admission, MailboxReceiptRead, MailboxWrite } from "../../../../../../src/Ledger.ts";
 import { expired } from "../../../../../../src/mailbox-deadline.ts";
+import { storable } from "../../model/policy/entry-admission";
 import {
   admitsMailboxStart,
   decodeMailboxFact,
   encodeMailboxFact,
-  type MailboxAck,
-  type MailboxFact,
   MailboxRecord as MailboxRecordSchema,
-  type MailboxStart,
-  type MailboxState,
   mailboxFactOf,
   mailboxIntentMatches,
   mailboxIri,
   mailboxReceiptIri,
   validMailboxFactAt,
-} from "../../../../../../src/mailbox-model.ts";
-import { storable } from "../../model/policy/entry-admission";
+} from "../../model/policy/mailbox-record.ts";
 import { toGuardedNode } from "./message-entry";
 import { type Ownership, predecessor, successor, vacantSuccessor } from "./ownership";
 

@@ -7,9 +7,8 @@ import {
 } from "@agent-bus/protocol/activity";
 import { InvalidQuery, NotJoined, NotOwner } from "@agent-bus/protocol/errors";
 import { validSession } from "@agent-bus/protocol/identity";
-import type { Pin } from "@agent-bus/store/contract";
+import type { CommandRead, Ledger, Pin } from "@agent-bus/store/contract";
 import { Effect, Option, Schema } from "effect";
-import type { CommandRead, Ledger } from "../../../../../../../../src/Ledger.ts";
 import type { Ownership } from "../../../../model/policy";
 import {
   type Activity,

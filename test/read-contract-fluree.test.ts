@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { MIN_READ_RESULT_BYTES, ReadResult } from "@agent-bus/protocol/mailbox";
 import { Message, Origin } from "@agent-bus/protocol/messages";
+import { Ledger } from "@agent-bus/store/contract";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
@@ -19,7 +20,6 @@ import {
   type AckInput,
   type ReadOutcome,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import { Ledger } from "../src/Ledger.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import {
   ack,

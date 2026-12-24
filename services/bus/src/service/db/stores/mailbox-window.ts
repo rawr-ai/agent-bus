@@ -1,8 +1,9 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { type Message } from "@agent-bus/protocol/messages";
+import type { LocatedSlice } from "@agent-bus/store/contract";
 import { Effect, Schema } from "effect";
-import { type LocatedSlice, messageIri } from "../../../../../../src/Ledger.ts";
 import type { LocatedPresence } from "../../model/policy/activity-read";
+import { messageIri } from "../../model/policy/entry-identity.ts";
 import { assertions } from "./mailbox-projections";
 
 type IO<A> = Effect.Effect<A, LedgerError>;

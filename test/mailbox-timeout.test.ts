@@ -6,8 +6,12 @@ import {
   makeMailboxReceipts,
   type ReceiptSource,
 } from "../services/bus/src/service/db/stores/mailbox-receipts.ts";
-import { messageIri } from "../src/Ledger.ts";
-import { encodeMailboxFact, mailboxFactOf, mailboxReceiptIri } from "../src/mailbox-model.ts";
+import { messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
+import {
+  encodeMailboxFact,
+  mailboxFactOf,
+  mailboxReceiptIri,
+} from "../services/bus/src/service/model/policy/mailbox-record.ts";
 
 const cut = { head: 1, incarnation: "fixture" };
 const transport = (): ReceiptSource => ({

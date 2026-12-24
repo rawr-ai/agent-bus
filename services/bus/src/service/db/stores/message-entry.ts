@@ -1,8 +1,8 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { type Message, MessageJson } from "@agent-bus/protocol/messages";
 import { Effect, Schema } from "effect";
-import { messageIri } from "../../../../../../src/Ledger.ts";
 import { storable } from "../../model/policy/entry-admission";
+import { messageIri } from "../../model/policy/entry-identity.ts";
 
 export const entryContext = {
   bus: "https://rawr.ai/ns/agent-bus#",

@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Ledger } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
-import * as Ledger from "../src/Ledger.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
@@ -87,7 +87,7 @@ test("a failed post-join orientation reports the committed join and retries read
     expect(result.out).toContain('"status":"UNAVAILABLE"');
     const before = await runtime.runPromise(
       Effect.gen(function* () {
-        const ledger = yield* Ledger.Ledger;
+        const ledger = yield* Ledger;
         const presence = yield* Effect.map(ledger.presenceAt(), (read) => read.entries);
         expect(presence).toHaveLength(1);
         return { head: yield* ledger.end, cursor: yield* mailboxPosition("other/cli") };
@@ -105,7 +105,7 @@ test("a failed post-join orientation reports the committed join and retries read
     expect(stdout).toContain('"status":"UNAVAILABLE"');
     const after = await runtime.runPromise(
       Effect.gen(function* () {
-        const ledger = yield* Ledger.Ledger;
+        const ledger = yield* Ledger;
         return { head: yield* ledger.end, cursor: yield* mailboxPosition("other/cli") };
       })
     );
@@ -295,7 +295,7 @@ test("association CLI preserves a real owner refusal without changing presence o
     const before = await runtime.runPromise(
       Effect.gen(function* () {
         const bus = yield* BusFixture;
-        const ledger = yield* Ledger.Ledger;
+        const ledger = yield* Ledger;
         yield* bus.join({
           address: "other/cli",
           runtime: "other",
@@ -315,7 +315,7 @@ test("association CLI preserves a real owner refusal without changing presence o
     expect(refusedPlain.out).toContain("holder");
     const after = await runtime.runPromise(
       Effect.gen(function* () {
-        const ledger = yield* Ledger.Ledger;
+        const ledger = yield* Ledger;
         return { end: yield* ledger.end, cursor: yield* mailboxPosition("other/cli") };
       })
     );

@@ -14,11 +14,14 @@ import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { MAX_ENTRY_CARRIER_BYTES, MAX_INDEXED_FIELD_BYTES } from "@agent-bus/protocol/limits";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
-import { QueryGateway } from "@agent-bus/store/contract";
+import { Ledger, QueryGateway } from "@agent-bus/store/contract";
+import type { MailboxState } from "@agent-bus/store/mailbox";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
+import { messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
+import { decodeMailboxFact } from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { messageCarrierBytes } from "../services/bus/src/service/model/policy/message-projection.ts";
 import { historyPreset } from "../services/bus/src/service/model/policy/query-execution.ts";
 import type {
@@ -26,8 +29,6 @@ import type {
   Posted,
   PublishInput,
 } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
-import { Ledger, messageIri } from "../src/Ledger.ts";
-import { decodeMailboxFact, type MailboxState } from "../src/mailbox-model.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";

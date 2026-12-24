@@ -9,11 +9,12 @@ import {
 import { validSession } from "@agent-bus/protocol/identity";
 import { WAKE_LISTED_BYTES } from "@agent-bus/protocol/limits";
 import { Message, type Origin, type RecipientStanding } from "@agent-bus/protocol/messages";
+import type { Ledger } from "@agent-bus/store/contract";
 import { Effect, Option } from "effect";
-import { type Ledger, validEntryId } from "../../../../../../../../src/Ledger.ts";
 import type { Ownership, StandingPolicy } from "../../../../model/policy";
 import { canonicalJson } from "../../../../model/policy/canonical";
 import { admitEntry } from "../../../../model/policy/entry-admission";
+import { validEntryId } from "../../../../model/policy/entry-identity.ts";
 import { isFor, latestPresences, type Subscriber } from "../../../../model/policy/subscriptions";
 import { readableEntry } from "./stored-entry";
 import { lackingWake } from "./wake-notice";

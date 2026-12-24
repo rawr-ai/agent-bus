@@ -1,6 +1,6 @@
 import { hostname } from "node:os";
 import { addressPermits } from "@agent-bus/coordination/providers/memory/permits";
-import { QueryGateway } from "@agent-bus/store/contract";
+import { Ledger, QueryGateway } from "@agent-bus/store/contract";
 import { Context, Effect, Layer } from "effect";
 import { originFor } from "../resources/native/providers/codex/origin.ts";
 import {
@@ -24,7 +24,6 @@ import {
   makeSessionWake,
   makeWakeObserver,
 } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
-import { Ledger } from "../src/Ledger.ts";
 
 export type { JoinInput } from "../services/bus/src/service/modules/membership/model/policy/index.ts";
 
