@@ -1,5 +1,10 @@
 {
   "name": "@agent-bus/plugin-installation",
   "projectType": "library",
-  "tags": ["type:plugin", "role:cli", "capability:installation"]
+  "tags": ["type:plugin", "role:cli", "capability:installation"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
 }

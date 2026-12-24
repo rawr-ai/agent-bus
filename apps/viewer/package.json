@@ -6,7 +6,7 @@
     "./web": "./web.ts"
   },
   "dependencies": {
-    "@habitat-ai/sdk": "0.27.1",
+    "@habitat-ai/sdk": "0.28.0",
     "effect": "4.2.2",
     "@agent-bus/pages": "workspace:*"
   }

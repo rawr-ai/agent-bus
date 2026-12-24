@@ -1,5 +1,10 @@
 {
   "name": "@agent-bus/installation",
   "projectType": "library",
-  "tags": ["type:service", "role:servicepackage"]
+  "tags": ["type:service", "role:servicepackage"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
 }

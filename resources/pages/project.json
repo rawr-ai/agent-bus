@@ -1,5 +1,10 @@
 {
   "name": "@agent-bus/pages",
   "projectType": "library",
-  "tags": ["type:resource", "layer:resource-contract", "resource:pages"]
+  "tags": ["type:resource", "layer:resource-contract", "resource:pages"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
 }

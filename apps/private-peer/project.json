@@ -1,5 +1,10 @@
 {
   "name": "@agent-bus/private-peer",
   "projectType": "application",
-  "tags": ["type:app", "role:server"]
+  "tags": ["type:app", "role:server"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
 }

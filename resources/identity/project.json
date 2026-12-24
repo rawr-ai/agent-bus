@@ -1,5 +1,10 @@
 {
   "name": "@agent-bus/identity",
   "projectType": "library",
-  "tags": ["type:resource", "layer:resource-contract", "resource:identity"]
+  "tags": ["type:resource", "layer:resource-contract", "resource:identity"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
 }

@@ -2,5 +2,10 @@
   "$schema": "../../../../node_modules/nx/schemas/project-schema.json",
   "name": "@agent-bus/plugin-viewer-server",
   "projectType": "library",
-  "tags": ["type:plugin"]
+  "tags": ["type:plugin"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
 }

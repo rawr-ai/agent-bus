@@ -1,5 +1,10 @@
 {
   "name": "@agent-bus/plugin-participant",
   "projectType": "library",
-  "tags": ["type:plugin", "role:cli", "capability:bus"]
+  "tags": ["type:plugin", "role:cli", "capability:bus"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
 }

@@ -6,7 +6,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@habitat-ai/sdk": "0.27.1",
+    "@habitat-ai/sdk": "0.28.0",
     "effect": "4.2.2",
     "@agent-bus/participant": "workspace:*",
     "@orpc/client": "2.0.0-beta.54",

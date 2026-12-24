@@ -1,5 +1,10 @@
 {
   "name": "provider-coordination-memory",
   "projectType": "library",
-  "tags": ["type:provider", "layer:resource-provider", "resource:coordination", "provider:memory"]
+  "tags": ["type:provider", "layer:resource-provider", "resource:coordination", "provider:memory"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
 }

@@ -1,5 +1,10 @@
 {
   "name": "@agent-bus/viewer-host",
   "projectType": "application",
-  "tags": ["type:app", "role:server", "role:web"]
+  "tags": ["type:app", "role:server", "role:web"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
 }

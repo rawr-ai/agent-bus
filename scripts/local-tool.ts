@@ -12,6 +12,8 @@ if (tool === "nx") {
   if (!node) throw new Error("Nx requires a locally installed Node runtime");
   const pkg = dirname(fileURLToPath(import.meta.resolve("nx/package.json")));
   cmd = [node, resolve(pkg, "dist/bin/nx.js"), ...args];
+} else if (tool === "habitat") {
+  cmd = [process.execPath, "--no-env-file", resolve(root, "scripts/habitat/check.mjs"), ...args];
 } else if (tool === "storybook") {
   const pkg = dirname(fileURLToPath(import.meta.resolve("storybook/package.json")));
   cmd = [process.execPath, "--no-env-file", resolve(pkg, "dist/bin/dispatcher.js"), ...args];
@@ -34,7 +36,7 @@ if (tool === "nx") {
             : "scripts/check-storybook-plays.ts";
   cmd = [process.execPath, "--no-env-file", resolve(root, entry), ...args];
 } else {
-  throw new Error("Select the local nx, storybook, browser or storybook-plays tool");
+  throw new Error("Select the local nx, habitat, storybook, browser or storybook-plays tool");
 }
 const child = Bun.spawn(cmd, {
   cwd: root,
