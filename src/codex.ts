@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { VERSION } from "@agent-bus/protocol/version";
 import { Deferred, Duration, Effect, Exit, Fiber, Option, Schema, type Scope } from "effect";
 import {
   type Borrowed,
@@ -25,7 +26,6 @@ import {
   START_TIMEOUT,
   UNSUBSCRIBE_TIMEOUT,
 } from "./timing.ts";
-import { VERSION } from "./version.ts";
 
 const Reply = Schema.fromJsonString(
   Schema.Struct({

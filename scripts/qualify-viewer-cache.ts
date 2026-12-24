@@ -120,6 +120,10 @@ try {
   const css = await Bun.file(cssPath).text();
   await Bun.write(cssPath, `${css}\n/* cache qualification sentinel */\n`);
   await expectRun("CSS invalidates viewer build", target, "miss");
+  const wirePath = join(sandbox, "packages/protocol/src/wire.ts");
+  const wire = await Bun.file(wirePath).text();
+  await Bun.write(wirePath, `${wire}\n// wire cache sentinel\n`);
+  await expectRun("service wire invalidates viewer build", target, "miss");
   // Exercise the copied wire contract used by both the viewer and the catalogue.
   const argsPath = join(sandbox, "packages/history-contract/src/index.ts");
   const args = await Bun.file(argsPath).text();

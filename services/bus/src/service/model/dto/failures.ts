@@ -1,7 +1,7 @@
 import { InvalidQuery } from "@agent-bus/protocol/errors";
+import { wire } from "@agent-bus/protocol/wire";
 import { standard } from "@habitat-ai/sdk/service/schema";
 import { Schema } from "effect";
-import { wire } from "../../../../../../src/service-wire.ts";
 
 const addressFailure = wire(Schema.Struct({ address: Schema.String }));
 const invalidQueryData = wire(Schema.Struct({ code: InvalidQuery.fields.code }));

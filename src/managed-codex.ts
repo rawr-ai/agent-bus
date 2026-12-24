@@ -1,7 +1,7 @@
 import { readdirSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { RELEASE } from "./version.ts";
+import { RELEASE } from "@agent-bus/protocol/version";
 
 /** The platform payload selected by the pinned npm launcher in a frozen install. */
 export function installedCodexRoot(repo: string) {

@@ -1,2 +1,2 @@
-export { wire } from "../../../../../../src/service-wire.ts";
+export { wire } from "@agent-bus/protocol/wire";
 export { failures, refusals } from "./failures";

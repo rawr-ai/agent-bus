@@ -21,9 +21,7 @@ required = [
   "private-web",
   "rollout.ts",
   "serve-binding.ts",
-  "service-wire.ts",
   "timing.ts",
-  "version.ts",
 ]
 allowed = []
 

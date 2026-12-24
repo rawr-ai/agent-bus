@@ -93,6 +93,7 @@
       "name": "@agent-bus/protocol",
       "dependencies": {
         "effect": "4.2.2",
+        "typebox": "1.4.9",
       },
     },
     "plugins/cli/topics/bus": {
@@ -232,6 +233,7 @@
       "name": "@agent-bus/viewer",
       "dependencies": {
         "@agent-bus/pages": "workspace:*",
+        "@agent-bus/protocol": "workspace:*",
         "@habitat-ai/sdk": "0.27.1",
         "@orpc/client": "2.0.0-beta.54",
         "@orpc/contract": "2.0.0-beta.54",

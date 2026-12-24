@@ -20,7 +20,7 @@ Habitat service use these same functions. Both project the public fields
 after the Bus has admitted the batch and checked its byte budget.
 
 Keep one public schema for each request and result. The service [converts
-JSON values](../../src/service-wire.ts) from Effect
+JSON values](../../packages/protocol/src/wire.ts) from Effect
 to TypeBox using the encoded schema and its definitions. Habitat validates
 that schema and retains the supplied value, so the service rejects undeclared
 fields. Declared dictionaries remain open. Use the adapter only for JSON

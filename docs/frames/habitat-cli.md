@@ -21,7 +21,7 @@ session avoids a runtime lookup. The existing client still checks server
 capabilities before joining and reports an uncertain outcome without another
 attempt. A declared command refusal reaches the outer CLI once.
 
-Only the two services share the [JSON schema projection](../../src/service-wire.ts).
+Only the two services share the [JSON schema projection](../../packages/protocol/src/wire.ts).
 CLI argument types live with the participant commands. The upstream provider
 exposes named operations and supplies the HTTP dependency for each call.
 It has no store, queue, installation or local writer capability.

@@ -21,6 +21,8 @@ Use this procedure for an established installation with a valid delivery identit
      --bun "$approved_bun" --out "$releases" --commit "$candidate"
    ```
 
+   The builder reads the version from the selected commit’s [protocol package](../../packages/protocol/src/version.ts). When building a predecessor that lacks that file, it reads the same declaration from the earlier location in that export. The checkout’s version never overrides the selected commit.
+
    Record the printed id and manifest digest in the release decision. Copy the complete read-only directory, preserving modes. Set `R` to its absolute destination root and `D` to that externally recorded digest, not a freshly trusted value read from the candidate. Before executing any bundled code, use system tools:
 
    ```sh
