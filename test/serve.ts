@@ -3,7 +3,9 @@
 import { queryPool } from "@agent-bus/coordination/providers/memory/permits";
 import { Effect, Layer } from "effect";
 import { McpServer } from "effect/ai";
+import { records } from "../services/bus/src/service/db/stores/orientation.ts";
 import { orientationReader } from "../services/bus/src/service/model/policy/index.ts";
+import { makeQueryExecution } from "../services/bus/src/service/model/policy/query-execution.ts";
 import {
   mailboxOperations,
   makeMailboxReader,
@@ -16,7 +18,6 @@ import { Ledger } from "../src/Ledger.ts";
 import { listener } from "../src/local-http.ts";
 import { BusToolkit } from "../src/mcp-toolkit.ts";
 import { QueryGateway } from "../src/Query.ts";
-import { makeQueryExecution } from "../src/query-execution.ts";
 import { BusFixture } from "./bus-fixture.ts";
 import { runDeliverer } from "./delivery.ts";
 
@@ -27,8 +28,8 @@ const BusHandlers = BusToolkit.toLayer(
     const fixture = yield* BusFixture;
     const mailbox = mailboxOperations(makeMailboxReader(fixture.mailbox));
     const pool = queryPool();
-    const operations = makeQueryExecution(gateway, pool);
-    const timedOrient = orientationReader(gateway, pool);
+    const operations = makeQueryExecution(gateway, pool, records);
+    const timedOrient = orientationReader(gateway, pool, records);
     const orientation = orientationOperations(fixture.designation(ledger, gateway), timedOrient);
     const membership = membershipOperations(fixture, timedOrient);
     const messaging = messagingOperations(fixture);

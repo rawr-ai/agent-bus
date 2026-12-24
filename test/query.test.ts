@@ -13,7 +13,7 @@ import type { JsonSchemaType } from "@modelcontextprotocol/sdk/validation/types.
 import { Clock, Context, Duration, Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
-import { CATALOGUE_VERSION } from "../src/catalogue.ts";
+import { CATALOGUE_VERSION } from "../services/bus/src/service/model/policy/catalogue.ts";
 import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";

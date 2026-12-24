@@ -26,7 +26,9 @@ The displayed cut names a ledger incarnation and transaction. All sections, incl
 
 Evaluation time says when expiry was assessed. The catalogue version names the query code. A withdrawn bulletin retains a tombstone revision. An expired bulletin remains designated but is labelled expired.
 
-The ledger [checks the witness and related records](messaging.md#looking-up-a-write) together when settling a write.
+The Bus service owns two kinds of reads. The [orientation store](../../services/bus/src/service/db/stores/orientation.ts) resolves directories and bulletins for join enrichment, direct reads, saved queries and mute decisions. Nested queries use the caller’s selected commit. The [publication store](../../services/bus/src/service/db/stores/publication.ts) checks the [witness and related records](messaging.md#looking-up-a-write) together when settling a write.
+
+The Fluree provider owns the connection, deadline and ledger identity checks. After an acknowledged update, the publication store checks the witness at that transaction. Only an absent witness permits checking for a conflicting pointer at the same transaction. If the acknowledgement is missing or names a transaction older than the head observed before dispatch, the store makes one fresh witness lookup. A later pointer alone cannot establish a conflict.
 
 ## Rules
 

@@ -1,7 +1,5 @@
-import { createHash } from "node:crypto";
-import { isAbsolute } from "node:path";
 import { Effect, Option, Schema } from "effect";
-import { activitiesAt, type Shown } from "./activity-read.ts";
+import { activitiesAt, type Shown } from "../../../../../../src/activity-read.ts";
 import {
   ACTIVITY_REASONS,
   Association,
@@ -19,8 +17,8 @@ import {
   Runtime,
   WakeStanding,
   wakeStanding,
-} from "./domain.ts";
-import { withSearchPhase } from "./fluree-request-summary.ts";
+} from "../../../../../../src/domain.ts";
+import { withSearchPhase } from "../../../../../../src/fluree-request-summary.ts";
 import {
   duplicatesProblem,
   HistoryArgs,
@@ -31,10 +29,9 @@ import {
   Tokens,
   Window,
   windowProblem,
-} from "./history-args.ts";
-import { messageIri, scopeIri } from "./Ledger.ts";
-import { checkoutMatches } from "./orientation-model.ts";
-import { DAMAGE_MESSAGE, directoryAt } from "./orientation-read.ts";
+} from "../../../../../../src/history-args.ts";
+import { messageIri, scopeIri } from "../../../../../../src/Ledger.ts";
+import { checkoutMatches, isAbsoluteCheckout } from "../../../../../../src/orientation-model.ts";
 import {
   assertionAt,
   atCommit,
@@ -44,14 +41,14 @@ import {
   QueryGateway,
   type Snapshot,
   validEntryPage,
-} from "./Query.ts";
+} from "../../../../../../src/Query.ts";
 import {
   MAX_QUERY_LENGTH,
   MAX_SPARQL_ROWS,
   operationNames,
   type QueryEnvelope,
   SavedQuery,
-} from "./query-contract.ts";
+} from "../../../../../../src/query-contract.ts";
 import {
   checkBounds,
   HANDLE_LENGTH,
@@ -59,8 +56,9 @@ import {
   type Retained,
   type Selected,
   type Selection,
-} from "./RankedSelections.ts";
-import { largestFitting, PREFIXES, READABLE_PREDICATES } from "./sparql.ts";
+} from "../../../../../../src/RankedSelections.ts";
+import { largestFitting, PREFIXES, READABLE_PREDICATES } from "../../../../../../src/sparql.ts";
+import { DAMAGE_MESSAGE, OrientationRecords } from "./orientation-store";
 
 /**
  * The saved-query catalogue: each operation's metadata, argument and row
@@ -420,7 +418,7 @@ interface At {
 }
 
 type QueryError = LedgerError | InvalidQuery | QueryCapacity;
-type QueryServices = QueryGateway | RankedSelections;
+type QueryServices = QueryGateway | RankedSelections | OrientationRecords;
 
 type Fetch<A, Row, R> = (args: A, at: At) => Effect.Effect<Fetched<Row>, QueryError, R>;
 
@@ -529,7 +527,7 @@ const canonical = (value: unknown): string => {
 
 const argsHash = (args: Readonly<Record<string, unknown>>) => {
   const { limit: _, ...rest } = args;
-  return createHash("sha256")
+  return new Bun.CryptoHasher("sha256")
     .update(canonical(rest))
     .digest()
     .subarray(0, 16)
@@ -539,7 +537,7 @@ const argsHash = (args: Readonly<Record<string, unknown>>) => {
 // A fixed-size comparison key keeps both identities inside the cursor budget.
 // The provider always receives a commit resolved from the ledger itself.
 const snapshotKey = (incarnation: string, t: number, commit: string) =>
-  createHash("sha256")
+  new Bun.CryptoHasher("sha256")
     .update(JSON.stringify([incarnation, t, commit]))
     .digest("base64url");
 
@@ -1759,13 +1757,14 @@ export const orientationDirectories = define({
   Row: OrientationDirectoryRow,
   example: { cwd: "/workspace/project", limit: 20 },
   normalize: (args) =>
-    isAbsolute(args.cwd)
+    isAbsoluteCheckout(args.cwd)
       ? Effect.succeed({ cwd: args.cwd, limit: args.limit ?? 20 })
       : Effect.fail(invalid("cwd must be an absolute path.")),
   pageSize: (args) => args.limit ?? 20,
   start: () => ({ offset: 0 }),
   fetch: (args, at) =>
     Effect.gen(function* () {
+      const { directoryAt } = yield* OrientationRecords;
       const gateway = yield* QueryGateway;
       const size = args.limit ?? 20;
       const offset = "offset" in at.position ? at.position.offset : 0;
@@ -1873,6 +1872,7 @@ export const orientationAssociations = define({
   start: () => ({ offset: 0 }),
   fetch: (args, at) =>
     Effect.gen(function* () {
+      const { directoryAt } = yield* OrientationRecords;
       const gateway = yield* QueryGateway;
       const size = args.limit ?? 50;
       const offset = "offset" in at.position ? at.position.offset : 0;

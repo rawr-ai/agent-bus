@@ -4,9 +4,9 @@ import { createRouterClient } from "@orpc/server";
 import { Context as NativeContext, Stream } from "effect";
 import { Ledger } from "../../../src/Ledger.ts";
 import { QueryGateway } from "../../../src/Query.ts";
-import { makeQueryExecution } from "../../../src/query-execution.ts";
 import { type Context, definition } from "./service/base";
 import { type Contract, contract } from "./service/contract";
+import { writerStores } from "./service/middleware/stores";
 import {
   makeMailboxAccess,
   makeOwnership,
@@ -14,6 +14,7 @@ import {
   makeWakeAccess,
   orientationReader,
 } from "./service/model/policy";
+import { makeQueryExecution } from "./service/model/policy/query-execution.ts";
 import { makeWriterWake } from "./service/modules/wake/model/policy";
 import { router } from "./service/router";
 
@@ -30,15 +31,17 @@ function writerScope({ store, coordination, native }: Context["deps"]): Context[
   const writer = Ledger.of({ ...ledger, changes });
   const ownership = makeOwnership(store.installation, ledger);
   const { mailbox, delivery } = makeMailboxAccess(ownership, writer, coordination.permits);
-  const standing = makeStanding(ledger, gateway);
+  const { orientation, records } = writerStores(ledger, gateway);
+  const standing = makeStanding(ledger, orientation);
   const wake = makeWakeAccess(ownership, standing, writer, coordination.permits, delivery);
   return {
+    orientation,
     ownership,
     standing,
     mailbox,
     wake: makeWriterWake(ownership, wake, writer, delivery, native),
-    timedOrient: orientationReader(gateway, coordination.pool),
-    queries: makeQueryExecution(gateway, coordination.pool),
+    timedOrient: orientationReader(gateway, coordination.pool, records),
+    queries: makeQueryExecution(gateway, coordination.pool, records),
   };
 }
 

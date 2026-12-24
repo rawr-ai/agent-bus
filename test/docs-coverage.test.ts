@@ -101,6 +101,10 @@ const resultNames = new Set(tools.flatMap(resultFieldsOf));
  * interpolation stays as written, for a `<placeholder>` or ellipsis in the page to stand for.
  */
 const mailboxReaderSource = "services/bus/src/service/modules/mailbox/model/policy/reader.ts";
+const querySources = [
+  "services/bus/src/service/model/policy/catalogue.ts",
+  "services/bus/src/service/model/policy/query-execution.ts",
+];
 const participantSources = [
   "services/bus/src/service/modules/orientation/model/policy/operations.ts",
   "services/bus/src/service/modules/orientation/model/policy/designation.ts",
@@ -119,7 +123,6 @@ const participantSources = [
 ];
 const SOURCES = (() => {
   const rootFiles = [
-    "query-execution",
     "mcp-tools",
     "Ledger",
     "Fluree",
@@ -127,14 +130,13 @@ const SOURCES = (() => {
     "bin",
     "installation-store",
     "Query",
-    "catalogue",
     "query-contract",
     "sparql",
     "message-carrier",
     "mailbox-read",
   ].map((file) => `src/${file}.ts`);
-  const sources = [...rootFiles, mailboxReaderSource, ...participantSources].map((file) =>
-    read(file).replaceAll('\\"', '"')
+  const sources = [...rootFiles, ...querySources, mailboxReaderSource, ...participantSources].map(
+    (file) => read(file).replaceAll('\\"', '"')
   );
   const constants = new Map(
     sources.flatMap((text) =>

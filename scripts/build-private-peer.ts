@@ -138,9 +138,7 @@ async function bundle(root: string, out: string, isolated: boolean): Promise<Bui
     "src/mailbox-read.ts",
     "src/native-wake.ts",
     "src/Ledger.ts",
-    "src/query-execution.ts",
     "src/Fluree.ts",
-    "src/catalogue.ts",
     "src/sparql.ts",
   ]) {
     if ((emitted.get(join(root, path)) ?? 0) > 0)

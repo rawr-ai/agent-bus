@@ -73,7 +73,7 @@ mem:fact-01m6d10bq173j9s6ra81qkn1je a mem:Fact ;
     mem:tag "query" ;
     mem:tag "trap" ;
     mem:scope mem:repo ;
-    mem:artifactRef "src/catalogue.ts" ;
+    mem:artifactRef "services/bus/src/service/model/policy/catalogue.ts" ;
     mem:artifactRef "src/sparql.ts" ;
     mem:branch "claude/bus-query" ;
     mem:createdAt "2026-11-02T02:21:54.273183Z"^^xsd:dateTime .

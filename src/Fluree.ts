@@ -41,7 +41,6 @@ import {
   type CommandRead,
   commandIri,
   type Designation,
-  type DesignationResult,
   type EntryRead,
   Ledger,
   type LocatedSlice,
@@ -51,7 +50,7 @@ import {
   revisionIri,
   type Slice,
   scopeIri,
-  type WitnessRead,
+  validEntryId,
   witnessIri,
 } from "./Ledger.ts";
 import { scanMailboxCandidates } from "./mailbox-candidate-scan.ts";
@@ -208,18 +207,6 @@ const CandidateHistoryRows = Schema.Array(
       ...routeValue,
       Schema.Literal(false),
     ]),
-  ])
-);
-const PointerRows = Schema.Array(Schema.Tuple([Schema.String]));
-const WitnessRows = Schema.Array(
-  Schema.Tuple([
-    Schema.String,
-    Schema.String,
-    Schema.String,
-    Schema.String,
-    Schema.String,
-    Schema.String,
-    Schema.String,
   ])
 );
 const UpdateResponse = Schema.Struct({ t: Schema.Int });
@@ -628,9 +615,6 @@ export const layerFluree = (
         Effect.flatMap(observedTip)
       );
       const guardedHead = guardedTip.pipe(Effect.map(({ head }) => head));
-      const validOperation = (id: string) =>
-        typeof id === "string" &&
-        /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);
       const validScopeId = (id: string) =>
         typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id);
       const validScope = (scope: Designation["scope"]) => {
@@ -646,64 +630,6 @@ export const layerFluree = (
       const invalidDesignation = () =>
         new LedgerError({ message: "Invalid guarded designation input." });
 
-      /** A witness needs both its revision and its notification at the same cut. */
-      const witnessAt = (operation: string, cut: Pin) =>
-        Effect.gen(function* () {
-          const rawRows = yield* guardedQuery(cut.head, {
-            select: [
-              "?intent",
-              "?revision",
-              "?entry",
-              "?json",
-              "?scope",
-              "?record",
-              "?revisionEntry",
-            ],
-            ...point(
-              witnessIri(operation),
-              {
-                "@type": "bus:OrientationWitness",
-                "bus:intent": "?intent",
-                "bus:revision": "?revision",
-                "bus:notification": "?entry",
-              },
-              {
-                "@id": revisionIri(operation),
-                "@type": "bus:OrientationRevision",
-                "bus:scope": "?scope",
-                "bus:record": "?record",
-                "bus:notification": "?revisionEntry",
-              },
-              { "@id": "?entry", "@type": "bus:Message", "bus:json": "?json" }
-            ),
-          });
-          if (!Array.isArray(rawRows)) return yield* invalidResponse();
-          if (rawRows.length === 0) return { status: "ABSENT", cut } satisfies WitnessRead;
-          const rows = Schema.decodeUnknownOption(WitnessRows)(rawRows);
-          const row = Option.isSome(rows) && rows.value.length === 1 ? rows.value[0] : undefined;
-          if (row === undefined) return { status: "MALFORMED", cut } satisfies WitnessRead;
-          const [intent, revision, entry, json, , , revisionEntry] = row;
-          const decoded = yield* Effect.option(Schema.decodeUnknownEffect(MessageJson)(json));
-          if (
-            revision !== operation ||
-            Option.isNone(decoded) ||
-            decoded.value.kind !== "message" ||
-            !validOperation(decoded.value.id) ||
-            decoded.value.id === operation ||
-            entry !== messageIri(decoded.value.id) ||
-            revisionEntry !== entry
-          ) {
-            return { status: "MALFORMED", cut } satisfies WitnessRead;
-          }
-          return {
-            status: "FOUND",
-            intent,
-            revision,
-            notification: decoded.value,
-            cut,
-          } satisfies WitnessRead;
-        });
-
       const bounded = <A, E>(effect: Effect.Effect<A, E>, stage?: DeadlineStage) =>
         effect.pipe(
           Effect.timeoutOrElse({
@@ -718,37 +644,30 @@ export const layerFluree = (
       // Opening the ledger needs the same bounded first-commit read as revalidation.
       const instance = yield* bounded(guardedIncarnation);
 
-      const latestPoint = <A>(read: (cut: Pin) => Effect.Effect<A, LedgerError>) =>
+      const guardedPoint: Ledger["Service"]["guardedPoint"] = (at, read) =>
         bounded(
           Effect.gen(function* () {
             const id = yield* guardedIncarnation;
-            if (id !== instance) return { status: "UNAVAILABLE" } as const;
-            const head = yield* guardedHead;
-            const result = yield* read({ head, incarnation: id });
-            if ((yield* guardedIncarnation) !== id) return { status: "UNAVAILABLE" } as const;
+            if (id !== instance) return yield* unavailable();
+            const head = at ?? (yield* guardedHead);
+            const result = yield* read(
+              { head, incarnation: id },
+              (subject, select, fields, ...links) =>
+                guardedQuery(head, { select, ...point(subject, fields, ...links) }).pipe(
+                  Effect.flatMap((rows) =>
+                    Array.isArray(rows) ? Effect.succeed(rows) : Effect.fail(invalidResponse())
+                  )
+                )
+            );
+            if ((yield* guardedIncarnation) !== id) return yield* unavailable();
             return result;
           })
-        ).pipe(Effect.catch(() => Effect.succeed({ status: "UNAVAILABLE" } as const)));
+        );
 
-      const readWitness = (operation: string) =>
-        validOperation(operation)
-          ? latestPoint((cut) => witnessAt(operation, cut))
-          : Effect.fail(invalidDesignation());
-
-      /** A damaged or multi-valued pointer cannot establish a conflict. */
-      const currentAt = (scope: Designation["scope"], cut: Pin) =>
-        Effect.gen(function* () {
-          const rows = yield* guardedQuery(cut.head, {
-            select: ["?current"],
-            ...point(scopeIri(scope), { "bus:currentRevision": "?current" }),
-          }).pipe(Effect.flatMap(decode(PointerRows)));
-          if (rows.length === 0) return { valid: true, current: null } as const;
-          const current = rows[0]?.[0];
-          if (rows.length !== 1 || current === undefined || !validOperation(current)) {
-            return { valid: false } as const;
-          }
-          return { valid: true, current } as const;
-        });
+      const latestPoint = <A>(read: (cut: Pin) => Effect.Effect<A, LedgerError>) =>
+        guardedPoint(undefined, read).pipe(
+          Effect.catch(() => Effect.succeed({ status: "UNAVAILABLE" } as const))
+        );
 
       const designationBody = (input: Designation, json: string, slot: string) => {
         const subject = scopeIri(input.scope);
@@ -839,30 +758,19 @@ export const layerFluree = (
         };
       };
 
-      const witnessOutcome = (witness: WitnessRead, intent: string): DesignationResult => {
-        if (witness.status !== "FOUND") return { status: "UNKNOWN" };
-        if (witness.intent !== intent) return { status: "IDENTITY_MISMATCH", cut: witness.cut };
-        return {
-          status: "APPLIED",
-          revision: witness.revision,
-          notification: witness.notification,
-          cut: witness.cut,
-        };
-      };
-
-      const designate = (input: Designation, basis: Pin) =>
+      const dispatchDesignation = (input: Designation, basis: Pin) =>
         Effect.gen(function* () {
           if (
             !validScope(input.scope) ||
-            !validOperation(input.operation) ||
+            !validEntryId(input.operation) ||
             typeof input.intent !== "string" ||
             typeof input.record !== "string" ||
-            (input.expected !== null && !validOperation(input.expected)) ||
+            (input.expected !== null && !validEntryId(input.expected)) ||
             input.expected === input.operation ||
             (input.directoryRevision !== undefined &&
-              (input.scope.kind !== "concern" || !validOperation(input.directoryRevision))) ||
+              (input.scope.kind !== "concern" || !validEntryId(input.directoryRevision))) ||
             input.notification.kind !== "message" ||
-            !validOperation(input.notification.id) ||
+            !validEntryId(input.notification.id) ||
             input.notification.id === input.operation
           )
             return yield* invalidDesignation();
@@ -874,30 +782,8 @@ export const layerFluree = (
           const before = yield* bounded(checkEntryCut(1, basis));
           const slot = yield* bounded(ownership.prepare(input.notification.from, basis));
           const response = yield* Effect.option(update(designationBody(input, json, slot)));
-          if (Option.isNone(response) || response.value < before) {
-            return witnessOutcome(yield* readWitness(input.operation), input.intent);
-          }
-          return yield* bounded(
-            Effect.gen(function* () {
-              const id = yield* guardedIncarnation;
-              if (id !== instance) return { status: "UNKNOWN" } satisfies DesignationResult;
-              const cut = { head: response.value, incarnation: id };
-              const witness = yield* witnessAt(input.operation, cut);
-              let outcome = witnessOutcome(witness, input.intent);
-              if (witness.status === "ABSENT") {
-                const current = yield* currentAt(input.scope, cut);
-                if (current.valid && current.current !== input.expected) {
-                  outcome = { status: "CONFLICT", current: current.current, cut };
-                }
-              }
-              if ((yield* guardedIncarnation) !== id)
-                return { status: "UNKNOWN" } satisfies DesignationResult;
-              return outcome;
-            })
-          ).pipe(
-            Effect.catch(() => Effect.succeed({ status: "UNKNOWN" } satisfies DesignationResult))
-          );
-        }).pipe(Effect.withSpan("Ledger.designate"));
+          return Option.isSome(response) && response.value >= before ? response.value : undefined;
+        });
 
       const append = Effect.fn("Ledger.append")(function* (message: Message) {
         if (message.kind === "presence") {
@@ -1378,7 +1264,7 @@ export const layerFluree = (
        */
       const admitEntry = (entry: Message, basis: Pin, appendLegacy: boolean) =>
         Effect.gen(function* () {
-          if (!appendLegacy && !validOperation(entry.id)) {
+          if (!appendLegacy && !validEntryId(entry.id)) {
             return yield* new LedgerError({ message: "Invalid guarded entry id." });
           }
           yield* storable(entry);
@@ -1795,8 +1681,8 @@ export const layerFluree = (
         Ledger.of({
           instance,
           append,
-          readWitness,
-          designate,
+          guardedPoint,
+          dispatchDesignation,
           read,
           readAt,
           recentRecipients,

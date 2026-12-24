@@ -2,7 +2,6 @@ import type { AddressPermits } from "@agent-bus/coordination/contract";
 import type { Native } from "@agent-bus/native/contract";
 import { Clock, Effect } from "effect";
 import { InvalidQuery, Message } from "../../../../../../../../src/domain.ts";
-import type { DesignationResult, Ledger } from "../../../../../../../../src/Ledger.ts";
 import { admitEntry } from "../../../../../../../../src/message-carrier.ts";
 import {
   BULLETIN_BODY_BYTES,
@@ -23,12 +22,13 @@ import {
   textBytes,
   utcInstant,
 } from "../../../../../../../../src/orientation-model.ts";
-import { directoryAt, revisionAt } from "../../../../../../../../src/orientation-read.ts";
-import type { Pin, QueryGateway } from "../../../../../../../../src/Query.ts";
+import type { Pin } from "../../../../../../../../src/Query.ts";
 import type { Ownership } from "../../../../model/policy";
+import type {
+  DesignationResult,
+  OrientationStore,
+} from "../../../../model/policy/orientation-store";
 
-type Gateway = QueryGateway["Service"];
-type Store = Pick<Ledger["Service"], "readWitness" | "designate">;
 const invalid = (message: string) => new InvalidQuery({ message });
 
 const directoryScope = (directory: string) => ({ kind: "directory" as const, directory });
@@ -64,7 +64,7 @@ const publicOutcome = (result: DesignationResult, operation: string, expected: s
     : { ...result, notification, operation, expected };
 };
 
-const replay = (store: Store, operation: string, intent: string) =>
+const replay = (store: OrientationStore, operation: string, intent: string) =>
   Effect.gen(function* () {
     const witness = yield* store.readWitness(operation);
     switch (witness.status) {
@@ -93,10 +93,10 @@ const prepare = (operation: string, expected: string | null) => ({
   expected: expected?.toLowerCase() ?? null,
 });
 
-const liveDirectory = (gateway: Gateway, pin: Pin, scope: BulletinScope) =>
+const liveDirectory = (store: OrientationStore, pin: Pin, scope: BulletinScope) =>
   Effect.gen(function* () {
     if (scope.kind === "programme") return undefined;
-    const directory = yield* directoryAt(gateway, pin.head, scope.directory);
+    const directory = yield* store.directoryAt(pin.head, scope.directory);
     const concern = directory?.value.directory.concerns.find((entry) => entry.id === scope.concern);
     if (directory === undefined || concern === undefined) {
       return yield* invalid(
@@ -109,8 +109,7 @@ const liveDirectory = (gateway: Gateway, pin: Pin, scope: BulletinScope) =>
 export function makeDesignation(
   { owned }: Pick<Ownership, "owned">,
   permits: Pick<AddressPermits, "claiming">,
-  store: Store,
-  gateway: Gateway,
+  store: OrientationStore,
   originFor: Native["originFor"]
 ) {
   /** Register or replace a directory under the publisher's existing ownership lock. */
@@ -227,13 +226,13 @@ export function makeDesignation(
       );
       const prior = yield* replay(store, operation, intent);
       if (prior !== undefined) return { ...prior, operation, expected };
-      const pin = yield* gateway.pin;
+      const pin = yield* store.pin;
       const parent =
-        input.action === "publish" ? yield* liveDirectory(gateway, pin, input.scope) : undefined;
+        input.action === "publish" ? yield* liveDirectory(store, pin, input.scope) : undefined;
       let audience: ReadonlyArray<string>;
       if (input.action === "withdraw") {
         if (expected === null) return yield* invalid("Withdrawal needs an expected revision.");
-        const previous = yield* revisionAt(gateway, pin.head, input.scope, expected);
+        const previous = yield* store.revisionAt(pin.head, input.scope, expected);
         if (
           previous === undefined ||
           previous.value.kind !== "bulletin" ||

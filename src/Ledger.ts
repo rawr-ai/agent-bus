@@ -31,6 +31,7 @@ export const witnessIri = (operation: string) => `urn:agent-bus:witness:${operat
 export const messageIri = (id: string) => `urn:agent-bus:message:${id}`;
 /** A guarded entry id or operation: a lowercase UUIDv7, as Fluree's guarded writes require. */
 export const validEntryId = (id: string) =>
+  typeof id === "string" &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);
 export const COMMAND_PREFIX = "urn:agent-bus:command:";
 export const commandIri = (operation: string) => `${COMMAND_PREFIX}${operation}`;
@@ -56,28 +57,13 @@ export interface Designation {
   readonly directoryRevision?: string;
 }
 
-export type WitnessRead =
-  | {
-      readonly status: "FOUND";
-      readonly intent: string;
-      readonly revision: string;
-      readonly notification: Message;
-      readonly cut: Pin;
-    }
-  | { readonly status: "ABSENT"; readonly cut: Pin }
-  | { readonly status: "MALFORMED"; readonly cut: Pin }
-  | { readonly status: "UNAVAILABLE" };
-
-export type DesignationResult =
-  | {
-      readonly status: "APPLIED";
-      readonly revision: string;
-      readonly notification: Message;
-      readonly cut: Pin;
-    }
-  | { readonly status: "IDENTITY_MISMATCH"; readonly cut: Pin }
-  | { readonly status: "CONFLICT"; readonly current: string | null; readonly cut: Pin }
-  | { readonly status: "UNKNOWN" };
+/** Read one subject and its required links. Partial subjects retain an unbound row. */
+export type PointQuery = (
+  subject: string,
+  select: ReadonlyArray<string>,
+  fields: Record<string, unknown>,
+  ...links: Record<string, unknown>[]
+) => Effect.Effect<ReadonlyArray<unknown>, LedgerError>;
 
 /**
  * One entry, read by its id at one cut: the immutable attempted entry a retried send compares
@@ -173,15 +159,22 @@ export class Ledger extends Context.Service<
     readonly instance: string;
     /**
      * Unconditional append for fixture entries; address operations use guarded writes.
-     * Fluree refuses over-limit indexed text before dispatch in append, admit and designate.
+     * Fluree refuses over-limit indexed text before dispatch in append, admit and dispatchDesignation.
      */
     readonly append: (message: Message) => Effect.Effect<void, LedgerError | InvalidQuery>;
-    readonly readWitness: (operation: string) => Effect.Effect<WitnessRead, LedgerError>;
-    /** Guard the update with the publisher presence seen at authorization. */
-    readonly designate: (
+    /** Run point reads at one transaction (latest if undefined), checking incarnation before and after. */
+    readonly guardedPoint: <A>(
+      at: number | undefined,
+      read: (cut: Pin, query: PointQuery) => Effect.Effect<A, LedgerError>
+    ) => Effect.Effect<A, LedgerError>;
+    /**
+     * Fence the publisher at its authorized basis and attempt the update once. Returns the
+     * acknowledged transaction or undefined if uncertain. Neither outcome proves application.
+     */
+    readonly dispatchDesignation: (
       designation: Designation,
       basis: Pin
-    ) => Effect.Effect<DesignationResult, LedgerError | InvalidQuery>;
+    ) => Effect.Effect<number | undefined, LedgerError | InvalidQuery>;
     readonly read: (from: number) => Effect.Effect<Slice, LedgerError>;
     /**
      * Encoded entry assertions in (from, cut.head], at one incarnation and commit. This does not

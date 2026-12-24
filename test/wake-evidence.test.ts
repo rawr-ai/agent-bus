@@ -69,8 +69,8 @@ const fixture = (overrides: Partial<Ledger["Service"]> = {}) =>
   Ledger.of({
     instance: incarnation,
     append: unsupported,
-    readWitness: unsupported,
-    designate: unsupported,
+    guardedPoint: unsupported,
+    dispatchDesignation: unsupported,
     read: unsupported,
     readAt: () => Effect.succeed(slice),
     mailboxCandidatesAt: () =>

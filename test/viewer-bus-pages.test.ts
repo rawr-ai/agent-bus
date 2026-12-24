@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { Schema } from "effect";
+import {
+  CATALOGUE_VERSION,
+  operations,
+} from "../services/bus/src/service/model/policy/catalogue.ts";
 import { projectInvestigationPage } from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
-import { CATALOGUE_VERSION, operations } from "../src/catalogue.ts";
 import { MAX_ENVELOPE_BYTES } from "../src/query-contract.ts";
 import {
   historyOf,

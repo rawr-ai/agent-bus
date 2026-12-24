@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { history, search } from "../src/catalogue.ts";
+import { history, search } from "../services/bus/src/service/model/policy/catalogue.ts";
 import { Message, MessageJson, Origin } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";

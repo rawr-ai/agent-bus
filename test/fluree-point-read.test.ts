@@ -4,6 +4,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { makePublicationStore } from "../services/bus/src/service/db/stores/publication.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 
@@ -125,7 +126,8 @@ test("a point read distinguishes an absent subject, a partial result and a repla
   const readers = [
     () => runtime.runPromise(Effect.flatMap(Ledger, (l) => l.readCommand(id))),
     () => runtime.runPromise(Effect.flatMap(Ledger, (l) => l.readEntry(id))),
-    () => runtime.runPromise(Effect.flatMap(Ledger, (l) => l.readWitness(id))),
+    () =>
+      runtime.runPromise(Effect.flatMap(Ledger, (l) => makePublicationStore(l).readWitness(id))),
   ];
   try {
     for (const read of readers) {

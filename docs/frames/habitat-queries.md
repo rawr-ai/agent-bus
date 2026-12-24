@@ -7,7 +7,7 @@ serves nine tools. The installed catalogue and entrypoints stay in place.
 ## Decision
 
 The [coordination provider](../../resources/coordination/providers/memory/index.ts)
-constructs [query execution](../../src/query-execution.ts) once per writer.
+constructs [query execution](../../services/bus/src/service/model/policy/query-execution.ts) once per writer.
 The service exposes only the operations to the query module. Every invocation
 uses the same four permits and retained search selections. The saved-query
 deadline includes the permit wait. A history preset still uses a ranking

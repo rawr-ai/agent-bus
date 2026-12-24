@@ -725,7 +725,7 @@ describe("peers projection", () => {
   });
 });
 
-// The serve folds activity and mutes per address (src/catalogue.ts PeerRow); the viewer passes
+// The serve folds activity and mutes per address (catalogue PeerRow); the viewer passes
 // them on as given, invents none an older serve did not send, and withholds a row whose
 // activity fields it cannot read, as it withholds other malformed rows.
 describe("peer activity projection", () => {
@@ -904,7 +904,7 @@ describe("peer activity projection", () => {
   });
 });
 
-// Unknown activity names why (src/catalogue.ts PeerRow activityReason). The viewer passes the
+// Unknown activity names why (catalogue PeerRow activityReason). The viewer passes the
 // reason on only beside "unknown", invents none, and withholds a row whose reason it cannot read
 // or that names a reason for a known activity, as it withholds other malformed rows.
 describe("peer activity reason projection", () => {

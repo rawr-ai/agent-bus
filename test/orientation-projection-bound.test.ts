@@ -45,12 +45,12 @@ test("publication refuses an oversized projection even when its stored record fi
         let writes = 0;
         const store = Ledger.of({
           ...ledger,
-          readWitness: () =>
-            Effect.succeed({ status: "ABSENT", cut: { head: 1, incarnation: "jsonl" } }),
-          designate: () =>
+          guardedPoint: (_, read) =>
+            read({ head: 1, incarnation: "jsonl" }, () => Effect.succeed([])),
+          dispatchDesignation: () =>
             Effect.sync(() => {
               writes += 1;
-              return { status: "UNKNOWN" as const };
+              return undefined;
             }),
         });
         const gateway = QueryGateway.of({

@@ -380,9 +380,11 @@ export const bulletinFits = (record: BulletinRecord, revision: string, time: num
   );
 };
 
+export const isAbsoluteCheckout = (path: string) => isAbsolute(path);
+
 /** Lexical checkout matching: never resolve symlinks or inspect a foreign path. */
 export const checkoutMatches = (alias: string, cwd: string) => {
-  if (!isAbsolute(alias) || !isAbsolute(cwd)) return false;
+  if (!isAbsoluteCheckout(alias) || !isAbsoluteCheckout(cwd)) return false;
   const suffix = relative(resolve(alias), resolve(cwd));
   return (
     suffix === "" || (suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix))

@@ -3,10 +3,10 @@
 import { expect, test } from "bun:test";
 import { Clock, Deferred, Effect, Exit, Fiber, Layer, ManagedRuntime, Schema } from "effect";
 import { TestClock } from "effect/testing";
-import { history, search } from "../src/catalogue.ts";
+import { history, search } from "../services/bus/src/service/model/policy/catalogue.ts";
+import { historyPreset } from "../services/bus/src/service/model/policy/query-execution.ts";
 import { LedgerError, Message, MessageJson } from "../src/domain.ts";
 import { QueryGateway } from "../src/Query.ts";
-import { historyPreset } from "../src/query-execution.ts";
 import {
   CALL_ENTRIES,
   callScoped,

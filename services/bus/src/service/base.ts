@@ -4,14 +4,16 @@ import { storeResource } from "@agent-bus/store/runtime";
 import { RuntimeSchema } from "@habitat-ai/sdk/runtime/schema";
 import { defineService, resourceDep, type ServiceConstructorInput } from "@habitat-ai/sdk/service";
 import { TelemetryRuntimeResource } from "@habitat-ai/sdk/telemetry";
+import { os } from "@orpc/server";
 import { Type } from "typebox";
-import type { makeQueryExecution } from "../../../../src/query-execution.ts";
 import type {
   makeMailboxAccess,
   Ownership,
   orientationReader,
   StandingPolicy,
 } from "./model/policy";
+import type { OrientationStore } from "./model/policy/orientation-store";
+import type { makeQueryExecution } from "./model/policy/query-execution.ts";
 import type { makeWriterWake } from "./modules/wake/model/policy";
 
 const invocation = Type.Object(
@@ -34,6 +36,7 @@ type Empty = Readonly<Record<PropertyKey, never>>;
 export type Context = {
   readonly deps: ServiceConstructorInput<typeof definition>["deps"];
   readonly scope: {
+    readonly orientation: OrientationStore;
     readonly ownership: Ownership;
     readonly standing: StandingPolicy;
     readonly mailbox: ReturnType<typeof makeMailboxAccess>["mailbox"];
@@ -43,5 +46,7 @@ export type Context = {
   };
   readonly config: Empty;
   readonly invocation: Type.Static<typeof invocation>;
-  readonly provided: Empty;
+  readonly provided: { readonly orientation?: OrientationStore };
 };
+
+export const base = os.$context<Context>();

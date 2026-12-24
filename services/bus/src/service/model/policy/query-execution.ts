@@ -1,4 +1,26 @@
 import { Effect, type Semaphore } from "effect";
+import { InvalidQuery, LedgerError, QueryCapacity } from "../../../../../../src/domain.ts";
+import { withRequestOrigin } from "../../../../../../src/fluree-request-summary.ts";
+import { conversationMessage } from "../../../../../../src/message-carrier.ts";
+import { QueryGateway } from "../../../../../../src/Query.ts";
+import {
+  type HistoryInput,
+  MAX_ENVELOPE_BYTES,
+  type Peers,
+  type SavedQueryInput,
+  type SparqlInput,
+} from "../../../../../../src/query-contract.ts";
+import {
+  callScoped,
+  createSelections,
+  PROCESS_POLICY,
+  RankedSelections,
+} from "../../../../../../src/RankedSelections.ts";
+import { runSparql } from "../../../../../../src/sparql.ts";
+import {
+  DEFAULT_HISTORY_LIMIT,
+  SAVED_QUERY_DEADLINE_SECONDS,
+} from "../../../../../../src/timing.ts";
 import {
   byName,
   type EntryRow,
@@ -7,25 +29,7 @@ import {
   peers as peersQuery,
   search as searchQuery,
 } from "./catalogue.ts";
-import { InvalidQuery, LedgerError, QueryCapacity } from "./domain.ts";
-import { withRequestOrigin } from "./fluree-request-summary.ts";
-import { conversationMessage } from "./message-carrier.ts";
-import { QueryGateway } from "./Query.ts";
-import {
-  type HistoryInput,
-  MAX_ENVELOPE_BYTES,
-  type Peers,
-  type SavedQueryInput,
-  type SparqlInput,
-} from "./query-contract.ts";
-import {
-  callScoped,
-  createSelections,
-  PROCESS_POLICY,
-  RankedSelections,
-} from "./RankedSelections.ts";
-import { runSparql } from "./sparql.ts";
-import { DEFAULT_HISTORY_LIMIT, SAVED_QUERY_DEADLINE_SECONDS } from "./timing.ts";
+import { OrientationRecords } from "./orientation-store";
 
 const PRESET_PAGE = 200;
 
@@ -107,12 +111,19 @@ const peersPreset = Effect.gen(function* () {
 });
 
 /** Construct once per writer. The saved-query deadline includes waiting for a permit. */
-export const makeQueryExecution = (gateway: QueryGateway["Service"], pool: Semaphore.Semaphore) => {
+export const makeQueryExecution = (
+  gateway: QueryGateway["Service"],
+  pool: Semaphore.Semaphore,
+  records: OrientationRecords["Service"]
+) => {
   const selections = createSelections(PROCESS_POLICY);
-  const queries = <A, E>(effect: Effect.Effect<A, E, QueryGateway | RankedSelections>) =>
+  const queries = <A, E>(
+    effect: Effect.Effect<A, E, QueryGateway | RankedSelections | OrientationRecords>
+  ) =>
     effect.pipe(
       Effect.provideService(QueryGateway, gateway),
       Effect.provideService(RankedSelections, selections),
+      Effect.provideService(OrientationRecords, records),
       pool.withPermits(1)
     );
   const operations = {

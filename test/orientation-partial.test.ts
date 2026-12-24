@@ -15,6 +15,7 @@ import {
 } from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { MAX_ENVELOPE_BYTES } from "../src/query-contract.ts";
+import { recordLayer } from "./orientation.ts";
 import { ledgerReads } from "./query-observations.ts";
 
 const publishedAt = "2026-11-03T00:00:00.000Z";
@@ -259,7 +260,9 @@ const fixture = (mode: Mode) => {
     })
   );
   const run = (input: Parameters<typeof orient>[0], budget?: number) =>
-    Effect.runPromise(orient(input, budget).pipe(Effect.provide(gateway)));
+    Effect.runPromise(
+      orient(input, budget).pipe(Effect.provide(Layer.merge(gateway, recordLayer)))
+    );
   return Object.assign(run, {
     gateway,
     programmeReads: () => programmeReads,
@@ -533,7 +536,7 @@ test("a failed opening or deadline restarts discovery without the unverified pos
         const fiber = yield* Effect.forkChild(orient(continuation));
         yield* TestClock.adjust("20 seconds");
         return yield* Fiber.join(fiber);
-      }).pipe(Effect.provide(Layer.mergeAll(run.gateway, TestClock.layer())))
+      }).pipe(Effect.provide(Layer.mergeAll(run.gateway, recordLayer, TestClock.layer())))
     );
     expect(result).toEqual({
       status: "UNAVAILABLE",

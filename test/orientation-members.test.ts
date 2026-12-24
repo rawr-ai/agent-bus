@@ -8,7 +8,12 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { CATALOGUE_VERSION, history, orientationAssociations } from "../src/catalogue.ts";
+import { makePublicationStore } from "../services/bus/src/service/db/stores/publication.ts";
+import {
+  CATALOGUE_VERSION,
+  history,
+  orientationAssociations,
+} from "../services/bus/src/service/model/policy/catalogue.ts";
 import { Message, Presence } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger, messageIri, revisionIri, scopeIri, witnessIri } from "../src/Ledger.ts";
@@ -17,7 +22,7 @@ import { QueryGateway } from "../src/Query.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { insertRaw } from "./fluree-server.ts";
-import { updateBulletin } from "./orientation.ts";
+import { recordLayer, updateBulletin } from "./orientation.ts";
 import { ledgerReads } from "./query-observations.ts";
 import * as Serve from "./serve.ts";
 
@@ -232,10 +237,14 @@ const fixture = (reverseOwnership = false) => {
       budget?: number
     ) =>
       Effect.runPromise(
-        orientationAssociations.run(args, input, budget).pipe(Effect.provide(gateway))
+        orientationAssociations
+          .run(args, input, budget)
+          .pipe(Effect.provide(Layer.merge(gateway, recordLayer)))
       ),
     old: (args: Parameters<typeof history.run>[0], input: Parameters<typeof history.run>[1] = {}) =>
-      Effect.runPromise(history.run(args, input, undefined).pipe(Effect.provide(gateway))),
+      Effect.runPromise(
+        history.run(args, input, undefined).pipe(Effect.provide(Layer.merge(gateway, recordLayer)))
+      ),
     add: (row: readonly [number, string, string | null]) => {
       rows.push(row);
       head = row[0];
@@ -544,7 +553,7 @@ const testRealPresenceDamage = async (damage: "missing-json" | "missing-id") => 
         const directorySeed = await runtime.runPromise(
           Effect.flatMap(Ledger, (ledger) =>
             Effect.flatMap(ledger.presenceAt(), ({ cut }) =>
-              ledger.designate(
+              makePublicationStore(ledger).designate(
                 {
                   scope: { kind: "directory", directory: "project" },
                   expected: null,
