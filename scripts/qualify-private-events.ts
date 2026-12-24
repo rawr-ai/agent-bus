@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import { auth as authorizeOAuth } from "@modelcontextprotocol/sdk/client/auth.js";
@@ -26,7 +27,6 @@ import type {
 import { ResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { layerFluree } from "../src/Fluree.ts";
 import { initializeWatchAuthority } from "../src/private-web/watch-authority.ts";
 import { layerBus } from "../test/bus-fixture.ts";
 import { freshLedger, stopFlureeServer } from "../test/fluree-server.ts";

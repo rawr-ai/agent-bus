@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { layerFluree } from "@agent-bus/app/ledger";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -121,7 +122,7 @@ const prepareLedger = (config: Fluree.FlureeConfig) =>
     Effect.gen(function* () {
       const ledger = yield* Ledger.Ledger;
       return ledger.instance;
-    }).pipe(Effect.provide(Fluree.layerFluree(config)), Effect.provide(platform))
+    }).pipe(Effect.provide(layerFluree(config)), Effect.provide(platform))
   );
 
 const newRoot = async () => {

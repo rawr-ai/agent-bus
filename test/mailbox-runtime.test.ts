@@ -2,12 +2,15 @@ import { expect, test } from "bun:test";
 import { appendFileSync, mkdtempSync, rmSync, truncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Deferred, Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
+import { scanWake } from "../services/bus/src/service/model/policy/wake-scan.ts";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { Message, MessageJson, Origin, Presence, runOf } from "../src/domain.ts";
-import { layerFluree, toNode } from "../src/Fluree.ts";
+import { toNode } from "../src/Fluree.ts";
+import { makeRequestSummary } from "../src/fluree-request-summary.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { encodeMailboxFact, mailboxFactOf, mailboxServedDigest } from "../src/mailbox-model.ts";
 import { servedCarrierBytes } from "../src/message-carrier.ts";
@@ -140,7 +143,16 @@ test(
   async () => {
     const root = mkdtempSync(join(tmpdir(), "agent-bus-registration-window-"));
     const config = await freshLedger("registration-window");
-    const store = layerFluree(config, { mailboxHistoryBytes: 8192 }).pipe(Layer.provide(platform));
+    const requestSummary = makeRequestSummary(0, () => 0);
+    if (!requestSummary) throw new Error("Missing test request counters");
+    const witnessCount = () =>
+      requestSummary
+        .snapshot()
+        .requests.filter((row) => row.operation === "presence_witness")
+        .reduce((n, row) => n + row.started, 0);
+    const store = layerFluree(config, { mailboxHistoryBytes: 8192, requestSummary }).pipe(
+      Layer.provide(platform)
+    );
     const a = machine(store, root, "installation-a");
     try {
       await joinInbox(a);
@@ -160,9 +172,24 @@ test(
       );
       await send(a, inbox, "after registration");
       const cold = await a.runPromise(
-        Effect.flatMap(Ledger, (ledger) =>
-          Effect.flatMap(ledger.presenceAt(), ({ cut }) => ledger.readAt(position, { ...cut }))
-        )
+        Effect.gen(function* () {
+          const ledger = yield* Ledger;
+          expect(ledger.mailboxRouteSubjectsAt).toBeUndefined();
+          const { cut } = yield* ledger.presenceAt();
+          const before = witnessCount();
+          const warm = yield* ledger.readAt(position, cut);
+          expect(warm.borrowedPresence).toBe(true);
+          const scan = yield* scanWake(ledger, { from: position, cut, address: inbox, topics: [] });
+          expect(scan.upper).toBeUndefined();
+          expect(scan.routes).toHaveLength(2);
+          expect(witnessCount()).toBe(before);
+          const copy = { ...cut };
+          expect(ledger.nativeCommitFor?.(copy)).toBeUndefined();
+          const cold = yield* ledger.readAt(position, copy);
+          expect(witnessCount()).toBe(before + 1);
+          expect(cold).toEqual(warm);
+          return cold;
+        })
       );
       expect(
         cold.entries.some(({ message }) => message.presence?.topics[0]?.length === 12_000)

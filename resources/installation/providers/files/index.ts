@@ -3,6 +3,7 @@ import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
 import { Effect, FileSystem } from "effect";
 import { HttpClient } from "effect/http";
 import { LedgerError } from "../../../../src/domain.ts";
+import type { BoundFluree } from "../../../../src/Fluree.ts";
 import { InstallationError, initializeInstallation } from "../../../../src/installation.ts";
 import {
   admitFirstUse,
@@ -29,6 +30,7 @@ function refusal(error: unknown): Refusal {
 
 // Borrow the launcher's platform services. Merely selecting a profile performs no I/O.
 export const filesProvider = (
+  store: BoundFluree,
   fs: FileSystem.FileSystem,
   http: HttpClient.HttpClient,
   firstUse?: FirstUse
@@ -41,10 +43,14 @@ export const filesProvider = (
     );
   const files: InstallationFiles = {
     initialize: (target) => local(initializeInstallation(busDir, target)),
-    verify: (allow, recovery) => local(checkBinding(allow, recovery)),
-    attach: (pin) => local(attachExistingLedger(pin)),
+    verify: (allow, recovery) => local(checkBinding(store, allow, recovery)),
+    attach: (pin) => local(attachExistingLedger(store, pin)),
     ...(firstUse
-      ? { admit: local(admitFirstUse(firstUse)).pipe(Effect.map((binding) => binding.incarnation)) }
+      ? {
+          admit: local(admitFirstUse(store, firstUse)).pipe(
+            Effect.map((binding) => binding.incarnation)
+          ),
+        }
       : {}),
   };
   return defineRuntimeProvider({

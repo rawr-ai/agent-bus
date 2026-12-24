@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -9,7 +10,6 @@ import { Deferred, Effect, Fiber, Layer, ManagedRuntime, Option, Schema, Stream 
 import { FetchHttpClient } from "effect/http";
 import type { ActivityInput } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
 import { LedgerError, Message, Presence } from "../src/domain.ts";
-import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { peerTools } from "../src/private-web/peer.ts";
 import { QueryGateway } from "../src/Query.ts";

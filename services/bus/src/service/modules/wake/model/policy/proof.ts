@@ -1,12 +1,13 @@
 import type { Route, WakeScanInput } from "@agent-bus/store/contract";
+import { HISTORY_DEADLINE } from "@agent-bus/store/contract";
 import { Effect } from "effect";
 import { LedgerError, type Subscriber } from "../../../../../../../../src/domain.ts";
-import { HISTORY_DEADLINE, MAILBOX_WINDOW } from "../../../../../../../../src/history-windows.ts";
 import type { Ledger } from "../../../../../../../../src/Ledger.ts";
 import { expired } from "../../../../../../../../src/mailbox-deadline.ts";
 import type { Pin } from "../../../../../../../../src/Query.ts";
 import { pairedScan } from "../../../../model/policy";
 import type { MailboxReader } from "../../../../model/policy/mailbox-read.ts";
+import { MAILBOX_WINDOW } from "../../../../model/policy/mailbox-read.ts";
 import { canonicalSubject, closedThrough, scanWake } from "../../../../model/policy/wake-scan.ts";
 
 type Basis = {

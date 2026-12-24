@@ -1,3 +1,4 @@
+import { HISTORY_DEADLINE, type MailboxHistoryFactory } from "@agent-bus/store/contract";
 import { Context, Effect, Latch, Layer, Option, Schedule, Schema, Stream } from "effect";
 import { Sse } from "effect/encoding";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
@@ -9,13 +10,6 @@ import {
   presencesOf,
 } from "./activity-read.ts";
 import { LedgerError, type Message, MessageJson } from "./domain.ts";
-import {
-  assertions,
-  candidateEvents,
-  changedRoutes,
-  messageTypes,
-  routingEvents,
-} from "./FlureeHistory.ts";
 import { makeFlureeMailbox } from "./FlureeMailbox.ts";
 import {
   makeOwnership,
@@ -32,26 +26,17 @@ import {
   withRequestOrigin,
 } from "./fluree-request-summary.ts";
 import {
-  HISTORY_DEADLINE,
-  historyWindows,
-  MAILBOX_WINDOW as READ_WINDOW,
-} from "./history-windows.ts";
-import {
   type Admission,
   type CommandRead,
   commandIri,
   type EntryRead,
   Ledger,
-  type LocatedSlice,
   messageIri,
   NativePresenceRead,
   type PresenceRead,
-  type Slice,
   validEntryId,
 } from "./Ledger.ts";
-import { scanMailboxCandidates } from "./mailbox-candidate-scan.ts";
 import { type DeadlineStage, expired } from "./mailbox-deadline.ts";
-import { mailboxWindow } from "./mailbox-window.ts";
 import { ENTRY_READ_BYTES, storable } from "./message-carrier.ts";
 import { datedPresences, orderedActivity, unchangedActivity } from "./native-activity.ts";
 import { type Observation, type Pin, QueryGateway } from "./Query.ts";
@@ -67,7 +52,6 @@ export interface FlureeConfig {
 }
 
 const BUS = "https://rawr.ai/ns/agent-bus#";
-const RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 const context = { bus: BUS, xsd: "http://www.w3.org/2001/XMLSchema#" };
 const iri = (value: string) => ({ "@type": "@id", "@value": value });
 
@@ -179,32 +163,6 @@ const Tip = Schema.Struct({
 const Rows = Schema.Array(
   Schema.Tuple([Schema.String, Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))])
 );
-const CandidateRow = Schema.Tuple([Schema.String, Schema.Int, Schema.Boolean]);
-const CandidateRows = Schema.Array(CandidateRow);
-const routingFields = ["id", "from", "to"];
-const routeValue = [Schema.Unknown, Schema.Int, Schema.Boolean, Schema.Unknown] as const;
-const RoutingRow = Schema.Tuple([Schema.String, Schema.String, ...routeValue]);
-const RoutingRows = Schema.Array(RoutingRow);
-const ChangedRows = Schema.Array(Schema.Tuple([Schema.String, Schema.Int]));
-const CandidateHistoryRows = Schema.Array(
-  Schema.Union([
-    Schema.Tuple([
-      Schema.String,
-      Schema.Literals([RDF_TYPE, "rdf:type", "@type"]),
-      Schema.Literals(["bus:Message", `${BUS}Message`]),
-      Schema.Int,
-      Schema.Boolean,
-      Schema.Literal("@id"),
-      Schema.Literal(true),
-    ]),
-    Schema.Tuple([
-      Schema.String,
-      Schema.Literals(routingFields.flatMap((field) => [`bus:${field}`, `${BUS}${field}`])),
-      ...routeValue,
-      Schema.Literal(false),
-    ]),
-  ])
-);
 const UpdateResponse = Schema.Struct({ t: Schema.Int });
 const Commits = Schema.Array(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)));
 const CommitAnswer = Schema.Struct({
@@ -313,7 +271,8 @@ const CreationReceipt = Schema.Struct({
  * Dispatch once after the caller durably consumes its creation grant. The caller excludes other
  * writers until it opens this incarnation. At t=0 there is no commit CID to identify a replacement.
  */
-export const createFlureeLedgerOnce = (
+const createFlureeLedgerOnce = (
+  makeHistory: MailboxHistoryFactory,
   config: FlureeConfig
 ): Effect.Effect<FlureeCreation, never, HttpClient.HttpClient> => {
   const unknown = { status: "UNKNOWN" } as const;
@@ -348,7 +307,11 @@ export const createFlureeLedgerOnce = (
       )
         return unknown;
       return { status: "CREATED", cut } as const;
-    }).pipe(Effect.provide(layerFluree({ ...config, ledger: normalized }, { existingOnly: true })));
+    }).pipe(
+      Effect.provide(
+        layerFluree(makeHistory, { ...config, ledger: normalized }, { existingOnly: true })
+      )
+    );
   }).pipe(
     Effect.scoped,
     Effect.timeoutOrElse({ duration: QUERY_TIMEOUT, orElse: () => Effect.succeed(unknown) }),
@@ -356,24 +319,35 @@ export const createFlureeLedgerOnce = (
   );
 };
 
+interface FlureeOptions {
+  readonly existingOnly?: boolean;
+  readonly requestSummary?: RequestSummary;
+  /** Lower the mailbox carrier response limit for a constrained reader; never raises the ceiling. */
+  readonly mailboxHistoryBytes?: number;
+  /** Only on a ledger where every historical endpoint grants the same unrestricted access. */
+  readonly unfilteredHistory?: boolean;
+  /** Only on a dedicated default graph with stable, unfiltered commits and no inference. */
+  readonly reuseUnchangedNativeActivity?: boolean;
+}
+
+/** Bind the same history implementation for normal open and creation verification. */
+export const bindFluree = (makeHistory: MailboxHistoryFactory) => ({
+  layerFluree: (config: FlureeConfig, options?: FlureeOptions) =>
+    layerFluree(makeHistory, config, options),
+  createFlureeLedgerOnce: (config: FlureeConfig) => createFlureeLedgerOnce(makeHistory, config),
+});
+export type BoundFluree = ReturnType<typeof bindFluree>;
+
 /**
  * A ledger on one Fluree transaction server, shared over HTTP by every bus
  * process; the server serializes writers. Each message is one commit, and a
  * cursor is the last commit `t` read. The server's event stream only wakes
  * readers: reading from the cursor decides what is delivered.
  */
-export const layerFluree = (
+const layerFluree = (
+  makeHistory: MailboxHistoryFactory,
   config: FlureeConfig,
-  options?: {
-    readonly existingOnly?: boolean;
-    readonly requestSummary?: RequestSummary;
-    /** Lower the mailbox carrier response limit for a constrained reader; never raises the ceiling. */
-    readonly mailboxHistoryBytes?: number;
-    /** Only on a ledger where every historical endpoint grants the same unrestricted access. */
-    readonly unfilteredHistory?: boolean;
-    /** Only on a dedicated default graph with stable, unfiltered commits and no inference. */
-    readonly reuseUnchangedNativeActivity?: boolean;
-  }
+  options?: FlureeOptions
 ) =>
   Layer.effectContext(
     Effect.gen(function* () {
@@ -561,12 +535,6 @@ export const layerFluree = (
             )
           );
         });
-      const decodeMessage = (text: string, t: number) =>
-        Schema.decodeUnknownEffect(MessageJson)(text).pipe(
-          Effect.mapError(
-            () => new LedgerError({ message: `A ledger entry at t=${t} could not be decoded.` })
-          )
-        );
       const pinned = (t: number) => `${api}/query/${encodeURIComponent(`${config.ledger}@t:${t}`)}`;
 
       // Unlike the general-purpose sender, every guarded request owns its transport until its
@@ -700,32 +668,6 @@ export const layerFluree = (
         yield* postJson(`/insert?ledger=${ledger}`, toNode(message, json));
       });
 
-      const read = Effect.fn("Ledger.read")(function* (from: number) {
-        const head = yield* end;
-        if (from > head) {
-          return yield* new LedgerError({
-            message: `Cursor t=${from} is ahead of ${config.ledger} (t=${head}): the ledger was restored from an earlier copy, or the cursor was edited. A plain rejoin keeps this cursor; a rejoin with replay restarts it at 0, delivering all the address's past mail again.`,
-          });
-        }
-        const entries = [];
-        // Limit the commit range. Multiple entries can still share a transaction.
-        for (let start = from + 1; start <= head; start += READ_WINDOW) {
-          const stop = Math.min(head, start + READ_WINDOW - 1);
-          const rows = yield* query("message_history", start, {
-            from: `${config.ledger}@t:${start}`,
-            to: `${config.ledger}@t:${stop}`,
-            select: ["?json", "?t"],
-            where: assertions("json"),
-            orderBy: "?t",
-          }).pipe(Effect.flatMap(decode(Rows)));
-          for (const [text, t] of rows) {
-            const message = yield* decodeMessage(text, t);
-            entries.push({ message, end: t });
-          }
-        }
-        return { entries, next: head } satisfies Slice;
-      });
-
       const unavailable = () =>
         new LedgerError({
           message: "The entry snapshot is unavailable or the ledger was replaced.",
@@ -759,40 +701,15 @@ export const layerFluree = (
           HttpClientRequest.post(`${api}/query`).pipe(
             HttpClientRequest.bodyJsonUnsafe({
               "@context": context,
+              ...body,
               from: `${config.ledger}@t:${start}`,
               to: `${config.ledger}@t:${stop}`,
-              ...body,
             })
           ),
           bytes,
           overflow,
           start
         );
-
-      // The single Codex sweep can skip old hints. Losing this watermark only repeats a check.
-      let hintedThrough = 0;
-      const recentRecipients = Effect.gen(function* () {
-        const head = yield* guardedHead;
-        if (head <= hintedThrough) {
-          hintedThrough = head;
-          return [];
-        }
-        const start = Math.max(hintedThrough + 1, head - 63);
-        const rows = yield* entryHistory(
-          "recent_recipients",
-          start,
-          head,
-          {
-            select: ["?to", "?t"],
-            where: assertions("to"),
-            orderBy: [["desc", "?t"]],
-            limit: 512,
-          },
-          65536
-        ).pipe(Effect.flatMap(decode(Schema.Array(Schema.Tuple([Schema.String, Schema.Int])))));
-        hintedThrough = head;
-        return rows.filter(([, t]) => t >= start && t <= head).map(([to]) => to);
-      });
 
       const witnesses = new WeakMap<Pin, ReadonlyArray<LocatedPresence>>();
       const budget = options?.mailboxHistoryBytes;
@@ -801,192 +718,39 @@ export const layerFluree = (
           ? Math.min(budget, JSONLD_RESPONSE_BYTES)
           : JSONLD_RESPONSE_BYTES;
       const carrierOverflow = capacity(carrierBytes);
-      const unfiltered = options?.unfilteredHistory === true;
-      const readAt = (from: number, cut: Pin) =>
-        bounded(
-          Effect.gen(function* () {
-            yield* checkEntryCut(from, cut);
-            const entries: Array<LocatedSlice["entries"][number]> = [];
-            let borrowed = false;
-            const carriers = historyWindows(
-              cut.head,
-              READ_WINDOW,
-              unfiltered,
-              (start, stop, wide) =>
-                mailboxWindow(
-                  start,
-                  stop,
-                  (body) =>
-                    entryHistory("carriers", start, stop, body, carrierBytes, carrierOverflow),
-                  carrierOverflow,
-                  wide
-                    ? undefined
-                    : (subjects) => {
-                        borrowed = true;
-                        const warm = witnesses.get(cut);
-                        if (warm !== undefined) return Effect.succeed(warm);
-                        // A caller may supply an independently reconstructed pin. Use the same
-                        // validated presence read at that cut, restricted to the known subjects.
-                        return query("presence_witness", cut.head, {
-                          from: `${config.ledger}@t:${cut.head}`,
-                          ...PRESENCE_NODES,
-                          values: [
-                            ["?m"],
-                            subjects.map((subject) => [{ "@value": subject, "@type": "@id" }]),
-                          ],
-                        }).pipe(Effect.flatMap((response) => presencesOf(response, cut.head)));
-                      },
-                  decodeMessage
-                ),
-              (row) => row.end,
-              carrierOverflow,
-              invalidResponse
-            );
-            for (let start = from + 1; start <= cut.head; start += READ_WINDOW) {
-              const window = yield* carriers(start, Math.min(cut.head, start + READ_WINDOW - 1));
-              for (const entry of window) entries.push(entry);
-            }
-            yield* checkEntryCut(from, cut);
-            entries.sort(
-              (a, b) =>
-                a.end - b.end ||
-                (a.message.id < b.message.id ? -1 : a.message.id > b.message.id ? 1 : 0)
-            );
-            return {
-              entries,
-              next: cut.head,
-              ...(borrowed ? { borrowedPresence: true as const } : {}),
-            } satisfies LocatedSlice;
-          }),
-          "carriers"
-        ).pipe(Effect.withSpan("Ledger.readAt"));
-
       const routeOverflow = capacity(JSONLD_RESPONSE_BYTES);
-      const routes = (
-        kind: "candidate_routes" | "targeted_routes",
-        start: number,
-        stop: number,
-        subjects?: ReadonlyArray<string>
-      ) =>
-        entryHistory(
-          kind,
-          start,
-          stop,
-          {
-            ...routingEvents,
-            ...(subjects === undefined
-              ? {}
-              : { values: [["?m"], subjects.map((subject) => [iri(subject)])] }),
-          },
-          JSONLD_RESPONSE_BYTES,
-          routeOverflow
-        ).pipe(Effect.flatMap(decode(RoutingRows)));
-      const mailboxRouteSubjectsAt = (from: number, cut: Pin) =>
-        bounded(
-          Effect.gen(function* () {
-            if (cut.head <= from || cut.head - from > READ_WINDOW) return undefined;
-            yield* checkEntryCut(from, cut);
-            const changed = yield* entryHistory(
-              "route_changes",
-              from + 1,
-              cut.head,
-              changedRoutes,
-              JSONLD_RESPONSE_BYTES,
-              routeOverflow
-            ).pipe(
-              Effect.flatMap(decode(ChangedRows)),
-              Effect.catchIf(
-                (error) => error === routeOverflow,
-                () => Effect.succeed(undefined)
-              )
-            );
-            if (changed === undefined) return undefined;
-            if (changed.some(([, t]) => t <= from || t > cut.head)) return yield* invalidResponse();
-            yield* checkEntryCut(from, cut);
-            return [...new Set(changed.map(([subject]) => subject))];
-          }),
-          "guard"
-        ).pipe(Effect.withSpan("Ledger.mailboxRouteSubjectsAt"));
-      // In one window the two branches have identical time and visibility bounds.
-      const combinedWindow = (start: number, stop: number) =>
-        Effect.gen(function* () {
-          const rows = yield* entryHistory(
-            "candidate_events",
-            start,
-            stop,
-            candidateEvents,
-            JSONLD_RESPONSE_BYTES,
-            routeOverflow
-          ).pipe(Effect.flatMap(decode(CandidateHistoryRows)));
-          const typed: Array<typeof CandidateRow.Type> = [];
-          const routing: Array<typeof RoutingRow.Type> = [];
-          for (const [subject, predicate, value, t, asserted, datatype, isType] of rows) {
-            if (t < start || t > stop) return yield* invalidResponse();
-            if (isType === true) typed.push([subject, t, asserted]);
-            else routing.push([subject, predicate, value, t, asserted, datatype]);
-          }
-          return { typed, routing };
-        });
-      const mailboxCandidatesAt = (from: number, cut: Pin) =>
-        bounded(
-          Effect.gen(function* () {
-            yield* checkEntryCut(from, cut);
-            const { head } = cut;
-            // Only a capacity error permits a retry with separate projections.
-            const combined =
-              head > from && head - from <= READ_WINDOW
-                ? yield* combinedWindow(from + 1, head).pipe(
-                    Effect.catchIf(
-                      (error) => error === routeOverflow,
-                      () => Effect.succeed(undefined)
-                    )
-                  )
-                : undefined;
-            const types = historyWindows(
-              head,
-              READ_WINDOW,
-              unfiltered,
-              (start, stop) =>
-                entryHistory(
-                  "candidate_types",
-                  start,
-                  stop,
-                  messageTypes,
-                  JSONLD_RESPONSE_BYTES,
-                  routeOverflow
-                ).pipe(Effect.flatMap(decode(CandidateRows))),
-              (row) => row[1],
-              routeOverflow,
-              invalidResponse
-            );
-            const broad = historyWindows(
-              head,
-              READ_WINDOW,
-              unfiltered,
-              (start, stop) => routes("candidate_routes", start, stop),
-              (row) => row[3],
-              routeOverflow,
-              invalidResponse
-            );
-            const candidates = yield* scanMailboxCandidates(
-              from,
-              head,
-              READ_WINDOW,
-              combined ? () => Effect.succeed(combined.typed) : types,
-              combined
-                ? () => Effect.succeed(combined.routing)
-                : (start, stop, subjects) =>
-                    subjects === undefined
-                      ? broad(start, stop)
-                      : routes("targeted_routes", start, stop, subjects),
-              routeOverflow,
-              invalidResponse
-            );
-            yield* checkEntryCut(from, cut);
-            return candidates;
-          }),
-          "candidates"
-        ).pipe(Effect.withSpan("Ledger.mailboxCandidatesAt"));
+      const historyStore = makeHistory({
+        name: config.ledger,
+        end,
+        guardedHead,
+        bounded,
+        checkEntryCut,
+        unfiltered: options?.unfilteredHistory === true,
+        carrierOverflow,
+        routeOverflow,
+        history: (kind, start, stop, body) => {
+          if (kind === "message_history")
+            return query(kind, start, {
+              ...body,
+              from: `${config.ledger}@t:${start}`,
+              to: `${config.ledger}@t:${stop}`,
+            });
+          if (kind === "recent_recipients") return entryHistory(kind, start, stop, body, 65536);
+          if (kind === "carriers")
+            return entryHistory(kind, start, stop, body, carrierBytes, carrierOverflow);
+          return entryHistory(kind, start, stop, body, JSONLD_RESPONSE_BYTES, routeOverflow);
+        },
+        witnessesAt: (cut, subjects) => {
+          const warm = witnesses.get(cut);
+          if (warm !== undefined) return Effect.succeed(warm);
+          // Reconstructed pins have no object-bound witnesses. Validate only the requested subjects.
+          return query("presence_witness", cut.head, {
+            from: `${config.ledger}@t:${cut.head}`,
+            ...PRESENCE_NODES,
+            values: [["?m"], subjects.map((subject) => [iri(subject)])],
+          }).pipe(Effect.flatMap((response) => presencesOf(response, cut.head)));
+        },
+      });
 
       const replaced = () =>
         new LedgerError({
@@ -1574,11 +1338,7 @@ export const layerFluree = (
           append,
           guardedPoint,
           appendGuarded,
-          read,
-          readAt,
-          recentRecipients,
-          mailboxCandidatesAt,
-          ...(unfiltered ? { mailboxRouteSubjectsAt } : {}),
+          ...historyStore,
           end,
           changes,
           presenceAt,

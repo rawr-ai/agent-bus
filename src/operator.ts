@@ -1,10 +1,10 @@
 import { join } from "node:path";
 import { admit } from "@agent-bus/app/cli";
+import { layerFluree } from "@agent-bus/app/ledger";
 import { run } from "@agent-bus/app/server";
 import { Effect, FileSystem, Layer, Option } from "effect";
 import { HttpClient } from "effect/http";
 import { LedgerError } from "./domain.ts";
-import * as Fluree from "./Fluree.ts";
 import { makeRequestSummary } from "./fluree-request-summary.ts";
 import { InstallationError } from "./installation.ts";
 import {
@@ -41,7 +41,7 @@ export const serve = (input: { readonly codex: Option.Option<string> }, port: nu
     const requestSummary = makeRequestSummary(serving.flureeRequestSummaryStart);
     const fs = yield* FileSystem.FileSystem;
     const http = yield* HttpClient.HttpClient;
-    const existing = Fluree.layerFluree(serving.config, {
+    const existing = layerFluree(serving.config, {
       existingOnly: true,
       unfilteredHistory: serving.batchUnfilteredMailboxHistory === true,
       reuseUnchangedNativeActivity: serving.reuseUnchangedNativeActivity === true,

@@ -171,12 +171,15 @@ export const verifyServingLedger = (
       return yield* noServingBinding();
   });
 
-export const attachExistingLedger = (expected: {
-  readonly expectedInstallation: string;
-  readonly expectedIncarnation: string;
-  readonly expectedHead: number;
-  readonly expectedCommit: string;
-}) =>
+export const attachExistingLedger = (
+  store: Fluree.BoundFluree,
+  expected: {
+    readonly expectedInstallation: string;
+    readonly expectedIncarnation: string;
+    readonly expectedHead: number;
+    readonly expectedCommit: string;
+  }
+) =>
   Effect.gen(function* () {
     const input = yield* serveInputs;
     const { config, installation } = input;
@@ -188,7 +191,7 @@ export const attachExistingLedger = (expected: {
     if (expected.expectedInstallation !== installation) return yield* refusal();
     const state = yield* inspectMailboxBootstrap(busDir, installation, config);
     const saved = yield* readServeBinding(busDir, installation, config);
-    const provider = Fluree.layerFluree(config, { existingOnly: true });
+    const provider = store.layerFluree(config, { existingOnly: true });
     if (state.kind === "attachment-spent") {
       if (
         saved === undefined ||
@@ -225,7 +228,7 @@ export const attachExistingLedger = (expected: {
   });
 
 /** The only creating dispatch follows an exclusive, durable one-shot grant spend. */
-export const admitFirstUse = (input: ServeInputs) =>
+export const admitFirstUse = (store: Fluree.BoundFluree, input: ServeInputs) =>
   Effect.gen(function* () {
     const { config, installation } = input;
     yield* requireStoreBinding(config, installation);
@@ -233,7 +236,7 @@ export const admitFirstUse = (input: ServeInputs) =>
       return yield* noServingBinding();
 
     const state = yield* inspectMailboxBootstrap(busDir, installation, config);
-    const provider = Fluree.layerFluree(config, { existingOnly: true });
+    const provider = store.layerFluree(config, { existingOnly: true });
     if (state.kind === "complete") {
       const binding = nativeServeBinding(input, state.incarnation);
       yield* verifyServingLedger({ config, binding }).pipe(Effect.provide(provider));
@@ -252,7 +255,7 @@ export const admitFirstUse = (input: ServeInputs) =>
         message:
           "The intended first-create ledger already exists. The reservation is spent; the ledger was not attached or changed.",
       });
-    const result = yield* Fluree.createFlureeLedgerOnce(config);
+    const result = yield* store.createFlureeLedgerOnce(config);
     if (result.status !== "CREATED" || result.cut.head !== 1)
       return yield* new LedgerError({
         message:
@@ -267,13 +270,17 @@ export const admitFirstUse = (input: ServeInputs) =>
     return binding;
   });
 
-export const checkBinding = (allowFirstCreate: boolean, recovery?: ServeBinding["anchor"]) =>
+export const checkBinding = (
+  store: Fluree.BoundFluree,
+  allowFirstCreate: boolean,
+  recovery?: ServeBinding["anchor"]
+) =>
   Effect.gen(function* () {
     const input = yield* serveInputs;
     const binding = yield* existingServeBinding(input);
     if (binding !== undefined) {
       yield* verifyServingLedger({ config: input.config, binding }, recovery).pipe(
-        Effect.provide(Fluree.layerFluree(input.config, { existingOnly: true }))
+        Effect.provide(store.layerFluree(input.config, { existingOnly: true }))
       );
       return "bound" as const;
     }

@@ -1,9 +1,13 @@
 import type { WakeScanInput, WakeScanResult } from "@agent-bus/store/contract";
 import { Effect } from "effect";
 import { LedgerError, Presence } from "../../../../../../src/domain.ts";
-import { MAILBOX_WINDOW } from "../../../../../../src/history-windows.ts";
 import { messageIri, validEntryId } from "../../../../../../src/Ledger.ts";
-import { incompleteMailbox, type MailboxReader, readMailboxEvidence } from "./mailbox-read.ts";
+import {
+  incompleteMailbox,
+  MAILBOX_WINDOW,
+  type MailboxReader,
+  readMailboxEvidence,
+} from "./mailbox-read.ts";
 
 export const canonicalSubject = (subject: string) => {
   const id = subject.slice(messageIri("").length);

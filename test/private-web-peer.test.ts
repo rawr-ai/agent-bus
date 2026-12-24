@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { layerFluree } from "@agent-bus/app/ledger";
 import { type PeerEvents, type PeerOptions, servePeer } from "@agent-bus/private-peer/server";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema, Scope } from "effect";
@@ -10,7 +11,6 @@ import { type DirectTool, type EventsProgram, type StaticSkill, serveTools } fro
 import { hostedTools } from "../scripts/fixtures/hosted-tools.ts";
 import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
 import { Message, Origin } from "../src/domain.ts";
-import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { Messages } from "../src/mcp-tools.ts";
 import {

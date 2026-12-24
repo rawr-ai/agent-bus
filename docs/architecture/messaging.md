@@ -138,6 +138,8 @@ After dispatch, the writer checks the result afresh. When a receipt was written 
 
 ### Reading message history
 
+The Bus service’s mailbox history store selects the ranges and reconciles the evidence for local reads, attention and [paired wake scans](delivery.md). The Fluree provider binds each range to the admitted ledger, checks its history and enforces response limits and deadlines.
+
 The reader takes the position, membership and mail from one pinned cut. It reads encoded entries in windows of 500 commits. It also finds every subject typed as a message, including one missing an id, recipient or encoded entry. To find changes, it asks for events with their transaction and operation, then filters the predicate by its exact IRI. [Starting with a fixed predicate can miss an assertion and its retraction](../platforms/fluree.md#mailbox-history-visibility).
 
 For a scan of at most 500 commits, one query selects distinct message subjects and returns their type, id, sender and recipient events. A subject can have several type events. Each routing event counts once even if its type changed repeatedly. Earlier edits in the same window count too. Only a response over the byte cap permits a retry with separate type and routing requests.

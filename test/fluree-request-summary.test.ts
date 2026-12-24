@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -7,7 +8,6 @@ import { FetchHttpClient, HttpClientRequest, HttpClientResponse } from "effect/h
 import { TestClock } from "effect/testing";
 import { historyPreset } from "../services/bus/src/service/model/policy/query-execution.ts";
 import { LedgerError } from "../src/domain.ts";
-import { layerFluree } from "../src/Fluree.ts";
 import {
   makeRequestSummary,
   RequestOrigin,

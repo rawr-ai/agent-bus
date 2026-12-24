@@ -1,8 +1,8 @@
+import { layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { logAt } from "../../src/activity-read.ts";
-import { layerFluree } from "../../src/Fluree.ts";
 import { commandIri } from "../../src/Ledger.ts";
 import { QueryGateway } from "../../src/Query.ts";
 import { startFileFlureeServer } from "../../test/fluree-file-server.ts";

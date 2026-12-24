@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
+import { historyWindows } from "../services/bus/src/service/db/stores/history-windows.ts";
 import { LedgerError } from "../src/domain.ts";
-import { historyWindows } from "../src/history-windows.ts";
 
 const overflow = new LedgerError({ message: "response too large" });
 const invalid = () => new LedgerError({ message: "invalid range" });

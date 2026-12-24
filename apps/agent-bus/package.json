@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./ledger": "./src/ledger.ts",
     "./cli": "./cli.ts",
     "./server": "./server.ts"
   },

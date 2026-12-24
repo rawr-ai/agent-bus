@@ -6,13 +6,13 @@ import { request as httpRequest, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
+import { layerFluree } from "@agent-bus/app/ledger";
 import { servePeer } from "@agent-bus/private-peer/server";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { layerFluree } from "../src/Fluree.ts";
 import {
   clerkPeerIdentity,
   PEER_PERMISSION,

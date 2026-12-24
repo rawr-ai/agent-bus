@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { layerFluree } from "@agent-bus/app/ledger";
 import type { WakeScanInput } from "@agent-bus/store/contract";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -12,7 +13,6 @@ import {
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { advancingWakeReader } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
 import { Message, Presence } from "../src/domain.ts";
-import { layerFluree } from "../src/Fluree.ts";
 import { type HistoryKind, makeRequestSummary } from "../src/fluree-request-summary.ts";
 import { type Entry, Ledger, messageIri } from "../src/Ledger.ts";
 import { DeadlineLog } from "../src/mailbox-deadline.ts";
@@ -440,27 +440,31 @@ test.each([false, true])(
   }
 );
 
+const overBudget = () => {
+  const mib = new Uint8Array(1024 * 1024).fill(32);
+  let chunks = 0;
+  return new Response(
+    new ReadableStream({
+      pull(controller) {
+        if (chunks++ < 32) {
+          controller.enqueue(mib);
+        } else {
+          controller.enqueue(new Uint8Array([91, 93])); // Complete JSON after 32 MiB of spaces.
+          controller.close();
+        }
+      },
+    })
+  );
+};
+
 test("only a combined response over the byte cap falls back to exact projections", async () => {
   const first = mail(5, uid(1));
-  const mib = new Uint8Array(1024 * 1024).fill(32);
   const f = fixture({
     cutAt: 503,
     entries: [first],
     override: ({ kind }) => {
       if (kind !== "candidates") return;
-      let chunks = 0;
-      return new Response(
-        new ReadableStream({
-          pull(controller) {
-            if (chunks++ < 32) {
-              controller.enqueue(mib);
-            } else {
-              controller.enqueue(new Uint8Array([91, 93])); // Complete JSON after 32 MiB of spaces.
-              controller.close();
-            }
-          },
-        })
-      );
+      return overBudget();
     },
   });
 
@@ -1375,4 +1379,24 @@ test("a partial guard is a refusal and a retry checks the same old proof again",
   );
   expect(firstBin(requestSummary, "route_changes")).toEqual([2, 2, 0, 0, 0, 1, 1, 0]);
   expect(firstBin(requestSummary, "targeted_routes")).toEqual([1, 1, 0, 0, 0, 1, 0, 0]);
+});
+
+test("an over-budget route guard rereads from the receipt even when the old prefix was complete", async () => {
+  const f = fixture({
+    cutAt: 505,
+    entries: [mail(8, uid(1))],
+    override: ({ kind }) => (kind === "changes" ? overBudget() : undefined),
+  });
+  await f.run(
+    (service) =>
+      Effect.gen(function* () {
+        const { check } = wake(service);
+        yield* check(504);
+        f.requests.length = 0;
+        expect((yield* check(505)).map((row) => row.end)).toEqual([8]);
+        expect(f.ranges("changes")).toEqual([[505, 505]]);
+        expect(f.ranges("carrier")).toEqual([[4, 505]]);
+      }),
+    unfiltered
+  );
 });

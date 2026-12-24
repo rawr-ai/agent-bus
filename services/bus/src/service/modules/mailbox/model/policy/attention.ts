@@ -1,4 +1,5 @@
 import type { Route } from "@agent-bus/store/contract";
+import { HISTORY_DEADLINE } from "@agent-bus/store/contract";
 import { Effect } from "effect";
 import {
   InvalidQuery,
@@ -7,7 +8,6 @@ import {
   type Message,
   type Subscriber,
 } from "../../../../../../../../src/domain.ts";
-import { HISTORY_DEADLINE } from "../../../../../../../../src/history-windows.ts";
 import { type Entry, type LocatedSlice, messageIri } from "../../../../../../../../src/Ledger.ts";
 import { ATTENTION_BYTES, ATTENTION_ITEMS } from "../../../../../../../../src/mailbox-contract.ts";
 import { expired } from "../../../../../../../../src/mailbox-deadline.ts";
