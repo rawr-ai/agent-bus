@@ -1,71 +1,12 @@
-import { Joined, Published } from "@agent-bus/protocol/commands";
-import {
-  type Association,
-  canonicalAssociations,
-  type Runtime,
-  validSession,
-} from "@agent-bus/protocol/identity";
-import { Peers } from "@agent-bus/protocol/query";
+import { Joined } from "@agent-bus/protocol/commands";
+import { type Association, canonicalAssociations } from "@agent-bus/protocol/identity";
 import { VERSION } from "@agent-bus/protocol/version";
-import { Effect, Schema } from "effect";
+import { Effect, type Schema } from "effect";
 import { McpClient, McpProtocol, type McpSchema } from "effect/ai";
-import { CALL_TIMEOUT_SECONDS } from "./timing.ts";
+import { BusCallError } from "../../contract.ts";
 
-/** A failed call to the machine's bus process. */
-export class BusCallError extends Schema.TaggedError<BusCallError>()("BusCallError", {
-  message: Schema.String,
-}) {}
-
-/**
- * What the CLI reads back from bus_publish. The message is already stored when this decodes, so a
- * standing a newer serve adds still prints instead of failing a send that would invite a resend.
- */
-export const Sent = Schema.Struct({
-  id: Published.fields.id,
-  replayed: Schema.optionalKey(Schema.Boolean),
-  wake: Schema.optionalKey(
-    Schema.Struct({
-      t: Schema.Int,
-      lacking: Schema.Array(Schema.Struct({ address: Schema.String, standing: Schema.String })),
-      unlisted: Schema.optionalKey(Schema.Int),
-    })
-  ),
-});
-
-/** Drops undefined fields, which tool arguments omit rather than send. */
-export const defined = <T extends Record<string, unknown>>(fields: T) =>
-  Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as {
-    [K in keyof T]?: Exclude<T[K], undefined>;
-  };
-
-/**
- * The session id the CLI presents for a runtime: `--session`, or the runtime's
- * own variable. It never falls back to another runtime's variable, since a
- * Codex process started from a Claude shell inherits the Claude session's id.
- */
-export const sessionFor = (
-  runtime: Runtime,
-  explicit: string | undefined,
-  env: Record<string, string | undefined> = process.env
-) => {
-  const variable =
-    runtime === "codex"
-      ? "CODEX_THREAD_ID"
-      : runtime === "claude"
-        ? "CLAUDE_CODE_SESSION_ID"
-        : "AGENT_BUS_SESSION";
-  const session = explicit ?? env[variable];
-  return validSession(session)
-    ? Effect.succeed(session)
-    : Effect.fail(
-        new BusCallError({
-          message:
-            explicit === undefined
-              ? `No usable session id for runtime ${runtime}: pass --session, or run where $${variable} is set.`
-              : "--session is empty or an unexpanded placeholder.",
-        })
-      );
-};
+/** The deadline of one CLI call to `serve`. */
+export const CALL_TIMEOUT_SECONDS = 30;
 
 /** Calls one bus tool over a fresh MCP connection, decoding its result. */
 export const call =
@@ -141,7 +82,7 @@ export const supportsAssociations = (tool: McpSchema.Tool): boolean => {
 };
 
 /** A requested join orientation requires both its input and observable output. */
-export const supportsOrientation = (tool: McpSchema.Tool): boolean => {
+const supportsOrientation = (tool: McpSchema.Tool): boolean => {
   const input = tool.inputSchema;
   const output = tool.outputSchema;
   if (!object(input.properties) || !object(output) || !object(output.properties)) return false;
@@ -239,14 +180,3 @@ export const join =
             : new BusCallError({ message: error.reason.message })
       )
     );
-
-/** The runtime an address joined with, which picks the session id the CLI presents for it. */
-export const runtimeOf = (url: string, address: string) =>
-  Effect.gen(function* () {
-    const { peers } = yield* call(url)("bus_peers", Peers, {});
-    const peer = peers.find((candidate) => candidate.address === address);
-    if (peer !== undefined) return peer.runtime;
-    return yield* new BusCallError({
-      message: `${address} has not joined the bus; join first, or pass --runtime.`,
-    });
-  });

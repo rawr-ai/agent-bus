@@ -10,10 +10,7 @@ kind = "directory"
 mode = "closed"
 required = [
   "bin.ts",
-  "claude.ts",
-  "client.ts",
   "codex.ts",
-  "compact.ts",
   "installation-store.ts",
   "installation.ts",
   "mailbox-bootstrap.ts",

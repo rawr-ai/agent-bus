@@ -1,7 +1,7 @@
 import { wire } from "@agent-bus/protocol/wire";
+import { Sent } from "@agent-bus/upstream/contract";
 import { standard } from "@habitat-ai/sdk/service/schema";
 import { oc } from "@orpc/contract";
-import { Sent } from "../../../../../../../src/client.ts";
 import { inputs } from "../model/dto";
 
 const input = inputs.publish;

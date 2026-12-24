@@ -1,14 +1,12 @@
 #!/usr/bin/env -S bun --no-env-file
 import type { Commands, OperatorCommands } from "@agent-bus/app/cli";
+import { defined } from "@agent-bus/protocol/commands";
 import { Runtime } from "@agent-bus/protocol/identity";
 import { BUILD } from "@agent-bus/protocol/version";
 import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { Console, Effect, Layer, Logger, Option } from "effect";
 import { Command, Flag } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
-import { claudeWake } from "./claude.ts";
-import * as Client from "./client.ts";
-import { compactRecovery, readCompactInput } from "./compact.ts";
 import { defaultCodex } from "./managed-codex.ts";
 
 const port = Number(process.env.AGENT_BUS_PORT ?? 8096);
@@ -74,7 +72,7 @@ const verifyServeBinding = Command.make(
   (input) =>
     operator("verify", {
       allowFirstCreate: input.allowFirstCreate,
-      ...Client.defined({
+      ...defined({
         expectedRecoveryHead: Option.getOrUndefined(input.expectedRecoveryHead),
         expectedRecoveryCommit: Option.getOrUndefined(input.expectedRecoveryCommit),
       }),
@@ -113,7 +111,7 @@ const initialize = Command.make(
   (input) =>
     operator(
       "initialize",
-      Client.defined({
+      defined({
         flureeUrl: Option.getOrUndefined(input.flureeUrl),
         flureeLedger: Option.getOrUndefined(input.flureeLedger),
       })
@@ -167,7 +165,7 @@ const joinCommand = Command.make(
       cwd: process.cwd(),
       orient: input.orient,
       replay: input.replay,
-      ...Client.defined({
+      ...defined({
         session: Option.getOrUndefined(input.session),
         takeover: Option.getOrUndefined(input.takeover),
         topics: Option.getOrUndefined(input.topics),
@@ -202,7 +200,7 @@ const orientCommand = Command.make(
   (input) =>
     participant("orient", {
       cwd: Option.getOrUndefined(input.cwd) ?? process.cwd(),
-      ...Client.defined({
+      ...defined({
         directory: Option.getOrUndefined(input.directory),
         concern: Option.getOrUndefined(input.concern),
         t: Option.getOrUndefined(input.t),
@@ -233,7 +231,7 @@ const publish = Command.make(
       from: input.from,
       to: input.to,
       body: input.body,
-      ...Client.defined({
+      ...defined({
         runtime: Option.getOrUndefined(input.runtime),
         session: Option.getOrUndefined(input.session),
         subject: Option.getOrUndefined(input.subject),
@@ -253,7 +251,8 @@ const claudeWakeHook = Command.make("claude-wake", {}, () =>
     const input = yield* Effect.tryPromise(() => Bun.stdin.text()).pipe(
       Effect.orElseSucceed(() => "")
     );
-    const nudge = yield* claudeWake(endpoint, input);
+    const { wake } = yield* Effect.promise(() => import("@agent-bus/app/hooks"));
+    const nudge = yield* wake(port, input);
     if (Option.isNone(nudge)) return;
     // An asyncRewake hook that exits 2 wakes the session, which is shown its stderr.
     yield* Console.error(nudge.value);
@@ -270,11 +269,8 @@ const compactContext = Command.make(
   { runtime: Flag.Literals("runtime", ["claude", "codex"]) },
   ({ runtime }) =>
     Effect.gen(function* () {
-      const context = yield* compactRecovery(
-        runtime,
-        readCompactInput(() => Bun.stdin.stream()),
-        endpoint
-      );
+      const { compact } = yield* Effect.promise(() => import("@agent-bus/app/hooks"));
+      const context = yield* compact(port, runtime, () => Bun.stdin.stream());
       if (Option.isSome(context)) yield* Console.log(context.value);
     })
 ).pipe(

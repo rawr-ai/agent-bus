@@ -63,7 +63,12 @@ const arraySchema = {
 const Request = Schema.Struct({
   id: Schema.Number,
   method: Schema.String,
-  params: Schema.optionalKey(Schema.Struct({ arguments: Schema.optionalKey(Schema.Unknown) })),
+  params: Schema.optionalKey(
+    Schema.Struct({
+      name: Schema.optionalKey(Schema.String),
+      arguments: Schema.optionalKey(Schema.Unknown),
+    })
+  ),
 });
 
 test("a failed post-join orientation reports the committed join and retries read-only", async () => {
@@ -119,6 +124,7 @@ test("a failed post-join orientation reports the committed join and retries read
 /** A recording protocol peer can advertise one contract and deliberately violate its echo. */
 const recordingServer = (
   mode:
+    | "publish"
     | "no-output"
     | "missing"
     | "mismatch"
@@ -128,15 +134,37 @@ const recordingServer = (
     | "orient-missing-echo"
 ) => {
   const calls: Array<unknown> = [];
+  let requests = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
+      requests++;
       const message = Schema.decodeUnknownSync(Request)(await request.json());
       const base = { resultType: "complete", ttlMs: 0, cacheScope: "private" };
       let result: unknown;
       if (message.method === "server/discover") {
         result = { ...base, supportedVersions: ["2026-07-28"], capabilities: { tools: {} } };
+      } else if (mode === "publish" && message.method === "tools/list") {
+        result = {
+          ...base,
+          tools: [{ name: "bus_publish", inputSchema: { type: "object", properties: {} } }],
+        };
+      } else if (mode === "publish" && message.method === "tools/call") {
+        calls.push(message.params);
+        const sent = {
+          id: "committed",
+          wake: {
+            t: 7,
+            lacking: [{ address: "fixture/to", standing: "future-state" }],
+            unlisted: 3,
+          },
+        };
+        result = {
+          resultType: "complete",
+          content: [{ type: "text", text: JSON.stringify(sent) }],
+          structuredContent: sent,
+        };
       } else if (message.method === "tools/list") {
         const orientMode = mode.startsWith("orient-");
         const outputSchema = {
@@ -194,7 +222,7 @@ const recordingServer = (
       return Response.json({ jsonrpc: "2.0", id: message.id, result });
     },
   });
-  return { server, calls };
+  return { server, calls, requests: () => requests };
 };
 
 for (const mode of ["no-output", "missing", "mismatch"] as const) {
@@ -325,3 +353,59 @@ test("association CLI preserves a real owner refusal without changing presence o
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("explicit callers publish once despite a new wake standing and inherited ids", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bus-cli-caller-"));
+  const { server, calls, requests } = recordingServer("publish");
+  const invoke = async (...args: string[]) => {
+    const child = Bun.spawn(
+      [process.execPath, "--no-env-file", join(import.meta.dir, "../src/bin.ts"), ...args],
+      {
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 8000,
+        env: {
+          ...process.env,
+          AGENT_BUS_DIR: dir,
+          AGENT_BUS_PORT: server.url.port,
+          CODEX_THREAD_ID: "codex-id",
+          CLAUDE_CODE_SESSION_ID: "claude-id",
+          AGENT_BUS_SESSION: "other-id",
+        },
+      }
+    );
+    const [code, out, err] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    return { code, out, err };
+  };
+  const publish = ["publish", "--from", "fixture/from", "--to", "fixture/to", "--body", "hello"];
+  try {
+    expect(await invoke("initialize-installation")).toEqual({ code: 0, out: "", err: "" });
+    expect((await invoke(...publish, "--session", "")).code).toBe(1);
+    expect(requests()).toBe(0);
+    for (const [args, session] of [
+      [["--session", "given"], "given"],
+      [["--runtime", "claude", "--session", "given"], "given"],
+      [["--runtime", "codex"], "codex-id"],
+    ] as const) {
+      expect(await invoke(...publish, ...args)).toEqual({
+        code: 0,
+        out: "committed\n",
+        err: "fixture/to: future-state at t=7\n3 more not listed at t=7\n",
+      });
+      expect(calls.splice(0)).toEqual([
+        {
+          name: "bus_publish",
+          arguments: { from: "fixture/from", to: ["fixture/to"], body: "hello", session },
+        },
+      ]);
+    }
+  } finally {
+    server.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30000);

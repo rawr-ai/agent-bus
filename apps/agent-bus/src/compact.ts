@@ -1,16 +1,16 @@
 import { isAbsolute } from "node:path";
 import { OwnedAddresses } from "@agent-bus/protocol/commands";
 import { validSession } from "@agent-bus/protocol/identity";
+import { BusCallError } from "@agent-bus/upstream/contract";
 import { Duration, Effect, Option, Schema, Stream } from "effect";
-import type { HttpClient } from "effect/http";
-import * as Client from "./client.ts";
-import { COMPACT_DEADLINE, COMPACT_OUTPUT_BYTES } from "./timing.ts";
+
+/** Whole synchronous compact recovery, including stdin, connection and tool discovery. */
+export const COMPACT_DEADLINE = Duration.seconds(4);
+/** Complete compact context including its trailing newline; overflow emits nothing. */
+export const COMPACT_OUTPUT_BYTES = 2048;
 
 type NativeRuntime = "claude" | "codex";
-type Lookup = (
-  session: string,
-  runtime: NativeRuntime
-) => Effect.Effect<unknown, Client.BusCallError, HttpClient.HttpClient>;
+type Lookup = (session: string, runtime: NativeRuntime) => Effect.Effect<unknown, BusCallError>;
 
 const Input = Schema.fromJsonString(
   Schema.Struct({
@@ -25,7 +25,7 @@ const Input = Schema.fromJsonString(
 export const readCompactInput = (evaluate: () => ReadableStream<Uint8Array>) =>
   Stream.fromReadableStream({
     evaluate,
-    onError: () => new Client.BusCallError({ message: "Compact input was unreadable." }),
+    onError: () => new BusCallError({ message: "Compact input was unreadable." }),
   }).pipe(
     Stream.decodeText(),
     Stream.runCollect,
@@ -57,9 +57,7 @@ export const formatCompact = (
 export const compactRecovery = <E, R>(
   runtime: NativeRuntime,
   input: Effect.Effect<string, E, R>,
-  url: string,
-  lookup: Lookup = (session, runtime) =>
-    Client.call(url)("bus_owned_addresses", OwnedAddresses, { session, runtime }),
+  lookup: Lookup,
   deadline: Duration.Input = COMPACT_DEADLINE
 ) =>
   Effect.gen(function* () {
