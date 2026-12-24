@@ -1,12 +1,15 @@
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
+import {
+  makeMailboxReceipts,
+  type ReceiptSource,
+} from "../services/bus/src/service/db/stores/mailbox-receipts.ts";
 import { LedgerError, Message } from "../src/domain.ts";
-import { type MailboxTransport, makeFlureeMailbox } from "../src/FlureeMailbox.ts";
 import { messageIri } from "../src/Ledger.ts";
 import { encodeMailboxFact, mailboxFactOf, mailboxReceiptIri } from "../src/mailbox-model.ts";
 
 const cut = { head: 1, incarnation: "fixture" };
-const transport = (): MailboxTransport => ({
+const transport = (): ReceiptSource => ({
   ownership: {
     eraAt: () => Effect.succeed(1),
     prepare: () => Effect.succeed("urn:slot"),
@@ -24,11 +27,10 @@ const transport = (): MailboxTransport => ({
     ),
   history: () => Effect.succeed([]),
   update: () => Effect.succeed(cut.head),
-  messageNode: () => ({}),
 });
 
 test("a stalled mailbox read fails at the total deadline, never as absence", async () => {
-  const store = makeFlureeMailbox({ ...transport(), head: Effect.never });
+  const store = makeMailboxReceipts({ ...transport(), head: Effect.never });
   await expect(Effect.runPromise(store.mailboxAt("claude/timeouts", cut))).rejects.toThrow(
     "timed out"
   );
@@ -53,8 +55,8 @@ const original = [receiptType, recordT, true];
 const historyFailure = new LedgerError({ message: "Receipt type history unavailable." });
 const typeHistoryCall = (
   subject: string,
-  kind: Parameters<MailboxTransport["history"]>[3]
-): Parameters<MailboxTransport["history"]> => [
+  kind: Parameters<ReceiptSource["history"]>[3]
+): Parameters<ReceiptSource["history"]> => [
   recordT,
   receiptCut.head,
   expect.objectContaining({
@@ -88,7 +90,7 @@ test.each([
   { name: "IRI pointer", rows: [markerRow, ["bus:mailboxHead", receipt, recordT, false, "@id"]] },
 ])("a $name cannot establish a mailbox, even with a plausible receipt", async ({ rows }) => {
   let requests = 0;
-  const store = makeFlureeMailbox({
+  const store = makeMailboxReceipts({
     ...transport(),
     head: Effect.succeed(receiptCut.head + 1),
     at: (t, body) => {
@@ -127,9 +129,9 @@ test.each([
   { name: "positive matching type time", typeT: recordT, rows: historyFailure, valid: true },
   { name: "positive mismatching type time", typeT: recordT + 1, rows: [original], valid: false },
 ])("checks the current receipt with $name", async ({ typeT, rows, valid }) => {
-  const historyCalls: Parameters<MailboxTransport["history"]>[] = [];
+  const historyCalls: Parameters<ReceiptSource["history"]>[] = [];
   const transportFixture = transport();
-  const store = makeFlureeMailbox({
+  const store = makeMailboxReceipts({
     ...transportFixture,
     timeout: "1 second",
     head: Effect.succeed(receiptCut.head),
@@ -193,8 +195,8 @@ test.each([
   });
   const messageType = "bus:Message";
   const stringDatatype = "xsd:string";
-  const historyCalls: Parameters<MailboxTransport["history"]>[] = [];
-  const store = makeFlureeMailbox({
+  const historyCalls: Parameters<ReceiptSource["history"]>[] = [];
+  const store = makeMailboxReceipts({
     ...transport(),
     timeout: "1 second",
     head: Effect.succeed(receiptCut.head),

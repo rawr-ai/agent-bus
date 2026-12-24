@@ -14,10 +14,10 @@ import type { JsonSchemaType } from "@modelcontextprotocol/sdk/validation/types.
 import { Clock, Context, Duration, Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
+import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { CATALOGUE_VERSION } from "../services/bus/src/service/model/policy/catalogue.ts";
 import { READABLE_PREDICATES, runSparql } from "../services/bus/src/service/model/policy/sparql.ts";
 import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
-import { toNode } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { operationNames } from "../src/query-contract.ts";

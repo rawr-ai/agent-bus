@@ -9,6 +9,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { makePublicationStore } from "../services/bus/src/service/db/stores/publication.ts";
 import {
   CATALOGUE_VERSION,
@@ -21,7 +22,6 @@ import {
   witnessIri,
 } from "../services/bus/src/service/model/policy/orientation-store.ts";
 import { Message, Presence } from "../src/domain.ts";
-import { toNode } from "../src/Fluree.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import { canonicalJson } from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";

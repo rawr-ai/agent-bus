@@ -1,8 +1,8 @@
-import { type Duration, Effect, Option, Schema } from "effect";
-import { LedgerError, type Message, MessageJson } from "./domain.ts";
-import { type Ownership, predecessor, successor, vacantSuccessor } from "./FlureePresence.ts";
-import type { Admission, MailboxReceiptRead, MailboxWrite } from "./Ledger.ts";
-import { expired } from "./mailbox-deadline.ts";
+import type { GuardedSource } from "@agent-bus/store/contract";
+import { Effect, Option, Schema } from "effect";
+import { LedgerError, type Message, MessageJson } from "../../../../../../src/domain.ts";
+import type { Admission, MailboxReceiptRead, MailboxWrite } from "../../../../../../src/Ledger.ts";
+import { expired } from "../../../../../../src/mailbox-deadline.ts";
 import {
   admitsMailboxStart,
   decodeMailboxFact,
@@ -17,27 +17,16 @@ import {
   mailboxIri,
   mailboxReceiptIri,
   validMailboxFactAt,
-} from "./mailbox-model.ts";
-import { storable } from "./message-carrier.ts";
-import type { Pin } from "./Query.ts";
+} from "../../../../../../src/mailbox-model.ts";
+import { storable } from "../../../../../../src/message-carrier.ts";
+import type { Pin } from "../../../../../../src/Query.ts";
+import { toGuardedNode } from "./message-entry";
+import { type Ownership, predecessor, successor, vacantSuccessor } from "./ownership";
 
-type TypeHistory = "receipt_type" | "message_type";
-type Query = Readonly<Record<string, unknown>>;
-type IO<A> = Effect.Effect<A, LedgerError>;
-
-/** The surrounding Fluree layer owns HTTP, bounds, timeouts and its ledger incarnation. */
-export interface MailboxTransport {
-  readonly ownership: Ownership;
-  readonly instance: string;
-  readonly timeout: Duration.Input;
-  readonly head: IO<number>;
-  readonly incarnation: IO<string>;
-  readonly at: (head: number, body: Query) => IO<unknown>;
-  /** History of one subject and predicate, bounded by a pinned inclusive commit range. */
-  readonly history: (from: number, through: number, body: Query, kind: TypeHistory) => IO<unknown>;
-  readonly update: (body: Query) => IO<number>;
-  readonly messageNode: (message: Message, json: string) => Readonly<Record<string, unknown>>;
-}
+export type ReceiptSource = Pick<
+  GuardedSource,
+  "instance" | "timeout" | "head" | "incarnation" | "at" | "history" | "update"
+> & { readonly ownership: Ownership };
 
 const BUS = "https://rawr.ai/ns/agent-bus#";
 const RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
@@ -141,7 +130,7 @@ interface Head {
  * One marker and one current reference per address, with immutable operation receipts.
  * This layer enforces storage fences; it does not authorize a holder or prove a served prefix.
  */
-export const makeFlureeMailbox = (transport: MailboxTransport) => {
+export const makeMailboxReceipts = (transport: ReceiptSource) => {
   const bounded = <A, E>(effect: Effect.Effect<A, E>) =>
     effect.pipe(
       Effect.timeoutOrElse({
@@ -171,7 +160,7 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
 
   /** Snapshot IRI metadata can be zero. The original assertion must still be effective at cut. */
   const effectiveType = (
-    kind: TypeHistory,
+    kind: "receipt_type" | "message_type",
     subject: string,
     type: string,
     t: number,
@@ -858,7 +847,7 @@ export const makeFlureeMailbox = (transport: MailboxTransport) => {
         transport.update({
           ...transaction,
           insert: [
-            { ...transport.messageNode(message, messageJson), ...predecessor(slot) },
+            { ...toGuardedNode(message, messageJson), ...predecessor(slot) },
             successor(slot, message.id),
             ...transaction.insert,
           ],

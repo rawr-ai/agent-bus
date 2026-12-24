@@ -3,7 +3,9 @@ import type { QueryGateway } from "../../../../../src/Query.ts";
 import { base } from "../base";
 import { makeOrientationStore, records } from "../db/stores/orientation";
 
+export { makeAdmission } from "../db/stores/admission";
 export { makeMailboxHistory } from "../db/stores/mailbox-history";
+export { ownershipEra } from "../db/stores/ownership";
 
 export const middleware = base.middleware(({ context, next }) =>
   next({

@@ -10,6 +10,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
+import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import {
   orientationAssociations,
   peers,
@@ -17,7 +18,6 @@ import {
 import { scopeIri } from "../services/bus/src/service/model/policy/orientation-store.ts";
 import { directAt } from "../src/activity-read.ts";
 import { LedgerError, Message, MessageJson, Origin, Presence } from "../src/domain.ts";
-import { toNode } from "../src/Fluree.ts";
 import * as Ledger from "../src/Ledger.ts";
 import { messageIri } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";

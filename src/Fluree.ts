@@ -1,4 +1,4 @@
-import { HISTORY_DEADLINE, type MailboxHistoryFactory } from "@agent-bus/store/contract";
+import { HISTORY_DEADLINE, type MailboxStores, type Transition } from "@agent-bus/store/contract";
 import { Context, Effect, Latch, Layer, Option, Schedule, Schema, Stream } from "effect";
 import { Sse } from "effect/encoding";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
@@ -9,16 +9,7 @@ import {
   PRESENCE_NODES,
   presencesOf,
 } from "./activity-read.ts";
-import { LedgerError, type Message, MessageJson } from "./domain.ts";
-import { makeFlureeMailbox } from "./FlureeMailbox.ts";
-import {
-  makeOwnership,
-  ownershipEra,
-  predecessor,
-  successor,
-  type Transition,
-  vacantSuccessor,
-} from "./FlureePresence.ts";
+import { LedgerError, MessageJson } from "./domain.ts";
 import {
   type HistoryKind,
   type RequestKind,
@@ -26,7 +17,6 @@ import {
   withRequestOrigin,
 } from "./fluree-request-summary.ts";
 import {
-  type Admission,
   type CommandRead,
   commandIri,
   type EntryRead,
@@ -34,10 +24,9 @@ import {
   messageIri,
   NativePresenceRead,
   type PresenceRead,
-  validEntryId,
 } from "./Ledger.ts";
 import { type DeadlineStage, expired } from "./mailbox-deadline.ts";
-import { ENTRY_READ_BYTES, storable } from "./message-carrier.ts";
+import { ENTRY_READ_BYTES } from "./message-carrier.ts";
 import { datedPresences, orderedActivity, unchangedActivity } from "./native-activity.ts";
 import { type Observation, type Pin, QueryGateway } from "./Query.ts";
 import { POLL_INTERVAL, RECONNECT_INTERVAL } from "./timing.ts";
@@ -164,7 +153,7 @@ const Rows = Schema.Array(
   Schema.Tuple([Schema.String, Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))])
 );
 const UpdateResponse = Schema.Struct({ t: Schema.Int });
-const Commits = Schema.Array(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)));
+
 const CommitAnswer = Schema.Struct({
   t: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   rowCount: Schema.Int,
@@ -182,61 +171,11 @@ const AgentJson = Schema.Struct({
   hasMore: Schema.optionalKey(Schema.Boolean),
 });
 
-const optional = <K extends string, V>(key: K, value: V | undefined) =>
-  value === undefined ? {} : { [key]: value };
-
-/**
- * The graph projection of a message. `bus:json` keeps the exact encoded
- * message, which is what the bus reads back; the other predicates exist so the
- * ledger can be queried, searched and joined (replies link to the message they
- * answer).
- */
-export const toNode = (message: Message, json: string) => ({
-  "@context": context,
-  "@id": messageIri(message.id),
-  "@type": message.kind === "presence" ? "bus:Presence" : "bus:Message",
-  "bus:id": message.id,
-  "bus:ts": { "@value": message.ts, "@type": "xsd:dateTime" },
-  "bus:from": message.from,
-  "bus:to": [...message.to],
-  "bus:body": message.body,
-  "bus:json": json,
-  ...optional("bus:subject", message.subject),
-  ...optional(
-    "bus:replyTo",
-    message.replyTo === undefined ? undefined : { "@id": messageIri(message.replyTo) }
-  ),
-  ...optional("bus:host", message.origin?.host),
-  ...optional("bus:cwd", message.origin?.cwd),
-  ...optional("bus:repo", message.origin?.repo),
-  ...optional("bus:branch", message.origin?.branch),
-  ...optional("bus:runtime", message.presence?.runtime),
-  ...optional("bus:status", message.presence?.status),
-});
-
-const stringAsLiteral = (value: unknown) =>
-  typeof value === "string" ? { "@value": value, "@type": "xsd:string" } : value;
-
-/** Conditional INSERT templates treat bare object strings beginning with '?' as variables. */
-const toGuardedNode = (message: Message, json: string) => {
-  const { "@context": _, "@id": id, "@type": type, ...properties } = toNode(message, json);
-  return {
-    "@id": id,
-    "@type": type,
-    ...Object.fromEntries(
-      Object.entries(properties).map(([property, value]) => [
-        property,
-        Array.isArray(value) ? value.map(stringAsLiteral) : stringAsLiteral(value),
-      ])
-    ),
-  };
-};
-
 /**
  * Inline full-text scoring over message bodies and subjects. Declared in the
  * ledger's config graph before any message is written, so no reindex is needed.
  */
-const fullTextConfig = (ledger: string) => ({
+const fullTextConfig = (ledger: string, ownershipEra: MailboxStores["ownershipEra"]) => ({
   "@context": { ...context, f: "https://ns.flur.ee/db#" },
   insert: {
     "@graph": [
@@ -272,7 +211,7 @@ const CreationReceipt = Schema.Struct({
  * writers until it opens this incarnation. At t=0 there is no commit CID to identify a replacement.
  */
 const createFlureeLedgerOnce = (
-  makeHistory: MailboxHistoryFactory,
+  stores: MailboxStores,
   config: FlureeConfig
 ): Effect.Effect<FlureeCreation, never, HttpClient.HttpClient> => {
   const unknown = { status: "UNKNOWN" } as const;
@@ -292,7 +231,7 @@ const createFlureeLedgerOnce = (
     if (zero.ledger_id !== normalized || zero.t !== 0 || zero.commit.hash !== "") return unknown;
     const updated = yield* post(
       "/update?ledger=" + encodeURIComponent(normalized),
-      fullTextConfig(normalized)
+      fullTextConfig(normalized, stores.ownershipEra)
     );
     if (updated.status !== 200) return unknown;
     const first = yield* Schema.decodeUnknownEffect(CreationReceipt)(yield* updated.json);
@@ -308,9 +247,7 @@ const createFlureeLedgerOnce = (
         return unknown;
       return { status: "CREATED", cut } as const;
     }).pipe(
-      Effect.provide(
-        layerFluree(makeHistory, { ...config, ledger: normalized }, { existingOnly: true })
-      )
+      Effect.provide(layerFluree(stores, { ...config, ledger: normalized }, { existingOnly: true }))
     );
   }).pipe(
     Effect.scoped,
@@ -330,11 +267,11 @@ interface FlureeOptions {
   readonly reuseUnchangedNativeActivity?: boolean;
 }
 
-/** Bind the same history implementation for normal open and creation verification. */
-export const bindFluree = (makeHistory: MailboxHistoryFactory) => ({
+/** Bind the same stores for normal open and creation verification. */
+export const bindFluree = (stores: MailboxStores) => ({
   layerFluree: (config: FlureeConfig, options?: FlureeOptions) =>
-    layerFluree(makeHistory, config, options),
-  createFlureeLedgerOnce: (config: FlureeConfig) => createFlureeLedgerOnce(makeHistory, config),
+    layerFluree(stores, config, options),
+  createFlureeLedgerOnce: (config: FlureeConfig) => createFlureeLedgerOnce(stores, config),
 });
 export type BoundFluree = ReturnType<typeof bindFluree>;
 
@@ -344,11 +281,7 @@ export type BoundFluree = ReturnType<typeof bindFluree>;
  * cursor is the last commit `t` read. The server's event stream only wakes
  * readers: reading from the cursor decides what is delivered.
  */
-const layerFluree = (
-  makeHistory: MailboxHistoryFactory,
-  config: FlureeConfig,
-  options?: FlureeOptions
-) =>
+const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: FlureeOptions) =>
   Layer.effectContext(
     Effect.gen(function* () {
       const base = providerTransport(yield* HttpClient.HttpClient);
@@ -492,7 +425,10 @@ const layerFluree = (
         if (created) yield* writeConfig;
       });
 
-      const writeConfig = postJson(`/update?ledger=${ledger}`, fullTextConfig(config.ledger));
+      const writeConfig = postJson(
+        `/update?ledger=${ledger}`,
+        fullTextConfig(config.ledger, stores.ownershipEra)
+      );
 
       const observedTip = (value: unknown) =>
         decode(Info)(value).pipe(
@@ -525,16 +461,6 @@ const layerFluree = (
         // A creator that stopped before writing the config leaves an empty ledger; finish it.
         if ((yield* end) === 0) yield* writeConfig;
       }
-      const encode = Schema.encodeEffect(MessageJson);
-      const encodeStorable = (entry: Message) =>
-        Effect.gen(function* () {
-          yield* storable(entry);
-          return yield* encode(entry).pipe(
-            Effect.mapError(
-              () => new LedgerError({ message: "The ledger entry could not be encoded." })
-            )
-          );
-        });
       const pinned = (t: number) => `${api}/query/${encodeURIComponent(`${config.ledger}@t:${t}`)}`;
 
       // Unlike the general-purpose sender, every guarded request owns its transport until its
@@ -627,47 +553,6 @@ const layerFluree = (
           Effect.catch(() => Effect.succeed({ status: "UNAVAILABLE" } as const))
         );
 
-      // Every guarded append keeps the sender's original authority basis, even
-      // if a different writer has already taken over the address.
-      const appendGuarded: Ledger["Service"]["appendGuarded"] = (entry, basis, change) =>
-        Effect.gen(function* () {
-          if (entry.kind !== "message" || !validEntryId(entry.id))
-            return yield* new LedgerError({ message: "Invalid guarded entry id." });
-          const json = yield* encodeStorable(entry);
-          const before = yield* bounded(checkEntryCut(1, basis));
-          const slot = yield* bounded(ownership.prepare(entry.from, basis));
-          const response = yield* Effect.option(
-            update({
-              where: [
-                ...vacantSuccessor(slot),
-                ...change.where,
-                [
-                  "optional",
-                  { "@id": messageIri(entry.id), "?messagePredicate": "?messageObject" },
-                ],
-                ["filter", "(not (bound ?messageObject))"],
-              ],
-              delete: change.delete,
-              insert: [...change.insert, toGuardedNode(entry, json)],
-            })
-          );
-          return Option.isSome(response) && response.value >= before ? response.value : undefined;
-        });
-
-      const append = Effect.fn("Ledger.append")(function* (message: Message) {
-        if (message.kind === "presence") {
-          const read = yield* presenceAt();
-          const admission = yield* admitEntry(message, read.cut, true);
-          if (admission.status !== "ADMITTED")
-            return yield* new LedgerError({
-              message: "The presence append could not be confirmed.",
-            });
-          return;
-        }
-        const json = yield* encodeStorable(message);
-        yield* postJson(`/insert?ledger=${ledger}`, toNode(message, json));
-      });
-
       const unavailable = () =>
         new LedgerError({
           message: "The entry snapshot is unavailable or the ledger was replaced.",
@@ -719,7 +604,7 @@ const layerFluree = (
           : JSONLD_RESPONSE_BYTES;
       const carrierOverflow = capacity(carrierBytes);
       const routeOverflow = capacity(JSONLD_RESPONSE_BYTES);
-      const historyStore = makeHistory({
+      const historyStore = stores.makeHistory({
         name: config.ledger,
         end,
         guardedHead,
@@ -910,96 +795,6 @@ const layerFluree = (
           }).pipe(Effect.scoped),
           "presence"
         ).pipe(Effect.withSpan("Ledger.presenceAt"));
-
-      /** The commit of the attempted entry at `head`, if it is there. */
-      const attemptAt = (id: string, head: number) =>
-        guardedQuery(head, {
-          select: "?t",
-          where: { "@id": messageIri(id), "bus:json": { "@value": "?json", "@t": "?t" } },
-        }).pipe(Effect.flatMap(decode(Commits)));
-
-      /**
-       * The predecessor slot remains empty through sends; a presence consumes it atomically.
-       * Read the result from the attempted entry, not the HTTP response. Fails only before sending.
-       */
-      const admitEntry = (entry: Message, basis: Pin, appendLegacy: boolean) =>
-        Effect.gen(function* () {
-          if (!appendLegacy && !validEntryId(entry.id)) {
-            return yield* new LedgerError({ message: "Invalid guarded entry id." });
-          }
-          const json = yield* encodeStorable(entry);
-          const node = toGuardedNode(entry, json);
-          // Narrows, without closing, the window in which a replaced ledger takes the insert.
-          if ((yield* bounded(guardedIncarnation)) !== basis.incarnation) return yield* replaced();
-          const slot = yield* ownership.prepare(entry.from, basis);
-          const before = yield* bounded(guardedHead);
-          if (before < basis.head) return yield* replaced();
-          const current = { head: before, incarnation: basis.incarnation };
-          const ready =
-            before === basis.head ||
-            Option.contains(yield* Effect.option(ownership.prepare(entry.from, current)), slot);
-          const update = guardedSend(
-            "write",
-            HttpClientRequest.post(`${api}/update?ledger=${ledger}`).pipe(
-              HttpClientRequest.bodyJsonUnsafe({
-                "@context": context,
-                where: [
-                  ...vacantSuccessor(slot),
-                  ["optional", { "@id": messageIri(entry.id), "?predicate": "?object" }],
-                  ["filter", "(not (bound ?object))"],
-                ],
-                insert:
-                  entry.kind === "presence"
-                    ? [{ ...node, ...predecessor(slot) }, successor(slot, entry.id)]
-                    : node,
-              })
-            )
-          ).pipe(Effect.flatMap(decode(UpdateResponse)));
-          // A failed or undecodable response says nothing about whether Fluree committed.
-          const response = ready ? yield* Effect.option(bounded(update)) : Option.none();
-          return yield* bounded(
-            Effect.gen(function* () {
-              const id = yield* guardedIncarnation;
-              if (id !== basis.incarnation) return { status: "UNKNOWN" } satisfies Admission;
-              const acknowledged =
-                Option.isSome(response) && response.value.t >= before && response.value.t > 0;
-              const answered = acknowledged || !ready;
-              const head = !ready ? before : acknowledged ? response.value.t : yield* guardedHead;
-              let commits: ReadonlyArray<number>;
-              if (entry.kind === "presence") {
-                const stored = yield* mailbox.knownEntry(
-                  entry,
-                  json,
-                  { head, incarnation: id },
-                  { slot, after: basis.head }
-                );
-                if (stored.status === "MALFORMED") return { status: "UNKNOWN" } satisfies Admission;
-                if (stored.status === "DIFFERENT") {
-                  return { status: "REFUSED", cut: { head, incarnation: id } } satisfies Admission;
-                }
-                commits = stored.status === "SAME" ? [stored.t] : [];
-              } else commits = yield* attemptAt(entry.id, head);
-              if ((yield* guardedIncarnation) !== id)
-                return { status: "UNKNOWN" } satisfies Admission;
-              const commit = commits[0];
-              // Only this request's own commit admits it, which lies past the basis: an entry with
-              // the id at or before the basis, or at a commit other than the answered one,
-              // refused this insert.
-              const own =
-                commit !== undefined && commit > basis.head && (!answered || commit === head);
-              if (commits.length === 1 && commit !== undefined && own) {
-                return {
-                  status: "ADMITTED",
-                  cut: { head: commit, incarnation: id },
-                } satisfies Admission;
-              }
-              if (answered || (commit !== undefined && commit <= basis.head)) {
-                return { status: "REFUSED", cut: { head, incarnation: id } } satisfies Admission;
-              }
-              return { status: "UNKNOWN" } satisfies Admission;
-            })
-          ).pipe(Effect.catch(() => Effect.succeed({ status: "UNKNOWN" } satisfies Admission)));
-        }).pipe(Effect.withSpan("Ledger.admit"));
 
       // Each (re)connection wakes readers once, since commits may have landed while disconnected.
       const events = Stream.unwrap(
@@ -1220,21 +1015,6 @@ const layerFluree = (
           undefined,
           head
         );
-      const ownership = makeOwnership(
-        at,
-        (start, stop, body) => entryHistory("ownership", start, stop, body),
-        (address, basis) =>
-          Effect.gen(function* () {
-            let map = transitions.get(basis);
-            if (!map) {
-              const read = yield* presenceAt(basis.head);
-              if (read.cut.incarnation !== basis.incarnation) return yield* replaced();
-              map = transitions.get(read.cut);
-            }
-            if (!map) return yield* replaced();
-            return map.get(address);
-          })
-      );
       const update = (body: Readonly<Record<string, unknown>>) =>
         bounded(
           guardedSend(
@@ -1283,16 +1063,30 @@ const layerFluree = (
         }).pipe(Effect.withSpan("Ledger.sourceCommitAt"));
       const sourceCommitAt = (source: Pin) =>
         checkedCommitAt(source).pipe(Effect.map(({ id }) => id));
-      const mailbox = makeFlureeMailbox({
-        ownership,
+      const admission = stores.makeAdmission({
         instance,
         timeout: QUERY_TIMEOUT,
-        head: bounded(guardedHead),
-        incarnation: bounded(guardedIncarnation),
+        head: guardedHead,
+        incarnation: guardedIncarnation,
+        bounded,
+        checkEntryCut,
+        presenceAt,
+        transition: (address, basis) =>
+          Effect.gen(function* () {
+            let map = transitions.get(basis);
+            if (!map) {
+              const read = yield* presenceAt(basis.head);
+              if (read.cut.incarnation !== basis.incarnation) return yield* replaced();
+              map = transitions.get(read.cut);
+            }
+            if (!map) return yield* replaced();
+            return map.get(address);
+          }),
         at,
+        guardedQuery,
         history: (from, through, body, kind) => entryHistory(kind, from, through, body),
         update,
-        messageNode: toGuardedNode,
+        insert: (node) => postJson(`/insert?ledger=${ledger}`, node),
       });
       const activityLog = Effect.fn("Ledger.log")(function* (t: number, presenceCut?: Pin) {
         const cut = presenceCut?.head === t ? presenceCut : undefined;
@@ -1335,26 +1129,14 @@ const layerFluree = (
         Ledger,
         Ledger.of({
           instance,
-          append,
           guardedPoint,
-          appendGuarded,
+          ...admission,
           ...historyStore,
           end,
           changes,
           presenceAt,
-          ownershipEraAt: (cut) =>
-            bounded(
-              Effect.gen(function* () {
-                yield* checkEntryCut(1, cut);
-                const era = yield* ownership.eraAt(cut);
-                yield* checkEntryCut(1, cut);
-                return era;
-              })
-            ).pipe(Effect.withSpan("Ledger.ownershipEraAt")),
           sourceCommitAt,
           nativeCommitFor: (source) => nativeCommits.get(source),
-          admit: (entry, basis) => admitEntry(entry, basis, false),
-          ...mailbox,
           appendCommand,
           readCommand,
           log: activityLog,

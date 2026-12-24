@@ -1,4 +1,4 @@
-import type { Effect, Scope } from "effect";
+import type { Duration, Effect, Scope } from "effect";
 import type { LocatedPresence } from "../../src/activity-read.ts";
 import type { LedgerError, Message } from "../../src/domain.ts";
 import type { Ledger } from "../../src/Ledger.ts";
@@ -6,7 +6,7 @@ import type { Pin, QueryGateway } from "../../src/Query.ts";
 
 export const HISTORY_DEADLINE = "10 seconds";
 
-type HistoryRead<A> = Effect.Effect<A, LedgerError>;
+type StoreIO<A> = Effect.Effect<A, LedgerError>;
 type Projection =
   | "carriers"
   | "candidate_types"
@@ -21,26 +21,26 @@ type Projection =
  * choose the ledger, visibility, deadline or response budget. */
 export interface MailboxHistorySource {
   readonly name: string;
-  readonly end: HistoryRead<number>;
-  readonly guardedHead: HistoryRead<number>;
+  readonly end: StoreIO<number>;
+  readonly guardedHead: StoreIO<number>;
   readonly unfiltered: boolean;
   readonly carrierOverflow: LedgerError;
   readonly routeOverflow: LedgerError;
   readonly bounded: <A>(
-    effect: HistoryRead<A>,
+    effect: StoreIO<A>,
     stage: "carriers" | "candidates" | "guard"
-  ) => HistoryRead<A>;
-  readonly checkEntryCut: (from: number, cut: Pin) => HistoryRead<number>;
+  ) => StoreIO<A>;
+  readonly checkEntryCut: (from: number, cut: Pin) => StoreIO<number>;
   readonly history: (
     kind: Projection,
     start: number,
     stop: number,
     body: Record<string, unknown>
-  ) => HistoryRead<unknown>;
+  ) => StoreIO<unknown>;
   readonly witnessesAt: (
     cut: Pin,
     subjects: readonly string[]
-  ) => HistoryRead<readonly LocatedPresence[]>;
+  ) => StoreIO<readonly LocatedPresence[]>;
 }
 
 export type MailboxHistoryFactory = (
@@ -49,6 +49,56 @@ export type MailboxHistoryFactory = (
   Ledger["Service"],
   "read" | "readAt" | "recentRecipients" | "mailboxCandidatesAt" | "mailboxRouteSubjectsAt"
 >;
+
+type ProjectionBody = Readonly<Record<string, unknown>>;
+export interface Transition {
+  readonly id: string;
+  readonly previous: string | null;
+  readonly t: number;
+}
+
+/** One admitted ledger. Physical limits and request lifetimes stay with the provider.
+ * The store chooses when to read evidence and when to dispatch a single write. */
+export interface GuardedSource {
+  readonly instance: string;
+  readonly timeout: Duration.Input;
+  readonly head: StoreIO<number>;
+  readonly incarnation: StoreIO<string>;
+  readonly bounded: <A>(effect: StoreIO<A>) => StoreIO<A>;
+  readonly checkEntryCut: (from: number, cut: Pin) => StoreIO<number>;
+  readonly presenceAt: Ledger["Service"]["presenceAt"];
+  readonly transition: (address: string, basis: Pin) => StoreIO<Transition | undefined>;
+  readonly at: (head: number, body: ProjectionBody) => StoreIO<unknown>;
+  readonly guardedQuery: (head: number, body: ProjectionBody) => StoreIO<unknown>;
+  readonly history: (
+    from: number,
+    through: number,
+    body: ProjectionBody,
+    kind: "ownership" | "receipt_type" | "message_type"
+  ) => StoreIO<unknown>;
+  readonly update: (body: ProjectionBody) => StoreIO<number>;
+  readonly insert: (node: ProjectionBody) => StoreIO<unknown>;
+}
+
+export type AdmissionFactory = (
+  source: GuardedSource
+) => Pick<
+  Ledger["Service"],
+  | "append"
+  | "appendGuarded"
+  | "ownershipEraAt"
+  | "admit"
+  | "mailboxAt"
+  | "mailboxReceiptAt"
+  | "admitWithStart"
+  | "appendMailboxAck"
+>;
+
+export interface MailboxStores {
+  readonly ownershipEra: ProjectionBody;
+  readonly makeHistory: MailboxHistoryFactory;
+  readonly makeAdmission: AdmissionFactory;
+}
 
 export type Route = {
   readonly end: number;

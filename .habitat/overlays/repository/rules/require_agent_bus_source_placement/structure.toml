@@ -10,8 +10,6 @@ kind = "directory"
 mode = "closed"
 required = [
   "Fluree.ts",
-  "FlureeMailbox.ts",
-  "FlureePresence.ts",
   "Ledger.ts",
   "Query.ts",
   "activity-read.ts",
