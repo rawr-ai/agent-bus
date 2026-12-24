@@ -1,6 +1,6 @@
 import { Runtime } from "@agent-bus/protocol/identity";
+import { MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
 import { Schema } from "effect";
-import { MAX_WAIT_SECONDS } from "./timing.ts";
 
 /** Bounds complete input arguments and the duplicated MCP result carrier, never a prefix. */
 export const MAX_WAKE_OBSERVATION_BYTES = 65_536;

@@ -1,10 +1,11 @@
+import { MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
+import { MIN_READ_RESULT_BYTES } from "@agent-bus/protocol/mailbox";
 import { Effect, JsonSchema, ManagedRuntime, Result, Schema } from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
 import type { StandardJSONSchemaV1 } from "effect/StandardSchema";
 import type { DirectToolResult } from "mcp-openapi";
 import * as native from "../mcp-tools.ts";
-import { MAX_WAIT_SECONDS } from "../timing.ts";
 import {
   CheckWakeBindingRequest,
   MAX_WAKE_OBSERVATION_BYTES,
@@ -469,7 +470,7 @@ export const busPeer = async (options: {
             if (
               !object(budget) ||
               budget.type !== "integer" ||
-              budget.minimum !== native.MIN_READ_RESULT_BYTES ||
+              budget.minimum !== MIN_READ_RESULT_BYTES ||
               (budget.maximum !== undefined &&
                 (typeof budget.maximum !== "number" || budget.maximum < HOSTED_READ_BYTES))
             )

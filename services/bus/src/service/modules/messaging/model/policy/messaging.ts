@@ -2,10 +2,10 @@ import type { AddressPermits } from "@agent-bus/coordination/contract";
 import type { Origin } from "@agent-bus/protocol/messages";
 import type { Effect } from "effect";
 import type { Ledger } from "../../../../../../../../src/Ledger.ts";
-import { MAX_STORED_ENTRY_BYTES } from "../../../../../../../../src/message-carrier.ts";
 import type { Ownership, StandingPolicy } from "../../../../model/policy";
 import { makeActivity } from "./activity";
 import { makePublish } from "./publish";
+import { MAX_STORED_ENTRY_BYTES } from "./stored-entry";
 
 export function makeMessaging(
   ownership: Ownership,

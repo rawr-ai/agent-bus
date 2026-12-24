@@ -14,6 +14,7 @@ import {
   topicName,
   validSession,
 } from "@agent-bus/protocol/identity";
+import { MAX_INDEXED_FIELD_BYTES, MAX_ORIGIN_CWD_BYTES } from "@agent-bus/protocol/limits";
 import { Message, type Origin, Presence } from "@agent-bus/protocol/messages";
 import { MAX_ENVELOPE_BYTES } from "@agent-bus/protocol/query";
 import { Effect, Schema } from "effect";
@@ -24,13 +25,8 @@ import {
   mailboxInstallationRef,
   mailboxPresenceRef,
 } from "../../../../../../../../src/mailbox-model.ts";
-import {
-  indexable,
-  MAX_ORIGIN_CWD_BYTES,
-  presenceText,
-  unjoinable,
-} from "../../../../../../../../src/message-carrier.ts";
 import type { Ownership } from "../../../../model/policy";
+import { indexable } from "../../../../model/policy/entry-admission";
 import {
   latestPresences,
   MAX_ASSOCIATED_ADDRESS_BYTES,
@@ -58,6 +54,18 @@ export interface JoinInput {
   /** The session's working directory; its entries record it, with its repo and branch. */
   readonly cwd: string;
 }
+
+/** A presence's generated searchable body. */
+const presenceText = (address: string, status: "joined" | "left") => `${address} ${status}`;
+
+/**
+ * Why an address can't be joined, renewed or taken over, or undefined when it can: every join and
+ * leave records it in a searchable presence body, `<address> joined` or `<address> left`.
+ */
+const unjoinable = (address: string) =>
+  indexable(presenceText(address, "joined")) && indexable(presenceText(address, "left"))
+    ? undefined
+    : `This address takes ${Buffer.byteLength(address, "utf8")} UTF-8 bytes, so the presence every join and leave records for it would be over the ${MAX_INDEXED_FIELD_BYTES}-byte limit for searchable text. Nothing was changed. Join under a shorter address.`;
 
 const optional = <K extends string, V>(key: K, value: V | undefined) =>
   value === undefined ? {} : { [key]: value };

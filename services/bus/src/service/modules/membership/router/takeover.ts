@@ -1,5 +1,5 @@
+import { TakeoverInput } from "@agent-bus/protocol/commands";
 import { Effect, Schema } from "effect";
-import { TakeoverInput } from "../../../../../../../src/participant-operations-contract.ts";
 import { busFailure } from "../../../model/errors";
 import { module } from "../module";
 

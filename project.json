@@ -107,6 +107,7 @@
         "{workspaceRoot}/packages/history-contract/**/*",
         "{workspaceRoot}/packages/protocol/**/*",
         "{workspaceRoot}/services/bus/src/**/*.ts",
+        "{workspaceRoot}/resources/store/contract.ts",
         "{workspaceRoot}/test/orientation.ts",
         "{workspaceRoot}/test/bus-fixture.ts",
         "{workspaceRoot}/test/orientation-model.test.ts",

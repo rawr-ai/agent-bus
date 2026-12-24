@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
+import { MIN_READ_RESULT_BYTES } from "@agent-bus/protocol/mailbox";
 import { BunHttpServer } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
 import { HttpRouter } from "effect/http";
-import { MIN_READ_RESULT_BYTES } from "../src/mcp-tools.ts";
 import { clerkPeerResolver, PEER_PERMISSION } from "../src/private-web/identity.ts";
 import { busPeer, peerTools } from "../src/private-web/peer.ts";
 

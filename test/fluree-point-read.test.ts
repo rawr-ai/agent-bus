@@ -121,6 +121,19 @@ test("a failed command projection stays unavailable even if the subject exists",
   }
 });
 
+test("a whole-entry point read cannot prove absence past its 32 MiB budget", async () => {
+  const id = Bun.randomUUIDv7();
+  const read = Effect.flatMap(Ledger, (l) => l.readEntry(id));
+  try {
+    reply = () => new Response("[]".padEnd(32 * 1024 * 1024));
+    expect((await runtime.runPromise(read)).status).toBe("ABSENT");
+    reply = () => new Response("[]".padEnd(32 * 1024 * 1024 + 1));
+    expect((await runtime.runPromise(read)).status).toBe("UNAVAILABLE");
+  } finally {
+    reply = undefined;
+  }
+});
+
 test("a witness response over the point-read limit cannot prove absence", async () => {
   const operation = Bun.randomUUIDv7();
   const read = Effect.flatMap(Ledger, (l) => makePublicationStore(l).readWitness(operation));

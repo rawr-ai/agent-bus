@@ -8,10 +8,10 @@ import {
   type DirectoryUpdate,
 } from "@agent-bus/protocol/orientation";
 import { Clock, Effect } from "effect";
-import { admitEntry } from "../../../../../../../../src/message-carrier.ts";
 import type { Pin } from "../../../../../../../../src/Query.ts";
 import type { Ownership } from "../../../../model/policy";
 import { canonicalJson } from "../../../../model/policy/canonical";
+import { admitEntry } from "../../../../model/policy/entry-admission";
 import {
   type BulletinRecord,
   type DirectoryRecord,

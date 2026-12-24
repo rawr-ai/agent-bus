@@ -241,7 +241,7 @@ stateDiagram-v2
 
 ### Timeouts and schedules
 
-Every timeout, retry, delay, schedule and limit of the deliverer, the Claude wake, `serve` and the CLI's calls, by its name in `src/timing.ts`, which exports them all. The store's own query and read bounds stay beside the store code ([interfaces](interfaces.md#configuration-and-environment)). `test/docs-coverage.test.ts` fails when a constant has no row, a row names none, or a value differs from the code.
+Every timeout, retry, delay, schedule and limit of the deliverer, the Claude wake, `serve` and the CLI's calls, by its name in `src/timing.ts` or, for the shared wait ceiling, `packages/protocol/src/limits.ts`. The store's own query and read bounds stay beside the store code ([interfaces](interfaces.md#configuration-and-environment)). `test/docs-coverage.test.ts` fails when a constant has no row, a row names none, or a value differs from the code.
 
 | Constant | Value | Used in | What it bounds |
 | --- | --- | --- | --- |

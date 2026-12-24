@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { MIN_READ_RESULT_BYTES, ReadResult } from "@agent-bus/protocol/mailbox";
 import { Message, Origin } from "@agent-bus/protocol/messages";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -19,7 +20,6 @@ import {
   type ReadOutcome,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { Ledger } from "../src/Ledger.ts";
-import { MIN_READ_RESULT_BYTES, ReadResult } from "../src/mcp-tools.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import {
   ack,

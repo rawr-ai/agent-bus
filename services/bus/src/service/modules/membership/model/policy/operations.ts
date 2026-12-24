@@ -1,11 +1,11 @@
-import { Effect } from "effect";
-import { withRequestOrigin } from "../../../../../../../../src/fluree-request-summary.ts";
 import type {
   JoinInput,
   LeaveInput,
   OwnedInput,
   TakeoverInput,
-} from "../../../../../../../../src/participant-operations-contract.ts";
+} from "@agent-bus/protocol/commands";
+import { Effect } from "effect";
+import { withRequestOrigin } from "../../../../../../../../src/fluree-request-summary.ts";
 import type { makeMembership } from "./membership";
 import { enrichJoin } from "./orientation";
 

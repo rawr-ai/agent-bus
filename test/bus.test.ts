@@ -12,6 +12,7 @@ import {
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { Joined, Left, OwnedAddresses, Published } from "@agent-bus/protocol/commands";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
 import { Messages } from "@agent-bus/protocol/participant";
@@ -40,7 +41,6 @@ import { claudeWake, formatWake } from "../src/claude.ts";
 import * as Client from "../src/client.ts";
 import { appServerQueue, daemonBorrower, startDaemon } from "../src/codex.ts";
 import * as Ledger from "../src/Ledger.ts";
-import * as Mcp from "../src/mcp-tools.ts";
 import { QueryGateway } from "../src/Query.ts";
 import {
   eligibility,
@@ -908,7 +908,7 @@ describe("codex delivery routing", () => {
     expect(decoded.presence?.codexThreadId).toBe("t-1");
     // So does an earlier server's join result.
     const joined = await Effect.runPromise(
-      Schema.decodeUnknownEffect(Mcp.Joined)({ address: "codex/a", cursor: 3, codexHost: "other" })
+      Schema.decodeUnknownEffect(Joined)({ address: "codex/a", cursor: 3, codexHost: "other" })
     );
     expect(joined).toEqual({ address: "codex/a", cursor: 3 });
   });
@@ -4307,7 +4307,7 @@ describe("claude wake", () => {
         const http = Serve.layerHttp({ port, version: "test" }).pipe(Layer.provide(environment));
         const observe = Client.call(`http://127.0.0.1:${port}/mcp`)(
           "bus_owned_addresses",
-          Mcp.OwnedAddresses,
+          OwnedAddresses,
           { session: a, runtime: "claude" }
         );
         yield* Effect.gen(function* () {
@@ -5043,13 +5043,13 @@ describe("mcp over http", () => {
           for (const address of ["claude/a", "codex/b"]) {
             yield* client.callTool({
               tool: tool("bus_join"),
-              schema: Mcp.Joined,
+              schema: Joined,
               arguments: { address, runtime: "other", session: sid(address), cwd: process.cwd() },
             });
           }
           yield* client.callTool({
             tool: tool("bus_publish"),
-            schema: Mcp.Published,
+            schema: Published,
             arguments: {
               from: "codex/b",
               session: sid("codex/b"),
@@ -5083,7 +5083,7 @@ describe("mcp over http", () => {
           expect(anonymous.isError).toBe(true);
           const left = yield* client.callTool({
             tool: tool("bus_leave"),
-            schema: Mcp.Left,
+            schema: Left,
             arguments: { address: "codex/b", session: sid("codex/b") },
           });
           expect(left).toEqual({ address: "codex/b" });
@@ -5105,7 +5105,7 @@ describe("mcp over http", () => {
       Effect.gen(function* () {
         const call = Client.call(url);
         const join = (address: string, args: Record<string, string>) =>
-          call("bus_join", Mcp.Joined, { address, cwd: process.cwd(), ...args });
+          call("bus_join", Joined, { address, cwd: process.cwd(), ...args });
         const codex = (thread: string) => ({
           runtime: "codex",
           session: thread,
@@ -5143,7 +5143,7 @@ describe("mcp over http", () => {
     return Effect.runPromise(
       Effect.gen(function* () {
         const call = Client.call(url);
-        yield* call("bus_join", Mcp.Joined, {
+        yield* call("bus_join", Joined, {
           address: "codex/compact-cli",
           runtime: "codex",
           session: "native-payload",
@@ -5207,7 +5207,7 @@ describe("mcp over http", () => {
     const { url, layer } = serve((await fluree()).layer);
     return Effect.runPromise(
       Effect.gen(function* () {
-        yield* Client.call(url)("bus_join", Mcp.Joined, {
+        yield* Client.call(url)("bus_join", Joined, {
           address: "claude/a",
           runtime: "claude",
           session: sid("claude/a"),
@@ -5271,14 +5271,14 @@ describe("mcp over http", () => {
           ["claude/a", "claude"],
           ["codex/b", "codex"],
         ]) {
-          yield* call("bus_join", Mcp.Joined, {
+          yield* call("bus_join", Joined, {
             address,
             runtime,
             session: sid(address ?? ""),
             cwd: process.cwd(),
           });
         }
-        yield* call("bus_publish", Mcp.Published, {
+        yield* call("bus_publish", Published, {
           from: "codex/b",
           session: sid("codex/b"),
           to: ["claude/a"],
@@ -5341,13 +5341,13 @@ describe("mcp over http", () => {
         const call = Client.call(url);
         const joined = { code: 0, out: 'joined as other/cli; topics: ["reviews"]' };
         expect(yield* cli("--topics", " #reviews ,reviews ")).toEqual(joined);
-        yield* call("bus_join", Mcp.Joined, {
+        yield* call("bus_join", Joined, {
           address: "other/sender",
           runtime: "other",
           session: "sender",
           cwd: process.cwd(),
         });
-        yield* call("bus_publish", Mcp.Published, {
+        yield* call("bus_publish", Published, {
           from: "other/sender",
           session: "sender",
           to: ["#reviews"],
@@ -5556,7 +5556,7 @@ describe("mcp over http", () => {
       });
     return Effect.runPromise(
       Effect.gen(function* () {
-        yield* Client.call(url)("bus_join", Mcp.Joined, {
+        yield* Client.call(url)("bus_join", Joined, {
           address: "claude/a",
           runtime: "claude",
           session: "old",
@@ -5616,14 +5616,14 @@ describe("mcp over http", () => {
           ["claude/a", "claude"],
           ["codex/b", "codex"],
         ]) {
-          yield* call("bus_join", Mcp.Joined, {
+          yield* call("bus_join", Joined, {
             address,
             runtime,
             session: sid(address ?? ""),
             cwd: process.cwd(),
           });
         }
-        yield* call("bus_publish", Mcp.Published, {
+        yield* call("bus_publish", Published, {
           from: "codex/b",
           session: sid("codex/b"),
           to: ["claude/a"],

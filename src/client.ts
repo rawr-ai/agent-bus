@@ -1,3 +1,4 @@
+import { Joined, Published } from "@agent-bus/protocol/commands";
 import {
   type Association,
   canonicalAssociations,
@@ -7,7 +8,6 @@ import {
 import { Peers } from "@agent-bus/protocol/query";
 import { Effect, Schema } from "effect";
 import { McpClient, McpProtocol, type McpSchema } from "effect/ai";
-import { Joined, Published } from "./mcp-tools.ts";
 import { CALL_TIMEOUT_SECONDS } from "./timing.ts";
 import { VERSION } from "./version.ts";
 

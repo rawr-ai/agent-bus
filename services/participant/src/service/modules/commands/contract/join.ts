@@ -1,6 +1,6 @@
+import { Joined } from "@agent-bus/protocol/commands";
 import { standard } from "@habitat-ai/sdk/service/schema";
 import { oc } from "@orpc/contract";
-import { Joined } from "../../../../../../../src/participant-operations-contract.ts";
 import { wire } from "../../../../../../../src/service-wire.ts";
 import { inputs } from "../model/dto";
 

@@ -1,9 +1,9 @@
+import type { Joined, JoinInput, PublishInput } from "@agent-bus/protocol/commands";
 import type { Runtime } from "@agent-bus/protocol/identity";
 import type { OrientationResult, OrientRequest } from "@agent-bus/protocol/orientation";
 import type { Peers } from "@agent-bus/protocol/query";
 import type { Effect } from "effect";
 import type { BusCallError, Sent } from "../../src/client.ts";
-import type { Joined, JoinInput, PublishInput } from "../../src/participant-operations-contract.ts";
 
 type Call<A> = Effect.Effect<A, BusCallError>;
 export interface Upstream {

@@ -1,5 +1,5 @@
 // Every join and leave writes a presence entry whose full-text-indexed body is
-// `<address> <status>`, held like any searchable text to 32,768 UTF-8 bytes (message-carrier.ts).
+// `<address> <status>`, held like any searchable text to 32,768 UTF-8 bytes (the protocol limits).
 // A join, renewal or takeover is refused before it writes a presence or a mailbox start when its
 // presence body would be over the limit; ordinary holdings keep renewing and leaving, and a
 // holding from before the limit can still leave.
@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
+import { MAX_INDEXED_FIELD_BYTES } from "@agent-bus/protocol/limits";
 import { Message, Origin, Presence } from "@agent-bus/protocol/messages";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Option } from "effect";
@@ -15,7 +16,6 @@ import { FetchHttpClient } from "effect/http";
 import { latestPresences } from "../services/bus/src/service/model/policy/subscriptions.ts";
 import { Ledger } from "../src/Ledger.ts";
 import type { MailboxStart } from "../src/mailbox-model.ts";
-import { MAX_INDEXED_FIELD_BYTES } from "../src/message-carrier.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { flureeFetch, freshLedger } from "./fluree-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";

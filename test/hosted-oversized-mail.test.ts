@@ -9,6 +9,11 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
+import {
+  MAX_ENTRY_CARRIER_BYTES,
+  MAX_INDEXED_FIELD_BYTES,
+  MAX_ORIGIN_CWD_BYTES,
+} from "@agent-bus/protocol/limits";
 import { Message, Origin, Presence } from "@agent-bus/protocol/messages";
 import { Messages } from "@agent-bus/protocol/participant";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
@@ -19,15 +24,9 @@ import { FetchHttpClient } from "effect/http";
 import { serveTools } from "mcp-openapi";
 import { modernRequest } from "../scripts/private-modern-http.ts";
 import { makePublicationStore } from "../services/bus/src/service/db/stores/publication.ts";
+import { messageCarrierBytes } from "../services/bus/src/service/model/policy/message-projection.ts";
+import { servedCarrierBytes } from "../services/bus/src/service/modules/mailbox/model/policy/read-result.ts";
 import { Ledger } from "../src/Ledger.ts";
-import {
-  MAX_ENTRY_CARRIER_BYTES,
-  MAX_INDEXED_FIELD_BYTES,
-  MAX_ORIGIN_CWD_BYTES,
-  messageCarrierBytes,
-  READ_METADATA_BYTES,
-  servedCarrierBytes,
-} from "../src/message-carrier.ts";
 import type { PeerActor } from "../src/private-web/identity.ts";
 import { busPeer, peerTools } from "../src/private-web/peer.ts";
 import type { QueryGateway } from "../src/Query.ts";
@@ -41,6 +40,14 @@ import * as Serve from "./serve.ts";
 /** The complete hosted result ceiling the peer promises, measured as HTTP response-body bytes. */
 const HOSTED_RESULT_BYTES = 4 * 1024 * 1024;
 const CAP = MAX_ENTRY_CARRIER_BYTES;
+// Bound the largest ordinary ACK with the independent wire fixture.
+const READ_METADATA_BYTES =
+  incumbentWidth([], {
+    readId: readFixtureId,
+    from: Number.MAX_SAFE_INTEGER,
+    through: Number.MAX_SAFE_INTEGER,
+    replayed: false,
+  }) - carrierWidth({ messages: [] });
 const VERSION = "carrier-fixture";
 const HOST = "fixture-host";
 const READ_REFUSAL =

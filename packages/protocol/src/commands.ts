@@ -1,15 +1,11 @@
-import { ACTIVITY_REASONS, MuteScope } from "@agent-bus/protocol/activity";
-import { Association, Runtime } from "@agent-bus/protocol/identity";
-import { RecipientStanding } from "@agent-bus/protocol/messages";
-import { OrientationResult } from "@agent-bus/protocol/orientation";
-import { Activity, Address, Session } from "@agent-bus/protocol/participant";
 import { Schema } from "effect";
-import { NextReadId } from "./mailbox-contract.ts";
-import {
-  MAX_INDEXED_FIELD_BYTES,
-  MAX_ORIGIN_CWD_BYTES,
-  WAKE_LISTED_BYTES,
-} from "./message-carrier.ts";
+import { ACTIVITY_REASONS, MuteScope } from "./activity.ts";
+import { Association, Runtime } from "./identity.ts";
+import { MAX_INDEXED_FIELD_BYTES, MAX_ORIGIN_CWD_BYTES, WAKE_LISTED_BYTES } from "./limits.ts";
+import { NextReadId } from "./mailbox.ts";
+import { RecipientStanding } from "./messages.ts";
+import { OrientationResult } from "./orientation.ts";
+import { Activity, Address, Session } from "./participant.ts";
 // Numbers are Finite or Int: Schema.Number's JSON Schema also admits "NaN" and "Infinity"
 // strings, and drops the description and bounds clients are shown.
 export const Joined = Schema.Struct({

@@ -1,3 +1,4 @@
+import { MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
 import { Duration } from "effect";
 
 /**
@@ -16,8 +17,6 @@ export const RECONNECT_INTERVAL = Duration.seconds(5);
 
 // The MCP layer and the CLI (`mcp.ts`, `serve.ts`, `client.ts`, `claude.ts`).
 
-/** Maximum wait for news in `bus_wake` and for arrivals after the first read in `bus_wait`. */
-export const MAX_WAIT_SECONDS = 50;
 /** The HTTP server's idle timeout, long enough for the longest wait; Bun's default is 10 s. */
 export const IDLE_TIMEOUT_SECONDS = MAX_WAIT_SECONDS + 15;
 /** The deadline of one CLI call to `serve`. */

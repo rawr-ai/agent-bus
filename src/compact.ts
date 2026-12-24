@@ -1,9 +1,9 @@
 import { isAbsolute } from "node:path";
+import { OwnedAddresses } from "@agent-bus/protocol/commands";
 import { validSession } from "@agent-bus/protocol/identity";
 import { Duration, Effect, Option, Schema, Stream } from "effect";
 import type { HttpClient } from "effect/http";
 import * as Client from "./client.ts";
-import { OwnedAddresses } from "./mcp-tools.ts";
 import { COMPACT_DEADLINE, COMPACT_OUTPUT_BYTES } from "./timing.ts";
 
 type NativeRuntime = "claude" | "codex";

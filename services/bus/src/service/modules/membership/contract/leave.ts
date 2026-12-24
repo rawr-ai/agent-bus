@@ -1,6 +1,6 @@
+import { LeaveInput, Left } from "@agent-bus/protocol/commands";
 import { standard } from "@habitat-ai/sdk/service/schema";
 import { oc } from "@orpc/contract";
-import { LeaveInput, Left } from "../../../../../../../src/participant-operations-contract.ts";
 import { refusals, wire } from "../../../model/dto";
 
 const input = wire(LeaveInput);

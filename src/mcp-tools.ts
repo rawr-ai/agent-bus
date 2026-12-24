@@ -1,4 +1,19 @@
 import {
+  ActivityInput,
+  ActivityResult,
+  CurrentJoined,
+  JoinInput,
+  LeaveInput,
+  Left,
+  OwnedAddresses,
+  OwnedInput,
+  PublishInput,
+  PublishResult,
+  TakeoverInput,
+  WakeInput,
+  Woken,
+} from "@agent-bus/protocol/commands";
+import {
   InvalidAssociations,
   InvalidQuery,
   InvalidTopics,
@@ -8,6 +23,18 @@ import {
   PresenceConflict,
   QueryCapacity,
 } from "@agent-bus/protocol/errors";
+import { MAX_ENTRY_CARRIER_BYTES, MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
+import {
+  AckInput,
+  AckResult,
+  ATTENTION_BYTES,
+  ATTENTION_ITEMS,
+  AttentionInput,
+  AttentionResult,
+  ReadInput,
+  ReadResult,
+  WaitInput,
+} from "@agent-bus/protocol/mailbox";
 import {
   BulletinUpdate,
   DirectoryUpdate,
@@ -29,34 +56,7 @@ import {
 } from "@agent-bus/protocol/query";
 import { Context, Schema } from "effect";
 import { Tool } from "effect/ai";
-import {
-  AckInput,
-  AckResult,
-  ATTENTION_BYTES,
-  ATTENTION_ITEMS,
-  AttentionInput,
-  AttentionResult,
-  ReadInput,
-  ReadResult,
-  WaitInput,
-} from "./mailbox-contract.ts";
-import { MAX_ENTRY_CARRIER_BYTES } from "./message-carrier.ts";
-import {
-  ActivityInput,
-  ActivityResult,
-  CurrentJoined,
-  JoinInput,
-  LeaveInput,
-  Left,
-  OwnedAddresses,
-  OwnedInput,
-  PublishInput,
-  PublishResult,
-  TakeoverInput,
-  WakeInput,
-  Woken,
-} from "./participant-operations-contract.ts";
-import { MAX_WAIT_SECONDS, SAVED_QUERY_DEADLINE_SECONDS } from "./timing.ts";
+import { SAVED_QUERY_DEADLINE_SECONDS } from "./timing.ts";
 import {
   CheckWakeBindingRequest,
   MAX_WAKE_COVERAGE_IDS,
@@ -65,15 +65,6 @@ import {
   WakeBindingCheck,
   WakeObservation,
 } from "./wake-observation.ts";
-
-export { MIN_READ_RESULT_BYTES, ReadResult } from "./mailbox-contract.ts";
-export {
-  Joined,
-  Left,
-  OwnedAddresses,
-  Published,
-  Woken,
-} from "./participant-operations-contract.ts";
 
 /** Native tool contracts shared by the loopback server and its forwarding clients. */
 const Failure = Schema.Union([

@@ -9,24 +9,24 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MAX_ENTRY_CARRIER_BYTES } from "@agent-bus/protocol/limits";
 import { Message } from "@agent-bus/protocol/messages";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Deferred, Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
+import { messageCarrierBytes } from "../services/bus/src/service/model/policy/message-projection.ts";
 import type {
   NotSent,
   Posted,
   PublishInput,
 } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
-import { type Admission, type EntryRead, Ledger } from "../src/Ledger.ts";
 import {
-  MAX_ENTRY_CARRIER_BYTES,
   MAX_STORED_ENTRY_BYTES,
-  messageCarrierBytes,
   readableEntry,
   storedReadBytes,
-} from "../src/message-carrier.ts";
+} from "../services/bus/src/service/modules/messaging/model/policy/stored-entry.ts";
+import { type Admission, type EntryRead, Ledger } from "../src/Ledger.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { takeMail } from "./mailbox-reader.ts";
@@ -731,7 +731,7 @@ describe("publish with an operation (jsonl)", () => {
       // A quote counts as the read escapes it: twice in the stored JSON's own string escape.
       const quoted = new Message({ ...base, body: 'plain"' });
       expect(storedReadBytes(quoted) - storedReadBytes(base)).toBe(4);
-      expect(MAX_STORED_ENTRY_BYTES).toBeLessThan(32 * 1024 * 1024);
+      expect(MAX_STORED_ENTRY_BYTES).toBe(32 * 1024 * 1024 - 1024);
       const size = storedReadBytes(pierced);
       expect(Effect.runSync(Effect.exit(readableEntry(pierced, size)))._tag).toBe("Success");
       expect(Effect.runSync(Effect.exit(readableEntry(pierced, size - 1)))._tag).toBe("Failure");

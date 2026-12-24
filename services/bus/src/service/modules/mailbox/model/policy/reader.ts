@@ -5,6 +5,7 @@ import {
   type NotOwner,
 } from "@agent-bus/protocol/errors";
 import { validSession } from "@agent-bus/protocol/identity";
+import { READ_ID } from "@agent-bus/protocol/mailbox";
 import { type Message } from "@agent-bus/protocol/messages";
 import { Duration, Effect, Option, Stream } from "effect";
 import {
@@ -15,13 +16,6 @@ import {
   mailboxServedDigest,
   mailboxTopicsDigest,
 } from "../../../../../../../../src/mailbox-model.ts";
-import {
-  carrierBytes,
-  READ_ID,
-  type ReadReceipt,
-  readResult,
-  servedCarrierBytes,
-} from "../../../../../../../../src/message-carrier.ts";
 import type { Pin } from "../../../../../../../../src/Query.ts";
 import {
   hintBasis,
@@ -29,9 +23,11 @@ import {
   type MailboxAccess,
   type MailboxBasis,
 } from "../../../../model/policy/mailbox-read.ts";
+import { carrierBytes } from "../../../../model/policy/message-projection";
 import { latestPresences, runOf, type Subscriber } from "../../../../model/policy/subscriptions";
 import { readAttention } from "./attention";
 import { longestPrefix, type Prefix, servedPrefix } from "./prefix";
+import { type ReadReceipt, readResult, servedCarrierBytes } from "./read-result";
 
 /** An owner's read of its unread mail; every field after the session is optional. */
 export interface ReadInput {
