@@ -1,13 +1,29 @@
 import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
+import { requireResource } from "@habitat-ai/sdk/runtime/resources";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 import { Ledger } from "../../../../src/Ledger.ts";
-import type { QueryGateway } from "../../../../src/Query.ts";
+import { QueryGateway } from "../../../../src/Query.ts";
 import type { ServeBinding } from "../../../../src/serve-binding.ts";
-import { storeResource } from "../../runtime.ts";
+import { storeChanges, storeResource } from "../../runtime.ts";
 import { attachWakeEvidence, type WakeEvidence } from "./wake-evidence.ts";
 
-export { attachWakeEvidence };
+const source = requireResource({
+  resource: storeResource,
+  reason: "Borrow the verified change feed",
+});
+
+export const changesProvider = defineRuntimeProvider({
+  id: "bus.store.fluree.changes",
+  title: "Writer change feed",
+  provides: storeChanges,
+  requires: [source],
+  build: ({ resources }) =>
+    providerFx.acquireRelease({
+      acquire: Effect.sync(() => resources.get(source).ledger.changes),
+      release: () => Effect.void,
+    }),
+});
 
 /** The installation owner supplies an existing-only layer and its saved binding.
  * Keep the layer alive until Habitat releases the last borrower. */
@@ -30,18 +46,20 @@ export const flureeProvider = <E, F>([binding, existing, verify, evidence]: read
         policy: { acquire: { interruptible: true } },
         acquire: Layer.buildWithScope(existing, scope).pipe(
           Effect.flatMap((context) =>
-            verify.pipe(
-              Effect.provide(context),
-              Effect.flatMap(() =>
-                evidence?.role === "request"
-                  ? attachWakeEvidence(Context.get(context, Ledger), binding, evidence).pipe(
-                      Scope.provide(scope),
-                      Effect.map((ledger) => Context.add(context, Ledger, ledger))
-                    )
-                  : Effect.succeed(context)
-              ),
-              Effect.map((bound) => ({ installation: binding.installation, context: bound }))
-            )
+            Effect.gen(function* () {
+              yield* Effect.provide(verify, context);
+              const ledger = Context.get(context, Ledger);
+              const gateway = Context.get(context, QueryGateway);
+              const store = { installation: binding.installation, ledger, gateway };
+              if (!evidence) return store;
+              const attach = attachWakeEvidence(ledger, binding, evidence);
+              // The requester shares one permit across calls. The server socket
+              // instead lives only as long as the local listener's scope.
+              if (evidence.role === "request") {
+                return { ...store, ledger: yield* Scope.provide(attach, scope) };
+              }
+              return { ...store, listen: Effect.asVoid(attach) };
+            })
           ),
           Effect.onError((cause) =>
             Scope.close(scope, Exit.failCause(cause)).pipe(

@@ -10,13 +10,12 @@ import { defineServerLocalPlugin } from "@habitat-ai/sdk/plugins/server/local";
 import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
 import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
-import { Cause, Context, Effect, Exit, Layer, Queue, Schema } from "effect";
+import { Cause, Effect, Exit, Layer, Queue, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { flureeProvider } from "../resources/store/providers/fluree/index.ts";
 import { storeResource } from "../resources/store/runtime.ts";
 import { modernHttp } from "../scripts/private-modern-http.ts";
 import { layerFluree } from "../src/Fluree.ts";
-import { Ledger } from "../src/Ledger.ts";
 import { scanWake } from "../src/native-wake.ts";
 import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
 import { BUILD } from "../src/version.ts";
@@ -354,7 +353,10 @@ test("the optional writer socket agrees with a direct scan and a path conflict l
       subscribe: () => Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown),
       run: ({ resources }) =>
         Effect.gen(function* () {
-          const ledger = Context.get(resources.get(store).context, Ledger);
+          const bound = resources.get(store);
+          expect(bound).not.toHaveProperty("context");
+          expect(bound.listen).toBeUndefined();
+          const { ledger } = bound;
           const { cut } = yield* ledger.presenceAt();
           const commit = yield* ledger.sourceCommitAt(cut);
           const input = { cut, from: pin.head, address, topics: [] };
