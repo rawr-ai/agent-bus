@@ -9,6 +9,8 @@ import type { WakeScanHandler } from "../../contract.ts";
 import { storeChanges, storeResource } from "../../runtime.ts";
 import { attachRequester, listenForEvidence, type WakeEvidence } from "./wake-evidence.ts";
 
+export { bindFluree } from "./adapter.ts";
+
 const source = requireResource({
   resource: storeResource,
   reason: "Borrow the verified change feed",

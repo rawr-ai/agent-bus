@@ -3,7 +3,10 @@ import { LedgerError, type Message, MessageJson } from "../../../../../../src/do
 import { messageIri } from "../../../../../../src/Ledger.ts";
 import { storable } from "../../../../../../src/message-carrier.ts";
 
-const context = { bus: "https://rawr.ai/ns/agent-bus#", xsd: "http://www.w3.org/2001/XMLSchema#" };
+export const entryContext = {
+  bus: "https://rawr.ai/ns/agent-bus#",
+  xsd: "http://www.w3.org/2001/XMLSchema#",
+};
 const encode = Schema.encodeEffect(MessageJson);
 export const encodeStorable = (entry: Message) =>
   Effect.gen(function* () {
@@ -22,7 +25,7 @@ const optional = <K extends string, V>(key: K, value: V | undefined) =>
  * answer).
  */
 export const toNode = (message: Message, json: string) => ({
-  "@context": context,
+  "@context": entryContext,
   "@id": messageIri(message.id),
   "@type": message.kind === "presence" ? "bus:Presence" : "bus:Message",
   "bus:id": message.id,

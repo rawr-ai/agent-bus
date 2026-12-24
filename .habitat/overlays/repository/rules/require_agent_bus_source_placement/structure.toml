@@ -9,7 +9,6 @@ root = "src"
 kind = "directory"
 mode = "closed"
 required = [
-  "Fluree.ts",
   "Ledger.ts",
   "Query.ts",
   "bin.ts",

@@ -4,10 +4,10 @@ import { Duration } from "effect";
  * Every timeout, retry, delay, schedule and limit of delivery, the Claude
  * wake, `serve` and the MCP and CLI calls, by the name the docs' table of
  * timeouts and schedules gives it. The store's own query and read bounds stay
- * beside the store code (`Fluree.ts`).
+ * beside the store code (`resources/store/providers/fluree/adapter.ts`).
  */
 
-// The ledger's change stream (`Fluree.ts`).
+// The ledger's change stream (`resources/store/providers/fluree/adapter.ts`).
 
 /** The tick merged into the change stream: each runs a delivery cycle and a pass of every waiting `bus_wake`. */
 export const POLL_INTERVAL = Duration.seconds(15);

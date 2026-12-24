@@ -245,9 +245,9 @@ Every timeout, retry, delay, schedule and limit of the deliverer, the Claude wak
 
 | Constant | Value | Used in | What it bounds |
 | --- | --- | --- | --- |
-| `POLL_INTERVAL` | 15 s | `src/Fluree.ts`, `services/bus/src/service/modules/wake/model/policy/codex.ts` | The tick merged into the ledger's change stream also sets the minimum interval between recipient samples. Ticks wake idle readers and can coalesce during a long pass. A peer check already running can delay the next visit. |
+| `POLL_INTERVAL` | 15 s | `resources/store/providers/fluree/adapter.ts`, `services/bus/src/service/modules/wake/model/policy/codex.ts` | The tick merged into the ledger's change stream also sets the minimum interval between recipient samples. Ticks wake idle readers and can coalesce during a long pass. A peer check already running can delay the next visit. |
 | `RECIPIENT_HINT_TIMEOUT` | 2 s | `services/bus/src/service/modules/wake/model/policy/codex.ts` | Maximum wait for one optional recipient lookup during a slow Codex sweep |
-| `RECONNECT_INTERVAL` | 5 s | `src/Fluree.ts` | The pause before reconnecting Fluree's event stream; each reconnection wakes readers once |
+| `RECONNECT_INTERVAL` | 5 s | `resources/store/providers/fluree/adapter.ts` | The pause before reconnecting Fluree's event stream; each reconnection wakes readers once |
 | `MAX_WAIT_SECONDS` | 50 s | `services/bus/src/service/modules/wake/model/policy/operations.ts`, `services/bus/src/service/modules/mailbox/model/policy/operations.ts` | How long one `bus_wake` call waits, and how long `bus_wait` can wait for arrivals after its first read |
 | `DEFAULT_HISTORY_LIMIT` | 50 | `services/bus/src/service/model/policy/query-execution.ts` | `bus_history`'s default number of messages |
 | `IDLE_TIMEOUT_SECONDS` | 65 s | `src/local-http.ts` | The HTTP server's explicit `idleTimeout`, `MAX_WAIT_SECONDS` + 15, so a long `bus_wake` or `bus_wait` isn't closed while idle connections remain bounded |

@@ -1,4 +1,5 @@
-import type { Duration, Effect, Option, Scope } from "effect";
+import type { Duration, Effect, Layer, Option, Scope } from "effect";
+import type { HttpClient } from "effect/http";
 import type { LedgerError, Message } from "../../src/domain.ts";
 import type { Ledger } from "../../src/Ledger.ts";
 import type { Pin, QueryGateway } from "../../src/Query.ts";
@@ -6,6 +7,34 @@ import type { Pin, QueryGateway } from "../../src/Query.ts";
 export const HISTORY_DEADLINE = "10 seconds";
 
 type StoreIO<A> = Effect.Effect<A, LedgerError>;
+
+export interface FlureeConfig {
+  /** Transaction server origin, e.g. http://127.0.0.1:8095 */
+  readonly url: string;
+  /** Ledger id, e.g. agent-bus:main */
+  readonly ledger: string;
+  /** Bearer token for a server that requires authentication. Never logged. */
+  readonly token?: string | undefined;
+}
+
+export type FlureeCreation =
+  | { readonly status: "CREATED"; readonly cut: Pin }
+  | { readonly status: "CONFLICT" | "UNKNOWN" };
+
+/** Installation may probe, spend a first-use grant on one create, or open an
+ * existing ledger. The existing-only path cannot initialize missing data. */
+export interface InstallationStore {
+  readonly exists: (
+    config: FlureeConfig
+  ) => Effect.Effect<boolean, LedgerError, HttpClient.HttpClient>;
+  readonly createOnce: (
+    config: FlureeConfig
+  ) => Effect.Effect<FlureeCreation, never, HttpClient.HttpClient>;
+  readonly openExisting: (
+    config: FlureeConfig
+  ) => Layer.Layer<Ledger | QueryGateway, LedgerError, HttpClient.HttpClient>;
+}
+
 type Projection =
   | "carriers"
   | "candidate_types"
@@ -110,6 +139,8 @@ export interface ActivitySource {
 
 export interface MailboxStores {
   readonly ownershipEra: ProjectionBody;
+  readonly context: Readonly<Record<string, string>>;
+  readonly fullText: { readonly language: string; readonly properties: readonly string[] };
   readonly open: (sources: {
     history: MailboxHistorySource;
     guarded: GuardedSource;

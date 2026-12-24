@@ -1,8 +1,8 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { FlureeConfig, InstallationStore } from "@agent-bus/store/contract";
 import { Effect, FileSystem, Schema } from "effect";
 import { LedgerError } from "./domain.ts";
-import * as Fluree from "./Fluree.ts";
 import { loadInstallation } from "./installation.ts";
 import * as Ledger from "./Ledger.ts";
 import {
@@ -86,13 +86,13 @@ const flureeConfig = Effect.map(localFluree, (local) => local.config);
 
 /** Direct access to the store, for the machine's bus process. */
 interface Serving {
-  readonly config: Fluree.FlureeConfig;
+  readonly config: FlureeConfig;
   readonly binding: ServeBinding;
   readonly batchUnfilteredMailboxHistory?: boolean | undefined;
   readonly reuseUnchangedNativeActivity?: boolean | undefined;
 }
 
-const requireStoreBinding = (config: Fluree.FlureeConfig, installation: string) =>
+const requireStoreBinding = (config: FlureeConfig, installation: string) =>
   Effect.gen(function* () {
     if ((yield* loadInstallation(busDir)) !== installation) {
       return yield* new LedgerError({
@@ -112,7 +112,7 @@ const requireStoreBinding = (config: Fluree.FlureeConfig, installation: string) 
   });
 
 export interface ServeInputs {
-  readonly config: Fluree.FlureeConfig;
+  readonly config: FlureeConfig;
   readonly installation: string;
 }
 
@@ -172,7 +172,7 @@ export const verifyServingLedger = (
   });
 
 export const attachExistingLedger = (
-  store: Fluree.BoundFluree,
+  store: InstallationStore,
   expected: {
     readonly expectedInstallation: string;
     readonly expectedIncarnation: string;
@@ -191,7 +191,7 @@ export const attachExistingLedger = (
     if (expected.expectedInstallation !== installation) return yield* refusal();
     const state = yield* inspectMailboxBootstrap(busDir, installation, config);
     const saved = yield* readServeBinding(busDir, installation, config);
-    const provider = store.layerFluree(config, { existingOnly: true });
+    const provider = store.openExisting(config);
     if (state.kind === "attachment-spent") {
       if (
         saved === undefined ||
@@ -228,7 +228,7 @@ export const attachExistingLedger = (
   });
 
 /** The only creating dispatch follows an exclusive, durable one-shot grant spend. */
-export const admitFirstUse = (store: Fluree.BoundFluree, input: ServeInputs) =>
+export const admitFirstUse = (store: InstallationStore, input: ServeInputs) =>
   Effect.gen(function* () {
     const { config, installation } = input;
     yield* requireStoreBinding(config, installation);
@@ -236,7 +236,7 @@ export const admitFirstUse = (store: Fluree.BoundFluree, input: ServeInputs) =>
       return yield* noServingBinding();
 
     const state = yield* inspectMailboxBootstrap(busDir, installation, config);
-    const provider = store.layerFluree(config, { existingOnly: true });
+    const provider = store.openExisting(config);
     if (state.kind === "complete") {
       const binding = nativeServeBinding(input, state.incarnation);
       yield* verifyServingLedger({ config, binding }).pipe(Effect.provide(provider));
@@ -244,7 +244,7 @@ export const admitFirstUse = (store: Fluree.BoundFluree, input: ServeInputs) =>
       return binding;
     }
     if (state.kind !== "unspent") return yield* noServingBinding();
-    const exists = yield* Fluree.flureeLedgerExists(config);
+    const exists = yield* store.exists(config);
 
     yield* requireStoreBinding(config, installation);
     if ((yield* readServeBinding(busDir, installation, config)) !== undefined)
@@ -255,7 +255,7 @@ export const admitFirstUse = (store: Fluree.BoundFluree, input: ServeInputs) =>
         message:
           "The intended first-create ledger already exists. The reservation is spent; the ledger was not attached or changed.",
       });
-    const result = yield* store.createFlureeLedgerOnce(config);
+    const result = yield* store.createOnce(config);
     if (result.status !== "CREATED" || result.cut.head !== 1)
       return yield* new LedgerError({
         message:
@@ -271,7 +271,7 @@ export const admitFirstUse = (store: Fluree.BoundFluree, input: ServeInputs) =>
   });
 
 export const checkBinding = (
-  store: Fluree.BoundFluree,
+  store: InstallationStore,
   allowFirstCreate: boolean,
   recovery?: ServeBinding["anchor"]
 ) =>
@@ -280,7 +280,7 @@ export const checkBinding = (
     const binding = yield* existingServeBinding(input);
     if (binding !== undefined) {
       yield* verifyServingLedger({ config: input.config, binding }, recovery).pipe(
-        Effect.provide(store.layerFluree(input.config, { existingOnly: true }))
+        Effect.provide(store.openExisting(input.config))
       );
       return "bound" as const;
     }

@@ -1,31 +1,26 @@
-import { HISTORY_DEADLINE, type MailboxStores } from "@agent-bus/store/contract";
 import { Context, Effect, Layer, Option, Schedule, Schema, Stream } from "effect";
 import { Sse } from "effect/encoding";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import { LedgerError } from "./domain.ts";
+import { LedgerError } from "../../../../src/domain.ts";
 import {
   type HistoryKind,
   type RequestKind,
   type RequestSummary,
   withRequestOrigin,
-} from "./fluree-request-summary.ts";
-import { Ledger } from "./Ledger.ts";
-import { type DeadlineStage, expired } from "./mailbox-deadline.ts";
-import { ENTRY_READ_BYTES } from "./message-carrier.ts";
-import { type Observation, type Pin, QueryGateway } from "./Query.ts";
-import { POLL_INTERVAL, RECONNECT_INTERVAL } from "./timing.ts";
+} from "../../../../src/fluree-request-summary.ts";
+import { Ledger } from "../../../../src/Ledger.ts";
+import { type DeadlineStage, expired } from "../../../../src/mailbox-deadline.ts";
+import { ENTRY_READ_BYTES } from "../../../../src/message-carrier.ts";
+import { type Observation, type Pin, QueryGateway } from "../../../../src/Query.ts";
+import { POLL_INTERVAL, RECONNECT_INTERVAL } from "../../../../src/timing.ts";
+import {
+  type FlureeConfig,
+  type FlureeCreation,
+  HISTORY_DEADLINE,
+  type InstallationStore,
+  type MailboxStores,
+} from "../../contract.ts";
 
-export interface FlureeConfig {
-  /** Transaction server origin, e.g. http://127.0.0.1:8095 */
-  readonly url: string;
-  /** Ledger id, e.g. agent-bus:main */
-  readonly ledger: string;
-  /** Bearer token for a server that requires authentication. Never logged. */
-  readonly token?: string | undefined;
-}
-
-const BUS = "https://rawr.ai/ns/agent-bus#";
-const context = { bus: BUS, xsd: "http://www.w3.org/2001/XMLSchema#" };
 /** Agent JSON: a self-describing result envelope that Fluree trims to a byte budget. */
 const AGENT_JSON = "application/vnd.fluree.agent+json";
 /** Fluree's row budget for raw SPARQL; the bus's own envelope cap applies on top. */
@@ -89,7 +84,7 @@ const authenticated = (base: HttpClient.HttpClient, config: FlureeConfig) =>
     : HttpClient.mapRequest(base, HttpClientRequest.bearerToken(config.token));
 
 /** Pre-open observation only: an error, unknown response or unauthorized caller never means absent. */
-export const flureeLedgerExists = (config: FlureeConfig) =>
+const flureeLedgerExists = (config: FlureeConfig) =>
   Effect.gen(function* () {
     const client = authenticated(providerTransport(yield* HttpClient.HttpClient), config);
     const response = yield* HttpClient.withScope(client).execute(
@@ -138,10 +133,10 @@ const AgentJson = Schema.Struct({
 });
 
 /**
- * Inline full-text scoring over message bodies and subjects. Declared in the
- * ledger's config graph before any message is written, so no reindex is needed.
+ * Encode the service's search defaults in the configuration graph before
+ * writing any entries, so the initial installation needs no reindex.
  */
-const fullTextConfig = (ledger: string, ownershipEra: MailboxStores["ownershipEra"]) => ({
+const fullTextConfig = (ledger: string, { ownershipEra, context, fullText }: MailboxStores) => ({
   "@context": { ...context, f: "https://ns.flur.ee/db#" },
   insert: {
     "@graph": [
@@ -152,20 +147,17 @@ const fullTextConfig = (ledger: string, ownershipEra: MailboxStores["ownershipEr
         "@graph": `urn:fluree:${ledger}#config`,
         "f:fullTextDefaults": {
           "@type": "f:FullTextDefaults",
-          "f:defaultLanguage": "en",
-          "f:property": [
-            { "@type": "f:FullTextProperty", "f:target": { "@id": "bus:body" } },
-            { "@type": "f:FullTextProperty", "f:target": { "@id": "bus:subject" } },
-          ],
+          "f:defaultLanguage": fullText.language,
+          "f:property": fullText.properties.map((property) => ({
+            "@type": "f:FullTextProperty",
+            "f:target": { "@id": property },
+          })),
         },
       },
     ],
   },
 });
 
-export type FlureeCreation =
-  | { readonly status: "CREATED"; readonly cut: Pin }
-  | { readonly status: "CONFLICT" | "UNKNOWN" };
 const CreationReceipt = Schema.Struct({
   ledger_id: Schema.String,
   t: Schema.Int,
@@ -197,7 +189,7 @@ const createFlureeLedgerOnce = (
     if (zero.ledger_id !== normalized || zero.t !== 0 || zero.commit.hash !== "") return unknown;
     const updated = yield* post(
       "/update?ledger=" + encodeURIComponent(normalized),
-      fullTextConfig(normalized, stores.ownershipEra)
+      fullTextConfig(normalized, stores)
     );
     if (updated.status !== 200) return unknown;
     const first = yield* Schema.decodeUnknownEffect(CreationReceipt)(yield* updated.json);
@@ -233,13 +225,18 @@ interface FlureeOptions {
   readonly reuseUnchangedNativeActivity?: boolean;
 }
 
-/** Bind the same stores for normal open and creation verification. */
+/** All installed opens use this guarded path. Only disposable callers need
+ * the layer that can initialize an empty ledger without a grant. */
 export const bindFluree = (stores: MailboxStores) => ({
+  installation: {
+    exists: flureeLedgerExists,
+    createOnce: (config: FlureeConfig) => createFlureeLedgerOnce(stores, config),
+    openExisting: (config: FlureeConfig, options?: Omit<FlureeOptions, "existingOnly">) =>
+      layerFluree(stores, config, { ...options, existingOnly: true }),
+  } satisfies InstallationStore,
   layerFluree: (config: FlureeConfig, options?: FlureeOptions) =>
     layerFluree(stores, config, options),
-  createFlureeLedgerOnce: (config: FlureeConfig) => createFlureeLedgerOnce(stores, config),
 });
-export type BoundFluree = ReturnType<typeof bindFluree>;
 
 /**
  * A ledger on one Fluree transaction server, shared over HTTP by every bus
@@ -250,6 +247,7 @@ export type BoundFluree = ReturnType<typeof bindFluree>;
 const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: FlureeOptions) =>
   Layer.effectContext(
     Effect.gen(function* () {
+      const { context } = stores;
       const base = providerTransport(yield* HttpClient.HttpClient);
       const summary = options?.requestSummary;
       const provider = authenticated(base, config);
@@ -393,7 +391,7 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
 
       const writeConfig = postJson(
         `/update?ledger=${ledger}`,
-        fullTextConfig(config.ledger, stores.ownershipEra)
+        fullTextConfig(config.ledger, stores)
       );
 
       const observedTip = (value: unknown) =>

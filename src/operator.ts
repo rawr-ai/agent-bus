@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { admit } from "@agent-bus/app/cli";
-import { layerFluree } from "@agent-bus/app/ledger";
+import { fluree } from "@agent-bus/app/ledger";
 import { run } from "@agent-bus/app/server";
 import { Effect, FileSystem, Layer, Option } from "effect";
 import { HttpClient } from "effect/http";
@@ -41,12 +41,13 @@ export const serve = (input: { readonly codex: Option.Option<string> }, port: nu
     const requestSummary = makeRequestSummary(serving.flureeRequestSummaryStart);
     const fs = yield* FileSystem.FileSystem;
     const http = yield* HttpClient.HttpClient;
-    const existing = layerFluree(serving.config, {
-      existingOnly: true,
-      unfilteredHistory: serving.batchUnfilteredMailboxHistory === true,
-      reuseUnchangedNativeActivity: serving.reuseUnchangedNativeActivity === true,
-      ...(requestSummary === undefined ? {} : { requestSummary }),
-    }).pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient)(http)));
+    const existing = fluree
+      .openExisting(serving.config, {
+        unfilteredHistory: serving.batchUnfilteredMailboxHistory === true,
+        reuseUnchangedNativeActivity: serving.reuseUnchangedNativeActivity === true,
+        ...(requestSummary === undefined ? {} : { requestSummary }),
+      })
+      .pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient)(http)));
     const verify = verifyServingLedger(serving).pipe(
       Effect.provideService(FileSystem.FileSystem, fs)
     );
