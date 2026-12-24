@@ -5,6 +5,13 @@ import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Message, Presence } from "@agent-bus/protocol/messages";
+import {
+  MAX_WAKE_COVERAGE_IDS,
+  MAX_WAKE_OBSERVATION_BYTES,
+  type ObserveWakeRequest,
+  WakeBindingCheck,
+  WakeObservation,
+} from "@agent-bus/protocol/wake";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -14,13 +21,6 @@ import type { ActivityInput } from "../services/bus/src/service/modules/messagin
 import { Ledger } from "../src/Ledger.ts";
 import { peerTools } from "../src/private-web/peer.ts";
 import { QueryGateway } from "../src/Query.ts";
-import {
-  MAX_WAKE_COVERAGE_IDS,
-  MAX_WAKE_OBSERVATION_BYTES,
-  type ObserveWakeRequest,
-  WakeBindingCheck,
-  WakeObservation,
-} from "../src/wake-observation.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";

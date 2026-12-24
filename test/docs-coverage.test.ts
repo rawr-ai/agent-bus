@@ -11,12 +11,12 @@
 // - a tool's section in interfaces.md is a `#### \`bus_x\`` heading with a "Parameter" table;
 // - a refusal is the text between a row's first and last double quote, where a `<placeholder>`
 //   or an ellipsis stands for any text the code interpolates;
-// - delivery.md's table names each timing constant and the public wait ceiling in backticks.
+// - delivery.md's table names each timing constant and the public wait and saved-query limits in backticks.
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
+import { MAX_WAIT_SECONDS, SAVED_QUERY_DEADLINE_SECONDS } from "@agent-bus/protocol/limits";
 import { DEFAULT_HISTORY_LIMIT } from "@agent-bus/protocol/query";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -29,7 +29,7 @@ import { layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import * as Serve from "./serve.ts";
 
-const Timing = { ...timing, MAX_WAIT_SECONDS };
+const Timing = { ...timing, MAX_WAIT_SECONDS, SAVED_QUERY_DEADLINE_SECONDS };
 const root = resolve(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
 
@@ -129,11 +129,13 @@ const participantSources = [
   "services/bus/src/service/modules/membership/model/policy/orientation.ts",
 ];
 const SOURCES = (() => {
-  const rootFiles = ["mcp-tools", "Ledger", "client", "bin", "installation-store", "Query"].map(
+  const rootFiles = ["Ledger", "client", "bin", "installation-store", "Query"].map(
     (file) => `src/${file}.ts`
   );
   const sources = [
     ...rootFiles,
+    "packages/protocol/src/mcp.ts",
+    "plugins/server/mcp/bus/src/toolkit.ts",
     "packages/protocol/src/limits.ts",
     "services/bus/src/service/model/policy/entry-admission.ts",
     "services/bus/src/service/modules/messaging/model/policy/stored-entry.ts",

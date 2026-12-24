@@ -6,10 +6,10 @@ runs its existing server.
 
 ## Decision
 
-Both adapters register [one toolkit](../../src/mcp-toolkit.ts). The
+Both adapters register [one toolkit](../../plugins/server/mcp/bus/src/toolkit.ts). The
 [Habitat plugin](../../plugins/server/mcp/bus/src/index.ts) obtains a client
 per invocation. The installed server binds the same operations directly.
-Forwarding clients can import [tool declarations](../../src/mcp-tools.ts)
+Forwarding clients can import [tool declarations](../../packages/protocol/src/mcp.ts)
 without the writer. The private build checks the emitted bundle for that
 separation.
 

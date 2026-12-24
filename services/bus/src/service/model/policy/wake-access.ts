@@ -1,9 +1,9 @@
 import type { AddressPermits } from "@agent-bus/coordination/contract";
 import type { Message } from "@agent-bus/protocol/messages";
+import type { WakeCoverage } from "@agent-bus/protocol/wake";
 import { Effect, Option } from "effect";
 import type { Ledger } from "../../../../../../src/Ledger.ts";
 import type { Pin } from "../../../../../../src/Query.ts";
-import type { WakeCoverage } from "../../../../../../src/wake-observation.ts";
 import type { makeMailboxAccess } from "./mailbox-access";
 import type { Ownership } from "./ownership";
 import type { StandingPolicy } from "./standing";

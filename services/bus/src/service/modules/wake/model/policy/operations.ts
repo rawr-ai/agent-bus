@@ -1,7 +1,7 @@
 import type { WakeInput } from "@agent-bus/protocol/commands";
 import { MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
+import type { ObserveWakeRequest } from "@agent-bus/protocol/wake";
 import { withRequestOrigin } from "../../../../../../../../src/fluree-request-summary.ts";
-import type { ObserveWakeRequest } from "../../../../../../../../src/wake-observation.ts";
 import type { makeWakeObserver } from "./observation";
 import type { makeSessionWake } from "./session";
 

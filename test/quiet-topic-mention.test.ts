@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
+import { WakeObservation } from "@agent-bus/protocol/wake";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
-import { WakeObservation } from "../src/wake-observation.ts";
 import { busOn, flureeStore, freshFluree, sid } from "./activity-support.ts";
 import * as Serve from "./serve.ts";
 

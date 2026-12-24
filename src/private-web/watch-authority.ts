@@ -2,8 +2,8 @@ import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, constants, lstatSync, openSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { sameWakeBinding, WakeBinding } from "@agent-bus/protocol/wake";
 import { Schema } from "effect";
-import { sameWakeBinding, WakeBinding } from "../wake-observation.ts";
 
 export const WATCH_EVENT = "mail.wake";
 export const MAX_WATCH_ROWS = 256;

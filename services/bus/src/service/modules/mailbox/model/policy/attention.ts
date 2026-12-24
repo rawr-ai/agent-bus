@@ -1,3 +1,4 @@
+import { carrierBytes } from "@agent-bus/protocol/carrier";
 import { InvalidQuery, LedgerError } from "@agent-bus/protocol/errors";
 import { ATTENTION_BYTES, ATTENTION_ITEMS } from "@agent-bus/protocol/mailbox";
 import { type Message } from "@agent-bus/protocol/messages";
@@ -13,7 +14,7 @@ import {
   type MailboxReader,
   readMailboxSlice,
 } from "../../../../model/policy/mailbox-read.ts";
-import { carrierBytes, conversationMessage } from "../../../../model/policy/message-projection";
+import { conversationMessage } from "../../../../model/policy/message-projection";
 import { isFor, type Subscriber } from "../../../../model/policy/subscriptions";
 
 interface Item {

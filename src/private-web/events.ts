@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import { Schema } from "effect";
-import type { DirectTool, EventsProgram } from "mcp-openapi";
 import {
   MAX_WAKE_OBSERVATION_BYTES,
   sameWakeBinding,
   WakeBinding,
   WakeCoverage,
-} from "../wake-observation.ts";
+} from "@agent-bus/protocol/wake";
+import { Schema } from "effect";
+import type { DirectTool, EventsProgram } from "mcp-openapi";
 import type { clerkPeerIdentity, PeerActor } from "./identity.ts";
 import { type wakePort, wire } from "./peer.ts";
 import type { WatchAuthority } from "./watch-authority.ts";

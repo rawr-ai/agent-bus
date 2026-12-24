@@ -1,9 +1,6 @@
+import { carrierBytes } from "@agent-bus/protocol/carrier";
 import type { Message } from "@agent-bus/protocol/messages";
-import {
-  carrierBytes,
-  conversationMessage,
-  publicMessages,
-} from "../../../../model/policy/message-projection";
+import { conversationMessage, publicMessages } from "../../../../model/policy/message-projection";
 
 /** Stands in for any read id when a size is measured; every read id has its length. */
 const SIZING_ID = "00000000-0000-7000-8000-000000000000";

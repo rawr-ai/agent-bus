@@ -1,6 +1,9 @@
 /** Maximum wait in seconds for new mail or a wake. */
 export const MAX_WAIT_SECONDS = 50;
 
+/** One saved-query call, including its wait for the query permit and both ledger pins. */
+export const SAVED_QUERY_DEADLINE_SECONDS = 15;
+
 /**
  * The most bytes one new message's full v1 public carrier may take: every creator of a message
  * entry (publish, directory and bulletin notices) checks it before its single write, so any one

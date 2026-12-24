@@ -128,16 +128,11 @@ async function bundle(root: string, out: string, isolated: boolean): Promise<Bui
     ])
   );
   if (
-    (emitted.get(join(root, "src/mcp-tools.ts")) ?? 0) <= 0 ||
+    (emitted.get(join(root, "packages/protocol/src/mcp.ts")) ?? 0) <= 0 ||
     [...emitted.values()].some((bytes) => !Number.isSafeInteger(bytes) || bytes < 0)
   )
     throw new Error("Private peer bundle output metadata is unrecognizable.");
-  for (const path of [
-    "test/serve.ts",
-    "src/mcp-toolkit.ts",
-    "src/Ledger.ts",
-    "packages/history-contract/src/index.ts",
-  ]) {
+  for (const path of ["test/serve.ts", "src/Ledger.ts", "packages/history-contract/src/index.ts"]) {
     if ((emitted.get(join(root, path)) ?? 0) > 0)
       throw new Error(`Private peer bundle contains native implementation from ${path}.`);
   }

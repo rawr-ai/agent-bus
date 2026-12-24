@@ -1,4 +1,5 @@
 import { InvalidQuery, LedgerError, QueryCapacity } from "@agent-bus/protocol/errors";
+import { SAVED_QUERY_DEADLINE_SECONDS } from "@agent-bus/protocol/limits";
 import {
   DEFAULT_HISTORY_LIMIT,
   type HistoryInput,
@@ -10,7 +11,6 @@ import {
 import { Effect, type Semaphore } from "effect";
 import { withRequestOrigin } from "../../../../../../src/fluree-request-summary.ts";
 import { QueryGateway } from "../../../../../../src/Query.ts";
-import { SAVED_QUERY_DEADLINE_SECONDS } from "../../../../../../src/timing.ts";
 import {
   byName,
   type EntryRow,

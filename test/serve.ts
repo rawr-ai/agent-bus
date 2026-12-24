@@ -3,6 +3,7 @@
 import { queryPool } from "@agent-bus/coordination/providers/memory/permits";
 import { Effect, Layer } from "effect";
 import { McpServer } from "effect/ai";
+import { BusToolkit } from "../plugins/server/mcp/bus/src/toolkit.ts";
 import { records } from "../services/bus/src/service/db/stores/orientation.ts";
 import { orientationReader } from "../services/bus/src/service/model/policy/index.ts";
 import { makeQueryExecution } from "../services/bus/src/service/model/policy/query-execution.ts";
@@ -16,7 +17,6 @@ import { orientationOperations } from "../services/bus/src/service/modules/orien
 import { wakeOperations } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { listener } from "../src/local-http.ts";
-import { BusToolkit } from "../src/mcp-toolkit.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { BusFixture } from "./bus-fixture.ts";
 import { runDeliverer } from "./delivery.ts";

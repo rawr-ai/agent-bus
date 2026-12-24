@@ -1,9 +1,6 @@
+import { CheckWakeBindingRequest, WakeBindingCheck } from "@agent-bus/protocol/wake";
 import { standard } from "@habitat-ai/sdk/service/schema";
 import { oc } from "@orpc/contract";
-import {
-  CheckWakeBindingRequest,
-  WakeBindingCheck,
-} from "../../../../../../../src/wake-observation.ts";
 import { refusals, wire } from "../../../model/dto";
 
 const input = wire(CheckWakeBindingRequest);

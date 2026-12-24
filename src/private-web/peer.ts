@@ -1,11 +1,7 @@
+import { carrierBytes } from "@agent-bus/protocol/carrier";
 import { MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
 import { MIN_READ_RESULT_BYTES } from "@agent-bus/protocol/mailbox";
-import { Effect, JsonSchema, ManagedRuntime, Result, Schema } from "effect";
-import { McpClient, McpProtocol } from "effect/ai";
-import { FetchHttpClient } from "effect/http";
-import type { StandardJSONSchemaV1 } from "effect/StandardSchema";
-import type { DirectToolResult } from "mcp-openapi";
-import * as native from "../mcp-tools.ts";
+import * as native from "@agent-bus/protocol/mcp";
 import {
   CheckWakeBindingRequest,
   MAX_WAKE_OBSERVATION_BYTES,
@@ -13,8 +9,12 @@ import {
   sameWakeBinding,
   WakeBindingCheck,
   WakeObservation,
-  wakeObservationCarrierBytes,
-} from "../wake-observation.ts";
+} from "@agent-bus/protocol/wake";
+import { Effect, JsonSchema, ManagedRuntime, Result, Schema } from "effect";
+import { McpClient, McpProtocol } from "effect/ai";
+import { FetchHttpClient } from "effect/http";
+import type { StandardJSONSchemaV1 } from "effect/StandardSchema";
+import type { DirectToolResult } from "mcp-openapi";
 import type { PeerActor } from "./identity.ts";
 
 const specs = [
@@ -161,7 +161,7 @@ export const wakePort = (exchange: Exchange) => ({
       (input.previousCoverage !== undefined &&
         coverage !== undefined &&
         coverage.cursor < input.previousCoverage.cursor) ||
-      wakeObservationCarrierBytes(observation) > MAX_WAKE_OBSERVATION_BYTES
+      carrierBytes(observation) > MAX_WAKE_OBSERVATION_BYTES
     )
       throw new Error("Invalid wake observation.");
     return observation;
@@ -186,7 +186,7 @@ export const wakePort = (exchange: Exchange) => ({
       checked.binding.runtime !== "other" ||
       checked.observationCut.incarnation !== checked.binding.incarnation ||
       !Number.isSafeInteger(checked.observationCut.head) ||
-      wakeObservationCarrierBytes(checked) > MAX_WAKE_OBSERVATION_BYTES
+      carrierBytes(checked) > MAX_WAKE_OBSERVATION_BYTES
     )
       throw new Error("Invalid wake binding.");
     return checked;
