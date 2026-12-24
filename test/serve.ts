@@ -11,7 +11,6 @@ import { membershipOperations } from "../services/bus/src/service/modules/member
 import { messagingOperations } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
 import { wakeOperations } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
 import { Bus } from "../src/Bus.ts";
-import { runDeliverer } from "../src/codex.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { listener } from "../src/local-http.ts";
 import { BusToolkit } from "../src/mcp-toolkit.ts";
@@ -19,6 +18,7 @@ import { orientationOperations } from "../src/participant-operations.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { makeQueryExecution } from "../src/query-execution.ts";
 import { BusFixture } from "./bus-fixture.ts";
+import { runDeliverer } from "./delivery.ts";
 
 const BusHandlers = BusToolkit.toLayer(
   Effect.gen(function* () {
@@ -36,7 +36,7 @@ const BusHandlers = BusToolkit.toLayer(
     const orientation = orientationOperations(environment, pool);
     const membership = membershipOperations(fixture, orientation.timedOrient);
     const messaging = messagingOperations(fixture);
-    const wake = wakeOperations(bus.wake, fixture);
+    const wake = wakeOperations(fixture.wake, fixture);
     return {
       bus_join: membership.join,
       bus_takeover: membership.takeover,

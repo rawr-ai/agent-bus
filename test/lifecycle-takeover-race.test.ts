@@ -19,7 +19,6 @@ import type {
   Posted,
   PublishInput,
 } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
-import * as Bus from "../src/Bus.ts";
 import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
@@ -73,9 +72,7 @@ const machine = async (config: Config, url: string) => {
     await dispose();
     throw error;
   }
-  const outcome = <A, E>(
-    effect: Effect.Effect<A, E, Bus.Bus | BusFixture | Ledger>
-  ): Promise<Outcome<A>> =>
+  const outcome = <A, E>(effect: Effect.Effect<A, E, BusFixture | Ledger>): Promise<Outcome<A>> =>
     runtime.runPromise(
       Effect.match(effect, {
         onFailure: (error): Outcome<A> => ({ ok: false, error: error as Failure }),
@@ -116,7 +113,7 @@ const machine = async (config: Config, url: string) => {
     peer: (name = address) =>
       runtime.runPromise(
         Effect.map(
-          Effect.flatMap(Bus.Bus, (bus) => bus.peers),
+          Effect.flatMap(BusFixture, (bus) => bus.peers),
           (peers) => peers.find((peer) => peer.address === name)
         )
       ),

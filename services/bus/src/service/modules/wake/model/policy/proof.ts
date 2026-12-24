@@ -1,0 +1,141 @@
+import { Effect } from "effect";
+import { LedgerError, type Subscriber } from "../../../../../../../../src/domain.ts";
+import { HISTORY_DEADLINE, MAILBOX_WINDOW } from "../../../../../../../../src/history-windows.ts";
+import type { Ledger } from "../../../../../../../../src/Ledger.ts";
+import { expired } from "../../../../../../../../src/mailbox-deadline.ts";
+import type { MailboxReader } from "../../../../../../../../src/mailbox-read.ts";
+import {
+  canonicalSubject,
+  closedThrough,
+  type Route,
+  scanWake,
+  type WakeScanInput,
+} from "../../../../../../../../src/native-wake.ts";
+import type { Pin } from "../../../../../../../../src/Query.ts";
+import { pairedScan } from "../../../../model/policy";
+
+type Basis = {
+  readonly subscriber: Subscriber;
+  readonly cut: Pin;
+  readonly position: number;
+};
+type Proof = {
+  readonly basis: string;
+  readonly head: number;
+  readonly commit: string;
+  /** Greatest typed subject in the complete windows we can skip. */
+  readonly upper: string | undefined;
+  readonly routes: Uint8Array;
+  readonly bytes: number;
+};
+
+export const encodeProof = (routing: ReadonlyArray<Route>, budget: number) => {
+  const parts: string[] = [];
+  let bytes = 2;
+  for (const entry of routing) {
+    const part = JSON.stringify(entry);
+    bytes += Buffer.byteLength(part, "utf8") + (parts.length === 0 ? 0 : 1);
+    if (bytes > budget) return undefined;
+    parts.push(part);
+  }
+  return new TextEncoder().encode(`[${parts.join(",")}]`);
+};
+
+const decode = (proof: Proof) => JSON.parse(new TextDecoder().decode(proof.routes)) as Array<Route>;
+/** One serving process, one explicitly unrestricted provider. The address lock serializes
+ * updates for each inbox. Everything retained here is lost on restart. */
+export const advancingWakeReader = (
+  ledger: Pick<
+    MailboxReader,
+    "readAt" | "mailboxCandidatesAt" | "nativeCommitFor" | "remoteWakeScan"
+  >,
+  changes: NonNullable<Ledger["Service"]["mailboxRouteSubjectsAt"]>,
+  matches: (cut: Pin, expected: string) => Effect.Effect<boolean>,
+  budget: number
+) => {
+  const proofs = new Map<string, Proof>();
+  let retained = 0;
+  const forget = (address: string) => {
+    const old = proofs.get(address);
+    if (old === undefined) return;
+    retained -= old.bytes;
+    proofs.delete(address);
+  };
+  return ({ subscriber, cut, position }: Basis, key: string) =>
+    Effect.gen(function* () {
+      const { address } = subscriber;
+      const commit = ledger.nativeCommitFor?.(cut);
+      const basis = JSON.stringify([position, key]);
+      const old = proofs.get(address);
+      const prior = old?.basis === basis && commit !== undefined ? old : undefined;
+      if (prior !== undefined && prior.head === cut.head && prior.commit === commit) {
+        proofs.delete(address);
+        proofs.set(address, prior);
+        return decode(prior);
+      }
+
+      // Only complete original windows can be kept. A route before a new type in the
+      // open window must still participate, even when it predates the previous head.
+      let from = position;
+      let prefix: Array<Route> | undefined;
+      let prefixUpper = "";
+      if (
+        prior !== undefined &&
+        prior.upper !== undefined &&
+        prior.head - position >= MAILBOX_WINDOW &&
+        cut.head > prior.head &&
+        cut.head - prior.head <= MAILBOX_WINDOW &&
+        (yield* matches({ incarnation: cut.incarnation, head: prior.head }, prior.commit))
+      ) {
+        // The ordinary scanner may issue no route query at all for an untyped edit.
+        // Check every assertion and retraction, including those on another recipient's
+        // subject. Any intersection with the old types rules out using this prefix.
+        const subjects = yield* changes(prior.head, cut);
+        const high = prior.upper;
+        if (subjects !== undefined && subjects.every((s) => canonicalSubject(s) && s > high)) {
+          from = closedThrough(position, prior.head);
+          prefix = decode(prior).filter((entry) => entry.end <= from);
+          prefixUpper = high;
+        }
+      }
+      const input: WakeScanInput = { from, cut, address, topics: subscriber.presence.topics };
+      const remote = pairedScan(ledger, cut, from, commit);
+      const scanned = yield* remote !== undefined
+        ? remote.scan(input, remote.commit, basis)
+        : scanWake(ledger, input);
+      const routing = prefix === undefined ? scanned.routes : prefix.concat(scanned.routes);
+      const upper =
+        scanned.upper !== undefined && prefixUpper > scanned.upper ? prefixUpper : scanned.upper;
+      if (commit !== undefined) {
+        const overhead = Buffer.byteLength(
+          JSON.stringify([address, basis, cut.head, commit, upper])
+        );
+        const routes = encodeProof(routing, budget - overhead);
+        if (!(yield* matches(cut, commit))) {
+          return yield* new LedgerError({
+            message: "The native commit changed or could not be confirmed. Nothing was delivered.",
+          });
+        }
+        // No yield between accounting and replacement, including concurrent inboxes.
+        forget(address);
+        if (routes !== undefined && routes.byteLength + overhead <= budget) {
+          const bytes = routes.byteLength + overhead;
+          while (retained + bytes > budget) {
+            const oldest = proofs.keys().next();
+            if (oldest.done) break;
+            forget(oldest.value);
+          }
+          proofs.set(address, { basis, head: cut.head, commit, upper, routes, bytes });
+          retained += bytes;
+        }
+      } else {
+        forget(address);
+      }
+      return routing;
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: HISTORY_DEADLINE,
+        orElse: () => expired("wake"),
+      })
+    );
+};

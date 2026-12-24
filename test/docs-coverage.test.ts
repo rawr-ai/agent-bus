@@ -103,6 +103,10 @@ const resultNames = new Set(tools.flatMap(resultFieldsOf));
 const busSource = "src/Bus.ts";
 const mailboxReaderSource = "services/bus/src/service/modules/mailbox/model/policy/reader.ts";
 const participantSources = [
+  "services/bus/src/service/modules/wake/model/policy/delivery.ts",
+  "services/bus/src/service/modules/wake/model/policy/session.ts",
+  "services/bus/src/service/modules/wake/model/policy/codex.ts",
+  "services/bus/src/service/modules/wake/model/policy/proof.ts",
   "services/bus/src/service/model/policy/ownership.ts",
   "services/bus/src/service/model/policy/mailbox-access.ts",
   "services/bus/src/service/modules/wake/model/policy/observation.ts",

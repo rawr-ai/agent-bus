@@ -10,7 +10,6 @@ import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
-import * as Bus from "../src/Bus.ts";
 import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
@@ -351,7 +350,7 @@ describe("presence guard (jsonl): two Bus layers on one file", () => {
     const peer = () =>
       runtime.runPromise(
         Effect.map(
-          Effect.flatMap(Bus.Bus, (bus) => bus.peers),
+          Effect.flatMap(BusFixture, (bus) => bus.peers),
           (peers) => peers.find((p) => p.address === address)
         )
       );

@@ -6,10 +6,9 @@ import { defineService, resourceDep, type ServiceConstructorInput } from "@habit
 import { TelemetryRuntimeResource } from "@habitat-ai/sdk/telemetry";
 import { Type } from "typebox";
 import type { Bus } from "../../../../src/Bus.ts";
-import type { Holds } from "../../../../src/codex.ts";
 import type { makeQueryExecution } from "../../../../src/query-execution.ts";
-
-import type { makeMailboxAccess, Ownership, StandingPolicy, WakeAccess } from "./model/policy";
+import type { makeMailboxAccess, Ownership, StandingPolicy } from "./model/policy";
+import type { makeWriterWake } from "./modules/wake/model/policy";
 
 const invocation = Type.Object(
   { actor: Type.Union([Type.Literal("interactive"), Type.Literal("reconcile")]) },
@@ -34,10 +33,9 @@ export type Context = {
     readonly ownership: Ownership;
     readonly standing: StandingPolicy;
     readonly mailbox: ReturnType<typeof makeMailboxAccess>["mailbox"];
-    readonly wake: WakeAccess;
+    readonly wake: ReturnType<typeof makeWriterWake>;
     readonly bus: Bus["Service"];
     readonly queries: ReturnType<typeof makeQueryExecution>;
-    readonly holds: Holds;
   };
   readonly config: Empty;
   readonly invocation: Type.Static<typeof invocation>;

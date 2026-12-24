@@ -10,7 +10,6 @@ import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Option } from "effect";
 import { FetchHttpClient } from "effect/http";
-import * as Bus from "../src/Bus.ts";
 import { latestPresences, Message, Origin, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
@@ -36,7 +35,7 @@ const busOn = async (name: string) => {
       Layer.provide(platform)
     )
   );
-  const run = <A, E>(effect: Effect.Effect<A, E, Bus.Bus | BusFixture | Ledger>) =>
+  const run = <A, E>(effect: Effect.Effect<A, E, BusFixture | Ledger>) =>
     runtime.runPromise(effect);
   const head = () => run(Effect.flatMap(Ledger, (ledger) => ledger.end));
   const position = (address: string) => run(mailboxPosition(address));

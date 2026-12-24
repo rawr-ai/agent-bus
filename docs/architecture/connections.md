@@ -26,7 +26,7 @@ The [local listener](../../src/local-http.ts) supports one stateless and one ses
 
 ### Who may do what to whose thread or queue item
 
-The first rows are what a session can do through `serve`; the rest are what `serve` itself does to Codex threads, built from `src/Bus.ts` and `src/codex.ts`. A process of the user that bypasses `serve` is in the table above.
+The first rows are what a session can do through `serve`; the rest are what `serve` itself does to Codex threads, using the wake module for decisions and `src/codex.ts` for transport. A process of the user that bypasses `serve` is in the table above.
 
 | Actor | Does | To | Only when | Held by |
 | --- | --- | --- | --- | --- |
@@ -36,8 +36,8 @@ The first rows are what a session can do through `serve`; the rest are what `ser
 | A session | Rewinds with `replay` | Its own cursor | Always | The ownership check |
 | A session | Looks up | Shared history and peer presence through the [query tools](interfaces.md#bus_queries) | Within the selected tool's time, scope and result bounds. Shared lookup is independent of inbox ownership | Rules 6 and 13 |
 | A Codex session | Has `serve` nudge | The thread id it names, which must equal its own `session` | Its join binds to this installation and the holding and mail qualify under the [delivery rules](delivery.md#rules) | The join check validates the two self-asserted fields |
-| `serve` | Lists the queue, and adds one nudge | The queue of that Codex thread | [Delivery rules 2 and 6](delivery.md#rules): a fixed text with no text from other sessions, and none of its nudges already waits for that address | `src/codex.ts` |
-| `serve` | Removes its nudge | The queue item it added | [Delivery rule 7](delivery.md#rules). Its race is delivery's [limit](delivery.md#limits) | `src/codex.ts` |
+| `serve` | Lists the queue, and adds one nudge | The queue of that Codex thread | [Delivery rules 2 and 6](delivery.md#rules): a fixed text with no text from other sessions, and none of its nudges already waits for that address | `services/bus/src/service/modules/wake/model/policy/codex.ts` |
+| `serve` | Removes its nudge | The queue item it added | [Delivery rule 7](delivery.md#rules). Its race is delivery's [limit](delivery.md#limits) | `services/bus/src/service/modules/wake/model/policy/codex.ts` |
 | `serve` | Borrows | A thread loaded nowhere | [Delivery rules 8 and 9](delivery.md#rules): the thread is eligible, and the writer lock is free | The daemon's writer lock ([platforms: Codex](../platforms/codex.md#one-writer-per-thread)) |
 | `serve` | Starts or steers a turn, answers an approval request, deletes or edits an item it didn't add, passes permission settings | Any thread | Never. The thread's current writer runs the nudge, with the thread's own permissions | Nothing in `serve` sends such a call (rule 7 below) |
 

@@ -968,7 +968,7 @@ test("an update between component reads cannot mix orientation cuts", async () =
         });
         const at = yield* ledger.end;
         let injected = false;
-        const environment = Context.make(Bus.Bus, bus).pipe(
+        const environment = Context.make(Bus.Bus, yield* Bus.Bus).pipe(
           Context.add(Ledger, ledger),
           Context.add(QueryGateway, gateway)
         );

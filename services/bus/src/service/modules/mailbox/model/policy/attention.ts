@@ -16,8 +16,9 @@ import {
   readMailboxSlice,
 } from "../../../../../../../../src/mailbox-read.ts";
 import { carrierBytes, conversationMessage } from "../../../../../../../../src/message-carrier.ts";
-import { pairedScan, type Route } from "../../../../../../../../src/native-wake.ts";
+import type { Route } from "../../../../../../../../src/native-wake.ts";
 import type { Pin } from "../../../../../../../../src/Query.ts";
+import { pairedScan } from "../../../../model/policy";
 
 interface Item {
   readonly reason: "direct" | "pierce";
