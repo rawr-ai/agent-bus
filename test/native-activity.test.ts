@@ -2,10 +2,14 @@ import { expect, test } from "bun:test";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Effect, Exit, Layer, ManagedRuntime, Scheduler } from "effect";
 import { FetchHttpClient } from "effect/http";
+import {
+  datedPresences,
+  orderedActivity,
+  unchangedActivity,
+} from "../services/bus/src/service/model/policy/native-activity.ts";
 import type { Logged } from "../src/domain.ts";
 import { commandIri, Ledger, messageIri, NativePresenceRead } from "../src/Ledger.ts";
 import { mailboxIri, mailboxReceiptIri } from "../src/mailbox-model.ts";
-import { datedPresences, orderedActivity, unchangedActivity } from "../src/native-activity.ts";
 
 const id = (i: number) => `01a271d9-5c00-7000-8000-${i.toString().padStart(12, "0")}`;
 const subject = messageIri(id(1));
@@ -469,3 +473,76 @@ for (const scenario of [
     }
   }, 7_000);
 }
+
+test("interrupted commands retry at the original pin and a copied pin reads both relations", async () => {
+  const blocked = Promise.withResolvers<void>();
+  const cancelled = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const requests: string[] = [];
+  const transport = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    const path = decodeURIComponent(url.pathname);
+    if (path.includes("/info/")) return Response.json({ ledger: { t: 8 }, t: 8, commitId: "bb" });
+    if (path.includes("/show/")) {
+      const t = Number(url.searchParams.get("commit")?.slice(2));
+      return Response.json({ id: t === 1 ? "ba" : "bb", t });
+    }
+    const text =
+      typeof init?.body === "string"
+        ? init.body
+        : ArrayBuffer.isView(init?.body)
+          ? new TextDecoder().decode(init.body)
+          : "";
+    const presence = (JSON.parse(text) as { select: string[] }).select.includes("?jt");
+    requests.push(path.split("@").at(-1) + (presence ? "/presence" : "/commands"));
+    if (presence) return Response.json(nativePresenceRows(8));
+    if (requests.length === 2) {
+      init?.signal?.addEventListener("abort", () => cancelled.resolve(), { once: true });
+      blocked.resolve();
+      await release.promise;
+    }
+    return Response.json([]);
+  };
+  const platform = FetchHttpClient.layer.pipe(
+    Layer.provide(
+      Layer.succeed(
+        FetchHttpClient.Fetch,
+        Object.assign(transport, { preconnect: fetch.preconnect })
+      )
+    )
+  );
+  const provider = layerFluree(
+    { url: "http://127.0.0.1:1", ledger: "fixture:main" },
+    { existingOnly: true }
+  );
+  const runtime = ManagedRuntime.make(provider.pipe(Layer.provide(platform)));
+  const controller = new AbortController();
+  try {
+    const ledger = await runtime.runPromise(Ledger);
+    const { cut } = await runtime.runPromise(
+      ledger.presenceAt().pipe(Effect.provideService(NativePresenceRead, true))
+    );
+    expect(ledger.nativeCommitFor?.(cut)).toBe("bb");
+    const log = ledger.log(8, cut);
+    const pending = runtime.runPromiseExit(log, { signal: controller.signal });
+    await within(blocked.promise);
+    controller.abort();
+    expect(Exit.hasInterrupts(await within(pending))).toBe(true);
+    await within(cancelled.promise);
+    release.resolve();
+    const expected = await runtime.runPromise(log);
+    expect(expected).toHaveLength(1);
+    expect(await runtime.runPromise(log)).toEqual(expected);
+    expect(requests).toEqual(["commit:bb/presence", "commit:bb/commands", "commit:bb/commands"]);
+    requests.length = 0;
+    const copy = { ...cut };
+    expect(ledger.nativeCommitFor?.(copy)).toBeUndefined();
+    expect(await runtime.runPromise(ledger.log(8, copy))).toEqual(expected);
+    expect(await runtime.runPromise(log)).toEqual(expected);
+    expect(requests).toEqual(["t:8/presence", "t:8/commands"]);
+  } finally {
+    controller.abort();
+    release.resolve();
+    await runtime.dispose();
+  }
+});

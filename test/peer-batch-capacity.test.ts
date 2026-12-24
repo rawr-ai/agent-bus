@@ -2,7 +2,13 @@ import { expect, test } from "bun:test";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Effect, Exit, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { activitiesAt, directAt, logAt, presencesOf, type Shown } from "../src/activity-read.ts";
+import {
+  activitiesAt,
+  directAt,
+  logAt,
+  presencesOf,
+  type Shown,
+} from "../services/bus/src/service/model/policy/activity-read.ts";
 import type { LedgerError } from "../src/domain.ts";
 import { commandIri, messageIri } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";

@@ -10,7 +10,6 @@ import {
   windowProblem,
 } from "@agent-bus/history-contract";
 import { Effect, Option, Schema } from "effect";
-import { activitiesAt, type Shown } from "../../../../../../src/activity-read.ts";
 import {
   ACTIVITY_REASONS,
   Association,
@@ -49,6 +48,7 @@ import {
   type QueryEnvelope,
   SavedQuery,
 } from "../../../../../../src/query-contract.ts";
+import { activitiesAt, type Shown } from "./activity-read";
 import { DAMAGE_MESSAGE, OrientationRecords, scopeIri } from "./orientation-store";
 import {
   checkBounds,

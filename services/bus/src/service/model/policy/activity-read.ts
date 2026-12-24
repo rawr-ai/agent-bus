@@ -1,4 +1,4 @@
-import { type Context, Effect, Option, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import {
   type Activity,
   type ActivityReason,
@@ -13,22 +13,22 @@ import {
   type MuteScope,
   needsScan,
   qualifies,
-} from "./domain.ts";
-import { COMMAND_PREFIX, messageIri } from "./Ledger.ts";
+} from "../../../../../../src/domain.ts";
+import { COMMAND_PREFIX, messageIri } from "../../../../../../src/Ledger.ts";
 import {
   assertionAt,
   type EntryPage,
   entryRowsAt,
   type QueryGateway,
   validEntryPage,
-} from "./Query.ts";
+} from "../../../../../../src/Query.ts";
 
 /**
  * The one indexed basis for activity (docs/frames/reachable-inactivity.md, "One basis"): the
  * presence and command log, and the direct candidates after an anchor, read at one pinned
  * commit. The Fluree ledger serves delivery from it, and the catalogue serves queries.
  */
-type Gateway = Context.Service.Shape<typeof QueryGateway>;
+type Gateway = Pick<QueryGateway["Service"], "jsonld">;
 
 /** Direct candidates read per query, and the most read before a scan is incomplete. */
 const DIRECT_PAGE = 200;

@@ -1,9 +1,10 @@
-import type { MailboxHistoryFactory } from "@agent-bus/store/contract";
+import type { MailboxHistoryMethods, MailboxHistorySource } from "@agent-bus/store/contract";
 import { Effect, Schema } from "effect";
 import { LedgerError, MessageJson } from "../../../../../../src/domain.ts";
 import type { LocatedSlice, Slice } from "../../../../../../src/Ledger.ts";
 import type { Pin } from "../../../../../../src/Query.ts";
 import { MAILBOX_WINDOW as READ_WINDOW } from "../../model/policy/mailbox-read";
+import type { makeActivityStore } from "./activity";
 import { historyWindows } from "./history-windows";
 import { scanMailboxCandidates } from "./mailbox-candidate-scan";
 import {
@@ -14,6 +15,10 @@ import {
   routingEvents,
 } from "./mailbox-projections";
 import { mailboxWindow } from "./mailbox-window";
+
+type MailboxHistoryFactory = (
+  source: MailboxHistorySource & Pick<ReturnType<typeof makeActivityStore>, "witnessesAt">
+) => MailboxHistoryMethods;
 
 const BUS = "https://rawr.ai/ns/agent-bus#";
 const RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";

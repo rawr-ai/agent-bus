@@ -139,6 +139,9 @@ const SOURCES = (() => {
   const sources = [
     ...rootFiles,
     ...querySources,
+    "services/bus/src/service/db/stores/activity.ts",
+    "services/bus/src/service/db/stores/entry.ts",
+    "services/bus/src/service/model/policy/activity-read.ts",
     "services/bus/src/service/db/stores/admission.ts",
     "services/bus/src/service/db/stores/mailbox-history.ts",
     "services/bus/src/service/db/stores/mailbox-receipts.ts",
