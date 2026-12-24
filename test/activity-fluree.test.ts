@@ -11,12 +11,12 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
+import { directAt } from "../services/bus/src/service/model/policy/activity-read.ts";
 import {
   orientationAssociations,
   peers,
 } from "../services/bus/src/service/model/policy/catalogue.ts";
 import { scopeIri } from "../services/bus/src/service/model/policy/orientation-store.ts";
-import { directAt } from "../src/activity-read.ts";
 import { LedgerError, Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import * as Ledger from "../src/Ledger.ts";
 import { messageIri } from "../src/Ledger.ts";

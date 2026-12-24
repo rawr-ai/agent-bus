@@ -1,33 +1,17 @@
-import { HISTORY_DEADLINE, type MailboxStores, type Transition } from "@agent-bus/store/contract";
-import { Context, Effect, Latch, Layer, Option, Schedule, Schema, Stream } from "effect";
+import { HISTORY_DEADLINE, type MailboxStores } from "@agent-bus/store/contract";
+import { Context, Effect, Layer, Option, Schedule, Schema, Stream } from "effect";
 import { Sse } from "effect/encoding";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import {
-  directAt,
-  type LocatedPresence,
-  logAt,
-  PRESENCE_NODES,
-  presencesOf,
-} from "./activity-read.ts";
-import { LedgerError, MessageJson } from "./domain.ts";
+import { LedgerError } from "./domain.ts";
 import {
   type HistoryKind,
   type RequestKind,
   type RequestSummary,
   withRequestOrigin,
 } from "./fluree-request-summary.ts";
-import {
-  type CommandRead,
-  commandIri,
-  type EntryRead,
-  Ledger,
-  messageIri,
-  NativePresenceRead,
-  type PresenceRead,
-} from "./Ledger.ts";
+import { Ledger } from "./Ledger.ts";
 import { type DeadlineStage, expired } from "./mailbox-deadline.ts";
 import { ENTRY_READ_BYTES } from "./message-carrier.ts";
-import { datedPresences, orderedActivity, unchangedActivity } from "./native-activity.ts";
 import { type Observation, type Pin, QueryGateway } from "./Query.ts";
 import { POLL_INTERVAL, RECONNECT_INTERVAL } from "./timing.ts";
 
@@ -42,21 +26,6 @@ export interface FlureeConfig {
 
 const BUS = "https://rawr.ai/ns/agent-bus#";
 const context = { bus: BUS, xsd: "http://www.w3.org/2001/XMLSchema#" };
-const iri = (value: string) => ({ "@type": "@id", "@value": value });
-
-// A concrete subject in EXISTS avoids projecting every predicate. Keep the typed
-// IRI binding for @t. A partial subject survives as one unbound OPTIONAL row.
-const point = (
-  subject: string,
-  fields: Record<string, unknown>,
-  ...links: Record<string, unknown>[]
-) => ({
-  values: [["?node"], [[iri(subject)]]],
-  where: [
-    ["exists", { "@id": subject, "?predicate": "?object" }],
-    ["optional", { "@id": "?node", ...fields }, ...links],
-  ],
-});
 /** Agent JSON: a self-describing result envelope that Fluree trims to a byte budget. */
 const AGENT_JSON = "application/vnd.fluree.agent+json";
 /** Fluree's row budget for raw SPARQL; the bus's own envelope cap applies on top. */
@@ -149,9 +118,6 @@ const NativeCommit = Schema.Struct({
 const Tip = Schema.Struct({
   commits: Schema.Tuple([Schema.Struct({ t: Schema.Int, commit_id: Schema.String })]),
 });
-const Rows = Schema.Array(
-  Schema.Tuple([Schema.String, Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))])
-);
 const UpdateResponse = Schema.Struct({ t: Schema.Int });
 
 const CommitAnswer = Schema.Struct({
@@ -528,31 +494,6 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
       // Opening the ledger needs the same bounded first-commit read as revalidation.
       const instance = yield* bounded(guardedIncarnation);
 
-      const guardedPoint: Ledger["Service"]["guardedPoint"] = (at, read) =>
-        bounded(
-          Effect.gen(function* () {
-            const id = yield* guardedIncarnation;
-            if (id !== instance) return yield* unavailable();
-            const head = at ?? (yield* guardedHead);
-            const result = yield* read(
-              { head, incarnation: id },
-              (subject, select, fields, ...links) =>
-                guardedQuery(head, { select, ...point(subject, fields, ...links) }).pipe(
-                  Effect.flatMap((rows) =>
-                    Array.isArray(rows) ? Effect.succeed(rows) : Effect.fail(invalidResponse())
-                  )
-                )
-            );
-            if ((yield* guardedIncarnation) !== id) return yield* unavailable();
-            return result;
-          })
-        );
-
-      const latestPoint = <A>(read: (cut: Pin) => Effect.Effect<A, LedgerError>) =>
-        guardedPoint(undefined, read).pipe(
-          Effect.catch(() => Effect.succeed({ status: "UNAVAILABLE" } as const))
-        );
-
       const unavailable = () =>
         new LedgerError({
           message: "The entry snapshot is unavailable or the ledger was replaced.",
@@ -596,7 +537,6 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
           start
         );
 
-      const witnesses = new WeakMap<Pin, ReadonlyArray<LocatedPresence>>();
       const budget = options?.mailboxHistoryBytes;
       const carrierBytes =
         budget !== undefined && Number.isSafeInteger(budget) && budget > 0
@@ -604,197 +544,10 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
           : JSONLD_RESPONSE_BYTES;
       const carrierOverflow = capacity(carrierBytes);
       const routeOverflow = capacity(JSONLD_RESPONSE_BYTES);
-      const historyStore = stores.makeHistory({
-        name: config.ledger,
-        end,
-        guardedHead,
-        bounded,
-        checkEntryCut,
-        unfiltered: options?.unfilteredHistory === true,
-        carrierOverflow,
-        routeOverflow,
-        history: (kind, start, stop, body) => {
-          if (kind === "message_history")
-            return query(kind, start, {
-              ...body,
-              from: `${config.ledger}@t:${start}`,
-              to: `${config.ledger}@t:${stop}`,
-            });
-          if (kind === "recent_recipients") return entryHistory(kind, start, stop, body, 65536);
-          if (kind === "carriers")
-            return entryHistory(kind, start, stop, body, carrierBytes, carrierOverflow);
-          return entryHistory(kind, start, stop, body, JSONLD_RESPONSE_BYTES, routeOverflow);
-        },
-        witnessesAt: (cut, subjects) => {
-          const warm = witnesses.get(cut);
-          if (warm !== undefined) return Effect.succeed(warm);
-          // Reconstructed pins have no object-bound witnesses. Validate only the requested subjects.
-          return query("presence_witness", cut.head, {
-            from: `${config.ledger}@t:${cut.head}`,
-            ...PRESENCE_NODES,
-            values: [["?m"], subjects.map((subject) => [iri(subject)])],
-          }).pipe(Effect.flatMap((response) => presencesOf(response, cut.head)));
-        },
-      });
-
-      const replaced = () =>
-        new LedgerError({
-          message:
-            "The ledger was replaced while this call read it; nothing was written. Call again.",
-        });
-
-      /**
-       * Presence at one cut, under the activity log's law (`presencesOf`): every typed presence
-       * node must hold one entry and one id that agree, and an entry that holds a session must
-       * also be the node its id names, recorded under its own sender. The guard keys on that
-       * sender, so a node it could miss, or one the activity relation refuses, fails the read
-       * rather than letting an ownership decision rest on a standing that read can't establish.
-       */
-      const transitions = new WeakMap<Pin, Map<string, Transition>>();
-      const nativeCommits = new WeakMap<Pin, string>();
-      const activityWitnesses = new WeakMap<Pin, ReadonlyArray<LocatedPresence>>();
-      interface NativeActivity {
-        readonly commit: string;
-        readonly head: number;
-        readonly bytes: ArrayBuffer;
-        transferable: boolean;
-        commands?: Uint8Array;
-      }
-      let previousPresence: NativeActivity | undefined;
-      // A cold read can finish after another address has already admitted the next pair.
-      // Use a separate ticket so keeping it never retains a pin's decoded witnesses.
-      let latestPresenceRead: { commit: string; ready: Latch.Latch } | undefined;
       const atNativeCommit = (commit: string, body: Record<string, unknown>) =>
         HttpClientRequest.post(
           `${api}/query/${encodeURIComponent(`${config.ledger}@commit:${commit}`)}`
         ).pipe(HttpClientRequest.bodyJsonUnsafe({ "@context": context, ...body }));
-      const confirmedPresenceCut = (cut: Pin, commit: string) =>
-        sourceCommitAt(cut).pipe(
-          Effect.map((actual) => actual === commit),
-          Effect.orElseSucceed(() => false)
-        );
-      const nativePresence = (cut: Pin, commit: string) =>
-        Effect.gen(function* () {
-          // A cold miss waits only for the first overlapping attempt at this commit.
-          // Its scope opens the latch even on failure. Everyone rechecks their own cut.
-          const ready = yield* Effect.acquireRelease(Latch.make(), (latch) => latch.open);
-          const ticket =
-            latestPresenceRead?.commit === commit && !latestPresenceRead.ready.isOpen()
-              ? latestPresenceRead
-              : { commit, ready };
-          latestPresenceRead = ticket;
-          if (ticket.ready !== ready && previousPresence?.commit !== commit)
-            yield* ticket.ready.await;
-          const cached = previousPresence;
-          if (cached?.commit === commit && cached.head === cut.head) {
-            // presenceAt checks genesis before reading the tip and again after decoding.
-            // Inside that pair, independently resolve the observed height on every reuse.
-            const shown = yield* Effect.option(showCommit(cut.head));
-            if (Option.isSome(shown) && shown.value.id === commit) {
-              const response = yield* decodeJsonBody(cached.bytes);
-              return Option.some({ response, bytes: cached.bytes, alreadyConfirmed: true, ticket });
-            }
-          }
-          if (
-            cached?.transferable &&
-            cached.commands !== undefined &&
-            cut.head === cached.head + 1
-          ) {
-            const shown = yield* Effect.option(checkedCommitAt(cut));
-            if (Option.isSome(shown) && shown.value.id === commit && previousPresence === cached) {
-              const response = yield* decodeJsonBody(cached.bytes);
-              if (
-                latestPresenceRead === ticket &&
-                previousPresence === cached &&
-                unchangedActivity(shown.value.raw, cached.commit, response)
-              ) {
-                // A late command response may populate H only while its original slot owns H.
-                previousPresence = { ...cached, head: cut.head, commit };
-                return Option.some({
-                  response,
-                  bytes: cached.bytes,
-                  alreadyConfirmed: true,
-                  ticket,
-                });
-              }
-            }
-          }
-          if (latestPresenceRead === ticket && previousPresence === cached)
-            previousPresence = undefined;
-          const request = atNativeCommit(commit, PRESENCE_NODES);
-          // A borrowed witness must fit the activity path's cap in actual response bytes.
-          // Effect's JSON decoder uses the same cached buffer, so it does not read the body again.
-          return yield* Effect.gen(function* () {
-            const response = yield* execute("presence", request, cut.head);
-            return {
-              response: yield* response.json,
-              bytes: yield* response.arrayBuffer,
-              alreadyConfirmed: false,
-              ticket,
-            };
-          }).pipe(Effect.scoped, Effect.option);
-        });
-      const presenceAt = (at?: number) =>
-        bounded(
-          Effect.gen(function* () {
-            const id = yield* guardedIncarnation;
-            if (id !== instance) return yield* replaced();
-            const { head, nativeCommit } =
-              at === undefined ? yield* guardedTip : { head: at, nativeCommit: undefined };
-            const cut = { head, incarnation: id };
-            const native =
-              nativeCommit !== undefined && (yield* NativePresenceRead)
-                ? yield* nativePresence(cut, nativeCommit)
-                : Option.none();
-            // Both reads are complete or fail. Only the optional retained witness has a byte cap.
-            const response = Option.isSome(native)
-              ? native.value.response
-              : yield* query("presence", head, {
-                  from: `${config.ledger}@t:${head}`,
-                  ...PRESENCE_NODES,
-                });
-            const read = yield* presencesOf(response, head);
-            const entries = read.map((entry) => entry.message);
-            if ((yield* guardedIncarnation) !== id) return yield* replaced();
-            witnesses.set(cut, read);
-            if (nativeCommit !== undefined) nativeCommits.set(cut, nativeCommit);
-            const latest = new Map<string, Transition>();
-            for (const { t, message } of read) {
-              const prior = latest.get(message.from);
-              if (prior?.t === t)
-                return yield* new LedgerError({
-                  message: "Ambiguous address transitions in one ledger commit.",
-                });
-              latest.set(message.from, { id: message.id, previous: prior?.id ?? null, t });
-            }
-            transitions.set(cut, latest);
-            if (
-              nativeCommit !== undefined &&
-              Option.isSome(native) &&
-              native.value.bytes.byteLength <= JSONLD_RESPONSE_BYTES &&
-              (native.value.alreadyConfirmed || (yield* confirmedPresenceCut(cut, nativeCommit)))
-            ) {
-              activityWitnesses.set(cut, read);
-              if (
-                !native.value.alreadyConfirmed &&
-                latestPresenceRead === native.value.ticket &&
-                previousPresence === undefined &&
-                read.every(({ message }) => message.kind === "presence")
-              ) {
-                previousPresence = {
-                  commit: nativeCommit,
-                  head,
-                  bytes: native.value.bytes,
-                  transferable:
-                    options?.reuseUnchangedNativeActivity === true &&
-                    datedPresences(response, head),
-                };
-              }
-            }
-            return { entries, cut } satisfies PresenceRead;
-          }).pipe(Effect.scoped),
-          "presence"
-        ).pipe(Effect.withSpan("Ledger.presenceAt"));
 
       // Each (re)connection wakes readers once, since commits may have landed while disconnected.
       const events = Stream.unwrap(
@@ -928,37 +681,6 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
           ),
       });
 
-      // Only a complete response can establish absence or damage. Transport, JSON
-      // and size failures reach latestPoint before we interpret any stored rows.
-      const encodingAt = (
-        cut: Pin,
-        query: typeof guardedQuery,
-        subject: string,
-        property: "bus:command" | "bus:json"
-      ) =>
-        Effect.gen(function* () {
-          const raw = yield* query(cut.head, {
-            select: ["?json", "?t"],
-            ...point(subject, {
-              ...(property === "bus:command" ? { "@type": "bus:AddressCommand" } : {}),
-              [property]: { "@value": "?json", "@t": "?t" },
-            }),
-          });
-          if (!Array.isArray(raw)) return yield* invalidResponse();
-          if (raw.length === 0) return { status: "ABSENT", cut } as const;
-          const rows = Schema.decodeUnknownOption(Rows)(raw);
-          const row = Option.isSome(rows) && rows.value.length === 1 ? rows.value[0] : undefined;
-          if (row === undefined) return { status: "MALFORMED", cut } as const;
-          const [json, t] = row;
-          if (t > cut.head) return yield* invalidResponse();
-          return { status: "FOUND", json, t, cut } as const;
-        });
-
-      const readCommand = (operation: string): Effect.Effect<CommandRead> =>
-        latestPoint((cut) =>
-          encodingAt(cut, guardedQuery, commandIri(operation), "bus:command")
-        ).pipe(Effect.withSpan("Ledger.readCommand"));
-
       // Whole entries need ENTRY_READ_BYTES (32 MiB), the same response budget
       // readableEntry checks before a send. An over-budget legacy entry is unavailable.
       const entryQuery = (t: number, body: Record<string, unknown>) =>
@@ -971,40 +693,6 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
           undefined,
           t
         );
-      const readEntry = (id: string): Effect.Effect<EntryRead> =>
-        latestPoint((cut) =>
-          Effect.gen(function* () {
-            const value = yield* encodingAt(cut, entryQuery, messageIri(id), "bus:json");
-            if (value.status !== "FOUND") return value;
-            const message = Schema.decodeUnknownOption(MessageJson)(value.json);
-            if (Option.isNone(message) || message.value.id !== id)
-              return { status: "MALFORMED", cut } satisfies EntryRead;
-            return { status: "FOUND", message: message.value, t: value.t, cut } satisfies EntryRead;
-          })
-        ).pipe(Effect.withSpan("Ledger.readEntry"));
-
-      /** One update that inserts the command only while its node holds none. */
-      const appendCommand = (operation: string, json: string) =>
-        bounded(
-          guardedSend(
-            "write",
-            HttpClientRequest.post(`${api}/update?ledger=${ledger}`).pipe(
-              HttpClientRequest.bodyJsonUnsafe({
-                "@context": context,
-                where: [
-                  ["optional", { "@id": commandIri(operation), "bus:command": "?existing" }],
-                  ["filter", "(not (bound ?existing))"],
-                ],
-                insert: {
-                  "@id": commandIri(operation),
-                  "@type": "bus:AddressCommand",
-                  "bus:command": json,
-                },
-              })
-            )
-          )
-        ).pipe(Effect.asVoid, Effect.withSpan("Ledger.appendCommand"));
-
       const at = (head: number, body: Readonly<Record<string, unknown>>) =>
         sendBounded(
           "mailbox_projection",
@@ -1015,14 +703,16 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
           undefined,
           head
         );
+      const dispatch = (body: Readonly<Record<string, unknown>>) =>
+        guardedSend(
+          "write",
+          HttpClientRequest.post(`${api}/update?ledger=${ledger}`).pipe(
+            HttpClientRequest.bodyJsonUnsafe({ "@context": context, ...body })
+          )
+        );
       const update = (body: Readonly<Record<string, unknown>>) =>
         bounded(
-          guardedSend(
-            "write",
-            HttpClientRequest.post(`${api}/update?ledger=${ledger}`).pipe(
-              HttpClientRequest.bodyJsonUnsafe({ "@context": context, ...body })
-            )
-          ).pipe(
+          dispatch(body).pipe(
             Effect.flatMap(decode(UpdateResponse)),
             Effect.map((response) => response.t)
           )
@@ -1063,89 +753,82 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
         }).pipe(Effect.withSpan("Ledger.sourceCommitAt"));
       const sourceCommitAt = (source: Pin) =>
         checkedCommitAt(source).pipe(Effect.map(({ id }) => id));
-      const admission = stores.makeAdmission({
-        instance,
-        timeout: QUERY_TIMEOUT,
-        head: guardedHead,
-        incarnation: guardedIncarnation,
-        bounded,
-        checkEntryCut,
-        presenceAt,
-        transition: (address, basis) =>
-          Effect.gen(function* () {
-            let map = transitions.get(basis);
-            if (!map) {
-              const read = yield* presenceAt(basis.head);
-              if (read.cut.incarnation !== basis.incarnation) return yield* replaced();
-              map = transitions.get(read.cut);
-            }
-            if (!map) return yield* replaced();
-            return map.get(address);
-          }),
-        at,
-        guardedQuery,
-        history: (from, through, body, kind) => entryHistory(kind, from, through, body),
-        update,
-        insert: (node) => postJson(`/insert?ledger=${ledger}`, node),
-      });
-      const activityLog = Effect.fn("Ledger.log")(function* (t: number, presenceCut?: Pin) {
-        const cut = presenceCut?.head === t ? presenceCut : undefined;
-        const witness = cut === undefined ? undefined : activityWitnesses.get(cut);
-        const commit = cut === undefined ? undefined : nativeCommits.get(cut);
-        const memo = previousPresence;
-        if (witness === undefined || memo === undefined || memo.commit !== commit) {
-          return yield* logAt({ ...gateway, jsonld: jsonldAt("activity_log") }, t, witness);
-        }
-        const retained = memo.commands;
-        let candidate: Uint8Array | undefined;
-        const nativeGateway = {
-          ...gateway,
-          jsonld: (_t: number, body: Record<string, unknown>) =>
-            retained === undefined
-              ? sendBounded(
-                  "activity_log",
-                  atNativeCommit(memo.commit, body),
-                  JSONLD_RESPONSE_BYTES,
-                  undefined,
-                  t,
-                  (bytes) => {
-                    if (memo.bytes.byteLength + bytes.byteLength <= JSONLD_RESPONSE_BYTES) {
-                      candidate = bytes;
-                    }
-                  }
-                )
-              : decodeJsonBody(retained),
-        };
-        const log = yield* logAt(nativeGateway, t, witness);
-        // Admit only after the whole command relation validated and its presence still owns the slot.
-        if (candidate !== undefined && previousPresence === memo) {
-          memo.commands = candidate;
-          memo.transferable = memo.transferable && orderedActivity(log, t);
-        }
-        return log;
+      const methods = stores.open({
+        history: {
+          name: config.ledger,
+          end,
+          guardedHead,
+          bounded,
+          checkEntryCut,
+          unfiltered: options?.unfilteredHistory === true,
+          carrierOverflow,
+          routeOverflow,
+          history: (kind, start, stop, body) => {
+            if (kind === "message_history")
+              return query(kind, start, {
+                ...body,
+                from: `${config.ledger}@t:${start}`,
+                to: `${config.ledger}@t:${stop}`,
+              });
+            if (kind === "recent_recipients") return entryHistory(kind, start, stop, body, 65536);
+            if (kind === "carriers")
+              return entryHistory(kind, start, stop, body, carrierBytes, carrierOverflow);
+            return entryHistory(kind, start, stop, body, JSONLD_RESPONSE_BYTES, routeOverflow);
+          },
+        },
+        guarded: {
+          instance,
+          timeout: QUERY_TIMEOUT,
+          head: guardedHead,
+          incarnation: guardedIncarnation,
+          bounded,
+          checkEntryCut,
+          at,
+          guardedQuery,
+          history: (from, through, body, kind) => entryHistory(kind, from, through, body),
+          update,
+          insert: (node) => postJson(`/insert?ledger=${ledger}`, node),
+          entryQuery,
+          writeCommand: (body) => bounded(dispatch(body)).pipe(Effect.asVoid),
+        },
+        activity: {
+          retainedBytes: JSONLD_RESPONSE_BYTES,
+          reuseUnchanged: options?.reuseUnchangedNativeActivity === true,
+          bounded: (effect) => bounded(effect, "presence"),
+          tip: guardedTip,
+          showCommit,
+          checkedCommitAt,
+          decodeJsonBody,
+          presence: (kind, head, body) =>
+            query(kind, head, { ...body, from: `${config.ledger}@t:${head}` }),
+          nativePresence: (commit, head, body) => {
+            // A borrowed witness must fit the activity path's cap in actual response bytes.
+            // Effect's JSON decoder uses the same cached buffer, so it does not read the body again.
+            return Effect.gen(function* () {
+              const response = yield* execute("presence", atNativeCommit(commit, body), head);
+              return {
+                response: yield* response.json,
+                bytes: yield* response.arrayBuffer,
+              };
+            }).pipe(Effect.scoped, Effect.option);
+          },
+          nativeCommands: (commit, head, body, observe) =>
+            sendBounded(
+              "activity_log",
+              atNativeCommit(commit, body),
+              JSONLD_RESPONSE_BYTES,
+              undefined,
+              head,
+              observe
+            ),
+          log: jsonldAt("activity_log"),
+          direct: jsonldAt("direct_scan"),
+        },
       });
 
       return Context.make(
         Ledger,
-        Ledger.of({
-          instance,
-          guardedPoint,
-          ...admission,
-          ...historyStore,
-          end,
-          changes,
-          presenceAt,
-          sourceCommitAt,
-          nativeCommitFor: (source) => nativeCommits.get(source),
-          appendCommand,
-          readCommand,
-          log: activityLog,
-          direct: (address, after, upTo) =>
-            directAt({ ...gateway, jsonld: jsonldAt("direct_scan") }, address, after, upTo).pipe(
-              Effect.withSpan("Ledger.direct")
-            ),
-          readEntry,
-        })
+        Ledger.of({ instance, end, changes, sourceCommitAt, ...methods })
       ).pipe(Context.add(QueryGateway, gateway));
     })
   );

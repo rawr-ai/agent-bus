@@ -1,8 +1,13 @@
-import type { Transition } from "@agent-bus/store/contract";
 import { Effect, Schema } from "effect";
 import { LedgerError } from "../../../../../../src/domain.ts";
 import { messageIri } from "../../../../../../src/Ledger.ts";
 import type { Pin } from "../../../../../../src/Query.ts";
+
+export interface Transition {
+  readonly id: string;
+  readonly previous: string | null;
+  readonly t: number;
+}
 
 type Query = Readonly<Record<string, unknown>>;
 type IO<A> = Effect.Effect<A, LedgerError>;

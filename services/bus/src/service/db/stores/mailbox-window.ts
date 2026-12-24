@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
-import type { LocatedPresence } from "../../../../../../src/activity-read.ts";
 import { LedgerError, type Message } from "../../../../../../src/domain.ts";
 import { type LocatedSlice, messageIri } from "../../../../../../src/Ledger.ts";
+import type { LocatedPresence } from "../../model/policy/activity-read";
 import { assertions } from "./mailbox-projections";
 
 type IO<A> = Effect.Effect<A, LedgerError>;

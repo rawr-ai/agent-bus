@@ -17,7 +17,7 @@ import { makeQueryExecution } from "./service/model/policy/query-execution.ts";
 import { makeWriterWake } from "./service/modules/wake/model/policy";
 import { router } from "./service/router";
 
-export { makeAdmission, makeMailboxHistory, ownershipEra } from "./service/middleware/stores";
+export { mailboxStores } from "./service/middleware/stores";
 export { bindWakeEvidence } from "./service/model/policy/paired-scan";
 export { type Contract, contract };
 export type Client = RouterContractClient<Contract>;

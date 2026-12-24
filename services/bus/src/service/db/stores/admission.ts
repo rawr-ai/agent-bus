@@ -1,4 +1,4 @@
-import type { AdmissionFactory } from "@agent-bus/store/contract";
+import type { AdmissionMethods, GuardedSource } from "@agent-bus/store/contract";
 import { Effect, Option, Schema } from "effect";
 import { LedgerError, type Message } from "../../../../../../src/domain.ts";
 import {
@@ -8,9 +8,14 @@ import {
   validEntryId,
 } from "../../../../../../src/Ledger.ts";
 import type { Pin } from "../../../../../../src/Query.ts";
+import type { makeActivityStore } from "./activity";
 import { makeMailboxReceipts } from "./mailbox-receipts";
 import { encodeStorable, toGuardedNode, toNode } from "./message-entry";
 import { makeOwnership, predecessor, successor, vacantSuccessor } from "./ownership";
+
+type AdmissionFactory = (
+  source: GuardedSource & Pick<ReturnType<typeof makeActivityStore>, "presenceAt" | "transition">
+) => AdmissionMethods;
 
 const Commits = Schema.Array(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)));
 const replaced = () =>

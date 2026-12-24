@@ -1,7 +1,7 @@
 import { Schema } from "effect";
-import type { Logged } from "./domain.ts";
-import { messageIri, validEntryId } from "./Ledger.ts";
-import { mailboxReceiptIri } from "./mailbox-model.ts";
+import type { Logged } from "../../../../../../src/domain.ts";
+import { messageIri, validEntryId } from "../../../../../../src/Ledger.ts";
+import { mailboxReceiptIri } from "../../../../../../src/mailbox-model.ts";
 
 const BUS = "https://rawr.ai/ns/agent-bus#";
 const TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
