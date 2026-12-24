@@ -5,22 +5,21 @@ import {
   timedOut,
   timeLimit,
 } from "@agent-bus/native/contract";
-import type { Ledger } from "@agent-bus/store/contract";
+import { type Ledger, POLL_INTERVAL } from "@agent-bus/store/contract";
 import { Clock, Duration, Effect } from "effect";
-import {
-  FIRST_RETRY,
-  LAST_RETRY,
-  NUDGE_TIMEOUT,
-  POLL_INTERVAL,
-  RECIPIENT_HINT_TIMEOUT,
-  RECONCILE,
-  RESIDENT_RECHECK,
-  UNREAD_WARNING_AGE,
-} from "../../../../../../../../src/timing.ts";
 import type { Ownership } from "../../../../model/policy";
 import { NativePresenceRead } from "../../../../model/policy/native-activity.ts";
 import { runOf, type Subscriber } from "../../../../model/policy/subscriptions";
 import type { Coverage, CoverageSince, NativeDelivery, WakePending } from "./delivery";
+import {
+  FIRST_RETRY,
+  LAST_RETRY,
+  NUDGE_TIMEOUT,
+  RECIPIENT_HINT_TIMEOUT,
+  RECONCILE,
+  RESIDENT_RECHECK,
+  UNREAD_WARNING_AGE,
+} from "./timing.ts";
 
 /** Keep this first sentence stable: an older nudge may still be waiting across a deploy. */
 const nudgeHead = (address: string) => `[agent-bus] New messages for ${JSON.stringify(address)}.`;
@@ -146,7 +145,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       localPeers,
       deliverWake,
     }: Pick<Ownership, "localPeers"> & Pick<NativeDelivery, "deliverWake">,
-    { openQueue, daemon, readEligibility }: CodexConnections,
+    { openQueue, daemon }: CodexConnections,
     holds: Holds,
     recentRecipients?: Ledger["Service"]["recentRecipients"]
   ) {
@@ -311,7 +310,8 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
               });
               const observation = waiting ? "matching nudge listed" : "queue add returned";
               queueObservation = observation;
-              return { added: !waiting, observation, stored: yield* queue.rollout(threadId) };
+              const { inspect } = yield* queue.rollout(threadId);
+              return { added: !waiting, observation, inspect };
             })
           ).pipe(timeLimit("queue nudge", NUDGE_TIMEOUT));
           if (queued === undefined) return undefined;
@@ -356,8 +356,8 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           idle: retract,
         });
         if (posted === undefined) return undefined;
-        const eligibility = yield* readEligibility(posted.threadId, posted.stored);
-        if (!eligibility.eligible) return { ...posted, eligibility, borrowed: undefined };
+        const resume = yield* posted.inspect;
+        if (!resume.compatible) return { ...posted, resume, borrowed: undefined };
         const borrowed =
           stalled !== undefined
             ? "skipped"
@@ -382,7 +382,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           );
           return undefined;
         }
-        return { ...posted, eligibility, borrowed };
+        return { ...posted, resume, borrowed };
       });
       const outcome = yield* Effect.result(waking);
 
@@ -390,7 +390,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         const woken = outcome.success;
         if (woken === undefined) continue;
         const at = yield* Clock.currentTimeMillis;
-        const ineligible = woken.eligibility.eligible ? undefined : woken.eligibility.reason;
+        const ineligible = woken.resume.compatible ? undefined : woken.resume.reason;
         const warned = ineligible !== undefined && current()?.warned === ineligible;
         // A previous pass may already have posted before a deferred borrow.
         const queued = current()?.queued;

@@ -49,7 +49,7 @@ import { builtinModules } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, posix, resolve } from "node:path";
 
-import { installedCodexRoot } from "../src/managed-codex.ts";
+import { installedCodexRoot } from "@agent-bus/native/providers/codex/helper";
 
 export const SCHEMA = "agent-bus-release-v1";
 /**
@@ -583,7 +583,10 @@ export function build(options: {
     const codexPackage = join(src, "runtime/codex/package.json");
     // Older source revisions have no managed Codex. Keep their held-release build usable.
     let codexVersion: string | undefined;
-    if (existsSync(join(src, "src/managed-codex.ts")) || existsSync(codexPackage)) {
+    if (
+      existsSync(join(src, "resources/native/providers/codex/helper.ts")) ||
+      existsSync(codexPackage)
+    ) {
       codexVersion = JSON.parse(readFileSync(codexPackage, "utf8")).dependencies["@openai/codex"];
       must(
         [bun, "install", "--production", "--frozen-lockfile", "--ignore-scripts"],

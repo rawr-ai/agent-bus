@@ -20,7 +20,7 @@ export function installedCodexRoot(repo: string) {
 export const defaultCodex = () =>
   join(
     RELEASE === "source"
-      ? installedCodexRoot(join(import.meta.dir, ".."))
+      ? installedCodexRoot(join(import.meta.dir, "../../../.."))
       : join(import.meta.dir, "../runtime/codex"),
     "bin",
     process.platform === "win32" ? "codex.exe" : "codex"

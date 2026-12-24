@@ -7,19 +7,20 @@ import {
   startApp,
 } from "@habitat-ai/sdk/app";
 import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
-import { Deferred, Effect, Exit } from "effect";
-import { POLL_INTERVAL } from "../../src/timing.ts";
+import { Deferred, Duration, Effect, Exit } from "effect";
 import { app } from "./agent-bus.app";
 import { processes } from "./runtime/processes";
 import { type WriterStore, writerProfile } from "./runtime/profiles/writer";
 import { writerTelemetry } from "./runtime/telemetry";
 import { localHost } from "./src/local-host";
 
+export const HEALTH_INTERVAL = Duration.seconds(15);
+
 // A failed scan can recover on the next tick. A terminated driver cannot.
 const supervise = (started: StartedProcess) =>
   Effect.forever(
     Effect.gen(function* () {
-      yield* Effect.sleep(POLL_INTERVAL);
+      yield* Effect.sleep(HEALTH_INTERVAL);
       const { reports } = yield* Effect.promise(() => started.health("liveness"));
       if (
         reports.some(

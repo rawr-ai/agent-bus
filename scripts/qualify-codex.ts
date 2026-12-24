@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { defaultCodex } from "@agent-bus/native/providers/codex/helper";
 import pkg from "../runtime/codex/package.json";
-import { defaultCodex } from "../src/managed-codex.ts";
 
 const home = mkdtempSync(join(tmpdir(), "agent-bus-codex-"));
 try {

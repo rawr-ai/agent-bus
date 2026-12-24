@@ -297,6 +297,18 @@ test("the bundle reports its release and the source reports itself as source", a
   expect(servers.source!.client.getServerVersion()?.version).toBe(`${VERSION}+source`);
 });
 
+test("codex-path follows the selected source or relocated bundle even in a decoy directory", async () => {
+  const source = await run("source", ["codex-path"]);
+  expect(source.code).toBe(0);
+  expect(realpathSync(source.stdout).startsWith(join(repo, "runtime/codex/node_modules/"))).toBe(
+    true
+  );
+  expect(await run("bundle", ["codex-path"])).toMatchObject({
+    code: 0,
+    stdout: join(root, "relocated/runtime/codex/bin/codex"),
+  });
+});
+
 test("the relocated bundle verifies its binding and does not offer the retired cursor commands", async () => {
   expect(await run("bundle", ["verify-serve-binding"])).toMatchObject({
     code: 0,

@@ -1,17 +1,9 @@
 import { Duration, Effect } from "effect";
-import { MAX_FIRST_LINE, READ_TIMEOUT, ROLLOUT_CHUNK } from "./timing.ts";
+import type { ResumeCompatibility } from "../../contract.ts";
+import { MAX_FIRST_LINE, READ_TIMEOUT, ROLLOUT_CHUNK } from "./limits.ts";
 
-/**
- * Whether the bus may have the Codex daemon load a thread to run its nudge,
- * with no client attached: only when the turn can't wait on a person or a
- * client, and the load keeps the thread's permissions.
- */
-export type Eligibility =
-  | { readonly eligible: true }
-  | { readonly eligible: false; readonly reason: string };
-
-const yes: Eligibility = { eligible: true };
-const no = (reason: string): Eligibility => ({ eligible: false, reason });
+const yes: ResumeCompatibility = { compatible: true };
+const no = (reason: string): ResumeCompatibility => ({ compatible: false, reason });
 
 /** What a resume restores, from a thread's rollout (Codex 0.164, `thread_processor.rs`). */
 export interface Settings {
@@ -218,7 +210,7 @@ const denies = (entry: unknown) =>
   field(entry, "access") === "deny" || field(entry, "access") === "none";
 
 /**
- * Whether a thread with these settings may be borrowed. This follows Codex
+ * Whether an unattended resume is compatible with these settings. This follows Codex
  * 0.164's resume: it restores the client's dynamic tools, keeps the approval
  * policy, and takes permissions and collaboration mode only from the thread's
  * own latest snapshot. It compiles a named profile again by name, which drops
@@ -228,9 +220,9 @@ const denies = (entry: unknown) =>
  * runs no queued input while that is `Interrupted`. Anything this doesn't
  * recognise is not eligible.
  */
-export const eligibility = (settings: Settings): Eligibility => {
+export const resumeCompatibility = (settings: Settings): ResumeCompatibility => {
   const permitted = permissions(settings);
-  if (!permitted.eligible) return permitted;
+  if (!permitted.compatible) return permitted;
   const { session, status } = settings;
   if (status === undefined) {
     return session?.forked === true
@@ -247,7 +239,7 @@ export const eligibility = (settings: Settings): Eligibility => {
 };
 
 /** Whether a resume keeps what the thread may do, and nothing in it can wait on a person or a client. */
-const permissions = ({ session, approval, snapshot }: Settings): Eligibility => {
+const permissions = ({ session, approval, snapshot }: Settings): ResumeCompatibility => {
   if (approval !== "never") {
     return no(
       approval === undefined
@@ -318,8 +310,8 @@ export interface Stored {
  */
 const HISTORY_MODES = new Set(["legacy", "paginated"]);
 
-/** Whether a thread may be borrowed, from its rollout. Anything unreadable makes it not. */
-export const readEligibility = (
+/** Unreadable evidence cannot confirm compatibility. */
+export const readCompatibility = (
   threadId: string,
   { path, historyMode }: Stored,
   timeout: Duration.Duration = READ_TIMEOUT
@@ -331,7 +323,7 @@ export const readEligibility = (
   }
   if (path === undefined) return Effect.succeed(no("Codex reports no rollout file for it"));
   return latestSettings(path, threadId).pipe(
-    Effect.map(eligibility),
+    Effect.map(resumeCompatibility),
     Effect.catch((cause) => Effect.succeed(no(`its rollout can't be read (${cause})`))),
     Effect.timeoutOrElse({
       duration: timeout,

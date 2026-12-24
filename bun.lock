@@ -9,6 +9,7 @@
         "@agent-bus/bus": "workspace:*",
         "@agent-bus/coordination": "workspace:*",
         "@agent-bus/history-contract": "workspace:*",
+        "@agent-bus/native": "workspace:*",
         "@agent-bus/pages": "workspace:*",
         "@agent-bus/private-peer": "workspace:*",
         "@agent-bus/protocol": "workspace:*",

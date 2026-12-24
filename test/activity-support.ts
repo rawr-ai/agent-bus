@@ -224,7 +224,10 @@ export const fakeCodex = () => {
       return Effect.succeed(before.some((item) => item.id === id));
     },
     // No rollout: the thread can't be borrowed, so only the queued nudge wakes it.
-    rollout: () => Effect.succeed({ path: undefined, historyMode: "legacy" }),
+    rollout: () =>
+      Effect.succeed({
+        inspect: Effect.succeed({ compatible: false as const, reason: "no rollout" }),
+      }),
   };
   const openQueue = Effect.sync(() => {
     state.opened += 1;

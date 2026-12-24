@@ -8,9 +8,6 @@ on:
       - scripts/fixtures/qualify-codex-queue.ts
       - scripts/fixtures/qualify-codex-handback.ts
       - src/bin.ts
-      - src/managed-codex.ts
-      - src/codex.ts
-      - src/rollout.ts
       - packages/protocol/**
       - plugin/skills/agent-bus/**
       - apps/agent-bus/**
@@ -19,7 +16,6 @@ on:
       - resources/store/**
       - plugins/server/local/reconcile/**
       - services/bus/src/service/modules/wake/**
-      - src/timing.ts
       - scripts/release.ts
       - scripts/qualify-codex.ts
       - .github/dependabot.yml

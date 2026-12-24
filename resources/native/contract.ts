@@ -1,6 +1,18 @@
 import type { Origin } from "@agent-bus/protocol/messages";
 import { Duration, Effect, Schema, type Scope } from "effect";
-import type { readEligibility, Stored } from "../../src/rollout.ts";
+
+/** How long the daemon keeps a borrowed thread loaded once it is idle and unsubscribed. */
+export const RELEASE_SECONDS = 5;
+
+/** Can Codex resume unattended without changing permissions or waiting for input? */
+export type ResumeCompatibility =
+  | { readonly compatible: true }
+  | { readonly compatible: false; readonly reason: string };
+
+/** The lookup runs with the queue open. Inspect after closing it and releasing the address lock. */
+export interface Rollout {
+  readonly inspect: Effect.Effect<ResumeCompatibility>;
+}
 
 export class CodexError extends Schema.TaggedError<CodexError>()("CodexError", {
   method: Schema.String,
@@ -52,13 +64,12 @@ export interface Queue {
    */
   readonly remove: (threadId: string, id: string) => Effect.Effect<boolean, CodexError>;
   /** Where the thread's rollout, its session file, is, from `thread/read`, which loads nothing. */
-  readonly rollout: (threadId: string) => Effect.Effect<Stored, CodexError>;
+  readonly rollout: (threadId: string) => Effect.Effect<Rollout, CodexError>;
 }
 
 export interface CodexConnections {
   readonly daemon: Daemon;
   readonly openQueue: Effect.Effect<Queue, CodexError, Scope.Scope>;
-  readonly readEligibility: typeof readEligibility;
 }
 
 export interface Native extends CodexConnections {

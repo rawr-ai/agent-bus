@@ -2,12 +2,11 @@ import { Ledger } from "@agent-bus/store/contract";
 import { RequestOrigin } from "@agent-bus/store/observation";
 import { Effect, Stream } from "effect";
 import type { Native } from "../resources/native/contract.ts";
+import { codexConnections } from "../resources/native/providers/codex/connections.ts";
 import {
   type Holds,
   deliverOnce as sweep,
 } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
-import { codexConnections } from "../src/codex.ts";
-import { readEligibility } from "../src/rollout.ts";
 import { BusFixture } from "./bus-fixture.ts";
 
 export const deliverOnce = (
@@ -17,7 +16,7 @@ export const deliverOnce = (
   recentRecipients?: Ledger["Service"]["recentRecipients"]
 ) =>
   Effect.flatMap(BusFixture, (fixture) =>
-    sweep(fixture, { openQueue, daemon, readEligibility }, holds, recentRecipients)
+    sweep(fixture, { openQueue, daemon }, holds, recentRecipients)
   );
 
 /** Long-running deliverer: wakes now, then whenever the ledger changes, and on its 15 s tick. */
