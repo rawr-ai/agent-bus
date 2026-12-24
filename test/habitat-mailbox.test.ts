@@ -32,13 +32,14 @@ import { codexProvider } from "../resources/native/providers/codex/index.ts";
 import { flureeProvider } from "../resources/store/providers/fluree/index.ts";
 import { storeResource } from "../resources/store/runtime.ts";
 import { modernHttp } from "../scripts/private-modern-http.ts";
-import { formatNudge } from "../src/codex.ts";
+import { formatNudge } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { RequestOrigin } from "../src/fluree-request-summary.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { AckInput, AckResult } from "../src/mailbox-contract.ts";
 import { mailboxRunRef } from "../src/mailbox-model.ts";
 import { ReadResult } from "../src/mcp-tools.ts";
+import { readEligibility } from "../src/rollout.ts";
 import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
 import { fakeCodex } from "./activity-support.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
@@ -62,6 +63,7 @@ type Scenario =
   | "participant"
   | "membership"
   | "messaging"
+  | "claude"
   | "observation"
   | "position";
 
@@ -99,6 +101,7 @@ async function fixture(scenario?: Scenario) {
   let disagreeOnCommit = false;
   const native = codexProvider(undefined, () => ({
     daemon: codex.daemon,
+    readEligibility,
     openQueue: codex.openQueue.pipe(
       Effect.map((queue) => ({
         ...queue,
@@ -144,7 +147,13 @@ async function fixture(scenario?: Scenario) {
         changes: Stream.unwrap(
           Effect.gen(function* () {
             const origin = yield* RequestOrigin;
-            if (origin === "bus_wake") return ledger.changes;
+            if (origin === "bus_wake") {
+              if (scenario !== "claude") return ledger.changes;
+              // A finite feed lets an unchanged wake finish without a wall-clock timeout.
+              return Stream.fromEffect(Deferred.await(release)).pipe(
+                Stream.onStart(Deferred.succeed(waiting, undefined))
+              );
+            }
             if (origin === "bus_observe_wake") return Stream.fromEffect(Deferred.await(release));
             if (origin === "bus_wait") {
               return Stream.never.pipe(
@@ -247,7 +256,7 @@ async function fixture(scenario?: Scenario) {
           });
           return;
         }
-        if (scenario === "observation") {
+        if (scenario === "observation" || scenario === "claude") {
           const holder = { address: inbox, session: sessionFor(inbox) };
           const join = { ...holder, runtime: "claude", cwd: "/repo" } as const;
           yield* owner.membership.join(join);
@@ -258,6 +267,36 @@ async function fixture(scenario?: Scenario) {
             cwd: "/repo",
           });
           const { wake } = clients.bus.withInvocation({ invocation: { actor: "interactive" } });
+          const publish = (body: string) =>
+            owner.messaging.publish({
+              from: sender,
+              session: sessionFor(sender),
+              to: [inbox],
+              body,
+            });
+          if (scenario === "claude") {
+            const hook = { session: holder.session };
+            const quiet = { owns: true, addresses: [], superseded: false };
+            const ring = { ...quiet, addresses: [inbox] };
+            const older = yield* wake.wake(hook).pipe(Effect.forkChild);
+            yield* Deferred.await(waiting);
+            const newer = yield* owner.wake.wake(hook).pipe(Effect.forkChild);
+            expect(yield* Fiber.join(older)).toEqual({ ...quiet, superseded: true });
+            yield* Deferred.succeed(release, undefined);
+            expect(yield* Fiber.join(newer)).toEqual(quiet);
+
+            const first = yield* publish("first");
+            const second = yield* publish("second");
+            if (!first.id || !second.id) throw new Error("Missing Claude inbox publish id");
+            expect(yield* owner.wake.wake(hook)).toEqual(ring);
+            expect(yield* wake.wake(hook)).toEqual(quiet);
+            const partial = yield* owner.mailbox.read({ ...holder, limit: 1 });
+            expect(partial.messages.map(({ id }) => id)).toEqual([first.id]);
+            expect(yield* wake.wake(hook)).toEqual(ring);
+            const remaining = yield* owner.mailbox.read({ ...holder, peek: true });
+            expect(remaining.messages.map(({ id }) => id)).toEqual([second.id]);
+            return;
+          }
           // After the initial snapshot takes the address permit, replay starts a different
           // run for the same session. Only then let the wait see a change.
           const pending = yield* wake
@@ -265,12 +304,7 @@ async function fixture(scenario?: Scenario) {
             .pipe(Effect.flip, Effect.forkChild);
           yield* Deferred.await(waiting);
           const replay = yield* owner.membership.join({ ...join, replay: true });
-          const sent = yield* owner.messaging.publish({
-            from: sender,
-            session: sessionFor(sender),
-            to: [inbox],
-            body: "after replay",
-          });
+          const sent = yield* publish("after replay");
           if (!sent.id) throw new Error("Missing publish id");
           const head = yield* ledger.end;
           yield* Deferred.succeed(release, undefined);
@@ -814,6 +848,11 @@ test("Habitat wake observation reconfirms the owner's empty scan before reportin
 
 test("Habitat fences wake waits across replay and keeps observation separate from Claude wakes", async () => {
   const { events } = await exercise("observation");
+  expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
+}, 30_000);
+
+test("Habitat clients share Claude waits and wake again after a partial read", async () => {
+  const { events } = await exercise("claude");
   expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
 }, 30_000);
 

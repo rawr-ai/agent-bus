@@ -6,10 +6,15 @@ import {
   makeOwnership,
   makeStanding,
   makeWakeAccess,
+  type Ownership,
 } from "../services/bus/src/service/model/policy/index.ts";
 import { makeMembership } from "../services/bus/src/service/modules/membership/model/policy/index.ts";
 import { makeMessaging } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
-import { makeWakeObserver } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
+import {
+  makeDelivery,
+  makeSessionWake,
+  makeWakeObserver,
+} from "../services/bus/src/service/modules/wake/model/policy/index.ts";
 import { Bus, makeBus, originFor } from "../src/Bus.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { MAX_STORED_ENTRY_BYTES } from "../src/message-carrier.ts";
@@ -24,7 +29,10 @@ export class BusFixture extends Context.Service<
     ReturnType<typeof makeMembership> &
     ReturnType<typeof makeMessaging> &
     ReturnType<typeof makeWakeObserver> &
-    Pick<ReturnType<typeof makeMailboxAccess>, "mailbox">
+    Pick<Ownership, "peers" | "localPeers"> &
+    Pick<ReturnType<typeof makeDelivery>, "deliver" | "deliverWake"> & {
+      readonly wake: ReturnType<typeof makeSessionWake>;
+    } & Pick<ReturnType<typeof makeMailboxAccess>, "mailbox">
 >()("agent-bus/test/BusFixture") {}
 
 export const layerBus = (
@@ -43,7 +51,9 @@ export const layerBus = (
       const { mailbox, delivery } = makeMailboxAccess(ownership, ledger, permits);
       const wake = makeWakeAccess(ownership, standing, ledger, permits, delivery);
       const observer = makeWakeObserver(wake);
-      const bus = makeBus(ownership, wake, ledger, permits, delivery);
+      const { deliver, deliverWake, deliverClaude } = makeDelivery(wake, ledger, delivery);
+      const sessionWake = makeSessionWake(ownership, ledger.changes, deliverClaude);
+      const bus = makeBus(ownership, permits);
       const membership = makeMembership(ownership, ledger, permits, locateOrigin);
       const messaging = makeMessaging(
         ownership,
@@ -54,7 +64,18 @@ export const layerBus = (
         storedEntryBytes
       );
       return Context.make(Bus, bus).pipe(
-        Context.add(BusFixture, { ...bus, ...observer, ...membership, ...messaging, mailbox })
+        Context.add(BusFixture, {
+          ...bus,
+          peers: ownership.peers,
+          localPeers: ownership.localPeers,
+          deliver,
+          deliverWake,
+          wake: sessionWake,
+          ...observer,
+          ...membership,
+          ...messaging,
+          mailbox,
+        })
       );
     })
   );

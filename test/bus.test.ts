@@ -16,23 +16,26 @@ import { Clock, Deferred, Duration, Effect, Fiber, Layer, Logger, Option, Schema
 import { McpClient, McpProtocol } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
-import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import * as Bus from "../src/Bus.ts";
-import { claudeWake, formatWake } from "../src/claude.ts";
-import * as Client from "../src/client.ts";
 import {
-  appServerQueue,
   type Borrowed,
   CodexError,
   type Daemon,
-  daemonBorrower,
-  deliverOnce,
-  formatNudge,
-  type Holds,
   type Queue,
   type Queued,
-  startDaemon,
-} from "../src/codex.ts";
+} from "../resources/native/contract.ts";
+import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
+import {
+  commitMarks,
+  formatNudge,
+  type Holds,
+  type Mark,
+  type Moved,
+  restoreMarks,
+} from "../services/bus/src/service/modules/wake/model/policy/index.ts";
+import * as Bus from "../src/Bus.ts";
+import { claudeWake, formatWake } from "../src/claude.ts";
+import * as Client from "../src/client.ts";
+import { appServerQueue, daemonBorrower, startDaemon } from "../src/codex.ts";
 import { LedgerError, Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import * as Fluree from "../src/Fluree.ts";
 import * as Ledger from "../src/Ledger.ts";
@@ -47,6 +50,7 @@ import {
 } from "../src/rollout.ts";
 import { MAX_PAGES } from "../src/timing.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
+import { deliverOnce } from "./delivery.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { legacyTopicServer } from "./legacy-topic-server.ts";
@@ -122,7 +126,7 @@ const sid = (address: string) => `session:${address}`;
 const bodies = (messages: ReadonlyArray<{ readonly body: string }>) => messages.map((m) => m.body);
 
 for (const backend of backends) {
-  const run = async <A, E>(effect: Effect.Effect<A, E, Bus.Bus | BusFixture | Ledger.Ledger>) =>
+  const run = async <A, E>(effect: Effect.Effect<A, E, BusFixture | Ledger.Ledger>) =>
     Effect.runPromise(Effect.provide(effect, (await backend.make()).layer));
 
   describe(`delivery (${backend.name})`, () => {
@@ -1089,7 +1093,7 @@ describe("codex delivery", () => {
   const capture = Logger.make(({ logLevel, message }) => {
     logs.push(`${logLevel}: ${Array.isArray(message) ? message.join(" ") : String(message)}`);
   });
-  const run = <A, E>(effect: Effect.Effect<A, E, Bus.Bus | BusFixture>) => {
+  const run = <A, E>(effect: Effect.Effect<A, E, BusFixture>) => {
     logs = [];
     return Effect.runPromise(
       Effect.provide(
@@ -1131,7 +1135,9 @@ describe("codex delivery", () => {
         }),
     };
     const sweep = (hints: NonNullable<Ledger.Ledger["Service"]["recentRecipients"]>) =>
-      deliverOnce(openQueue, daemon, holds, hints).pipe(Effect.provideService(Bus.Bus, observed));
+      deliverOnce(openQueue, daemon, holds, hints).pipe(
+        Effect.provideService(BusFixture, observed)
+      );
     return { bus, send, visits, gate, blocked, sweep, waiting, daemonState, control, queueState };
   });
 
@@ -3380,7 +3386,7 @@ if (${JSON.stringify(mode)} === "hangs") await Bun.sleep(60_000);
 
 describe("one address at a time", () => {
   /** Starts a nudge for `address` that holds its batch until `release` completes. */
-  const heldDelivery = (bus: Bus.Bus["Service"], address: string) =>
+  const heldDelivery = (bus: BusFixture["Service"], address: string) =>
     Effect.gen(function* () {
       const holding = yield* Deferred.make<void>();
       const release = yield* Deferred.make<void>();
@@ -3591,7 +3597,7 @@ describe("one address at a time", () => {
 
 describe("one session per address", () => {
   const cwd = process.cwd();
-  const run = <A, E>(effect: Effect.Effect<A, E, Bus.Bus | BusFixture | Ledger.Ledger>) =>
+  const run = <A, E>(effect: Effect.Effect<A, E, BusFixture | Ledger.Ledger>) =>
     Effect.runPromise(Effect.provide(effect, jsonl().layer));
 
   /**
@@ -3604,7 +3610,7 @@ describe("one session per address", () => {
     tag = "NotOwner"
   ) =>
     Effect.gen(function* () {
-      const bus = yield* Bus.Bus;
+      const bus = yield* BusFixture;
       const ledger = yield* Ledger.Ledger;
       const snapshot = Effect.all({
         end: ledger.end,
@@ -4197,8 +4203,8 @@ describe("claude wake", () => {
   const nothing = { addresses: [], owns: true, superseded: false };
   // The timeout bounds the whole call, its first look included: long enough for that look,
   // or short when nothing is expected.
-  const soon = (bus: Bus.Bus["Service"], session: string) => bus.wake(session, 5);
-  const quiet = (bus: Bus.Bus["Service"], session: string) => bus.wake(session, 0.3);
+  const soon = (bus: BusFixture["Service"], session: string) => bus.wake(session, 5);
+  const quiet = (bus: BusFixture["Service"], session: string) => bus.wake(session, 0.3);
 
   test("ownership observation returns exact latest lifecycle holdings across runtimes and takeover", () =>
     run(
@@ -4559,19 +4565,19 @@ describe("claude wake", () => {
     ));
 
   test("marks move only where no other wake moved them, and a lost result puts them back", () => {
-    const mark = (...rung: Array<string>): Bus.Mark => ({
+    const mark = (...rung: Array<string>): Mark => ({
       joinId: "join",
       coverage: { rung, cursor: 0 },
     });
     const woken = new Map([["claude/b", mark("b1")]]);
-    const moved: Array<Bus.Moved> = [];
+    const moved: Array<Moved> = [];
     const found = [
       { address: "claude/a", previous: undefined, mark: mark("a1"), news: true },
       // Read before another wake moved claude/b's mark: stale, so skipped.
       { address: "claude/b", previous: undefined, mark: mark("b1", "b2"), news: true },
       { address: "claude/c", previous: undefined, mark: mark("c1"), news: true },
     ];
-    expect(Bus.commitMarks(woken, found, moved)).toEqual(["claude/a", "claude/c"]);
+    expect(commitMarks(woken, found, moved)).toEqual(["claude/a", "claude/c"]);
     // Mail that is not news moves nothing.
     const again = {
       address: "claude/a",
@@ -4579,14 +4585,14 @@ describe("claude wake", () => {
       mark: mark("a1"),
       news: false,
     };
-    expect(Bus.commitMarks(woken, [again], [])).toEqual([]);
+    expect(commitMarks(woken, [again], [])).toEqual([]);
     // claude/a's result was returned; claude/c's was lost, so its mark goes back.
-    Bus.restoreMarks(woken, moved, ["claude/a"]);
+    restoreMarks(woken, moved, ["claude/a"]);
     expect([...woken.keys()].sort()).toEqual(["claude/a", "claude/b"]);
     // A mark another wake has moved since is left alone.
     const later = [{ address: "claude/a", previous: undefined, mark: mark("a1"), news: true }];
     woken.set("claude/a", mark("a1", "a2"));
-    Bus.restoreMarks(woken, later, []);
+    restoreMarks(woken, later, []);
     expect(woken.get("claude/a")).toEqual(mark("a1", "a2"));
   });
 
@@ -4794,7 +4800,7 @@ describe("claude wake", () => {
   test("a wait without a usable session is refused", () =>
     run(
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         for (const session of [undefined, "", "${CLAUDE_CODE_SESSION_ID}"]) {
           expect((yield* Effect.flip(bus.wake(session, 0)))._tag).toBe("NotOwner");
         }

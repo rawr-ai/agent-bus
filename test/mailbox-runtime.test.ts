@@ -6,7 +6,6 @@ import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Deferred, Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import * as Bus from "../src/Bus.ts";
 import { Message, MessageJson, Origin, Presence, runOf } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
@@ -380,7 +379,7 @@ test(
       await joinInbox(a);
       await send(a, inbox, "first");
       await send(a, inbox, "second");
-      const peers = await a.runPromise(Effect.flatMap(Bus.Bus, (bus) => bus.peers));
+      const peers = await a.runPromise(Effect.flatMap(BusFixture, (bus) => bus.peers));
       const oldJoin = peers.find((peer) => peer.address === inbox)?.joinId;
       if (oldJoin === undefined) throw new Error("The original holding was not observed.");
 
@@ -541,7 +540,7 @@ test(
     try {
       await joinSender(a);
       await joinInbox(a);
-      const initialPeers = await a.runPromise(Effect.flatMap(Bus.Bus, (bus) => bus.peers));
+      const initialPeers = await a.runPromise(Effect.flatMap(BusFixture, (bus) => bus.peers));
       const initial = initialPeers.find((peer) => peer.address === inbox);
       if (initial === undefined) throw new Error("The original holding was not observed.");
       await send(a, inbox, "before leave");
@@ -552,7 +551,7 @@ test(
 
       const rejoined = await joinInbox(b);
       expect(rejoined.cursor).toBe(beforeLeave.position);
-      const nextPeers = await b.runPromise(Effect.flatMap(Bus.Bus, (bus) => bus.peers));
+      const nextPeers = await b.runPromise(Effect.flatMap(BusFixture, (bus) => bus.peers));
       const next = nextPeers.find((peer) => peer.address === inbox);
       if (next === undefined) throw new Error("The rejoined holding was not observed.");
       expect(runOf(next)).not.toBe(runOf(initial));
@@ -716,7 +715,7 @@ test(
       const settledHead = await head(a);
       let nudges = 0;
       await a.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) =>
+        Effect.flatMap(BusFixture, (bus) =>
           bus.deliver(inbox, () =>
             Effect.sync(() => {
               nudges += 1;
@@ -780,7 +779,7 @@ test(
       const beforeTakeover = await head(a);
       expect(await take(a)).toEqual([]);
       expect(reads.at(-1)).toBe(beforeTakeover);
-      const current = (await a.runPromise(Effect.flatMap(Bus.Bus, (bus) => bus.peers))).find(
+      const current = (await a.runPromise(Effect.flatMap(BusFixture, (bus) => bus.peers))).find(
         ({ address }) => address === inbox
       );
       if (current === undefined) throw new Error("Missing replay holding.");

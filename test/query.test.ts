@@ -13,7 +13,6 @@ import type { JsonSchemaType } from "@modelcontextprotocol/sdk/validation/types.
 import { Clock, Context, Duration, Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
-import * as Bus from "../src/Bus.ts";
 import { CATALOGUE_VERSION } from "../src/catalogue.ts";
 import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import { layerFluree, toNode } from "../src/Fluree.ts";
@@ -22,7 +21,7 @@ import { QueryGateway } from "../src/Query.ts";
 import { operationNames } from "../src/query-contract.ts";
 import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
 import { READABLE_PREDICATES, runSparql } from "../src/sparql.ts";
-import { layerBus } from "./bus-fixture.ts";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { boundary, chunked, padded, stallBeforeHeaders, stallMidBody } from "./fluree-boundary.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
@@ -2486,7 +2485,9 @@ describe("transport bounds", () => {
       bus.runtime.runPromise(Effect.flatMap(QueryGateway, (gateway) => gateway.pin));
     const cursor = () => bus.runtime.runPromise(mailboxPosition(recipient.address));
     const wake = () =>
-      bus.runtime.runPromise(Effect.flatMap(Bus.Bus, (owner) => owner.wake(recipient.session, 1)));
+      bus.runtime.runPromise(
+        Effect.flatMap(BusFixture, (owner) => owner.wake(recipient.session, 1))
+      );
     expect((await wake()).addresses).toEqual([recipient.address]);
     const before = await cursor();
     const pin = await snapshot();

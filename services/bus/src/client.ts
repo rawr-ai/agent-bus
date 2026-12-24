@@ -14,6 +14,7 @@ import {
   makeStanding,
   makeWakeAccess,
 } from "./service/model/policy";
+import { makeWriterWake } from "./service/modules/wake/model/policy";
 import { router } from "./service/router";
 
 export { type Contract, contract };
@@ -21,7 +22,7 @@ export type Client = RouterContractClient<Contract>;
 type CreateClientOptions = Pick<Context, "deps" | "scope" | "invocation">;
 
 // Bind once per writer, outside both the invocation and request context factories.
-function writerScope({ store, coordination }: Context["deps"]): Context["scope"] {
+function writerScope({ store, coordination, native }: Context["deps"]): Context["scope"] {
   const ledger = NativeContext.get(store.context, Ledger);
   const gateway = NativeContext.get(store.context, QueryGateway);
   // Stop new notifications during drain. An in-flight acknowledgement still settles.
@@ -35,10 +36,9 @@ function writerScope({ store, coordination }: Context["deps"]): Context["scope"]
     ownership,
     standing,
     mailbox,
-    wake,
-    bus: makeBus(ownership, wake, writer, coordination.permits, delivery),
+    wake: makeWriterWake(ownership, wake, writer, delivery, native),
+    bus: makeBus(ownership, coordination.permits),
     queries: makeQueryExecution(gateway, coordination.pool),
-    holds: new Map(),
   };
 }
 

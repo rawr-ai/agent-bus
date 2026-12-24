@@ -11,7 +11,6 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { directAt } from "../src/activity-read.ts";
-import * as Bus from "../src/Bus.ts";
 import { orientationAssociations, peers } from "../src/catalogue.ts";
 import { LedgerError, Message, MessageJson, Origin, Presence } from "../src/domain.ts";
 import { toNode } from "../src/Fluree.ts";
@@ -87,7 +86,7 @@ const open = async (
 
 const holderOf = (address: string) =>
   Effect.map(
-    Effect.flatMap(Bus.Bus, (bus) => bus.peers),
+    Effect.flatMap(BusFixture, (bus) => bus.peers),
     (all) => all.find((peer) => peer.address === address)
   );
 
@@ -114,7 +113,7 @@ const runOf = (serve: BusServe, address: string) =>
   );
 
 /** A typed failure becomes its tag; a defect still fails the test. */
-const settled = (effect: Effect.Effect<unknown, { readonly _tag: string }, Bus.Bus | BusFixture>) =>
+const settled = (effect: Effect.Effect<unknown, { readonly _tag: string }, BusFixture>) =>
   effect.pipe(
     Effect.map((value) => ({ ok: plain(value) })),
     Effect.catch((error) => Effect.succeed({ error: error._tag }))
@@ -1521,7 +1520,7 @@ describe("a damaged standing fails the read", () => {
       /** What a delivery pass would hand x's nudge now, without acknowledging anything. */
       pending: () =>
         a.run(
-          Effect.flatMap(Bus.Bus, (bus) =>
+          Effect.flatMap(BusFixture, (bus) =>
             bus.deliver(x, (found) =>
               Effect.succeed({
                 messages: found.messages.map((message) => message.id),

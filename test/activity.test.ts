@@ -14,8 +14,8 @@ import {
   mailboxOperations,
   makeMailboxReader,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
+import type { Holds } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
 import * as Bus from "../src/Bus.ts";
-import { deliverOnce, type Holds } from "../src/codex.ts";
 import { activityAt, type Standing } from "../src/domain.ts";
 import * as Ledger from "../src/Ledger.ts";
 import {
@@ -43,6 +43,7 @@ import {
   withSentinel,
 } from "./activity-support.ts";
 import { BusFixture } from "./bus-fixture.ts";
+import { deliverOnce } from "./delivery.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 import { takeMail } from "./mailbox-reader.ts";
 import * as ServeHttp from "./serve.ts";
@@ -309,7 +310,7 @@ for (const backend of backends) {
       () =>
         run(
           Effect.gen(function* () {
-            const bus = yield* Bus.Bus;
+            const bus = yield* BusFixture;
             yield* joinAs(x);
             yield* withSentinel(x, y);
             yield* say(y, [x], "unread");
@@ -610,7 +611,7 @@ describe("reachable inactivity: Codex delivery", () => {
   });
   /** As `run`, with the ledger file at hand for writing damage into it. */
   const runOnFile = <A, E>(
-    body: (file: string) => Effect.Effect<A, E, Bus.Bus | BusFixture | Ledger.Ledger>
+    body: (file: string) => Effect.Effect<A, E, BusFixture | Ledger.Ledger>
   ) => {
     const dir = tempDir();
     const file = `${dir}/ledger.jsonl`;
@@ -618,7 +619,7 @@ describe("reachable inactivity: Codex delivery", () => {
       Effect.provide(body(file), Layer.mergeAll(busOn(jsonlStore(file)), TestClock.layer()))
     );
   };
-  const run = <A, E>(effect: Effect.Effect<A, E, Bus.Bus | BusFixture | Ledger.Ledger>) =>
+  const run = <A, E>(effect: Effect.Effect<A, E, BusFixture | Ledger.Ledger>) =>
     runOnFile(() => effect);
 
   test("L. an inactive Codex address gets no nudge and no coverage record; a direct message nudges once", () =>
@@ -686,7 +687,7 @@ describe("reachable inactivity: Codex delivery", () => {
   /** Whether one deliverer pass added a nudge, after the previous one ran without reading. */
   const nudged = (
     codex: { ran: (thread: string) => unknown; adds: () => number },
-    deliver: Effect.Effect<void, unknown, Bus.Bus>
+    deliver: Effect.Effect<void, unknown, BusFixture>
   ) =>
     Effect.gen(function* () {
       codex.ran(thread);
@@ -850,7 +851,7 @@ describe("reachable inactivity: Codex delivery", () => {
   test("a damaged standing: held-back ambient mail stays unnudged; a direct message nudges once for itself alone; the owner's read is unchanged", () =>
     runOnFile((file) =>
       Effect.gen(function* () {
-        const bus = yield* Bus.Bus;
+        const bus = yield* BusFixture;
         const ledger = yield* Ledger.Ledger;
         const codex = yield* setup;
         applied(yield* act(codexAddress, { activity: "inactive", session: thread }));
@@ -966,7 +967,7 @@ for (const backend of backends) {
       () =>
         run(
           Effect.gen(function* () {
-            const bus = yield* Bus.Bus;
+            const bus = yield* BusFixture;
             yield* joinAs(x, { topics: ["t"] });
             yield* withSentinel(x, y);
             yield* takeAll(x);

@@ -8,7 +8,6 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { Deferred, Effect, Fiber, Layer, ManagedRuntime, Option, Schema, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
 import type { ActivityInput } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
-import * as Bus from "../src/Bus.ts";
 import { LedgerError, Message, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
@@ -169,7 +168,7 @@ const open = async (kind = "jsonl", silent = false, ownerRuntime: "claude" | "ot
   );
   cleanups.push(() => runtime.dispose());
   const bus = await runtime.runPromise(BusFixture);
-  const run = <A, E>(effect: Effect.Effect<A, E, Bus.Bus | Ledger | QueryGateway>) =>
+  const run = <A, E>(effect: Effect.Effect<A, E, Ledger | QueryGateway>) =>
     runtime.runPromise(effect);
   const joinAs = (
     name = address,

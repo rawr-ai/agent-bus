@@ -7,6 +7,7 @@ import {
   makeMailboxReader,
   servedPrefix,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
+import { advancingWakeReader } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
 import { Message, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { type HistoryKind, makeRequestSummary } from "../src/fluree-request-summary.ts";
@@ -14,7 +15,7 @@ import { type Entry, Ledger, messageIri } from "../src/Ledger.ts";
 import { DeadlineLog } from "../src/mailbox-deadline.ts";
 import { mailboxFactOf } from "../src/mailbox-model.ts";
 import { readMailboxSlice } from "../src/mailbox-read.ts";
-import { advancingWakeReader, scanWake, type WakeScanInput } from "../src/native-wake.ts";
+import { scanWake, type WakeScanInput } from "../src/native-wake.ts";
 import { type Pin, QueryGateway } from "../src/Query.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 

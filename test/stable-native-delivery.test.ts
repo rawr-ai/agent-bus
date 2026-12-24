@@ -4,13 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Context, Deferred, Effect, Fiber, Layer, Option, type Scope, Stream } from "effect";
-import * as Bus from "../src/Bus.ts";
-import { type Daemon, deliverOnce, type Queue } from "../src/codex.ts";
+import type { Daemon, Queue } from "../resources/native/contract.ts";
 import { Message, Origin, Presence } from "../src/domain.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { WAKE_LISTED_BYTES } from "../src/message-carrier.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
+import { deliverOnce } from "./delivery.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 import { takeMail } from "./mailbox-reader.ts";
@@ -111,9 +111,9 @@ const observeQueue = () => {
   const daemon: Daemon = { borrow: (thread) => record("borrow", thread, "loaded" as const) };
   return {
     calls,
-    pass: (bus: Bus.Bus["Service"]) =>
+    pass: (bus: BusFixture["Service"]) =>
       deliverOnce(Effect.succeed(queue), daemon, new Map()).pipe(
-        Effect.provideService(Bus.Bus, bus)
+        Effect.provideService(BusFixture, bus)
       ),
   };
 };

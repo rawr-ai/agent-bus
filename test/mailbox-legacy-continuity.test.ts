@@ -3,7 +3,6 @@ import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import * as Bus from "../src/Bus.ts";
 import { Message, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
@@ -157,7 +156,7 @@ test("retained import facts preserve manual reads, source return and no-file vac
     await expect(keyed("wrong-session")).rejects.toMatchObject({ _tag: "NotOwner" });
     expect(
       await a.runPromise(
-        Effect.flatMap(Bus.Bus, (bus) => bus.deliver(manual.from, () => Effect.succeed("woke")))
+        Effect.flatMap(BusFixture, (bus) => bus.deliver(manual.from, () => Effect.succeed("woke")))
       )
     ).toBeUndefined();
     expect(await cut()).toEqual(before);

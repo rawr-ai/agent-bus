@@ -18,7 +18,6 @@ import type {
   Posted,
   PublishInput,
 } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
-import * as Bus from "../src/Bus.ts";
 import { Message } from "../src/domain.ts";
 import { type Admission, type EntryRead, Ledger } from "../src/Ledger.ts";
 import {
@@ -108,9 +107,7 @@ const serve = (
     )
   );
   runtimes.push(runtime);
-  const outcome = <A, E>(
-    effect: Effect.Effect<A, E, Bus.Bus | BusFixture | Ledger>
-  ): Promise<Outcome<A>> =>
+  const outcome = <A, E>(effect: Effect.Effect<A, E, BusFixture | Ledger>): Promise<Outcome<A>> =>
     runtime.runPromise(
       Effect.match(effect, {
         onFailure: (error): Outcome<A> => ({ ok: false, error: error as Failure }),
@@ -160,7 +157,7 @@ const serve = (
     peer: (address: string) =>
       runtime.runPromise(
         Effect.map(
-          Effect.flatMap(Bus.Bus, (bus) => bus.peers),
+          Effect.flatMap(BusFixture, (bus) => bus.peers),
           (peers) => peers.find((peer) => peer.address === address)
         )
       ),

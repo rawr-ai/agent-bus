@@ -3,14 +3,14 @@ import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Deferred, Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import * as Bus from "../src/Bus.ts";
-import { deliverOnce, type Holds } from "../src/codex.ts";
+import type { Holds } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
 import { LedgerError } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { makeRequestSummary } from "../src/fluree-request-summary.ts";
 import { Ledger, NativePresenceRead } from "../src/Ledger.ts";
 import { fakeCodex } from "./activity-support.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
+import { deliverOnce } from "./delivery.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { takeMail } from "./mailbox-reader.ts";
 
@@ -187,7 +187,7 @@ const open = async ({
       })
     );
   const delivery = (address: string) =>
-    Effect.flatMap(Bus.Bus, (service) =>
+    Effect.flatMap(BusFixture, (service) =>
       service.deliverWake(address, (found) =>
         Effect.succeed({
           eligible: found.messages.map(({ id }) => id),
