@@ -1,22 +1,20 @@
 import { expect, test } from "bun:test";
-import { Console, Deferred, Effect, Exit, Fiber } from "effect";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import { TestClock } from "effect/testing";
+import { origins, originsV3, withRequestOrigin } from "@agent-bus/store/observation";
 import {
   makeRequestSummary,
   type RequestSummary,
-  withRequestOrigin,
-} from "../src/fluree-request-summary.ts";
+} from "@agent-bus/store/providers/fluree/request-summary";
+import { Console, Deferred, Effect, Exit, Fiber } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { TestClock } from "effect/testing";
 import {
   columns,
   cuts,
   historyKinds,
   makeLongWindow,
   operations,
-  origins,
-  originsV3,
   WindowCounters,
-} from "../src/fluree-request-window.ts";
+} from "../resources/store/providers/fluree/request-window.ts";
 
 const start = 1_900_000_000_000;
 const end = 2_100_000;

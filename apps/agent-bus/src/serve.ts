@@ -1,12 +1,8 @@
 import { join } from "node:path";
-import { admit } from "@agent-bus/app/cli";
-import { fluree } from "@agent-bus/app/ledger";
-import { run } from "@agent-bus/app/server";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Effect, FileSystem, Layer, Option } from "effect";
 import { HttpClient } from "effect/http";
-import { makeRequestSummary } from "./fluree-request-summary.ts";
-import { InstallationError } from "./installation.ts";
+import { InstallationError } from "../../../src/installation.ts";
 import {
   busDir,
   NoStore,
@@ -14,8 +10,11 @@ import {
   noServingBinding,
   serveInputs,
   verifyServingLedger,
-} from "./installation-store.ts";
-import { readServeBinding, sameServeBinding } from "./serve-binding.ts";
+} from "../../../src/installation-store.ts";
+import { readServeBinding, sameServeBinding } from "../../../src/serve-binding.ts";
+import { admit } from "../cli";
+import { run } from "../server";
+import { fluree, observeRequests } from "./ledger";
 
 // Complete first use and stop its CLI process before the existing-only writer opens.
 // Keep the exact authorized binding here. Neither config nor credentials cross the command wire.
@@ -38,7 +37,7 @@ const preServeAdmission = Effect.gen(function* () {
 export const serve = (input: { readonly codex: Option.Option<string> }, port: number) =>
   Effect.gen(function* () {
     const serving = yield* preServeAdmission;
-    const requestSummary = makeRequestSummary(serving.flureeRequestSummaryStart);
+    const requestSummary = yield* observeRequests(serving.flureeRequestSummaryStart);
     const fs = yield* FileSystem.FileSystem;
     const http = yield* HttpClient.HttpClient;
     const existing = fluree
@@ -51,7 +50,6 @@ export const serve = (input: { readonly codex: Option.Option<string> }, port: nu
     const verify = verifyServingLedger(serving).pipe(
       Effect.provideService(FileSystem.FileSystem, fs)
     );
-    if (requestSummary) yield* Effect.forkScoped(requestSummary.report);
     return yield* run(
       port,
       Option.getOrUndefined(input.codex),

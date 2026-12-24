@@ -1,33 +1,6 @@
 import { Console, Effect } from "effect";
+import { origins, originsV3 } from "../../observation.ts";
 
-// The ordinal order belongs to the v2 wire. A change needs a different version.
-export const origins = [
-  "unclassified",
-  "provider_events",
-  "codex_delivery",
-  "bus_wake",
-  "bus_wait",
-  "bus_observe_wake",
-  "bus_read",
-  "bus_attention",
-  "bus_write",
-  "bus_orientation",
-  "bus_peers",
-  "bus_history",
-  "bus_search",
-  "bus_saved_query",
-  "bus_sparql",
-] as const;
-// Only the outer dimension grows. Row and series strides remain identical.
-export const originsV3 = [
-  ...origins,
-  "bus_history_text",
-  "bus_history_text_rank",
-  "bus_history_text_encodings",
-  "bus_search_rank",
-  "bus_search_encodings",
-  "bus_saved_history",
-] as const;
 export const operations = [
   "info",
   "show",

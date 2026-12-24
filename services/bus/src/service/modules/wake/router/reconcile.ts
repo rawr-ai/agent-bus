@@ -1,5 +1,5 @@
+import { withRequestOrigin } from "@agent-bus/store/observation";
 import { Effect } from "effect";
-import { withRequestOrigin } from "../../../../../../../src/fluree-request-summary.ts";
 import { busFailure } from "../../../model/errors";
 import { module } from "../module";
 

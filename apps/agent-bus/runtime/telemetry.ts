@@ -1,5 +1,5 @@
+import { deadlineStages } from "@agent-bus/store/observation";
 import type { OpenTelemetryNodeConfig } from "@habitat-ai/sdk/telemetry";
-import { deadlineStages } from "../../../src/mailbox-deadline.ts";
 import { BUILD } from "../../../src/version.ts";
 
 // Only the local writer can select an OTLP port. The service never receives

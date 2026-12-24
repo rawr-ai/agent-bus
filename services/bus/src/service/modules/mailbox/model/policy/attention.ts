@@ -9,8 +9,8 @@ import {
   type Pin,
   type Route,
 } from "@agent-bus/store/contract";
+import { expired } from "@agent-bus/store/observation";
 import { Effect } from "effect";
-import { expired } from "../../../../../../../../src/mailbox-deadline.ts";
 import { pairedScan } from "../../../../model/policy";
 import { messageIri } from "../../../../model/policy/entry-identity.ts";
 import {

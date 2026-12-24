@@ -6,7 +6,7 @@ This change makes the source and packaged `serve` command start the
 
 ## Decision
 
-The [operator](../../src/operator.ts) retains first-create and attachment
+The [operator](../../apps/agent-bus/src/serve.ts) retains first-create and attachment
 authority. It supplies an existing-only Fluree layer and the complete
 installation verification to the writer profile. Check the installation
 and configured store before and after checking the ledger history, then

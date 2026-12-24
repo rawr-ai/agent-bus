@@ -2,6 +2,11 @@ import { expect, test } from "bun:test";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, Presence } from "@agent-bus/protocol/messages";
 import { type Entry, Ledger, type Pin, type WakeScanInput } from "@agent-bus/store/contract";
+import { DeadlineLog, withRequestOrigin } from "@agent-bus/store/observation";
+import {
+  type HistoryKind,
+  makeRequestSummary,
+} from "@agent-bus/store/providers/fluree/request-summary";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
@@ -15,8 +20,6 @@ import {
   servedPrefix,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { advancingWakeReader } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
-import { type HistoryKind, makeRequestSummary } from "../src/fluree-request-summary.ts";
-import { DeadlineLog } from "../src/mailbox-deadline.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { unavailableQueries } from "./query-observations.ts";
 
@@ -1119,7 +1122,8 @@ test.each(["carrier", "routes", "changes"] as const)(
   async (stalled) => {
     const entered = Promise.withResolvers<void>();
     const held = Promise.withResolvers<Response>();
-    const deadlines: string[] = [];
+    const deadlines: [string, string][] = [];
+    const origin = stalled === "changes" ? "bus_wake" : "bus_read";
     const f = fixture({
       cutAt: 504,
       entries: [mail(4, uid(4))],
@@ -1152,9 +1156,10 @@ test.each(["carrier", "routes", "changes"] as const)(
             yield* TestClock.adjust("10 seconds");
             expect((yield* Fiber.join(fiber)).message).toBe("Fluree request timed out.");
           }).pipe(
-            Effect.provideService(DeadlineLog, (stage) =>
+            withRequestOrigin(origin),
+            Effect.provideService(DeadlineLog, (stage, caller) =>
               Effect.sync(() => {
-                deadlines.push(stage);
+                deadlines.push([stage, caller]);
               })
             ),
             Effect.provide(TestClock.layer())
@@ -1162,7 +1167,10 @@ test.each(["carrier", "routes", "changes"] as const)(
         unfiltered
       );
       expect(deadlines).toEqual([
-        stalled === "changes" ? "wake" : stalled === "carrier" ? "carriers" : "candidates",
+        [
+          stalled === "changes" ? "wake" : stalled === "carrier" ? "carriers" : "candidates",
+          origin,
+        ],
       ]);
     } finally {
       held.resolve(Response.json([]));

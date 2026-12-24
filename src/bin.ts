@@ -15,7 +15,7 @@ const port = Number(process.env.AGENT_BUS_PORT ?? 8096);
 const endpoint = `http://127.0.0.1:${port}/mcp`;
 
 // Load a process only after its command parses. Hooks stay on their latency-sensitive path.
-const writer = Effect.promise(() => import("./operator.ts"));
+const writer = Effect.promise(() => import("@agent-bus/app/serve"));
 const operator = <K extends keyof OperatorCommands>(command: K, input: OperatorCommands[K]) =>
   Effect.flatMap(
     Effect.promise(() => import("@agent-bus/app/cli")),

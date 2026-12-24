@@ -2,13 +2,6 @@ import { LedgerError } from "@agent-bus/protocol/errors";
 import { Context, Effect, Layer, Option, Schedule, Schema, Stream } from "effect";
 import { Sse } from "effect/encoding";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import {
-  type HistoryKind,
-  type RequestKind,
-  type RequestSummary,
-  withRequestOrigin,
-} from "../../../../src/fluree-request-summary.ts";
-import { type DeadlineStage, expired } from "../../../../src/mailbox-deadline.ts";
 import { POLL_INTERVAL, RECONNECT_INTERVAL } from "../../../../src/timing.ts";
 import {
   ENTRY_READ_BYTES,
@@ -22,6 +15,8 @@ import {
   type Pin,
   QueryGateway,
 } from "../../contract.ts";
+import { type DeadlineStage, expired, withRequestOrigin } from "../../observation.ts";
+import { type HistoryKind, type RequestKind, type RequestSummary } from "./request-summary.ts";
 
 /** Agent JSON: a self-describing result envelope that Fluree trims to a byte budget. */
 const AGENT_JSON = "application/vnd.fluree.agent+json";

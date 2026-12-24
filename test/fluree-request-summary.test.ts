@@ -1,20 +1,29 @@
 import { expect, test } from "bun:test";
-import { layerFluree } from "@agent-bus/app/ledger";
+import { layerFluree, observeRequests } from "@agent-bus/app/ledger";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Ledger, QueryGateway } from "@agent-bus/store/contract";
+import { RequestOrigin, withRequestOrigin } from "@agent-bus/store/observation";
+import {
+  makeRequestSummary,
+  type RequestSummary,
+} from "@agent-bus/store/providers/fluree/request-summary";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { Cause, Console, Deferred, Effect, Exit, Fiber, Layer, ManagedRuntime } from "effect";
+import {
+  Cause,
+  Clock,
+  Console,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  ManagedRuntime,
+} from "effect";
 import { FetchHttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { historyPreset } from "../services/bus/src/service/model/policy/query-execution.ts";
-import {
-  makeRequestSummary,
-  RequestOrigin,
-  type RequestSummary,
-  withRequestOrigin,
-} from "../src/fluree-request-summary.ts";
 import { layerBus } from "./bus-fixture.ts";
 import { ledgerReads } from "./query-observations.ts";
 import * as Serve from "./serve.ts";
@@ -31,6 +40,50 @@ const recording = (initial = epoch) => {
     },
   };
 };
+
+test("only an enabled writer starts a reporter and a failed open stops it", async () => {
+  const events: string[] = [];
+  const lines: string[] = [];
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const clock = yield* Clock.Clock;
+      const start = Date.now() + 60_000;
+      const open = Effect.gen(function* () {
+        expect(yield* observeRequests(undefined)).toBeUndefined();
+        expect(yield* observeRequests({ version: 9, start })).toBeUndefined();
+        yield* Effect.yieldNow;
+        expect(events).toEqual([]);
+        expect(yield* observeRequests(start)).toBeDefined();
+        yield* Effect.yieldNow;
+        expect(events).toEqual(["start"]);
+        return yield* Effect.fail("open failed");
+      });
+      const failure = yield* open.pipe(
+        Effect.scoped,
+        Effect.provideService(Clock.Clock, {
+          ...clock,
+          sleep: () =>
+            Effect.callback<void>(() => {
+              events.push("start");
+              return Effect.sync(() => {
+                events.push("stop");
+              });
+            }),
+        }),
+        Effect.provideService(Console.Console, {
+          ...globalThis.console,
+          log: (line: string) => {
+            lines.push(line);
+          },
+        }),
+        Effect.flip
+      );
+      expect(failure).toBe("open failed");
+    })
+  );
+  expect(events).toEqual(["start", "stop"]);
+  expect(lines).toEqual([]);
+});
 
 test("sums dispatched headers and reports an empty epoch at most once", async () => {
   const { summary, setNow } = recording();

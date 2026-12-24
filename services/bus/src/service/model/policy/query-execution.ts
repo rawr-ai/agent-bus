@@ -9,8 +9,8 @@ import {
   type SparqlInput,
 } from "@agent-bus/protocol/query";
 import { QueryGateway } from "@agent-bus/store/contract";
+import { withRequestOrigin } from "@agent-bus/store/observation";
 import { Effect, type Semaphore } from "effect";
-import { withRequestOrigin } from "../../../../../../src/fluree-request-summary.ts";
 import {
   byName,
   type EntryRow,

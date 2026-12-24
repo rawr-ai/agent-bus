@@ -26,8 +26,8 @@ import {
   SavedQuery,
 } from "@agent-bus/protocol/query";
 import { type Pin, QueryGateway, type Snapshot } from "@agent-bus/store/contract";
+import { RequestOrigin } from "@agent-bus/store/observation";
 import { Effect, Option, Schema } from "effect";
-import { withSearchPhase } from "../../../../../../src/fluree-request-summary.ts";
 import { activitiesAt, type Shown } from "./activity-read";
 import { checkoutMatches, isAbsoluteCheckout } from "./checkout";
 import { messageIri } from "./entry-identity.ts";
@@ -1369,6 +1369,14 @@ const rankedTextProperties = ["bus:body", "bus:subject"].map((property) => ({
   "@value": property,
   "@type": "@id",
 }));
+
+/** Refine only the dispatch being measured. Direct catalogue callers keep their origin. */
+const withSearchPhase = (phase: "rank" | "encodings") =>
+  Effect.updateService(
+    RequestOrigin,
+    (origin): RequestOrigin =>
+      origin === "bus_history_text" || origin === "bus_search" ? `${origin}_${phase}` : origin
+  );
 
 const rankingInput = (text: string, participants: ReadonlyArray<string> | undefined) => {
   const term = ["?q", [text]] as const;
