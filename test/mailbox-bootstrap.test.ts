@@ -14,7 +14,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunFileSystem } from "@effect/platform-bun";
 import { Effect, type FileSystem } from "effect";
-import { initializeInstallation, loadInstallation } from "../src/installation.ts";
 import {
   completeMailboxBootstrap,
   inspectMailboxBootstrap,
@@ -26,7 +25,8 @@ import {
   reserveMailboxBootstrap,
   spendExistingAttachment,
   spendMailboxBootstrap,
-} from "../src/mailbox-bootstrap.ts";
+} from "../resources/installation/providers/files/bootstrap.ts";
+import { initializeInstallation, loadInstallation } from "./installation-fixture.ts";
 import { ownership } from "./processes.ts";
 import { spawnSupervised } from "./supervised.ts";
 
@@ -219,7 +219,7 @@ mock.module("node:fs/promises", () => ({
   },
 }));
 const { Effect } = await import(${JSON.stringify(join(import.meta.dir, "../node_modules/effect/dist/index.js"))});
-const { reserveMailboxBootstrap } = await import(${JSON.stringify(join(import.meta.dir, "../src/mailbox-bootstrap.ts"))});
+const { reserveMailboxBootstrap } = await import(${JSON.stringify(join(import.meta.dir, "../resources/installation/providers/files/bootstrap.ts"))});
 test("the stale empty observation cannot claim the occupied slot", async () => {
   await expect(Effect.runPromise(reserveMailboxBootstrap(
     process.env.RACE_STATE, ${JSON.stringify(identity)}, ${JSON.stringify(target)}

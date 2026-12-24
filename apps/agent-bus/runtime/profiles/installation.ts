@@ -1,10 +1,13 @@
-import { type FirstUse, filesProvider } from "@agent-bus/installation-files/providers/files";
+import { filesProvider } from "@agent-bus/installation-files/providers/files";
+import { historyProvider } from "@agent-bus/store/providers/fluree";
 import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
-import type { FileSystem } from "effect";
+import { Effect, FileSystem } from "effect";
 import type { HttpClient } from "effect/http";
+import { busDir, type ServeInputs, selectedSource, serveInputs } from "../../src/installation";
 import { fluree } from "../../src/ledger";
 import { harness } from "../processes";
 
+export type FirstUse = ServeInputs;
 export const installationProfile = (
   fs: FileSystem.FileSystem,
   http: HttpClient.HttpClient,
@@ -13,6 +16,18 @@ export const installationProfile = (
   defineRuntimeProfile({
     id: "installation",
     harnesses: [harness],
-    providers: [providerSelection({ provider: filesProvider(fluree, fs, http, firstUse) })],
+    providers: [
+      providerSelection({ provider: filesProvider(busDir, fs) }),
+      providerSelection({
+        provider: historyProvider(
+          fluree,
+          http,
+          serveInputs.pipe(
+            Effect.provideService(FileSystem.FileSystem, fs),
+            Effect.map((input) => selectedSource(fs, input))
+          ),
+          firstUse && selectedSource(fs, firstUse)
+        ),
+      }),
+    ],
   });
-export type { FirstUse };

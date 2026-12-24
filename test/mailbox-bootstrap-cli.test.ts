@@ -10,16 +10,16 @@ import { type FlureeConfig, Ledger } from "@agent-bus/store/contract";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { ownershipEra } from "../services/bus/src/service/db/stores/ownership.ts";
-import { initializeInstallation } from "../src/installation.ts";
 import {
   MAILBOX_BOOTSTRAP_COMPLETE_FILE,
   MAILBOX_BOOTSTRAP_GRANT_FILE,
   MAILBOX_BOOTSTRAP_IDENTITY_COMPLETE_FILE,
   MAILBOX_BOOTSTRAP_SPENT_FILE,
   reserveMailboxBootstrap,
-} from "../src/mailbox-bootstrap.ts";
+} from "../resources/installation/providers/files/bootstrap.ts";
+import { ownershipEra } from "../services/bus/src/service/db/stores/ownership.ts";
 import { freshLedger } from "./fluree-server.ts";
+import { initializeInstallation } from "./installation-fixture.ts";
 import { ownership } from "./processes.ts";
 import { spawnSupervised } from "./supervised.ts";
 

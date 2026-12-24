@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { checkBinding } from "../model/policy";
 import { module } from "../module";
 
 export const verify = module.verify.effect(function* ({ input, context, errors }) {
@@ -10,7 +11,7 @@ export const verify = module.verify.effect(function* ({ input, context, errors }
       })
     );
   const recovery = head === undefined || commit === undefined ? undefined : { head, commit };
-  return yield* context.files
-    .verify(allowFirstCreate, recovery)
-    .pipe(Effect.mapError((error) => errors[error._tag]({ message: error.message })));
+  return yield* checkBinding(context.files, context.history, allowFirstCreate, recovery).pipe(
+    Effect.mapError((error) => errors[error._tag]({ message: error.message }))
+  );
 });

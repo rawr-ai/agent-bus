@@ -16,7 +16,7 @@ The [launcher](../../apps/agent-bus/src/serve.ts) uses a saved binding directly.
 missing, the launcher supplies the intended installation and store to the
 installation profile and invokes the internal admission command. Only this
 profile can complete an interrupted publication or spend a targeted grant.
-The [storage operations](../../src/installation-store.ts) retain exclusive
+The [storage operations](../../services/installation/src/service/modules/binding/model/policy/admission.ts) retain exclusive
 spending before creation and refuse an uncertain result. The command returns
 the admitted incarnation. Configuration and credentials stay with the provider.
 

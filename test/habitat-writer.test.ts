@@ -15,13 +15,14 @@ import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
 import { Cause, Effect, Exit, Layer, Queue, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import type { ServeBinding } from "../resources/installation/contract.ts";
 import { flureeProvider } from "../resources/store/providers/fluree/index.ts";
 import { storeResource } from "../resources/store/runtime.ts";
 import { modernHttp } from "../scripts/private-modern-http.ts";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { scanWake } from "../services/bus/src/service/model/policy/wake-scan.ts";
-import { type ServeBinding, verifyServeHistory } from "../src/serve-binding.ts";
 import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
+import { verifyServeHistory } from "./installation-fixture.ts";
 import { childrenOf, ownership } from "./processes.ts";
 import { createFixtureLedger, fixtureAttach } from "./serve-binding-fixture.ts";
 import { KILL_AFTER_MS, spawnSupervised } from "./supervised.ts";

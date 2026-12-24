@@ -3,19 +3,16 @@ import { lstat, open, readdir } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Effect, FileSystem, Schema } from "effect";
+import { type MailboxBootstrapTarget, validBootstrapTarget } from "../../contract.ts";
+import { limit, readPrivateInstallationRecord } from "../../private-record.ts";
 
 export const MAILBOX_BOOTSTRAP_GRANT_FILE = ".mailbox-bootstrap-grant-v1";
 export const MAILBOX_BOOTSTRAP_INIT_FILE = ".mailbox-bootstrap-init-v1";
 export const MAILBOX_BOOTSTRAP_IDENTITY_COMPLETE_FILE = ".mailbox-bootstrap-identity-complete-v1";
 export const MAILBOX_BOOTSTRAP_SPENT_FILE = ".mailbox-bootstrap-spent-v1";
 export const MAILBOX_BOOTSTRAP_COMPLETE_FILE = ".mailbox-bootstrap-complete-v1";
-const limit = 8192;
-const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-export interface MailboxBootstrapTarget {
-  readonly url: string;
-  readonly ledger: string;
-}
+const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 const Base = {
   version: Schema.Literal(1),
@@ -52,13 +49,6 @@ type Initializing = typeof Initializing.Type;
 type IdentityComplete = typeof IdentityComplete.Type;
 type Spent = typeof Spent.Type;
 type Complete = typeof Complete.Type;
-
-export type MailboxBootstrapState =
-  | { readonly kind: "ungranted" }
-  | { readonly kind: "identity-only" }
-  | { readonly kind: "attachment-spent" }
-  | { readonly kind: "unspent" }
-  | { readonly kind: "complete"; readonly incarnation: string };
 
 const refused = () =>
   new LedgerError({
@@ -111,24 +101,6 @@ export const syncInstallationDirectory = (root: string) =>
     catch: refused,
   });
 
-export const validBootstrapTarget = (target: MailboxBootstrapTarget) => {
-  if (target.url.length > 2048 || target.ledger.length === 0 || target.ledger.length > 1024)
-    return false;
-  try {
-    const url = new URL(target.url);
-    return (
-      (url.protocol === "http:" || url.protocol === "https:") &&
-      url.username === "" &&
-      url.password === "" &&
-      url.pathname === "/" &&
-      url.search === "" &&
-      url.hash === ""
-    );
-  } catch {
-    return false;
-  }
-};
-
 const sameTarget = (
   record: { readonly installation: string; readonly url: string; readonly ledger: string },
   installation: string,
@@ -137,55 +109,6 @@ const sameTarget = (
   record.installation === installation &&
   record.url === target.url &&
   record.ledger === target.ledger;
-
-const absent = (error: unknown) =>
-  error instanceof Error && "code" in error && error.code === "ENOENT";
-const info = async (path: string) => {
-  try {
-    return await lstat(path);
-  } catch (error) {
-    if (absent(error)) return undefined;
-    throw error;
-  }
-};
-
-/** Reads only a stable, bounded, private regular file; no following the final component. */
-export const readPrivateInstallationRecord = async (path: string) => {
-  const original = await info(path);
-  if (original === undefined) return undefined;
-  if (!original.isFile() || (original.mode & 0o777) !== 0o600 || original.size > limit)
-    throw new Error();
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const before = await file.stat();
-    if (
-      !before.isFile() ||
-      (before.mode & 0o777) !== 0o600 ||
-      before.size > limit ||
-      before.ino !== original.ino ||
-      before.dev !== original.dev
-    )
-      throw new Error();
-    const bytes = Buffer.alloc(limit + 1);
-    let size = 0;
-    while (size < bytes.length) {
-      const part = await file.read(bytes, size, bytes.length - size, null);
-      if (part.bytesRead === 0) break;
-      size += part.bytesRead;
-    }
-    const after = await file.stat();
-    if (
-      size > limit ||
-      size !== before.size ||
-      after.size !== size ||
-      after.mtimeMs !== before.mtimeMs
-    )
-      throw new Error();
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
-  } finally {
-    await file.close();
-  }
-};
 
 const read = readPrivateInstallationRecord;
 const validTarget = validBootstrapTarget;

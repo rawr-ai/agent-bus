@@ -9,8 +9,8 @@ import { LedgerError } from "@agent-bus/protocol/errors";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { loadInstallation } from "../../resources/installation/providers/files/identity.ts";
 import { cursorWriterIsStopped } from "../../src/cursor-quiescence.ts";
-import { loadInstallation } from "../../src/installation.ts";
 import { Ledger } from "../../src/Ledger.ts";
 import {
   assertMailboxTransitionAdmitted,

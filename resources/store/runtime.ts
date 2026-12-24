@@ -1,7 +1,16 @@
 import type { ProcessRuntimeAccess } from "@habitat-ai/sdk/runtime/harnesses";
 import { defineRuntimeResource } from "@habitat-ai/sdk/runtime/resources";
 import type { Stream } from "effect";
-import type { Store, WakeScanHandler } from "./contract.ts";
+import type { InstallationHistory, Store, WakeScanHandler } from "./contract.ts";
+
+export const installationHistory = defineRuntimeResource<
+  "bus.store.installation",
+  InstallationHistory
+>({
+  id: "bus.store.installation",
+  title: "Installation history",
+  purpose: "Open the selected history and limit creation to explicit first use",
+});
 
 export const storeResource = defineRuntimeResource<"bus.store", Store>({
   id: "bus.store",

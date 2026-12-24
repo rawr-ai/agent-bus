@@ -1,8 +1,8 @@
+import type { ServeBinding } from "@agent-bus/installation-files/contract";
 import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
-import type { ServeBinding } from "../../../../src/serve-binding.ts";
 import { Ledger, QueryGateway, type WakeScanHandler } from "../../contract.ts";
 import { storeChanges, storeResource } from "../../runtime.ts";
 import { attachRequester, listenForEvidence, type WakeEvidence } from "./wake-evidence.ts";
@@ -75,3 +75,5 @@ export const flureeProvider = <E, F>([binding, existing, verify, evidence]: read
       });
     },
   });
+
+export { historyProvider, installationReader } from "./installation.ts";
