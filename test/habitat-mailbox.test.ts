@@ -471,6 +471,18 @@ async function fixture(scenario?: Scenario) {
             cwd: "/repo",
           } as const;
           yield* owner.membership.join(publisher);
+          const registration = {
+            from: sender,
+            session: publisher.session,
+            operation: Bun.randomUUIDv7(),
+            expected: null,
+            directory: { id: "project", name: "Project", aliases: ["/repo"], concerns: [] },
+            audience: [inbox],
+          };
+          expect(yield* owner.orientation.directory(registration)).toMatchObject({
+            status: "APPLIED",
+            revision: registration.operation,
+          });
           const command = {
             from: sender,
             session: publisher.session,
@@ -496,6 +508,8 @@ async function fixture(scenario?: Scenario) {
           const expected = {
             status: "COMPLETE",
             cut: { head: end },
+            selection: { state: "SELECTED", basis: "alias", directory: "project" },
+            directory: { revision: registration.operation },
             programme: { body: command.body, revision: command.operation },
           };
           expect(result).toMatchObject(expected);
@@ -506,6 +520,32 @@ async function fixture(scenario?: Scenario) {
             throw new Error("Missing orientation receipt");
           expect(replay.notification).toEqual(receipt.notification);
           expect(yield* ledger.end).toBe(end);
+
+          // A lookup at the join cut must still resolve the alias after it moves.
+          const replacement = Bun.randomUUIDv7();
+          expect(
+            yield* owner.orientation.directory({
+              ...registration,
+              operation: replacement,
+              expected: registration.operation,
+              directory: { ...registration.directory, aliases: ["/elsewhere"] },
+            })
+          ).toMatchObject({ status: "APPLIED", revision: replacement });
+          const head = yield* ledger.end;
+          expect(head).toBeGreaterThan(end);
+          expect(
+            yield* reader.queries.run({
+              name: "orientation_directories",
+              args: { cwd: "/repo" },
+              t: end,
+            })
+          ).toMatchObject({
+            t: end,
+            currentHeadT: head,
+            complete: true,
+            rows: [{ id: "project", name: "Project", revision: registration.operation }],
+          });
+          expect(yield* ledger.end).toBe(head);
           return;
         }
         if (scenario === "participant") {

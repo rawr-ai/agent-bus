@@ -6,7 +6,7 @@
     "./client": "./src/client.ts"
   },
   "dependencies": {
-    "@habitat-ai/sdk": "0.26.0",
+    "@habitat-ai/sdk": "0.26.3",
     "effect": "4.2.2",
     "@agent-bus/upstream": "workspace:*",
     "@orpc/client": "2.0.0-beta.54",

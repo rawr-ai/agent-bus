@@ -841,9 +841,9 @@ export const layerJsonl = (file: string) =>
       return Ledger.of({
         instance,
         append,
-        readWitness: () =>
+        guardedPoint: () =>
           Effect.fail(new LedgerError({ message: "Guarded designations need Fluree." })),
-        designate: () =>
+        dispatchDesignation: () =>
           Effect.fail(new LedgerError({ message: "Guarded designations need Fluree." })),
         read,
         readAt,

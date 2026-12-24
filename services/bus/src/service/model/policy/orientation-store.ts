@@ -1,0 +1,70 @@
+import { Context, type Effect } from "effect";
+import type { InvalidQuery, LedgerError, Message } from "../../../../../../src/domain.ts";
+import type { Designation, DesignationScope } from "../../../../../../src/Ledger.ts";
+import type {
+  BulletinRecord,
+  BulletinScope,
+  DirectoryRecord,
+} from "../../../../../../src/orientation-model.ts";
+import type { Pin, QueryGateway } from "../../../../../../src/Query.ts";
+
+export type WitnessRead =
+  | {
+      readonly status: "FOUND";
+      readonly intent: string;
+      readonly revision: string;
+      readonly notification: Message;
+      readonly cut: Pin;
+    }
+  | { readonly status: "ABSENT"; readonly cut: Pin }
+  | { readonly status: "MALFORMED"; readonly cut: Pin }
+  | { readonly status: "UNAVAILABLE" };
+
+export type DesignationResult =
+  | {
+      readonly status: "APPLIED";
+      readonly revision: string;
+      readonly notification: Message;
+      readonly cut: Pin;
+    }
+  | { readonly status: "IDENTITY_MISMATCH"; readonly cut: Pin }
+  | { readonly status: "CONFLICT"; readonly current: string | null; readonly cut: Pin }
+  | { readonly status: "UNKNOWN" };
+
+export const DAMAGE_MESSAGE = "Orientation data is damaged at this cut.";
+
+export interface Revision<A extends DirectoryRecord | BulletinRecord> {
+  readonly revision: string;
+  readonly value: A;
+}
+
+type At<A extends DirectoryRecord | BulletinRecord> = Effect.Effect<
+  Revision<A> | undefined,
+  LedgerError
+>;
+type Gateway = QueryGateway["Service"];
+
+/** Nested saved queries supply their own verified snapshot, including its commit. */
+export class OrientationRecords extends Context.Service<
+  OrientationRecords,
+  {
+    readonly directoryAt: (gateway: Gateway, t: number, directory: string) => At<DirectoryRecord>;
+    readonly bulletinAt: (gateway: Gateway, t: number, scope: BulletinScope) => At<BulletinRecord>;
+  }
+>()("agent-bus/OrientationRecords") {}
+
+/** Publishing uses the writer's current view and the presence observed at authorization. */
+export interface OrientationStore {
+  readonly pin: Effect.Effect<Pin, LedgerError>;
+  readonly directoryAt: (t: number, directory: string) => At<DirectoryRecord>;
+  readonly revisionAt: (
+    t: number,
+    scope: DesignationScope,
+    revision: string
+  ) => At<DirectoryRecord | BulletinRecord>;
+  readonly readWitness: (operation: string) => Effect.Effect<WitnessRead, LedgerError>;
+  readonly designate: (
+    input: Designation,
+    basis: Pin
+  ) => Effect.Effect<DesignationResult, LedgerError | InvalidQuery>;
+}

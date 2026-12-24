@@ -3,12 +3,17 @@ import { addressPermits } from "@agent-bus/coordination/providers/memory/permits
 import { Context, Effect, Layer } from "effect";
 import { originFor } from "../resources/native/providers/codex/origin.ts";
 import {
+  makeOrientationStore,
+  records,
+} from "../services/bus/src/service/db/stores/orientation.ts";
+import {
   makeMailboxAccess,
   makeOwnership,
   makeStanding,
   makeWakeAccess,
   type Ownership,
 } from "../services/bus/src/service/model/policy/index.ts";
+import { OrientationRecords } from "../services/bus/src/service/model/policy/orientation-store";
 import { makeMembership } from "../services/bus/src/service/modules/membership/model/policy/index.ts";
 import { makeMessaging } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
 import { makeDesignation } from "../services/bus/src/service/modules/orientation/model/policy/index.ts";
@@ -52,7 +57,7 @@ export const layerBus = (
       const gateway = yield* QueryGateway;
       const permits = addressPermits();
       const ownership = makeOwnership(installation, ledger);
-      const standing = makeStanding(ledger, gateway);
+      const standing = makeStanding(ledger, makeOrientationStore(ledger, gateway));
       const locateOrigin = (cwd: string | undefined) => originFor(cwd, hostOf);
       const { mailbox, delivery } = makeMailboxAccess(ownership, ledger, permits);
       const wake = makeWakeAccess(ownership, standing, ledger, permits, delivery);
@@ -70,7 +75,7 @@ export const layerBus = (
       );
       return BusFixture.of({
         designation: (store, gateway) =>
-          makeDesignation(ownership, permits, store, gateway, locateOrigin),
+          makeDesignation(ownership, permits, makeOrientationStore(store, gateway), locateOrigin),
         peers: ownership.peers,
         localPeers: ownership.localPeers,
         deliver,
@@ -82,4 +87,4 @@ export const layerBus = (
         mailbox,
       });
     })
-  );
+  ).pipe(Layer.merge(Layer.succeed(OrientationRecords, records)));

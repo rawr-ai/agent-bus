@@ -2,13 +2,18 @@ import { expect, test } from "bun:test";
 import { Effect, Fiber, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
-import { listing, orientationDirectories } from "../src/catalogue.ts";
+import { makePublicationStore } from "../services/bus/src/service/db/stores/publication.ts";
+import {
+  listing,
+  orientationDirectories,
+} from "../services/bus/src/service/model/policy/catalogue.ts";
 import { Message } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger, messageIri, revisionIri, scopeIri, witnessIri } from "../src/Ledger.ts";
 import { canonicalJson } from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
+import { recordLayer } from "./orientation.ts";
 import { ledgerReads } from "./query-observations.ts";
 
 const revision = "01900000-0000-7000-8000-000000000001";
@@ -128,7 +133,11 @@ const run = (
   input: Parameters<typeof orientationDirectories.run>[1] = {},
   budget?: number
 ) =>
-  Effect.runPromise(orientationDirectories.run(args, input, budget).pipe(Effect.provide(gateway)));
+  Effect.runPromise(
+    orientationDirectories
+      .run(args, input, budget)
+      .pipe(Effect.provide(Layer.merge(gateway, recordLayer)))
+  );
 
 test("new catalogue schemas describe public arguments and nested row properties", () => {
   const operations = listing({ head: 10, incarnation: "test-ledger" }).operations;
@@ -251,7 +260,7 @@ test("directory discovery's page deadline fails rather than consuming a position
       );
       yield* TestClock.adjust("10 seconds");
       return yield* Fiber.join(fiber);
-    }).pipe(Effect.provide(Layer.mergeAll(gateway, TestClock.layer())))
+    }).pipe(Effect.provide(Layer.mergeAll(gateway, recordLayer, TestClock.layer())))
   );
   expect(error._tag).toBe("LedgerError");
   expect(error.message).toContain("timed out");
@@ -260,7 +269,10 @@ test("directory discovery's page deadline fails rather than consuming a position
 test("file-backed Fluree validates and discovers a current directory through the shared reader", async () => {
   const server = await startFileFlureeServer();
   const runtime = ManagedRuntime.make(
-    layerFluree(server.freshLedger("directory-query")).pipe(Layer.provide(FetchHttpClient.layer))
+    layerFluree(server.freshLedger("directory-query")).pipe(
+      Layer.provide(FetchHttpClient.layer),
+      Layer.merge(recordLayer)
+    )
   );
   try {
     await runtime.runPromise(Effect.void);
@@ -275,7 +287,7 @@ test("file-backed Fluree validates and discovers a current directory through the
     await runtime.runPromise(
       Effect.flatMap(Ledger, (ledger) =>
         Effect.flatMap(ledger.presenceAt(), ({ cut }) =>
-          ledger.designate(
+          makePublicationStore(ledger).designate(
             {
               scope: { kind: "directory", directory: "project" },
               expected: null,

@@ -1,6 +1,13 @@
 import { Context, Effect, Schema } from "effect";
-import { LedgerError, MessageJson } from "./domain.ts";
-import { type DesignationScope, messageIri, revisionIri, scopeIri, witnessIri } from "./Ledger.ts";
+import { LedgerError, MessageJson } from "../../../../../../src/domain.ts";
+import {
+  type DesignationScope,
+  type Ledger,
+  messageIri,
+  revisionIri,
+  scopeIri,
+  witnessIri,
+} from "../../../../../../src/Ledger.ts";
 import {
   BULLETIN_BODY_BYTES,
   type BulletinRecord,
@@ -18,18 +25,19 @@ import {
   OrientationIntent,
   textBytes,
   utcInstant,
-} from "./orientation-model.ts";
-import { QueryGateway } from "./Query.ts";
+} from "../../../../../../src/orientation-model.ts";
+import { QueryGateway } from "../../../../../../src/Query.ts";
+import {
+  DAMAGE_MESSAGE,
+  OrientationRecords,
+  type OrientationStore,
+  type Revision,
+} from "../../model/policy/orientation-store";
+import { makePublicationStore } from "./publication";
 
 type Gateway = Context.Service.Shape<typeof QueryGateway>;
 type RecordValue = DirectoryRecord | BulletinRecord;
 
-export interface Revision<A extends RecordValue> {
-  readonly revision: string;
-  readonly value: A;
-}
-
-export const DAMAGE_MESSAGE = "Orientation data is damaged at this cut.";
 const damaged = () => new LedgerError({ message: DAMAGE_MESSAGE });
 const SomeStrings = Schema.Array(Schema.Tuple([Schema.String]));
 const ScopeRows = Schema.Array(
@@ -283,3 +291,20 @@ export const bulletinAt = (gateway: Gateway, t: number, scope: BulletinScope) =>
     if (record === undefined || record.value.kind !== "bulletin") return yield* damaged();
     return { revision: record.revision, value: record.value } satisfies Revision<BulletinRecord>;
   });
+
+/** Publisher reads use the writer gateway. Historical queries pass their own
+ * snapshot-bound gateway to the same record readers above. */
+export function makeOrientationStore(
+  ledger: Ledger["Service"],
+  gateway: Gateway
+): OrientationStore {
+  return {
+    ...makePublicationStore(ledger),
+    pin: gateway.pin,
+    directoryAt: (t: number, directory: string) => directoryAt(gateway, t, directory),
+    revisionAt: (t: number, scope: DesignationScope, revision: string) =>
+      revisionAt(gateway, t, scope, revision),
+  };
+}
+
+export const records = OrientationRecords.of({ directoryAt, bulletinAt });

@@ -15,6 +15,7 @@ import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { serveTools } from "mcp-openapi";
 import { modernRequest } from "../scripts/private-modern-http.ts";
+import { makePublicationStore } from "../services/bus/src/service/db/stores/publication.ts";
 import { Message, Origin, Presence } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
@@ -719,7 +720,7 @@ test("the Fluree ledger itself refuses searchable text over the limit before sen
     Effect.flip(
       Effect.flatMap(Ledger, (ledger) =>
         Effect.flatMap(ledger.presenceAt(), ({ cut }) =>
-          ledger.designate(
+          makePublicationStore(ledger).designate(
             {
               scope: { kind: "programme" },
               expected: null,

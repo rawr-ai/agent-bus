@@ -13,7 +13,7 @@
         "@agent-bus/store": "workspace:*",
         "@agent-bus/viewer": "workspace:*",
         "@effect/platform-bun": "4.2.2",
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "@orpc/client": "2.0.0-beta.54",
         "@orpc/server": "2.0.0-beta.54",
         "effect": "4.2.2",
@@ -30,7 +30,7 @@
         "@browserbasehq/stagehand": "4.3.0",
         "@catenarycloud/linteffect": "0.1.0",
         "@effect/tsgo": "0.63.0",
-        "@habitat-ai/cli": "0.26.0",
+        "@habitat-ai/cli": "0.26.3",
         "@modelcontextprotocol/sdk": "1.32.2",
         "@storybook/react-vite": "10.6.3",
         "@types/bun": "1.4.4",
@@ -55,7 +55,7 @@
         "@agent-bus/plugin-participant": "workspace:*",
         "@agent-bus/store": "workspace:*",
         "@agent-bus/upstream": "workspace:*",
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "effect": "4.2.2",
       },
     },
@@ -65,7 +65,7 @@
         "@agent-bus/forwarding": "workspace:*",
         "@agent-bus/identity": "workspace:*",
         "@agent-bus/watches": "workspace:*",
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "effect": "4.2.2",
       },
     },
@@ -73,7 +73,7 @@
       "name": "@agent-bus/viewer-host",
       "dependencies": {
         "@agent-bus/pages": "workspace:*",
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "effect": "4.2.2",
       },
     },
@@ -81,7 +81,7 @@
       "name": "@agent-bus/plugin-participant",
       "dependencies": {
         "@agent-bus/participant": "workspace:*",
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "@orpc/client": "2.0.0-beta.54",
         "effect": "4.2.2",
         "typebox": "1.4.9",
@@ -91,7 +91,7 @@
       "name": "@agent-bus/plugin-installation",
       "dependencies": {
         "@agent-bus/installation": "workspace:*",
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "@orpc/client": "2.0.0-beta.54",
         "effect": "4.2.2",
         "typebox": "1.4.9",
@@ -100,63 +100,63 @@
     "resources/coordination": {
       "name": "@agent-bus/coordination",
       "dependencies": {
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "effect": "4.2.2",
       },
     },
     "resources/forwarding": {
       "name": "@agent-bus/forwarding",
       "dependencies": {
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "effect": "4.2.2",
       },
     },
     "resources/identity": {
       "name": "@agent-bus/identity",
       "dependencies": {
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "effect": "4.2.2",
       },
     },
     "resources/installation": {
       "name": "@agent-bus/installation-files",
       "dependencies": {
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "effect": "4.2.2",
       },
     },
     "resources/native": {
       "name": "@agent-bus/native",
       "dependencies": {
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "effect": "4.2.2",
       },
     },
     "resources/pages": {
       "name": "@agent-bus/pages",
       "dependencies": {
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "effect": "4.2.2",
       },
     },
     "resources/store": {
       "name": "@agent-bus/store",
       "dependencies": {
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "effect": "4.2.2",
       },
     },
     "resources/upstream": {
       "name": "@agent-bus/upstream",
       "dependencies": {
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "effect": "4.2.2",
       },
     },
     "resources/watches": {
       "name": "@agent-bus/watches",
       "dependencies": {
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "effect": "4.2.2",
       },
     },
@@ -166,7 +166,7 @@
         "@agent-bus/coordination": "workspace:*",
         "@agent-bus/native": "workspace:*",
         "@agent-bus/store": "workspace:*",
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "@orpc/client": "2.0.0-beta.54",
         "@orpc/contract": "2.0.0-beta.54",
         "@orpc/effect": "2.0.0-beta.54",
@@ -179,7 +179,7 @@
       "name": "@agent-bus/installation",
       "dependencies": {
         "@agent-bus/installation-files": "workspace:*",
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "@orpc/client": "2.0.0-beta.54",
         "@orpc/contract": "2.0.0-beta.54",
         "@orpc/effect": "2.0.0-beta.54",
@@ -192,7 +192,7 @@
       "name": "@agent-bus/participant",
       "dependencies": {
         "@agent-bus/upstream": "workspace:*",
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "@orpc/client": "2.0.0-beta.54",
         "@orpc/contract": "2.0.0-beta.54",
         "@orpc/effect": "2.0.0-beta.54",
@@ -205,7 +205,7 @@
       "name": "@agent-bus/viewer",
       "dependencies": {
         "@agent-bus/pages": "workspace:*",
-        "@habitat-ai/sdk": "0.26.0",
+        "@habitat-ai/sdk": "0.26.3",
         "@orpc/client": "2.0.0-beta.54",
         "@orpc/contract": "2.0.0-beta.54",
         "@orpc/effect": "2.0.0-beta.54",
@@ -412,9 +412,9 @@
 
     "@getgrit/cli": ["@getgrit/cli@0.1.0-alpha.1743007075", "", { "dependencies": { "axios": "^1.7.5", "axios-proxy-builder": "^0.1.2", "console.table": "^0.10.0", "detect-libc": "^2.0.3", "rimraf": "^5.0.8", "tar": "^7.4.3" }, "hasInstallScript": true, "bin": { "grit": "run-grit.js" } }, "sha512-IvAa0QPrgiEQCjtWPpNucvnLUW7l6uR5P55tBC/NlIl36vZzoffLsEcQSIHR9gJmyURbCFcvb+Oaq33Z8WlOWA=="],
 
-    "@habitat-ai/cli": ["@habitat-ai/cli@0.26.0", "", { "dependencies": { "@effect/platform-node": "4.2.2", "@getgrit/cli": "0.1.0-alpha.1743007075", "@habitat-ai/sdk": "0.26.0", "@nx/devkit": "24.1.1", "@oclif/core": "5.1.18", "@oclif/plugin-help": "7.0.13", "@opentelemetry/api": "1.9.1", "@orpc/contract": "2.0.0-beta.54", "@orpc/effect": "2.0.0-beta.54", "@orpc/server": "2.0.0-beta.54", "effect": "4.2.2", "nx": "24.1.1", "picomatch": "4.0.7", "semver": "7.8.6", "smol-toml": "1.9.1", "typebox": "1.4.9", "typescript": "5.9.3" }, "bin": { "habitat": "bin/run.js" } }, "sha512-6ZnLZiQOmk6F9iRLN1gRriLggd/ZOGjx7dzhUNk3i+/DCqQxEuyswzfNwZ/wq1O5XzwINf+JZJTOUHMnaq6d7w=="],
+    "@habitat-ai/cli": ["@habitat-ai/cli@0.26.3", "", { "dependencies": { "@effect/platform-node": "4.2.2", "@getgrit/cli": "0.1.0-alpha.1743007075", "@habitat-ai/sdk": "0.26.3", "@nx/devkit": "24.1.1", "@oclif/core": "5.1.18", "@oclif/plugin-help": "7.0.13", "@opentelemetry/api": "1.9.1", "@orpc/contract": "2.0.0-beta.54", "@orpc/effect": "2.0.0-beta.54", "@orpc/server": "2.0.0-beta.54", "effect": "4.2.2", "nx": "24.1.1", "picomatch": "4.0.7", "semver": "7.8.6", "smol-toml": "1.9.1", "typebox": "1.4.9", "typescript": "5.9.3" }, "bin": { "habitat": "bin/run.js" } }, "sha512-HStRdNkQzEhQ0pH6ULbo77/5SJ/wzv+3sjkAC2wVE0p9Bj2cBQuapMkU5iim1fDsRfmntkzfsc+Aeci0cfQnsg=="],
 
-    "@habitat-ai/sdk": ["@habitat-ai/sdk@0.26.0", "", { "dependencies": { "@effect/opentelemetry": "4.1.7", "@opentelemetry/api": "1.9.1", "@opentelemetry/api-logs": "0.223.3", "@opentelemetry/context-async-hooks": "2.12.2", "@opentelemetry/core": "2.12.2", "@opentelemetry/exporter-metrics-otlp-http": "0.223.3", "@opentelemetry/instrumentation": "0.223.3", "@opentelemetry/otlp-exporter-base": "0.223.3", "@opentelemetry/otlp-transformer": "0.223.3", "@opentelemetry/resources": "2.12.2", "@opentelemetry/sdk-logs": "0.223.3", "@opentelemetry/sdk-metrics": "2.12.2", "@opentelemetry/sdk-trace-base": "2.12.2", "@opentelemetry/sdk-trace-node": "2.12.2", "@opentelemetry/semantic-conventions": "1.45.0", "@orpc/client": "2.0.0-beta.54", "@orpc/contract": "2.0.0-beta.54", "@orpc/effect": "2.0.0-beta.54", "@orpc/openapi": "2.0.0-beta.54", "@orpc/opentelemetry": "2.0.0-beta.54", "@orpc/server": "2.0.0-beta.54", "@orpc/shared": "2.0.0-beta.54", "@standard-schema/spec": "1.1.0", "dotenv": "18.0.10", "effect": "4.2.2", "typebox": "1.4.9" }, "peerDependencies": { "@oclif/core": "^4.13.3 || ^5.1.18", "elysia": "1.4.32", "inngest": "4.28.0" }, "optionalPeers": ["@oclif/core", "elysia", "inngest"] }, "sha512-F5j3u2UzN+8khTo5WSMxzv8ngJ4SlSvpKDrqmVFSDNSxSQFPrzbErnT1Oi5XB7f8VnW1LmCY5PhEePFWlLChwg=="],
+    "@habitat-ai/sdk": ["@habitat-ai/sdk@0.26.3", "", { "dependencies": { "@effect/opentelemetry": "4.1.7", "@opentelemetry/api": "1.9.1", "@opentelemetry/api-logs": "0.223.3", "@opentelemetry/context-async-hooks": "2.12.2", "@opentelemetry/core": "2.12.2", "@opentelemetry/exporter-metrics-otlp-http": "0.223.3", "@opentelemetry/instrumentation": "0.223.3", "@opentelemetry/otlp-exporter-base": "0.223.3", "@opentelemetry/otlp-transformer": "0.223.3", "@opentelemetry/resources": "2.12.2", "@opentelemetry/sdk-logs": "0.223.3", "@opentelemetry/sdk-metrics": "2.12.2", "@opentelemetry/sdk-trace-base": "2.12.2", "@opentelemetry/sdk-trace-node": "2.12.2", "@opentelemetry/semantic-conventions": "1.45.0", "@orpc/client": "2.0.0-beta.54", "@orpc/contract": "2.0.0-beta.54", "@orpc/effect": "2.0.0-beta.54", "@orpc/openapi": "2.0.0-beta.54", "@orpc/opentelemetry": "2.0.0-beta.54", "@orpc/server": "2.0.0-beta.54", "@orpc/shared": "2.0.0-beta.54", "@standard-schema/spec": "1.1.0", "dotenv": "18.0.10", "effect": "4.2.2", "typebox": "1.4.9" }, "peerDependencies": { "@oclif/core": "^4.13.3 || ^5.1.18", "elysia": "1.4.32", "inngest": "4.28.0" }, "optionalPeers": ["@oclif/core", "elysia", "inngest"] }, "sha512-rArnypi6lKNGT/DTayBf7ZDrGQKBlEkS4OsOhK+iA3Gtz0vAMhNIkmqn7WoYMngVZYQiJAf6cUq7fWTKM0OG2A=="],
 
     "@hono/node-server": ["@hono/node-server@2.1.5", "", { "peerDependencies": { "hono": "^4 || ^5.0.0-0" } }, "sha512-MgP/I06GdvsilDspMk/qmRzpk8LOUStP6jFAbSRi40W09DhoyUn+Mj7eyKICPqeYKybOjVFLVIAQzvu1bfIa7Q=="],
 

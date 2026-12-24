@@ -1,12 +1,4 @@
 import { Clock, Effect, Schema, type Semaphore } from "effect";
-import {
-  CATALOGUE_VERSION,
-  initialCut,
-  orientationAssociations,
-  orientationDirectories,
-  UnverifiedPage,
-  verifySnapshot,
-} from "../../../../../../src/catalogue.ts";
 import { InvalidQuery, LedgerError, type QueryCapacity } from "../../../../../../src/domain.ts";
 import {
   bulletinView,
@@ -15,9 +7,17 @@ import {
   OrientationRecovery as OrientationRecoverySchema,
   type OrientRequest,
 } from "../../../../../../src/orientation-model.ts";
-import { bulletinAt, DAMAGE_MESSAGE, directoryAt } from "../../../../../../src/orientation-read.ts";
 import { atCommit, QueryGateway } from "../../../../../../src/Query.ts";
 import { MAX_ENVELOPE_BYTES } from "../../../../../../src/query-contract.ts";
+import {
+  CATALOGUE_VERSION,
+  initialCut,
+  orientationAssociations,
+  orientationDirectories,
+  UnverifiedPage,
+  verifySnapshot,
+} from "./catalogue.ts";
+import { DAMAGE_MESSAGE, OrientationRecords } from "./orientation-store";
 
 const Candidates = Schema.Array(
   Schema.Struct({ id: Schema.String, name: Schema.String, revision: Schema.String })
@@ -100,6 +100,7 @@ const readOrient = (input: OrientRequest, budget: number) =>
       return yield* invalid("cwd must be an absolute path.");
     }
     const source = yield* QueryGateway;
+    const { bulletinAt, directoryAt } = yield* OrientationRecords;
     // Open one cut before reading programme guidance. A continuation obtains
     // that cut from its own saved query, including argument and identity checks.
     const snapshot =
@@ -440,6 +441,13 @@ export const orient = (
 };
 
 export const orientationReader =
-  (gateway: QueryGateway["Service"], pool: Semaphore.Semaphore) =>
+  (
+    gateway: QueryGateway["Service"],
+    pool: Semaphore.Semaphore,
+    records: OrientationRecords["Service"]
+  ) =>
   (input: OrientRequest, budget?: number) =>
-    orient(input, budget, pool).pipe(Effect.provideService(QueryGateway, gateway));
+    orient(input, budget, pool).pipe(
+      Effect.provideService(QueryGateway, gateway),
+      Effect.provideService(OrientationRecords, records)
+    );

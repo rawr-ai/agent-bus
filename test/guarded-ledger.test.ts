@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { Cause, Effect, Exit, Fiber, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { makePublicationStore } from "../services/bus/src/service/db/stores/publication.ts";
 import { Message, Origin } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import {
@@ -80,11 +81,15 @@ const open = async (config: Awaited<ReturnType<typeof freshLedger>>, url = confi
   const designate = (value: Designation) =>
     runtime.runPromise(
       Effect.flatMap(Ledger, (ledger) =>
-        Effect.flatMap(ledger.presenceAt(), ({ cut }) => ledger.designate(value, cut))
+        Effect.flatMap(ledger.presenceAt(), ({ cut }) =>
+          makePublicationStore(ledger).designate(value, cut)
+        )
       )
     );
   const witness = (operation: string) =>
-    runtime.runPromise(Effect.flatMap(Ledger, (ledger) => ledger.readWitness(operation)));
+    runtime.runPromise(
+      Effect.flatMap(Ledger, (ledger) => makePublicationStore(ledger).readWitness(operation))
+    );
   const read = (from: number) => runtime.runPromise(Effect.flatMap(Ledger, (l) => l.read(from)));
   return { config, runtime, designate, witness, read };
 };
@@ -738,7 +743,9 @@ test("interrupting an update before headers or mid-body releases the request and
       const hold = relay.arm(fault);
       const fiber = store.runtime.runFork(
         Effect.flatMap(Ledger, (ledger) =>
-          Effect.flatMap(ledger.presenceAt(), ({ cut }) => ledger.designate(input, cut))
+          Effect.flatMap(ledger.presenceAt(), ({ cut }) =>
+            makePublicationStore(ledger).designate(input, cut)
+          )
         )
       );
       await within(hold.reached);

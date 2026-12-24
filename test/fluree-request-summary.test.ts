@@ -5,6 +5,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { Cause, Console, Deferred, Effect, Exit, Fiber, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
+import { historyPreset } from "../services/bus/src/service/model/policy/query-execution.ts";
 import { LedgerError } from "../src/domain.ts";
 import { layerFluree } from "../src/Fluree.ts";
 import {
@@ -15,7 +16,6 @@ import {
 } from "../src/fluree-request-summary.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
-import { historyPreset } from "../src/query-execution.ts";
 import { layerBus } from "./bus-fixture.ts";
 import { ledgerReads } from "./query-observations.ts";
 import * as Serve from "./serve.ts";

@@ -10,8 +10,8 @@ import {
   topicName,
 } from "../../../../../../src/domain.ts";
 import type { Ledger } from "../../../../../../src/Ledger.ts";
-import { directoryAt } from "../../../../../../src/orientation-read.ts";
-import type { Pin, QueryGateway } from "../../../../../../src/Query.ts";
+import type { Pin } from "../../../../../../src/Query.ts";
+import type { OrientationStore } from "./orientation-store";
 
 /** Concern topics by directory id at one commit; undefined where the designation is unreadable. */
 type Concerns = Map<
@@ -22,7 +22,7 @@ type Concerns = Map<
 /** Shared by audience confirmation and wake delivery. Only a single pass retains lookups. */
 export function makeStanding(
   ledger: Pick<Ledger["Service"], "log" | "direct">,
-  gateway: QueryGateway["Service"]
+  store: Pick<OrientationStore, "directoryAt">
 ) {
   /** An address's standing and activity at commit `t`, from the one indexed basis. */
   const standingAt = (address: string, t: number, presenceCut?: Pin) =>
@@ -41,7 +41,7 @@ export function makeStanding(
       Effect.gen(function* () {
         const key = JSON.stringify([t, directory]);
         if (concerns.has(key)) return concerns.get(key);
-        const resolved = yield* directoryAt(gateway, t, directory).pipe(
+        const resolved = yield* store.directoryAt(t, directory).pipe(
           Effect.map((found) => found?.value.directory.concerns ?? []),
           Effect.orElseSucceed(() => undefined)
         );

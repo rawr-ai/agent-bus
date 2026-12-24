@@ -253,8 +253,8 @@ const bindingOnly = async (fixture: Awaited<ReturnType<typeof open>>) => {
     admit: forbidden,
     appendCommand: forbidden,
     readCommand: forbidden,
-    designate: forbidden,
-    readWitness: forbidden,
+    dispatchDesignation: forbidden,
+    guardedPoint: forbidden,
     changes: Stream.never,
   });
   const services = Layer.mergeAll(

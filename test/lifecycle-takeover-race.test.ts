@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { historyPreset } from "../services/bus/src/service/model/policy/query-execution.ts";
 import type {
   NotSent,
   Posted,
@@ -29,7 +30,6 @@ import {
   messageCarrierBytes,
 } from "../src/message-carrier.ts";
 import { QueryGateway } from "../src/Query.ts";
-import { historyPreset } from "../src/query-execution.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
