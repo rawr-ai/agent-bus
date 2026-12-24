@@ -6,6 +6,7 @@ import { layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { history, search } from "../services/bus/src/service/model/policy/catalogue.ts";
 import {
   PROCESS_POLICY,
@@ -13,7 +14,6 @@ import {
   make as selectionStore,
 } from "../services/bus/src/service/model/policy/ranked-selections.ts";
 import { Message, MessageJson, Origin } from "../src/domain.ts";
-import { toNode } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";

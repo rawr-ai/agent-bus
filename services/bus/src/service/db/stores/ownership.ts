@@ -1,7 +1,8 @@
+import type { Transition } from "@agent-bus/store/contract";
 import { Effect, Schema } from "effect";
-import { LedgerError } from "./domain.ts";
-import { messageIri } from "./Ledger.ts";
-import type { Pin } from "./Query.ts";
+import { LedgerError } from "../../../../../../src/domain.ts";
+import { messageIri } from "../../../../../../src/Ledger.ts";
+import type { Pin } from "../../../../../../src/Query.ts";
 
 type Query = Readonly<Record<string, unknown>>;
 type IO<A> = Effect.Effect<A, LedgerError>;
@@ -28,11 +29,6 @@ export const successor = (subject: string, operation: string) => ({
   "bus:presenceSuccessor": string(hash(JSON.stringify(operation))),
 });
 export const predecessor = (subject: string) => ({ "bus:presencePredecessor": string(subject) });
-export interface Transition {
-  readonly id: string;
-  readonly previous: string | null;
-  readonly t: number;
-}
 export interface Ownership {
   readonly eraAt: (cut: Pin) => IO<number>;
   readonly prepare: (address: string, basis: Pin) => IO<string>;

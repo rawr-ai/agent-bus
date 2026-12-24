@@ -6,10 +6,10 @@ import { layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
+import { ownershipEra } from "../services/bus/src/service/db/stores/ownership.ts";
 import { readMailboxSlice } from "../services/bus/src/service/model/policy/mailbox-read.ts";
 import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
-import { toNode } from "../src/Fluree.ts";
-import { ownershipEra } from "../src/FlureePresence.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import {
   encodeMailboxFact,
@@ -552,17 +552,20 @@ for (const backend of backends) {
       const beforeAck = await one.cut();
       const stale = acknowledgement(owner.id, 0, beforeAck.head, beforeAck);
       const applied = acknowledgement(owner.id, 0, beforeAck.head, beforeAck);
-      expect((await one.ack(applied, beforeAck)).status).toBe("APPLIED");
+      const original = await one.ack(applied, beforeAck);
+      expect(original.status).toBe("APPLIED");
       const beforeReplay = await one.cut();
       const replay = presence();
       const rewind = { ...starting(replay, beforeReplay, "replay"), position: 0 };
       expect((await one.start(replay, rewind, beforeReplay)).status).toBe("ADMITTED");
       const replayCut = await one.cut();
+      expect(await two.ack(applied, beforeAck)).toEqual(original);
       expect((await two.ack(stale, beforeAck)).status).toBe("CONFLICT");
       expect((await two.receipt(stale.operation, await two.cut())).status).toBe("ABSENT");
       const state = await two.mailbox(address, replayCut);
       if (state.status !== "FOUND") throw new Error("missing replay position");
       expect(state.position).toBe(0);
+      expect(state.current.record.operation).toBe(rewind.operation);
       expect(await two.cut()).toEqual(replayCut);
     });
 
@@ -834,11 +837,26 @@ describe("mailbox Fluree boundaries", () => {
     );
     expect(retracted.ok).toBe(true);
     const restored = await store.cut();
+    // A proof through this height in a different ledger cannot hide the competing era.
+    const healthy = await handle(
+      layerFluree(await freshLedger("ownership-era-control")).pipe(
+        Layer.provide(platform)
+      ) as LedgerLayer
+    );
+    await healthy.append(message());
+    await healthy.append(message());
+    const clean = await healthy.cut();
+    expect(clean.head).toBeGreaterThanOrEqual(restored.head);
+    expect(await healthy.era(clean)).toBe(1);
     for (const reader of [store, await open()]) {
       await expect(reader.era(restored)).rejects.toMatchObject({ _tag: "LedgerError" });
       expect(await reader.era(first)).toBe(1);
+      await expect(reader.admit(presence(), restored)).rejects.toMatchObject({
+        _tag: "LedgerError",
+      });
       expect(await reader.cut()).toEqual(restored);
     }
+    expect((await healthy.admit(presence(), clean)).status).toBe("ADMITTED");
   });
 
   test("reasserting the ownership era cannot move the legacy boundary, including after reopening", async () => {

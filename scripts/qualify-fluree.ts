@@ -37,12 +37,13 @@ import { layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Fiber, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import * as Catalogue from "../services/bus/src/service/model/policy/catalogue.ts";
 import { incompleteMailbox } from "../services/bus/src/service/model/policy/mailbox-read.ts";
 import * as Selections from "../services/bus/src/service/model/policy/ranked-selections.ts";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
-import * as Fluree from "../src/Fluree.ts";
+import type { FlureeConfig } from "../src/Fluree.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { storable } from "../src/message-carrier.ts";
 import type { QueryGateway } from "../src/Query.ts";
@@ -101,14 +102,14 @@ const platform = Layer.mergeAll(
   BunPath.layer,
   FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, server.fetch)))
 );
-const busLayer = (store: Fluree.FlureeConfig = config) =>
+const busLayer = (store: FlureeConfig = config) =>
   layerBus("qualification-installation").pipe(
     Layer.provideMerge(layerFluree(store)),
     Layer.provide(platform)
   );
 const withBus = <A, E>(
   effect: Effect.Effect<A, E, BusFixture | QueryGateway | Ledger>,
-  store: Fluree.FlureeConfig = config
+  store: FlureeConfig = config
 ) => Effect.runPromise(Effect.provide(effect, busLayer(store)));
 
 const check = (label: string, ok: boolean, detail = "") => {
@@ -197,7 +198,7 @@ type Guard = "full" | "pointer" | "none";
  */
 const writeBody = (r: Replacement, guard: Guard) => {
   Effect.runSync(storable(r.message));
-  const { "@context": _, ...notification } = Fluree.toNode(r.message, encodeMessage(r.message));
+  const { "@context": _, ...notification } = toNode(r.message, encodeMessage(r.message));
   const current = { "@id": scopeIri(r.scope), "bus:revision": r.expected };
   const where =
     r.expected === null

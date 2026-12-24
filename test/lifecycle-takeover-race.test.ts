@@ -15,6 +15,7 @@ import { layerFluree } from "@agent-bus/app/ledger";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { historyPreset } from "../services/bus/src/service/model/policy/query-execution.ts";
 import type {
   NotSent,
@@ -22,7 +23,6 @@ import type {
   PublishInput,
 } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
 import { Message, MessageJson, Origin, Presence } from "../src/domain.ts";
-import { toNode } from "../src/Fluree.ts";
 import { Ledger, messageIri } from "../src/Ledger.ts";
 import { decodeMailboxFact, type MailboxState } from "../src/mailbox-model.ts";
 import {

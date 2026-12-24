@@ -9,8 +9,8 @@ import { layerFluree } from "@agent-bus/app/ledger";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { ownershipEra } from "../services/bus/src/service/db/stores/ownership.ts";
 import * as Fluree from "../src/Fluree.ts";
-import { ownershipEra } from "../src/FlureePresence.ts";
 import { initializeInstallation } from "../src/installation.ts";
 import * as Ledger from "../src/Ledger.ts";
 import {
