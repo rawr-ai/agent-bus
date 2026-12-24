@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { run as runWriter } from "@agent-bus/app/server";
-import { bindWakeEvidence, busService } from "@agent-bus/bus/client";
+import { bindWakeEvidence, busService, contract } from "@agent-bus/bus/client";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "@habitat-ai/sdk/app";
 import { defineServerLocalPlugin, useService } from "@habitat-ai/sdk/plugins/server/local";
@@ -13,6 +13,7 @@ import { createMcpHarness } from "@habitat-ai/sdk/runtime/harnesses/mcp";
 import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
 import { defineOpenTelemetryNodeRuntimeProvider } from "@habitat-ai/sdk/telemetry";
+import { isDefinedError, ORPCError } from "@orpc/client";
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Queue, Schema, Stream } from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
@@ -27,6 +28,7 @@ import { attachRequester } from "../resources/store/providers/fluree/wake-eviden
 import { storeChanges, storeResource } from "../resources/store/runtime.ts";
 import { modernHttp } from "../scripts/private-modern-http.ts";
 import { formatNudge } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
+import { LedgerError } from "../src/domain.ts";
 import { RequestOrigin } from "../src/fluree-request-summary.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { AckInput, AckResult } from "../src/mailbox-contract.ts";
@@ -40,6 +42,36 @@ import { cliProof } from "./habitat-cli-support.ts";
 import { participantProof } from "./habitat-participant-support.ts";
 import { queryProof } from "./habitat-query-support.ts";
 import { createFixtureLedger } from "./serve-binding-fixture.ts";
+
+test("Bus callers see only refusals available to their procedure", () => {
+  expect(Object.keys(contract.mailbox.read["~orpc"].errorMap).sort()).toEqual([
+    "INVALID_QUERY",
+    "LEDGER_ERROR",
+    "NOT_JOINED",
+    "NOT_OWNER",
+  ]);
+  expect(Object.keys(contract.wake.reconcile["~orpc"].errorMap).sort()).toEqual([
+    "FORBIDDEN",
+    "LEDGER_ERROR",
+  ]);
+  // The Ledger port can refuse admission before sending even a valid leave.
+  expect(Object.keys(contract.membership.leave["~orpc"].errorMap).sort()).toEqual([
+    "INVALID_QUERY",
+    "LEDGER_ERROR",
+    "NOT_JOINED",
+    "NOT_OWNER",
+    "PRESENCE_CONFLICT",
+  ]);
+  for (const group of Object.values(contract)) {
+    for (const procedure of Object.values(group)) {
+      const codes = procedure["~orpc"].errorMap;
+      expect(Object.hasOwn(codes, "FORBIDDEN")).toBe(procedure === contract.wake.reconcile);
+      expect(Object.hasOwn(codes, "QUERY_CAPACITY")).toBe(
+        procedure === contract.queries.history || procedure === contract.queries.run
+      );
+    }
+  }
+});
 
 const inbox = "fixture/inbox";
 const neighbor = "fixture/neighbor";
@@ -100,6 +132,7 @@ async function fixture(scenario?: Scenario) {
   const codex = fakeCodex();
   let blockQueue = false;
   let disagreeOnCommit = false;
+  let presenceCheck: Effect.Effect<void, LedgerError> = Effect.void;
   const native = codexProvider(undefined, () => ({
     daemon: codex.daemon,
     readEligibility,
@@ -177,7 +210,8 @@ async function fixture(scenario?: Scenario) {
           })
         ),
         presenceAt: (at) =>
-          ledger.presenceAt(at).pipe(
+          Effect.suspend(() => presenceCheck).pipe(
+            Effect.andThen(ledger.presenceAt(at)),
             Effect.tap(() =>
               Effect.gen(function* () {
                 if ((yield* RequestOrigin) === "codex_delivery")
@@ -274,6 +308,34 @@ async function fixture(scenario?: Scenario) {
           return;
         }
         if (scenario === "position") {
+          const resident = clients.bus.withInvocation({ invocation: { actor: "reconcile" } });
+          const refused = Effect.fail(new LedgerError({ message: "retryable" }));
+          presenceCheck = refused;
+          const retry = yield* Effect.flip(resident.wake.reconcile({}));
+          expect(isDefinedError(retry)).toBe(true);
+          expect(retry).toMatchObject({ code: "LEDGER_ERROR", message: "retryable" });
+
+          // Concurrent reads can both fail. The bridge still serves the first refusal.
+          presenceCheck = Effect.failCause(
+            Cause.combine(
+              Cause.fail(new LedgerError({ message: "first" })),
+              Cause.fail(new LedgerError({ message: "second" }))
+            )
+          );
+          const concurrent = yield* Effect.flip(resident.wake.reconcile({}));
+          expect(isDefinedError(concurrent)).toBe(true);
+          expect(concurrent).toMatchObject({ code: "LEDGER_ERROR", message: "first" });
+
+          // Neither a defect with a declared code nor a failed cleanup can authorize a retry.
+          const defect = Effect.die(new ORPCError("LEDGER_ERROR", { message: "private" }));
+          for (const failure of [defect, refused.pipe(Effect.ensuring(defect))]) {
+            presenceCheck = failure;
+            const unexpected = yield* Effect.flip(resident.wake.reconcile({}));
+            expect(isDefinedError(unexpected)).toBe(false);
+            expect(unexpected.message).not.toContain("private");
+          }
+          presenceCheck = Effect.void;
+
           const holder = { address: inbox, session: sessionFor(inbox) };
           const joined = yield* owner.membership.join({
             ...holder,
@@ -407,9 +469,11 @@ async function fixture(scenario?: Scenario) {
 
           // The first join still identifies the run, but only the renewal can authorize takeover.
           const claim = { ...member, session: "successor", replay: true };
-          expect(
-            yield* Effect.flip(owner.membership.takeover({ ...claim, holder: first.id }))
-          ).toMatchObject({ code: "NOT_OWNER" });
+          const stale = yield* Effect.flip(
+            owner.membership.takeover({ ...claim, holder: first.id })
+          );
+          expect(isDefinedError(stale)).toBe(true);
+          expect(stale).toMatchObject({ code: "NOT_OWNER", data: { address: inbox } });
           expect(yield* ledger.end).toBe(cut.head);
           const taken = yield* owner.membership.takeover({ ...claim, holder: latest.id });
           expect(taken).toMatchObject({ cursor: 0, topics: [] });
@@ -503,7 +567,9 @@ async function fixture(scenario?: Scenario) {
             status: "IDENTITY_MISMATCH",
             operation: command.operation,
           });
-          expect(yield* Effect.flip(owner.messaging.publish(draft))).toMatchObject({
+          const mismatch = yield* Effect.flip(owner.messaging.publish(draft));
+          expect(isDefinedError(mismatch)).toBe(true);
+          expect(mismatch).toMatchObject({
             code: "INVALID_QUERY",
             data: { code: "IDENTITY_MISMATCH" },
           });
@@ -606,7 +672,9 @@ async function fixture(scenario?: Scenario) {
             takeover: "untrusted",
             restartPosition: true,
           };
-          expect(yield* Effect.flip(owner.membership.join(injected))).toMatchObject({
+          const malformed = yield* Effect.flip(owner.membership.join(injected));
+          expect(isDefinedError(malformed)).toBe(false);
+          expect(malformed).toMatchObject({
             code: "BAD_REQUEST",
           });
           // JSON Schema cannot express every Effect refinement. A malformed
@@ -698,7 +766,9 @@ async function fixture(scenario?: Scenario) {
           });
         const first = yield* publish("first");
         if (!first.id) throw new Error("Missing first publish id");
-        expect(yield* Effect.flip(owner.wake.reconcile({}))).toMatchObject({ code: "FORBIDDEN" });
+        const forbidden = yield* Effect.flip(owner.wake.reconcile({}));
+        expect(isDefinedError(forbidden)).toBe(true);
+        expect(forbidden).toMatchObject({ code: "FORBIDDEN" });
         const input = { address: inbox, session: sessionFor(inbox), readId: Bun.randomUUIDv7() };
         const url = yield* Effect.promise(() => listening.promise);
         const client = modernHttp(url, "mailbox-test", {}, server);

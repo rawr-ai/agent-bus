@@ -8,5 +8,5 @@ const valid = Schema.is(JoinInput);
 export const join = module.join.effect(function* ({ input, context, errors }) {
   if (!valid(input))
     return yield* Effect.fail(errors.INVALID_QUERY({ message: "Invalid join input.", data: {} }));
-  return yield* context.membership.join(input).pipe(Effect.mapError(busFailure(errors)));
+  return yield* context.membership.join(input).pipe(busFailure(errors));
 });

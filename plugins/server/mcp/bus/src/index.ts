@@ -1,5 +1,6 @@
-import { busService } from "@agent-bus/bus/client";
+import { busService, type Client } from "@agent-bus/bus/client";
 import { defineServerMcpPlugin, useService } from "@habitat-ai/sdk/plugins/server/mcp";
+import { type InferClientError, isDefinedError } from "@orpc/client";
 import { Effect, Layer, Schema } from "effect";
 import { McpServer } from "effect/ai";
 import {
@@ -17,8 +18,10 @@ import { BusToolkit as tools } from "../../../../../src/mcp-toolkit.ts";
 const isAddress = Schema.is(Schema.Struct({ address: Schema.String }));
 const isRecovery = Schema.is(Schema.Struct({ code: InvalidQuery.fields.code }));
 
+type ServiceError = InferClientError<Client>;
+
 function toolFailure(
-  error: unknown
+  error: ServiceError
 ): Effect.Effect<
   never,
   | InvalidTopics
@@ -30,16 +33,14 @@ function toolFailure(
   | NotOwner
   | QueryCapacity
 > {
-  if (error instanceof Error && "defined" in error && error.defined === true && "code" in error) {
+  if (isDefinedError(error)) {
     const { message } = error;
     switch (error.code) {
       case "INVALID_QUERY":
         return Effect.fail(
           new InvalidQuery({
             message,
-            ...("data" in error && isRecovery(error.data) && error.data.code
-              ? { code: error.data.code }
-              : {}),
+            ...(isRecovery(error.data) && error.data.code ? { code: error.data.code } : {}),
           })
         );
       case "LEDGER_ERROR":
@@ -51,13 +52,13 @@ function toolFailure(
       case "INVALID_ASSOCIATIONS":
         return Effect.fail(new InvalidAssociations({ message }));
       case "PRESENCE_CONFLICT":
-        if (!("data" in error && isAddress(error.data))) break;
+        if (!isAddress(error.data)) break;
         return Effect.fail(new PresenceConflict({ address: error.data.address, message }));
       case "NOT_JOINED":
-        if (!("data" in error && isAddress(error.data))) break;
+        if (!isAddress(error.data)) break;
         return Effect.fail(new NotJoined({ address: error.data.address, message }));
       case "NOT_OWNER":
-        if (!("data" in error && isAddress(error.data))) break;
+        if (!isAddress(error.data)) break;
         return Effect.fail(new NotOwner({ address: error.data.address, message }));
     }
   }
@@ -69,7 +70,7 @@ export const busMcp = defineServerMcpPlugin({
   services: { bus: useService(busService) },
   register({ clients }) {
     const client = () => clients.bus.withInvocation({ invocation: { actor: "interactive" } });
-    const invoke = <A, E>(run: () => Effect.Effect<A, E>) =>
+    const invoke = <A, E extends ServiceError>(run: () => Effect.Effect<A, E>) =>
       Effect.suspend(run).pipe(Effect.catch(toolFailure));
     const handlers = tools.toLayer({
       bus_join: (args) => invoke(() => client().membership.join(args)),

@@ -4,8 +4,8 @@ import {
   CurrentJoined,
   TakeoverInput,
 } from "../../../../../../../src/participant-operations-contract.ts";
-import { wire } from "../../../model/dto";
+import { refusals, wire } from "../../../model/dto";
 
 const input = wire(TakeoverInput);
 const output = wire(CurrentJoined);
-export const takeover = oc.input(standard(input)).output(standard(output));
+export const takeover = oc.errors(refusals.claim).input(standard(input)).output(standard(output));

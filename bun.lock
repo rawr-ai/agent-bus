@@ -57,6 +57,7 @@
         "@agent-bus/store": "workspace:*",
         "@agent-bus/upstream": "workspace:*",
         "@habitat-ai/sdk": "0.26.3",
+        "@orpc/client": "2.0.0-beta.54",
         "effect": "4.2.2",
       },
     },

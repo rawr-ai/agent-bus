@@ -90,7 +90,10 @@ const peersPreset = Effect.gen(function* () {
   const peers: Array<(typeof Peers.Type)["peers"][number]> = [];
   let cursor: string | undefined;
   do {
-    const page = yield* peersQuery.run({ limit: 500 }, { cursor }, undefined);
+    // The catalogue also serves ranked queries. Peers never retains a ranking.
+    const page = yield* peersQuery
+      .run({ limit: 500 }, { cursor }, undefined)
+      .pipe(Effect.catchTag("QueryCapacity", Effect.die));
     for (const row of page.rows) {
       peers.push({
         address: row.address,

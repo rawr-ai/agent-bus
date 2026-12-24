@@ -10,5 +10,5 @@ export const takeover = module.takeover.effect(function* ({ input, context, erro
     return yield* Effect.fail(
       errors.INVALID_QUERY({ message: "Invalid takeover input.", data: {} })
     );
-  return yield* context.membership.takeover(input).pipe(Effect.mapError(busFailure(errors)));
+  return yield* context.membership.takeover(input).pipe(busFailure(errors));
 });
