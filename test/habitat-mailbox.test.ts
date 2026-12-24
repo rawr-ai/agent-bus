@@ -34,7 +34,6 @@ import { storeChanges, storeResource } from "../resources/store/runtime.ts";
 import { modernHttp } from "../scripts/private-modern-http.ts";
 import { mailboxRunRef } from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { formatNudge } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
-import { readEligibility } from "../src/rollout.ts";
 import { fakeCodex } from "./activity-support.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import { cliProof } from "./habitat-cli-support.ts";
@@ -135,7 +134,6 @@ async function fixture(scenario?: Scenario) {
   let presenceCheck: Effect.Effect<void, LedgerError> = Effect.void;
   const native = codexProvider(undefined, () => ({
     daemon: codex.daemon,
-    readEligibility,
     openQueue: codex.openQueue.pipe(
       Effect.map((queue) => ({
         ...queue,

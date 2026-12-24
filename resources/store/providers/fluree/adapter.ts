@@ -1,8 +1,7 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
-import { Context, Effect, Layer, Option, Schedule, Schema, Stream } from "effect";
+import { Context, Duration, Effect, Layer, Option, Schedule, Schema, Stream } from "effect";
 import { Sse } from "effect/encoding";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import { POLL_INTERVAL, RECONNECT_INTERVAL } from "../../../../src/timing.ts";
 import {
   ENTRY_READ_BYTES,
   type FlureeConfig,
@@ -13,10 +12,14 @@ import {
   type MailboxStores,
   type Observation,
   type Pin,
+  POLL_INTERVAL,
   QueryGateway,
 } from "../../contract.ts";
 import { type DeadlineStage, expired, withRequestOrigin } from "../../observation.ts";
 import { type HistoryKind, type RequestKind, type RequestSummary } from "./request-summary.ts";
+
+/** The pause before reconnecting Fluree's event stream. */
+export const RECONNECT_INTERVAL = Duration.seconds(5);
 
 /** Agent JSON: a self-describing result envelope that Fluree trims to a byte budget. */
 const AGENT_JSON = "application/vnd.fluree.agent+json";

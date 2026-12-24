@@ -4,7 +4,7 @@ import type { InvalidQuery, LedgerError } from "@agent-bus/protocol/errors";
 import type { Message } from "@agent-bus/protocol/messages";
 import {
   Context,
-  type Duration,
+  Duration,
   type Effect,
   type Layer,
   type Option,
@@ -13,6 +13,9 @@ import {
 } from "effect";
 import type { HttpClient } from "effect/http";
 import type { MailboxAck, MailboxFact, MailboxStart, MailboxState } from "./mailbox.ts";
+
+/** Change stream heartbeat, also the minimum spacing between recipient samples. */
+export const POLL_INTERVAL = Duration.seconds(15);
 
 export const HISTORY_DEADLINE = "10 seconds";
 

@@ -5,6 +5,7 @@
   "exports": {
     "./contract": "./contract.ts",
     "./runtime": "./runtime.ts",
+    "./providers/codex/helper": "./providers/codex/helper.ts",
     "./providers/codex": "./providers/codex/index.ts"
   },
   "dependencies": {

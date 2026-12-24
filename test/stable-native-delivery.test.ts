@@ -105,7 +105,10 @@ const observeQueue = () => {
     add: (thread, text) =>
       record("add", thread, { id: "queue-id", clientUserMessageId: "client-id", text }),
     remove: (thread) => record("remove", thread, false),
-    rollout: (thread) => record("rollout", thread, { path: undefined, historyMode: "legacy" }),
+    rollout: (thread) =>
+      record("rollout", thread, {
+        inspect: Effect.succeed({ compatible: false as const, reason: "no rollout" }),
+      }),
   };
   const daemon: Daemon = { borrow: (thread) => record("borrow", thread, "loaded" as const) };
   return {

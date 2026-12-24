@@ -23,19 +23,29 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { Duration, Effect, Layer, ManagedRuntime } from "effect";
+import { HEALTH_INTERVAL } from "../apps/agent-bus/server.ts";
 import { WAKE_FAILING_FOR, WAKE_RETRY } from "../apps/agent-bus/src/claude.ts";
 import { COMPACT_DEADLINE, COMPACT_OUTPUT_BYTES } from "../apps/agent-bus/src/compact.ts";
 import { IDLE_TIMEOUT_SECONDS } from "../apps/agent-bus/src/listener.ts";
+import { RELEASE_SECONDS } from "../resources/native/contract.ts";
+import * as nativeLimits from "../resources/native/providers/codex/limits.ts";
+import { POLL_INTERVAL } from "../resources/store/contract.ts";
+import { RECONNECT_INTERVAL } from "../resources/store/providers/fluree/adapter.ts";
 import { WAKE_CALL_TIMEOUT_SECONDS } from "../resources/upstream/providers/loopback/hooks.ts";
 import { CALL_TIMEOUT_SECONDS } from "../resources/upstream/providers/loopback/transport.ts";
+import * as wakeTiming from "../services/bus/src/service/modules/wake/model/policy/timing.ts";
 import { prepareWatchTool } from "../src/private-web/events.ts";
-import * as timing from "../src/timing.ts";
 import { layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import * as Serve from "./serve.ts";
 
 const Timing = {
-  ...timing,
+  ...nativeLimits,
+  ...wakeTiming,
+  POLL_INTERVAL,
+  RECONNECT_INTERVAL,
+  HEALTH_INTERVAL,
+  RELEASE_SECONDS,
   CALL_TIMEOUT_SECONDS,
   WAKE_CALL_TIMEOUT_SECONDS,
   WAKE_RETRY,
@@ -783,14 +793,16 @@ describe("delivery.md's timeouts and schedules", () => {
     expect(wrong).toEqual([]);
   });
 
-  test("each row's files use every constant of the row, and aren't src/timing.ts", () => {
+  test("each row names consumers of every constant in the row", () => {
     const unused = rows.flatMap(({ names, files }) =>
-      files.flatMap((file) => [
-        ...(file === "src/timing.ts" ? [`${names.join(", ")}: src/timing.ts defines it`] : []),
-        ...names
-          .filter((name) => !new RegExp(`\\b${name}\\b`).test(read(file)))
-          .map((name) => `${name} is not in ${file}`),
-      ])
+      files.flatMap((file) => {
+        const uses = read(file)
+          .replace(/^import\s+[^;]+;/gm, "")
+          .replace(/^export const \w+\s*=/gm, "");
+        return names
+          .filter((name) => !new RegExp(`\\b${name}\\b`).test(uses))
+          .map((name) => `${name} is not used in ${file}`);
+      })
     );
     expect(unused).toEqual([]);
   });

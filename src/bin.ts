@@ -1,5 +1,6 @@
 #!/usr/bin/env -S bun --no-env-file
 import type { Commands, OperatorCommands } from "@agent-bus/app/cli";
+import { defaultCodex } from "@agent-bus/native/providers/codex/helper";
 import { defined } from "@agent-bus/protocol/commands";
 import { Runtime } from "@agent-bus/protocol/identity";
 import { BUILD } from "@agent-bus/protocol/version";
@@ -7,7 +8,6 @@ import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { Console, Effect, Layer, Logger, Option } from "effect";
 import { Command, Flag } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
-import { defaultCodex } from "./managed-codex.ts";
 
 const port = Number(process.env.AGENT_BUS_PORT ?? 8096);
 const endpoint = `http://127.0.0.1:${port}/mcp`;

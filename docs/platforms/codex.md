@@ -305,7 +305,7 @@ The queue service's automatic dispatch runs nothing while a thread's status is `
 
 ## Persisted status events
 
-A resume restores a thread's status from the latest status event in its own rollout (read in `core/src/agent/status.rs` and `core/src/session/mod.rs`, Codex 0.164.0-alpha.11.1; the list is checked against the rollout reader in `src/rollout.ts`). Only three are written (`rollout/src/policy.rs`):
+A resume restores a thread's status from the latest status event in its own rollout (read in `core/src/agent/status.rs` and `core/src/session/mod.rs`, Codex 0.164.0-alpha.11.1). The [Bus rollout reader](../../resources/native/providers/codex/rollout.ts) recognises the same three status events that Codex writes in `rollout/src/policy.rs`.
 - **`task_started`,** when a turn begins;
 - **`task_complete`,** when it ends, which may carry an error;
 - **`turn_aborted`,** with a `reason`.

@@ -6,7 +6,7 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Duration, Effect } from "effect";
-import { daemonBorrower } from "../../src/codex.ts";
+import { daemonBorrower } from "../../resources/native/providers/codex/connections.ts";
 import { spawnSupervised } from "../../test/supervised.ts";
 
 const within = async <T>(reply: Promise<T>, method: string) => {

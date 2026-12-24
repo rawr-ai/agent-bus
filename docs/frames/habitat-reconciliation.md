@@ -14,7 +14,7 @@ The independent poll keeps the initial scan possible while HTTP connects.
 
 Each pass binds a new internal invocation of the [wake operation](../../services/bus/src/service/modules/wake/router/reconcile.ts).
 Interactive invocations cannot request reconciliation. The service calls
-the same [delivery algorithm](../../src/codex.ts) as the installed writer.
+the same [delivery algorithm](../../services/bus/src/service/modules/wake/model/policy/codex.ts) as the installed writer.
 The coordination provider keeps the delivery holds across passes. The
 [native provider](../../resources/native/providers/codex/index.ts) owns the
 daemon borrower for the lifetime of the process. Each queue interaction

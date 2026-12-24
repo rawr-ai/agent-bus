@@ -8,11 +8,11 @@ import {
   type Daemon,
   type Queue,
   type Queued,
+  RELEASE_SECONDS,
   timedOut,
   timeLimit,
-} from "../resources/native/contract.ts";
-import { defaultCodex } from "./managed-codex.ts";
-import { readEligibility, type Stored } from "./rollout.ts";
+} from "../../contract.ts";
+import { defaultCodex } from "./helper.ts";
 import {
   APP_SERVER_EXIT_GRACE,
   BORROW_TIMEOUT,
@@ -21,11 +21,11 @@ import {
   MAX_PAGES,
   QUEUE_PAGE_SIZE,
   QUEUE_TIMEOUT,
-  RELEASE_SECONDS,
   RESUME_GRACE,
   START_TIMEOUT,
   UNSUBSCRIBE_TIMEOUT,
-} from "./timing.ts";
+} from "./limits.ts";
+import { readCompatibility } from "./rollout.ts";
 
 const Reply = Schema.fromJsonString(
   Schema.Struct({
@@ -498,64 +498,70 @@ export const appServerQueue = (
 ) =>
   Effect.map(
     appServer(codex, timeout),
-    (server): Queue => ({
-      // Every page, so a waiting nudge further down is still found.
-      list: (threadId) =>
-        Effect.gen(function* () {
-          const items: Array<Queued> = [];
-          const seen = new Set<string>();
-          let cursor: string | null = null;
-          let pages = 0;
-          do {
-            if (pages >= MAX_PAGES || (cursor !== null && seen.has(cursor))) {
-              return yield* new CodexError({
-                method: "thread/queue/list",
-                message: `the listing didn't end after ${pages} pages`,
-              });
-            }
-            if (cursor !== null) seen.add(cursor);
-            const page: typeof QueuedItems.Type = yield* server
-              .request("thread/queue/list", { threadId, limit: QUEUE_PAGE_SIZE, cursor })
-              .pipe(Effect.flatMap(decodeQueued));
-            pages += 1;
-            items.push(...page.data.map(queuedItem));
-            cursor = page.nextCursor ?? null;
-          } while (cursor !== null);
-          return items;
-        }).pipe(
-          Effect.mapError(
-            (cause) => new CodexError({ method: "thread/queue/list", message: cause.message })
-          )
-        ),
-      add: (threadId, text) =>
-        server
-          .request("thread/queue/add", {
-            threadId,
-            clientUserMessageId: Bun.randomUUIDv7(),
-            input: [{ type: "text", text, text_elements: [] }],
-          })
-          .pipe(Effect.map((added) => queuedItem(field(added, "queuedSubmission")))),
-      remove: (threadId, id) =>
-        server
-          .request("thread/queue/delete", { threadId, queuedSubmissionId: id })
-          .pipe(Effect.map((answer) => field(answer, "deleted") === true)),
-      rollout: (threadId) =>
-        server.request("thread/read", { threadId }).pipe(
-          Effect.map((read): Stored => {
-            const thread = field(read, "thread");
-            const path = field(thread, "path");
-            return {
-              path: typeof path === "string" ? path : undefined,
-              historyMode: field(thread, "historyMode"),
-            };
-          })
-        ),
-    })
+    (server) =>
+      ({
+        // Every page, so a waiting nudge further down is still found.
+        list: (threadId) =>
+          Effect.gen(function* () {
+            const items: Array<Queued> = [];
+            const seen = new Set<string>();
+            let cursor: string | null = null;
+            let pages = 0;
+            do {
+              if (pages >= MAX_PAGES || (cursor !== null && seen.has(cursor))) {
+                return yield* new CodexError({
+                  method: "thread/queue/list",
+                  message: `the listing didn't end after ${pages} pages`,
+                });
+              }
+              if (cursor !== null) seen.add(cursor);
+              const page: typeof QueuedItems.Type = yield* server
+                .request("thread/queue/list", { threadId, limit: QUEUE_PAGE_SIZE, cursor })
+                .pipe(Effect.flatMap(decodeQueued));
+              pages += 1;
+              items.push(...page.data.map(queuedItem));
+              cursor = page.nextCursor ?? null;
+            } while (cursor !== null);
+            return items;
+          }).pipe(
+            Effect.mapError(
+              (cause) => new CodexError({ method: "thread/queue/list", message: cause.message })
+            )
+          ),
+        add: (threadId, text) =>
+          server
+            .request("thread/queue/add", {
+              threadId,
+              clientUserMessageId: Bun.randomUUIDv7(),
+              input: [{ type: "text", text, text_elements: [] }],
+            })
+            .pipe(Effect.map((added) => queuedItem(field(added, "queuedSubmission")))),
+        remove: (threadId, id) =>
+          server
+            .request("thread/queue/delete", { threadId, queuedSubmissionId: id })
+            .pipe(Effect.map((answer) => field(answer, "deleted") === true)),
+        rollout: (threadId) =>
+          server.request("thread/read", { threadId }).pipe(
+            Effect.map((read) => {
+              const thread = field(read, "thread");
+              const path = field(thread, "path");
+              const stored = {
+                path: typeof path === "string" ? path : undefined,
+                historyMode: field(thread, "historyMode"),
+              };
+              // Helper qualification checks the locator. The service sees only the
+              // deferred check bound to this thread and this queue lookup.
+              return {
+                ...stored,
+                inspect: Effect.suspend(() => readCompatibility(threadId, stored)),
+              };
+            })
+          ),
+      }) satisfies Queue
   );
 
 /** One borrower per writer. The queue effect opens a short-lived client on demand. */
 export const codexConnections = (codex: string | undefined, scope: Scope.Scope) => ({
   daemon: daemonBorrower({ socket: defaultSocket, start: startDaemon(codex), scope }),
   openQueue: appServerQueue(codex),
-  readEligibility,
 });

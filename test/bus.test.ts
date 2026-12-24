@@ -25,6 +25,7 @@ import {
   Deferred,
   Duration,
   Effect,
+  Exit,
   Fiber,
   Layer,
   Logger,
@@ -42,6 +43,19 @@ import {
   type Queue,
   type Queued,
 } from "../resources/native/contract.ts";
+import {
+  appServerQueue,
+  daemonBorrower,
+  startDaemon,
+} from "../resources/native/providers/codex/connections.ts";
+import { MAX_PAGES } from "../resources/native/providers/codex/limits.ts";
+import {
+  latestSettings,
+  readCompatibility,
+  resumeCompatibility,
+  type Settings,
+  type Stored,
+} from "../resources/native/providers/codex/rollout.ts";
 import { BusCallError, type HookCalls } from "../resources/upstream/contract.ts";
 import * as Client from "../resources/upstream/providers/loopback/transport.ts";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
@@ -57,15 +71,6 @@ import {
   runtimeOf,
   sessionFor,
 } from "../services/participant/src/service/modules/commands/model/policy/index.ts";
-import { appServerQueue, daemonBorrower, startDaemon } from "../src/codex.ts";
-import {
-  eligibility,
-  latestSettings,
-  readEligibility,
-  type Settings,
-  type Stored,
-} from "../src/rollout.ts";
-import { MAX_PAGES } from "../src/timing.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { deliverOnce } from "./delivery.ts";
 import { freshLedger } from "./fluree-server.ts";
@@ -981,7 +986,13 @@ describe("codex delivery", () => {
   const fakeQueue = () => {
     const items = new Map<string, Array<Queued>>();
     const queueState = {
-      queue: "accept" as "accept" | "fail" | "lands, then fails" | "subagent" | "hangs",
+      queue: "accept" as
+        | "accept"
+        | "fail"
+        | "lands, then fails"
+        | "subagent"
+        | "hangs"
+        | "archived",
       /** Removal alone fails, or reports no deletion. */
       remove: "accept" as "accept" | "fail" | "not deleted",
       opened: 0,
@@ -1019,6 +1030,8 @@ describe("codex delivery", () => {
     const queue: Queue = {
       list: (threadId) => {
         if (queueState.queue === "fail") return fail("thread/queue/list");
+        if (queueState.queue === "archived")
+          return fail("thread/queue/list", "session is archived");
         if (queueState.queue === "hangs") {
           return Effect.sync(() => {
             queueState.listing = true;
@@ -1056,7 +1069,9 @@ describe("codex delivery", () => {
         return Effect.succeed(before.some((item) => item.id === id));
       },
       rollout: (threadId) =>
-        queueState.readFails ? fail("thread/read") : Effect.succeed(queueState.rollout(threadId)),
+        queueState.readFails
+          ? fail("thread/read")
+          : Effect.succeed({ inspect: readCompatibility(threadId, queueState.rollout(threadId)) }),
     };
     const openQueue = Effect.sync(() => {
       queueState.opened += 1;
@@ -1772,6 +1787,28 @@ describe("codex delivery", () => {
       })
     ));
 
+  test("an archived thread keeps its mail and can wake after unarchiving without a rejoin", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, waiting, queueState, daemonState, deliver } = yield* setup;
+        queueState.queue = "archived";
+        yield* deliver;
+        expect(queueState.opened).toBe(1);
+        expect(waiting("t-1")).toEqual([]);
+        expect(daemonState.borrows).toEqual([]);
+
+        queueState.queue = "accept";
+        yield* TestClock.adjust("29 seconds");
+        yield* deliver;
+        expect(queueState.opened).toBe(1);
+        yield* TestClock.adjust("1 second");
+        yield* deliver;
+        expect(waiting("t-1")).toEqual([formatNudge("codex/a")]);
+        expect(daemonState.borrows).toEqual(["t-1"]);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
+      })
+    ));
+
   test("a failing queue leaves the mail unread and is retried after a delay doubling to five minutes", () =>
     run(
       Effect.gen(function* () {
@@ -1816,6 +1853,45 @@ describe("codex delivery", () => {
         expect(waiting("t-1")).toEqual([]);
         expect(bodies(yield* Fiber.join(read))).toEqual(["hi"]);
       })
+    ));
+
+  test("rollout inspection starts after queue close and lets the owner read while it waits", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, openQueue, holds } = yield* setup;
+        const { daemon, daemonState } = fakeDaemon();
+        const inspecting = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const order: string[] = [];
+        const inspect = Effect.gen(function* () {
+          order.push("inspect");
+          yield* Deferred.succeed(inspecting, undefined);
+          yield* Deferred.await(release);
+          return { compatible: false as const, reason: "no rollout" };
+        });
+        const tracked = Effect.acquireRelease(openQueue, () =>
+          Effect.sync(() => order.push("close"))
+        ).pipe(
+          Effect.map(
+            (queue): Queue => ({
+              ...queue,
+              rollout: (thread) =>
+                Effect.sync(() => {
+                  order.push(`lookup ${thread}`);
+                  return { inspect };
+                }),
+            })
+          )
+        );
+        const sweep = yield* Effect.forkChild(deliverOnce(tracked, daemon, holds));
+        yield* Deferred.await(inspecting);
+        expect(order).toEqual(["lookup t-1", "close", "inspect"]);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
+        expect(sweep.pollUnsafe()).toBeUndefined();
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(sweep);
+        expect(daemonState.borrows).toEqual([]);
+      }).pipe(Effect.timeout("2 seconds"), TestClock.withLive)
     ));
 
   test("a rejoin by the same owner while its nudge waits adds nothing", () =>
@@ -2502,6 +2578,7 @@ describe("codex app-server queue", () => {
     const log = join(dir, "requests");
     const pidFile = join(dir, "pid");
     const argvFile = join(dir, "argv");
+    const rollout = join(dir, "rollout.jsonl");
     writeFileSync(
       bin,
       `#!${process.execPath}
@@ -2529,7 +2606,7 @@ for await (const line of console) {
     reply(message.id, { result: { data: [], nextCursor: null } });
   }
   else if (message.method === "thread/queue/list") reply(message.id, { result: { data: [{ id: "q1", clientUserMessageId: "c1", input: [{ type: "text", text: "waiting", text_elements: [] }] }, { id: "q2", input: [{ type: "image", url: 7 }] }, { id: "q3" }], nextCursor: null } });
-  else if (message.method === "thread/read") reply(message.id, { result: { thread: { id: message.params.threadId, historyMode: "legacy", path: message.params.threadId === "t-1" ? "/codex/sessions/rollout-t-1.jsonl" : null } } });
+  else if (message.method === "thread/read") reply(message.id, { result: { thread: { id: message.params.threadId, historyMode: "legacy", path: message.params.threadId === "t-ephemeral" ? null : ${JSON.stringify(rollout)} } } });
   else if (message.method === "thread/queue/delete") reply(message.id, { result: { deleted: message.params.queuedSubmissionId === "q1" } });
   else reply(message.id, { result: { queuedSubmission: { id: "q2", clientUserMessageId: message.params.clientUserMessageId, input: message.params.input } } });
 }
@@ -2543,7 +2620,14 @@ for await (const line of console) {
         .map((line) => JSON.parse(line) as { method: string; params?: Record<string, unknown> });
     const pid = () => Number(readFileSync(pidFile, "utf8"));
     const argv = () => JSON.parse(readFileSync(argvFile, "utf8"));
-    return { bin, requests, pid, argv };
+    return {
+      bin,
+      requests,
+      pid,
+      argv,
+      rollout,
+      cleanup: () => rmSync(dir, { recursive: true, force: true }),
+    };
   };
 
   const withQueue = <A>(bin: string, use: (queue: Queue) => Effect.Effect<A, CodexError>) =>
@@ -2577,19 +2661,39 @@ for await (const line of console) {
     ]);
   });
 
-  test("a thread's rollout is found with a thread/read that loads nothing", async () => {
+  test("thread/read binds inspection to the requested thread and reads the file after queue close", async () => {
     const codex = fakeCodex("answers");
-    const result = await withQueue(codex.bin, (queue) =>
-      Effect.all([queue.rollout("t-1"), queue.rollout("t-ephemeral")])
-    );
-    expect(result._tag === "Success" && result.success).toEqual([
-      { path: "/codex/sessions/rollout-t-1.jsonl", historyMode: "legacy" },
-      { path: undefined, historyMode: "legacy" },
-    ]);
-    expect(codex.requests()[2]).toMatchObject({
-      method: "thread/read",
-      params: { threadId: "t-1" },
-    });
+    try {
+      const result = await withQueue(codex.bin, (queue) =>
+        Effect.all([queue.rollout("t-1"), queue.rollout("t-other"), queue.rollout("t-ephemeral")])
+      );
+      if (result._tag === "Failure") throw result.failure;
+      expect(codex.requests().slice(2)).toMatchObject([
+        { method: "thread/read", params: { threadId: "t-1" } },
+        { method: "thread/read", params: { threadId: "t-other" } },
+        { method: "thread/read", params: { threadId: "t-ephemeral" } },
+      ]);
+      // Both stored threads point to the same history. Only t-1 owns its snapshot.
+      writeFileSync(
+        codex.rollout,
+        [
+          { type: "session_meta", payload: { id: "t-1" } },
+          snapshot("t-1", "never", { profileId: ":danger-full-access" }),
+        ]
+          .map((line) => JSON.stringify(line))
+          .join("\n") + "\n"
+      );
+      const checks = await Effect.runPromise(
+        Effect.forEach(result.success, (rollout) => rollout.inspect)
+      );
+      expect(checks).toMatchObject([
+        { compatible: true },
+        { compatible: false, reason: expect.stringContaining("snapshot of its own") },
+        { compatible: false, reason: expect.stringContaining("no rollout file") },
+      ]);
+    } finally {
+      codex.cleanup();
+    }
   });
 
   test("a listing follows every page", async () => {
@@ -2676,7 +2780,7 @@ describe("codex thread eligibility", () => {
   const cwd = { path: { type: "path", path: "/work" }, access: "write" };
 
   test("only a thread that can't wait on a person, and keeps its permissions on resume, is eligible", () => {
-    const eligible = (settings: Settings) => eligibility(settings).eligible;
+    const eligible = (settings: Settings) => resumeCompatibility(settings).compatible;
     // Never asks, in Default mode, with permissions a resume keeps: a built-in profile,
     // full access, read-only.
     for (const profileId of [":workspace", ":read-only", ":danger-full-access"]) {
@@ -2700,13 +2804,13 @@ describe("codex thread eligibility", () => {
       expect(eligible(owned(approval, { profileId: ":danger-full-access" }))).toBe(false);
     }
     // Or on the user's answer, in Plan mode.
-    expect(eligibility(owned("never", { mode: "plan" }))).toMatchObject({
-      eligible: false,
+    expect(resumeCompatibility(owned("never", { mode: "plan" }))).toMatchObject({
+      compatible: false,
       reason: expect.stringContaining('"plan"'),
     });
     // The older workspace-write lists paths, which a resume drops for the daemon's default.
-    expect(eligibility(owned("never", { profile: restricted(root, cwd) }))).toMatchObject({
-      eligible: false,
+    expect(resumeCompatibility(owned("never", { profile: restricted(root, cwd) }))).toMatchObject({
+      compatible: false,
       reason: expect.stringContaining("workspace-write"),
     });
     expect(
@@ -2722,8 +2826,10 @@ describe("codex thread eligibility", () => {
     // again on resume would drop.
     const secrets = { path: { type: "glob_pattern", pattern: "**/*.env" }, access: "deny" };
     expect(
-      eligibility(owned("never", { profileId: ":read-only", profile: restricted(root, secrets) }))
-    ).toMatchObject({ eligible: false, reason: expect.stringContaining("denies paths") });
+      resumeCompatibility(
+        owned("never", { profileId: ":read-only", profile: restricted(root, secrets) })
+      )
+    ).toMatchObject({ compatible: false, reason: expect.stringContaining("denies paths") });
     // With no snapshot of its own, a resume applies the daemon's default.
     const session = { dynamicTools: 0, forked: false };
     const status = undefined;
@@ -2731,8 +2837,10 @@ describe("codex thread eligibility", () => {
     expect(eligible({ session, approval: undefined, snapshot: undefined, status })).toBe(false);
     // A resume restores a client's tools, and a call to one waits for that client.
     const full = owned("never", { profileId: ":danger-full-access" });
-    expect(eligibility({ ...full, session: { dynamicTools: 2, forked: false } })).toMatchObject({
-      eligible: false,
+    expect(
+      resumeCompatibility({ ...full, session: { dynamicTools: 2, forked: false } })
+    ).toMatchObject({
+      compatible: false,
       reason: expect.stringContaining("registered tools"),
     });
     // A rollout with no session record.
@@ -2843,22 +2951,22 @@ describe("codex thread eligibility", () => {
       payload: { id: "t-1", ...payload },
     });
     const check = async (...lines: Array<unknown>) =>
-      eligibility(await latest(rolloutOf([meta(), snapshot("t-1", "never"), ...lines])));
+      resumeCompatibility(await latest(rolloutOf([meta(), snapshot("t-1", "never"), ...lines])));
     for (const reason of ["interrupted", "budget_limited"]) {
       expect(await check(event("task_started"), event("turn_aborted", reason))).toMatchObject({
-        eligible: false,
+        compatible: false,
         reason: expect.stringContaining("interrupted"),
       });
     }
     // Other abort reasons and a failed turn restore an errored status, which runs the queue.
     for (const reason of ["replaced", "review_ended"]) {
-      expect(await check(event("turn_aborted", reason))).toEqual({ eligible: true });
+      expect(await check(event("turn_aborted", reason))).toEqual({ compatible: true });
     }
     const failed = {
       type: "event_msg",
       payload: { type: "task_complete", error: { message: "x" } },
     };
-    expect(await check(failed)).toEqual({ eligible: true });
+    expect(await check(failed)).toEqual({ compatible: true });
     // A later turn, or one cut off by a crash, leaves the interruption behind.
     expect(
       await check(
@@ -2866,20 +2974,20 @@ describe("codex thread eligibility", () => {
         event("task_started"),
         event("task_complete")
       )
-    ).toEqual({ eligible: true });
+    ).toEqual({ compatible: true });
     expect(await check(event("turn_aborted", "interrupted"), event("task_started"))).toEqual({
-      eligible: true,
+      compatible: true,
     });
     // Transient events are never written, but one that was wouldn't count.
     expect(await check(event("turn_aborted", "interrupted"), event("error"))).toMatchObject({
-      eligible: false,
+      compatible: false,
     });
     // A thread that has never run a turn isn't interrupted; a fork by reference with no turn of
     // its own takes its status from its lineage, which its own file doesn't hold.
-    expect(await check()).toEqual({ eligible: true });
+    expect(await check()).toEqual({ compatible: true });
     const fork = rolloutOf([meta({ history_base: { ordinal: 3 } }), snapshot("t-1", "never")]);
-    expect(eligibility(await latest(fork))).toMatchObject({
-      eligible: false,
+    expect(resumeCompatibility(await latest(fork))).toMatchObject({
+      compatible: false,
       reason: expect.stringContaining("forked"),
     });
     const ran = rolloutOf([
@@ -2887,7 +2995,7 @@ describe("codex thread eligibility", () => {
       snapshot("t-1", "never"),
       event("task_complete"),
     ]);
-    expect(eligibility(await latest(ran))).toEqual({ eligible: true });
+    expect(resumeCompatibility(await latest(ran))).toEqual({ compatible: true });
   });
 
   test("the status event and the snapshot are both found, in either order and across chunks", async () => {
@@ -2913,27 +3021,29 @@ describe("codex thread eligibility", () => {
   });
 
   test("a rollout that is missing, or of a history mode it doesn't know, makes a thread ineligible, not a failure", async () => {
-    const check = (stored: Stored) => Effect.runPromise(readEligibility("t-1", stored));
+    const check = (stored: Stored) => Effect.runPromise(readCompatibility("t-1", stored));
     expect(
       await check({ path: join(tempDir(), "missing.jsonl"), historyMode: "legacy" })
     ).toMatchObject({
-      eligible: false,
+      compatible: false,
       reason: expect.stringContaining("can't be read"),
     });
     expect(await check({ path: undefined, historyMode: "legacy" })).toMatchObject({
-      eligible: false,
+      compatible: false,
     });
     const good = rolloutOf([
       { type: "session_meta", payload: { id: "t-1" } },
       snapshot("t-1", "never"),
     ]);
-    expect(await check({ path: good, historyMode: "legacy" })).toEqual({ eligible: true });
-    expect(await check({ path: good, historyMode: "paginated" })).toEqual({ eligible: true });
+    expect(await check({ path: good, historyMode: "legacy" })).toEqual({ compatible: true });
+    expect(await check({ path: good, historyMode: "paginated" })).toEqual({ compatible: true });
     expect(await check({ path: good, historyMode: "segmented" })).toMatchObject({
-      eligible: false,
+      compatible: false,
       reason: expect.stringContaining("segmented"),
     });
-    expect(await check({ path: good, historyMode: undefined })).toMatchObject({ eligible: false });
+    expect(await check({ path: good, historyMode: undefined })).toMatchObject({
+      compatible: false,
+    });
   });
 });
 
@@ -3272,6 +3382,35 @@ describe("codex daemon borrow", () => {
           );
         })
     ));
+
+  test("interrupting the caller after resume leaves the borrower to hand back a late load", () => {
+    const sent = Promise.withResolvers<void>();
+    return withBorrower(
+      (method, count, threadId) => {
+        if (method !== "thread/resume") return ok(method, count, threadId);
+        sent.resolve();
+        return "silent";
+      },
+      (server, daemon) =>
+        Effect.gen(function* () {
+          const caller = yield* Effect.forkChild(daemon.borrow("late"));
+          yield* Effect.promise(() => sent.promise).pipe(Effect.timeout("2 seconds"), Effect.orDie);
+          yield* Fiber.interrupt(caller);
+          expect(Exit.hasInterrupts(yield* Fiber.await(caller))).toBe(true);
+          expect(yield* daemon.borrow("late")).toBe("pending");
+          server.late[0]!();
+          yield* server.disconnected;
+          expect(server.requests.filter((r) => r.method.startsWith("thread/"))).toMatchObject([
+            { method: "thread/loaded/list" },
+            { method: "thread/resume", params: { threadId: "late" } },
+            { method: "thread/unsubscribe", params: { threadId: "late" } },
+          ]);
+          expect(daemon.blocked?.("late")).toBeUndefined();
+        }),
+      3000,
+      3000
+    );
+  });
 
   test("a late refusal releases the reservation without a second resume", () =>
     withBorrower(

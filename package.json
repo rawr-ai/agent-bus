@@ -49,6 +49,7 @@
   "dependencies": {
     "@agent-bus/protocol": "workspace:*",
     "@agent-bus/app": "workspace:*",
+    "@agent-bus/native": "workspace:*",
     "@agent-bus/bus": "workspace:*",
     "@agent-bus/coordination": "workspace:*",
     "@agent-bus/history-contract": "workspace:*",

@@ -10,11 +10,7 @@ kind = "directory"
 mode = "closed"
 required = [
   "bin.ts",
-  "codex.ts",
-  "managed-codex.ts",
   "private-web",
-  "rollout.ts",
-  "timing.ts",
 ]
 allowed = []
 

@@ -1,7 +1,7 @@
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { appServerQueue } from "../../src/codex.ts";
+import { appServerQueue } from "../../resources/native/providers/codex/connections.ts";
 import { qualifyHandback } from "./qualify-codex-handback.ts";
 
 const home = process.env.CODEX_HOME;
