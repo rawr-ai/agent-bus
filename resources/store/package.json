@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./contract": "./contract.ts",
+    "./mailbox": "./mailbox.ts",
     "./runtime": "./runtime.ts",
     "./providers/fluree": "./providers/fluree/index.ts"
   },

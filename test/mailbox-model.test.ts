@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import type { MailboxAck, MailboxStart } from "@agent-bus/store/mailbox";
 import { Option } from "effect";
 import {
   decodeMailboxFact,
   encodeMailboxFact,
-  type MailboxAck,
-  type MailboxStart,
+  type MailboxRecord,
   mailboxFactOf,
+  mailboxHolderRef,
   mailboxIntentMatches,
   mailboxIri,
   mailboxPresenceRef,
@@ -14,7 +15,7 @@ import {
   mailboxServedDigest,
   mailboxTopicsDigest,
   validMailboxFactAt,
-} from "../src/mailbox-model.ts";
+} from "../services/bus/src/service/model/policy/mailbox-record.ts";
 
 const address = "claude/test";
 const operation = () => Bun.randomUUIDv7();
@@ -72,6 +73,46 @@ describe("compact mailbox receipts", () => {
     expect(mailboxServedDigest(["a", "b"])).not.toBe(mailboxServedDigest(["b", "a"]));
     expect(mailboxTopicsDigest(["a,b"])).not.toBe(mailboxTopicsDigest(["a", "b"]));
     expect(mailboxTopicsDigest(["a", "b"])).not.toBe(mailboxTopicsDigest(["b", "a"]));
+  });
+
+  // Frozen before the ledger split. Reordering fields can make a valid stored receipt unreadable.
+  test("existing start, read and unresolved receipts decode and encode byte for byte", () => {
+    const first = "00000000-0000-7000-8000-000000000001";
+    const samples: ReadonlyArray<readonly [MailboxRecord, string | null, string]> = [
+      [
+        { ...start(), operation: first },
+        null,
+        '{"version":1,"kind":"start","operation":"00000000-0000-7000-8000-000000000001","mailbox":"urn:agent-bus:mailbox:061c87b6d98a6282e120058e105d2f97e4dece0b6a43a93555af1970eb613154","previous":null,"runRef":"v1:c101e4891a5ccd9f99c1e8af316e78a4c17c02672ad6a138742300fb9940aaaf","origin":"join","position":0}',
+      ],
+      [
+        { ...ack(), operation: "00000000-0000-7000-8000-000000000002" },
+        first,
+        '{"version":1,"kind":"ack","operation":"00000000-0000-7000-8000-000000000002","mailbox":"urn:agent-bus:mailbox:061c87b6d98a6282e120058e105d2f97e4dece0b6a43a93555af1970eb613154","previous":"00000000-0000-7000-8000-000000000001","mode":"read","runRef":"v1:c101e4891a5ccd9f99c1e8af316e78a4c17c02672ad6a138742300fb9940aaaf","from":0,"through":2,"dataCut":{"incarnation":"fixture","head":2},"subscription":{"presenceRef":"v1:bb76c46db24e43cabefe83a1c5a4a43473663364b88f7e4bc47ace1850bb0c73","topicsDigest":"0473ef2dc0d324ab659d3580c1134e9d812035905c4781fdd6d529b0c6860e13"},"servedCount":1,"servedDigest":"6ed896f26cf312a1ba4f46c5fac3e0c9789a457daeccafa385727aa77fd4a650","carrierBytes":42}',
+      ],
+      [
+        {
+          version: 1,
+          kind: "unresolved",
+          operation: "00000000-0000-7000-8000-000000000003",
+          address,
+          reason: "missing",
+          vacant: {
+            cut: { incarnation: "fixture", head: 2 },
+            presenceRef: mailboxPresenceRef("legacy-presence"),
+            runRef: mailboxRunRef("run"),
+            holderRef: mailboxHolderRef("claude", "session"),
+            noFiles: true,
+          },
+        },
+        null,
+        '{"version":1,"kind":"unresolved","operation":"00000000-0000-7000-8000-000000000003","mailbox":"urn:agent-bus:mailbox:061c87b6d98a6282e120058e105d2f97e4dece0b6a43a93555af1970eb613154","previous":null,"reason":"missing","vacant":{"cut":{"incarnation":"fixture","head":2},"presenceRef":"v1:bb76c46db24e43cabefe83a1c5a4a43473663364b88f7e4bc47ace1850bb0c73","runRef":"v1:c101e4891a5ccd9f99c1e8af316e78a4c17c02672ad6a138742300fb9940aaaf","holderRef":"v1:8de16cdc056ec463d396a3320bd6f935513177e0734660ce23e1293a9c8b1282","noFiles":true}}',
+      ],
+    ];
+    for (const [intent, previous, stored] of samples) {
+      const expected = mailboxFactOf(intent, previous);
+      expect(decodeMailboxFact(stored)).toEqual(Option.some(expected));
+      expect(encodeMailboxFact(expected)).toBe(stored);
+    }
   });
 
   test("canonical fact encoding refuses duplicate keys and alternate or extra fields", () => {

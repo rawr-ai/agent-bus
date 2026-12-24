@@ -6,13 +6,12 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
-import type { FlureeConfig } from "@agent-bus/store/contract";
+import { type FlureeConfig, Ledger } from "@agent-bus/store/contract";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { ownershipEra } from "../services/bus/src/service/db/stores/ownership.ts";
 import { initializeInstallation } from "../src/installation.ts";
-import * as Ledger from "../src/Ledger.ts";
 import {
   MAILBOX_BOOTSTRAP_COMPLETE_FILE,
   MAILBOX_BOOTSTRAP_GRANT_FILE,
@@ -120,7 +119,7 @@ const platform = Layer.mergeAll(BunServices.layer, FetchHttpClient.layer);
 const prepareLedger = (config: FlureeConfig) =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const ledger = yield* Ledger.Ledger;
+      const ledger = yield* Ledger;
       return ledger.instance;
     }).pipe(Effect.provide(layerFluree(config)), Effect.provide(platform))
   );

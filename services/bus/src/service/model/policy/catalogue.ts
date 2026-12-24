@@ -28,9 +28,9 @@ import {
 import { type Pin, QueryGateway, type Snapshot } from "@agent-bus/store/contract";
 import { Effect, Option, Schema } from "effect";
 import { withSearchPhase } from "../../../../../../src/fluree-request-summary.ts";
-import { messageIri } from "../../../../../../src/Ledger.ts";
 import { activitiesAt, type Shown } from "./activity-read";
 import { checkoutMatches, isAbsoluteCheckout } from "./checkout";
+import { messageIri } from "./entry-identity.ts";
 import { DAMAGE_MESSAGE, OrientationRecords, scopeIri } from "./orientation-store";
 import {
   assertionAt,

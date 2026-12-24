@@ -1,7 +1,12 @@
 import type { Logged } from "@agent-bus/store/contract";
-import { Schema } from "effect";
-import { messageIri, validEntryId } from "../../../../../../src/Ledger.ts";
-import { mailboxReceiptIri } from "../../../../../../src/mailbox-model.ts";
+import { Context, Schema } from "effect";
+import { messageIri, validEntryId } from "./entry-identity.ts";
+import { mailboxReceiptIri } from "./mailbox-record.ts";
+
+/** Native delivery can reuse verified presence and command responses at a confirmed commit. */
+export const NativePresenceRead = Context.Reference<boolean>("agent-bus/NativePresenceRead", {
+  defaultValue: () => false,
+});
 
 const BUS = "https://rawr.ai/ns/agent-bus#";
 const TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";

@@ -1,8 +1,8 @@
 import { LedgerError, NotJoined, NotOwner, PresenceConflict } from "@agent-bus/protocol/errors";
 import { validSession } from "@agent-bus/protocol/identity";
+import type { Ledger } from "@agent-bus/store/contract";
+import type { MailboxUnresolved } from "@agent-bus/store/mailbox";
 import { Clock, Effect } from "effect";
-import type { Ledger } from "../../../../../../src/Ledger.ts";
-import type { MailboxUnresolved } from "../../../../../../src/mailbox-model.ts";
 import { latestPresences, type Subscriber } from "./subscriptions";
 
 const sessionHelp =

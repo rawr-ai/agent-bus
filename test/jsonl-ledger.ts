@@ -1,38 +1,42 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { type Message, MessageJson } from "@agent-bus/protocol/messages";
-import { type DirectScan, type Logged, type Pin } from "@agent-bus/store/contract";
+import {
+  type Admission,
+  type CommandRead,
+  type DirectScan,
+  type Entry,
+  type EntryRead,
+  Ledger,
+  type Logged,
+  type MailboxReceiptRead,
+  type MailboxWrite,
+  type Pin,
+} from "@agent-bus/store/contract";
+import type {
+  MailboxAck,
+  MailboxStart,
+  MailboxState,
+  MailboxUnresolved,
+  StoredMailboxRecord,
+} from "@agent-bus/store/mailbox";
 import { Effect, FileSystem, Layer, Option, Path, Schema, Semaphore, Stream } from "effect";
 import {
   AddressCommandJson,
   qualifies,
 } from "../services/bus/src/service/model/policy/activity.ts";
-import {
-  type Admission,
-  type CommandRead,
-  type Entry,
-  type EntryRead,
-  Ledger,
-  type MailboxReceiptRead,
-  type MailboxWrite,
-  messageIri,
-} from "../src/Ledger.ts";
+import { messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
 import {
   admitsMailboxStart,
   decodeMailboxFact,
   encodeMailboxFact,
-  type MailboxAck,
   type MailboxRecord,
   MailboxRecord as MailboxRecordSchema,
-  type MailboxStart,
-  type MailboxState,
-  type MailboxUnresolved,
   mailboxFactOf,
   mailboxIntentMatches,
   mailboxIri,
   mailboxRunRef,
-  type StoredMailboxRecord,
   validMailboxFactAt,
-} from "../src/mailbox-model.ts";
+} from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { unavailableQueries } from "./query-observations.ts";
 
 const NEWLINE = 0x0a;

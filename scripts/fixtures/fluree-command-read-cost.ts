@@ -4,7 +4,7 @@ import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { logAt } from "../../services/bus/src/service/model/policy/activity-read.ts";
-import { commandIri } from "../../src/Ledger.ts";
+import { commandIri } from "../../services/bus/src/service/model/policy/entry-identity.ts";
 import { startFileFlureeServer } from "../../test/fluree-file-server.ts";
 
 const commandCount = 5_048;

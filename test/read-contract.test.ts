@@ -8,8 +8,14 @@ import { join } from "node:path";
 import { MIN_READ_RESULT_BYTES } from "@agent-bus/protocol/mailbox";
 import { Message, Presence } from "@agent-bus/protocol/messages";
 import type { WakeCoverage } from "@agent-bus/protocol/wake";
+import { Ledger } from "@agent-bus/store/contract";
+import type { MailboxAck } from "@agent-bus/store/mailbox";
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Result, Stream } from "effect";
 import { TestClock } from "effect/testing";
+import {
+  mailboxServedDigest,
+  mailboxTopicsDigest,
+} from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { runOf } from "../services/bus/src/service/model/policy/subscriptions.ts";
 import {
   type AckInput,
@@ -17,8 +23,6 @@ import {
   makeMailboxReader,
   type ReadOutcome,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import { Ledger } from "../src/Ledger.ts";
-import { type MailboxAck, mailboxServedDigest, mailboxTopicsDigest } from "../src/mailbox-model.ts";
 import { BusFixture } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import {

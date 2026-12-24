@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, MessageJson } from "@agent-bus/protocol/messages";
+import { Ledger } from "@agent-bus/store/contract";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { messageTypes } from "../services/bus/src/service/db/stores/mailbox-projections.ts";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { ownershipEra } from "../services/bus/src/service/db/stores/ownership.ts";
-import { Ledger, messageIri } from "../src/Ledger.ts";
+import { messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
 import { type FileFlureeServer, startFileFlureeServer } from "./fluree-file-server.ts";
 import { flureeBin, insertRaw } from "./fluree-server.ts";
 

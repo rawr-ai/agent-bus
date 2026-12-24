@@ -4,18 +4,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
-import { QueryGateway } from "@agent-bus/store/contract";
+import { Ledger, QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Deferred, Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
+import {
+  encodeMailboxFact,
+  mailboxFactOf,
+  mailboxServedDigest,
+} from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { runOf } from "../services/bus/src/service/model/policy/subscriptions.ts";
 import { scanWake } from "../services/bus/src/service/model/policy/wake-scan.ts";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { servedCarrierBytes } from "../services/bus/src/service/modules/mailbox/model/policy/read-result.ts";
 import { makeRequestSummary } from "../src/fluree-request-summary.ts";
-import { Ledger } from "../src/Ledger.ts";
-import { encodeMailboxFact, mailboxFactOf, mailboxServedDigest } from "../src/mailbox-model.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";

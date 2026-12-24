@@ -5,6 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
+import { Ledger } from "@agent-bus/store/contract";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -16,7 +17,6 @@ import {
   makeMailboxReader,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import type { Holds } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
-import * as Ledger from "../src/Ledger.ts";
 import {
   act,
   activityOf,
@@ -163,7 +163,7 @@ for (const backend of backends) {
             const sent = plain(yield* say(y, [x], "direct and pierced", { pierce: [x] }));
             expect(yield* rung(x, y)).toContain(x);
             expect(yield* activityOf(x, [programme])).toBe("active");
-            const ledger = yield* Ledger.Ledger;
+            const ledger = yield* Ledger;
             const stored = (yield* ledger.read(0)).entries.find(
               ({ message }) => message.id === sent.id
             );
@@ -364,7 +364,7 @@ for (const backend of backends) {
       () =>
         run(
           Effect.gen(function* () {
-            const ledger = yield* Ledger.Ledger;
+            const ledger = yield* Ledger;
             yield* audience;
             const head = yield* end;
             const first = plain(yield* say(y, ["*"], "everyone", { pierce: "all" }));
@@ -609,17 +609,14 @@ describe("reachable inactivity: Codex delivery", () => {
     return { ...codex, holds, deliver };
   });
   /** As `run`, with the ledger file at hand for writing damage into it. */
-  const runOnFile = <A, E>(
-    body: (file: string) => Effect.Effect<A, E, BusFixture | Ledger.Ledger>
-  ) => {
+  const runOnFile = <A, E>(body: (file: string) => Effect.Effect<A, E, BusFixture | Ledger>) => {
     const dir = tempDir();
     const file = `${dir}/ledger.jsonl`;
     return Effect.runPromise(
       Effect.provide(body(file), Layer.mergeAll(busOn(jsonlStore(file)), TestClock.layer()))
     );
   };
-  const run = <A, E>(effect: Effect.Effect<A, E, BusFixture | Ledger.Ledger>) =>
-    runOnFile(() => effect);
+  const run = <A, E>(effect: Effect.Effect<A, E, BusFixture | Ledger>) => runOnFile(() => effect);
 
   test("L. an inactive Codex address gets no nudge and no coverage record; a direct message nudges once", () =>
     run(
@@ -851,7 +848,7 @@ describe("reachable inactivity: Codex delivery", () => {
     runOnFile((file) =>
       Effect.gen(function* () {
         const bus = yield* BusFixture;
-        const ledger = yield* Ledger.Ledger;
+        const ledger = yield* Ledger;
         const codex = yield* setup;
         applied(yield* act(codexAddress, { activity: "inactive", session: thread }));
         yield* takeAll(codexAddress, thread);
@@ -916,7 +913,7 @@ describe("a damaged standing fails the read (jsonl)", () => {
           appendFileSync(file, line);
           const head = await serve.run(end);
           const log = await serve.run(
-            Effect.flip(Effect.flatMap(Ledger.Ledger, (ledger) => ledger.log(head)))
+            Effect.flip(Effect.flatMap(Ledger, (ledger) => ledger.log(head)))
           );
           expect(log.message).toContain("could not be decoded");
           const activity = await serve.run(Effect.flip(act(x, { activity: "inactive" })));
@@ -1175,7 +1172,7 @@ describe("bus_activity over MCP: strict input (jsonl)", () => {
   const overMcp = async (
     check: (tools: {
       readonly call: (args: Record<string, unknown>) => Promise<CallToolResult>;
-      readonly runtime: ManagedRuntime.ManagedRuntime<BusFixture | Ledger.Ledger, unknown>;
+      readonly runtime: ManagedRuntime.ManagedRuntime<BusFixture | Ledger, unknown>;
     }) => Promise<void>
   ) => {
     const dir = tempDir();
@@ -1243,7 +1240,7 @@ describe("bus_activity over MCP: strict input (jsonl)", () => {
           expect(outcome).toBe("refused");
           expect(await runtime.runPromise(end)).toBe(head);
           const command = await runtime.runPromise(
-            Effect.flatMap(Ledger.Ledger, (ledger) => ledger.readCommand(operation))
+            Effect.flatMap(Ledger, (ledger) => ledger.readCommand(operation))
           );
           expect(command.status).toBe("ABSENT");
           // Read back: a mute-only restatement reports the activity, then an activity-only

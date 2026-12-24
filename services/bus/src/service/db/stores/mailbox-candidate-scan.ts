@@ -1,6 +1,6 @@
 import type { LedgerError } from "@agent-bus/protocol/errors";
+import type { MailboxCandidate } from "@agent-bus/store/contract";
 import { Effect } from "effect";
-import type { MailboxCandidate } from "../../../../../../src/Ledger.ts";
 
 type IO<A> = Effect.Effect<A, LedgerError>;
 type TypeRow = readonly [subject: string, t: number, asserted: boolean];

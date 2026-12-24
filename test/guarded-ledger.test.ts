@@ -1,15 +1,16 @@
 import { afterAll, expect, test } from "bun:test";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, Origin } from "@agent-bus/protocol/messages";
+import { Ledger } from "@agent-bus/store/contract";
 import { Cause, Effect, Exit, Fiber, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { makePublicationStore } from "../services/bus/src/service/db/stores/publication.ts";
+import { commandIri, messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
 import {
   type Designation,
   type DesignationScope,
   witnessIri,
 } from "../services/bus/src/service/model/policy/orientation-store.ts";
-import { commandIri, Ledger, messageIri } from "../src/Ledger.ts";
 import { boundary } from "./fluree-boundary.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 

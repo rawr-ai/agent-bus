@@ -129,11 +129,10 @@ const participantSources = [
   "services/bus/src/service/modules/membership/model/policy/orientation.ts",
 ];
 const SOURCES = (() => {
-  const rootFiles = ["Ledger", "client", "bin", "installation-store"].map(
-    (file) => `src/${file}.ts`
-  );
+  const rootFiles = ["client", "bin", "installation-store"].map((file) => `src/${file}.ts`);
   const sources = [
     ...rootFiles,
+    "resources/store/contract.ts",
     "services/bus/src/service/model/policy/query-page.ts",
     "test/query-observations.ts",
     "packages/protocol/src/mcp.ts",

@@ -5,8 +5,8 @@ import {
   timedOut,
   timeLimit,
 } from "@agent-bus/native/contract";
+import type { Ledger } from "@agent-bus/store/contract";
 import { Clock, Duration, Effect } from "effect";
-import { type Ledger, NativePresenceRead } from "../../../../../../../../src/Ledger.ts";
 import {
   FIRST_RETRY,
   LAST_RETRY,
@@ -18,6 +18,7 @@ import {
   UNREAD_WARNING_AGE,
 } from "../../../../../../../../src/timing.ts";
 import type { Ownership } from "../../../../model/policy";
+import { NativePresenceRead } from "../../../../model/policy/native-activity.ts";
 import { runOf, type Subscriber } from "../../../../model/policy/subscriptions";
 import type { Coverage, CoverageSince, NativeDelivery, WakePending } from "./delivery";
 

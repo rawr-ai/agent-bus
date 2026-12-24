@@ -8,7 +8,6 @@ import {
   type RequestSummary,
   withRequestOrigin,
 } from "../../../../src/fluree-request-summary.ts";
-import { Ledger } from "../../../../src/Ledger.ts";
 import { type DeadlineStage, expired } from "../../../../src/mailbox-deadline.ts";
 import { POLL_INTERVAL, RECONNECT_INTERVAL } from "../../../../src/timing.ts";
 import {
@@ -17,6 +16,7 @@ import {
   type FlureeCreation,
   HISTORY_DEADLINE,
   type InstallationStore,
+  Ledger,
   type MailboxStores,
   type Observation,
   type Pin,

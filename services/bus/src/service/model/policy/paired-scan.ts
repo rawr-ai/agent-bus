@@ -1,7 +1,6 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
-import type { Pin, WakeScanHandler } from "@agent-bus/store/contract";
+import type { Ledger, Pin, WakeScanHandler } from "@agent-bus/store/contract";
 import { Effect } from "effect";
-import type { Ledger } from "../../../../../../src/Ledger.ts";
 import { scanWake } from "./wake-scan";
 
 /** Only the paired unrestricted requester can move a long reconciliation beside Fluree. */

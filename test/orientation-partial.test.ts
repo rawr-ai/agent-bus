@@ -6,6 +6,7 @@ import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { orient } from "../services/bus/src/service/model/policy";
 import { canonicalJson } from "../services/bus/src/service/model/policy/canonical.ts";
+import { messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
 import { type BulletinRecord } from "../services/bus/src/service/model/policy/orientation-records.ts";
 import {
   BULLETIN_BODY_BYTES,
@@ -19,7 +20,6 @@ import {
   scopeIri,
   witnessIri,
 } from "../services/bus/src/service/model/policy/orientation-store.ts";
-import { messageIri } from "../src/Ledger.ts";
 import { recordLayer } from "./orientation.ts";
 import { ledgerReads } from "./query-observations.ts";
 

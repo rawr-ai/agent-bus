@@ -7,13 +7,13 @@ import { type PeerEvents, type PeerOptions, servePeer } from "@agent-bus/private
 import { Message, Origin } from "@agent-bus/protocol/messages";
 import { Messages } from "@agent-bus/protocol/participant";
 import { WakeBinding } from "@agent-bus/protocol/wake";
+import { Ledger } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema, Scope } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { type DirectTool, type EventsProgram, type StaticSkill, serveTools } from "mcp-openapi";
 import { hostedTools } from "../scripts/fixtures/hosted-tools.ts";
 import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
-import { Ledger } from "../src/Ledger.ts";
 import {
   authorizationDiagnostics,
   eventsProgram,

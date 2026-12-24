@@ -1,15 +1,8 @@
 import type { AddressPermits } from "@agent-bus/coordination/contract";
 import { LedgerError, NotJoined } from "@agent-bus/protocol/errors";
-import type { Pin } from "@agent-bus/store/contract";
+import type { Ledger, Pin } from "@agent-bus/store/contract";
+import type { MailboxState } from "@agent-bus/store/mailbox";
 import { Effect } from "effect";
-import type { Ledger } from "../../../../../../src/Ledger.ts";
-import {
-  encodeMailboxFact,
-  type MailboxState,
-  mailboxInstallationRef,
-  mailboxPresenceRef,
-  mailboxRunRef,
-} from "../../../../../../src/mailbox-model.ts";
 import {
   hintBasis,
   incompleteMailbox,
@@ -17,6 +10,12 @@ import {
   type MailboxBasis,
   readMailboxSlice,
 } from "./mailbox-read.ts";
+import {
+  encodeMailboxFact,
+  mailboxInstallationRef,
+  mailboxPresenceRef,
+  mailboxRunRef,
+} from "./mailbox-record.ts";
 import type { Ownership } from "./ownership";
 import { runOf, type Subscriber } from "./subscriptions";
 

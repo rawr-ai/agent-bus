@@ -16,7 +16,7 @@ import {
 } from "@agent-bus/protocol/limits";
 import { Message, Origin, Presence } from "@agent-bus/protocol/messages";
 import { Messages } from "@agent-bus/protocol/participant";
-import type { QueryGateway } from "@agent-bus/store/contract";
+import { Ledger, type QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -27,7 +27,6 @@ import { modernRequest } from "../scripts/private-modern-http.ts";
 import { makePublicationStore } from "../services/bus/src/service/db/stores/publication.ts";
 import { messageCarrierBytes } from "../services/bus/src/service/model/policy/message-projection.ts";
 import { servedCarrierBytes } from "../services/bus/src/service/modules/mailbox/model/policy/read-result.ts";
-import { Ledger } from "../src/Ledger.ts";
 import type { PeerActor } from "../src/private-web/identity.ts";
 import { busPeer, peerTools } from "../src/private-web/peer.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";

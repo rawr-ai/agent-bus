@@ -9,21 +9,20 @@ import { validSession } from "@agent-bus/protocol/identity";
 import { READ_ID } from "@agent-bus/protocol/mailbox";
 import { type Message } from "@agent-bus/protocol/messages";
 import type { Pin } from "@agent-bus/store/contract";
+import type { MailboxAck, MailboxFact } from "@agent-bus/store/mailbox";
 import { Duration, Effect, Option, Stream } from "effect";
-import {
-  type MailboxAck,
-  type MailboxFact,
-  mailboxPresenceRef,
-  mailboxRunRef,
-  mailboxServedDigest,
-  mailboxTopicsDigest,
-} from "../../../../../../../../src/mailbox-model.ts";
 import {
   hintBasis,
   incompleteMailbox,
   type MailboxAccess,
   type MailboxBasis,
 } from "../../../../model/policy/mailbox-read.ts";
+import {
+  mailboxPresenceRef,
+  mailboxRunRef,
+  mailboxServedDigest,
+  mailboxTopicsDigest,
+} from "../../../../model/policy/mailbox-record.ts";
 import { latestPresences, runOf, type Subscriber } from "../../../../model/policy/subscriptions";
 import { readAttention } from "./attention";
 import { longestPrefix, type Prefix, servedPrefix } from "./prefix";

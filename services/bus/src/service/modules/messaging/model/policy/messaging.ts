@@ -1,7 +1,7 @@
 import type { AddressPermits } from "@agent-bus/coordination/contract";
 import type { Origin } from "@agent-bus/protocol/messages";
+import type { Ledger } from "@agent-bus/store/contract";
 import type { Effect } from "effect";
-import type { Ledger } from "../../../../../../../../src/Ledger.ts";
 import type { Ownership, StandingPolicy } from "../../../../model/policy";
 import { makeActivity } from "./activity";
 import { makePublish } from "./publish";

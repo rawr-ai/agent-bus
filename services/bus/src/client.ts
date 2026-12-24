@@ -1,8 +1,8 @@
+import { Ledger } from "@agent-bus/store/contract";
 import { sealService } from "@habitat-ai/sdk/service";
 import type { RouterContractClient } from "@orpc/contract";
 import { createRouterClient } from "@orpc/server";
 import { Context as NativeContext, Stream } from "effect";
-import { Ledger } from "../../../src/Ledger.ts";
 import { type Context, definition } from "./service/base";
 import { type Contract, contract } from "./service/contract";
 import { writerStores } from "./service/middleware/stores";

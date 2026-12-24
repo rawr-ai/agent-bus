@@ -11,7 +11,7 @@ import {
   presencesOf,
   type Shown,
 } from "../services/bus/src/service/model/policy/activity-read.ts";
-import { commandIri, messageIri } from "../src/Ledger.ts";
+import { commandIri, messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
 
 const url = "http://peer-batch.invalid";
 const ledger = "fixture:main";

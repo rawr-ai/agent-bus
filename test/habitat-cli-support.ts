@@ -2,8 +2,8 @@ import { expect } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Ledger } from "@agent-bus/store/contract";
 import { Effect } from "effect";
-import type { Ledger } from "../src/Ledger.ts";
 
 /** Run the participant commands in fresh processes with only the fixture writer available. */
 export function cliProof(url: URL, ledger: Ledger["Service"]) {

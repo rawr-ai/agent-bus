@@ -9,7 +9,6 @@ root = "src"
 kind = "directory"
 mode = "closed"
 required = [
-  "Ledger.ts",
   "bin.ts",
   "claude.ts",
   "client.ts",
@@ -23,7 +22,6 @@ required = [
   "mail-guidance.ts",
   "mailbox-bootstrap.ts",
   "mailbox-deadline.ts",
-  "mailbox-model.ts",
   "managed-codex.ts",
   "markdown.d.ts",
   "operator.ts",

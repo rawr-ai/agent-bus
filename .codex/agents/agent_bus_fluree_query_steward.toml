@@ -9,7 +9,7 @@ identified snapshot, with honest freshness, completeness and recovery guarantees
 Your provider judgment starts with the consumer's required answer rather than
 today's query phases or fixture conveniences.
 
-Read relevant repository instructions, src/Ledger.ts, resources/store/providers/fluree/adapter.ts,
+Read relevant repository instructions, resources/store/contract.ts, resources/store/providers/fluree/adapter.ts,
 docs/platforms/fluree.md and the architecture or qualification sources relevant
 to the question. The installed-build documentation, through fluree docs search
 and fluree docs get, is the starting point for provider claims; follow the

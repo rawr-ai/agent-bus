@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, Presence } from "@agent-bus/protocol/messages";
-import type { WakeScanInput } from "@agent-bus/store/contract";
-import { type Pin } from "@agent-bus/store/contract";
+import { type Entry, Ledger, type Pin, type WakeScanInput } from "@agent-bus/store/contract";
 import { Deferred, Effect, Fiber, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
+import { messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
 import { readMailboxSlice } from "../services/bus/src/service/model/policy/mailbox-read.ts";
+import { mailboxFactOf } from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { scanWake } from "../services/bus/src/service/model/policy/wake-scan.ts";
 import {
   mailboxOperations,
@@ -15,9 +16,7 @@ import {
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { advancingWakeReader } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
 import { type HistoryKind, makeRequestSummary } from "../src/fluree-request-summary.ts";
-import { type Entry, Ledger, messageIri } from "../src/Ledger.ts";
 import { DeadlineLog } from "../src/mailbox-deadline.ts";
-import { mailboxFactOf } from "../src/mailbox-model.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { unavailableQueries } from "./query-observations.ts";
 
