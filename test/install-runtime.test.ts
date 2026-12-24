@@ -24,7 +24,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { releaseLauncher, removeOwned } from "../scripts/release.ts";
+import { releaseLauncher, removeOwned, sourceEntry } from "../scripts/release.ts";
 import { fakeRelease, mutate, replaceSealed, reseal } from "./release-fixture.ts";
 
 const installer = resolve(import.meta.dir, "../scripts/install-launch-agents.sh");
@@ -88,15 +88,19 @@ async function fixture() {
   const launcher = join(home, ".local/bin/agent-bus");
   const label = "test.agent-bus.runtime";
   const toolLog = join(root, "tool-calls");
-  for (const dir of [tools, join(repo, "src"), join(home, ".bun/bin"), agents, bus])
+  for (const dir of [tools, join(repo, "apps/agent-bus/src"), join(home, ".bun/bin"), agents, bus])
     await mkdir(dir, { recursive: true });
   await mkdir(join(home, ".local/bin"), { recursive: true });
   await writeFile(toolLog, "");
   await writeFile(
     join(repo, "package.json"),
-    JSON.stringify({ engines: { bun: Bun.version }, packageManager: `bun@${Bun.version}` })
+    JSON.stringify({
+      bin: { "agent-bus": "./apps/agent-bus/src/bin.ts" },
+      engines: { bun: Bun.version },
+      packageManager: `bun@${Bun.version}`,
+    })
   );
-  const entry = join(repo, "src/bin.ts");
+  const entry = join(repo, "apps/agent-bus/src/bin.ts");
   await writeFile(
     entry,
     `if (process.argv[2] === "verify-serve-binding") console.log("serve-binding-v1");
@@ -208,7 +212,7 @@ async function snapshot(root: string): Promise<unknown[]> {
 test("runtime-only adopts the old source link without touching source, credentials or other jobs", async () => {
   const f = await fixture();
   try {
-    await symlink(f.entry, f.launcher);
+    await symlink(join(f.repo, "src/bin.ts"), f.launcher);
     const sourceBefore = await snapshot(f.repo);
     const stateBefore = await snapshot(f.bus);
     const otherJobsBefore = await Promise.all(
@@ -231,6 +235,67 @@ test("runtime-only adopts the old source link without touching source, credentia
     expect(calls[1]).toMatch(new RegExp(`^launchctl print gui/\\d+/${f.label}$`));
     expect(calls[2]).toBe(`launchctl bootstrap gui/${process.getuid?.()} ${f.plist}`);
     expect(calls[3]).toBe("curl -fsS http://127.0.0.1:47891/health");
+  } finally {
+    await f.dispose();
+  }
+});
+
+test(
+  "runtime-only follows the same checkout across entry changes in either direction",
+  async () => {
+    const f = await fixture();
+    try {
+      const old = join(f.repo, "src/bin.ts");
+      await mkdir(join(f.repo, "src"));
+      const manifest = join(f.repo, "package.json");
+      const current = await readFile(manifest, "utf8");
+      let previous = f.entry;
+      for (const entry of [old, f.entry, old]) {
+        renameSync(previous, entry);
+        await writeFile(manifest, entry === old ? current.replace("apps/agent-bus/", "") : current);
+        expect(join(f.repo, sourceEntry(f.repo))).toBe(entry);
+        expect(await f.install()).toMatchObject({ exitCode: 0, stderr: "" });
+        expect(await readFile(f.launcher, "utf8")).toContain(quote(entry));
+        const probe = await command(
+          [f.launcher, "--help"],
+          { HOME: f.home, PATH: "/usr/bin:/bin" },
+          f.bus
+        );
+        expect(probe.exitCode).toBe(0);
+        expect(JSON.parse(probe.stdout)).toEqual({ runtime: "A", args: ["--help"], dotenv: null });
+        previous = entry;
+      }
+      const release = await f.release("1.0.0-aaaaaaaaaaaa");
+      expect(await f.install(["--release", release.dir, "--expect", release.digest])).toMatchObject(
+        { exitCode: 0 }
+      );
+      expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(release.dir));
+    } finally {
+      await f.dispose();
+    }
+  },
+  RELEASE_TEST_TIMEOUT_MS
+);
+
+test("installer and builder refuse ambiguous or undeclared source before activation", async () => {
+  const f = await fixture();
+  try {
+    const old = join(f.repo, "src/bin.ts");
+    await mkdir(join(f.repo, "src"));
+    cpSync(f.entry, old);
+    for (const [missing, reason] of [
+      [undefined, "ambiguous source entry"],
+      [f.entry, "Source entry disagrees with the agent-bus package bin"],
+      [old, "expected a regular source entry"],
+    ] as const) {
+      if (missing) await rm(missing);
+      const before = await snapshot(f.root);
+      expect(() => sourceEntry(f.repo)).toThrow("matching agent-bus source entry");
+      const result = await f.install();
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr).toContain(reason);
+      expect(await snapshot(f.root)).toEqual(before);
+    }
   } finally {
     await f.dispose();
   }
@@ -969,6 +1034,7 @@ for (const kind of [
   "changed-managed",
   "foreign-link",
   "broken-link",
+  "other-checkout",
   "directory",
 ]) {
   test(`refuses ${kind} launcher before any write or service operation`, async () => {
@@ -987,6 +1053,8 @@ for (const kind of [
       }
       if (kind === "foreign-link") await symlink(join(f.bus, "config.json"), f.launcher);
       if (kind === "broken-link") await symlink(join(f.root, "missing"), f.launcher);
+      if (kind === "other-checkout")
+        await symlink(join(f.root, "other/apps/agent-bus/src/bin.ts"), f.launcher);
       if (kind === "directory") await mkdir(f.launcher);
       const before = await snapshot(f.root);
       const result = await f.install();

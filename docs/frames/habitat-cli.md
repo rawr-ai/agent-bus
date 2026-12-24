@@ -7,7 +7,7 @@ writer selection and latency-sensitive hooks in place.
 ## Decision
 
 Keep the Effect CLI parser and the single Bun process owner in
-[bin.ts](../../src/bin.ts). Help and parsing finish before any command
+[bin.ts](../../apps/agent-bus/src/bin.ts). Help and parsing finish before any command
 starts an application. The four participant commands load the
 [client profile](../../apps/agent-bus/runtime/profiles/client.ts).
 The profile supplies one loopback resource. A separate import handles

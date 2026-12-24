@@ -407,11 +407,11 @@ binding or regenerate the identity of an established installation.
 4. **Bind the independently approved installation and store, then activate:**
 
    ```sh
-   "$approved_bun" --no-env-file --config=/dev/null src/bin.ts bind-existing-ledger \
+   "$approved_bun" --no-env-file --config=/dev/null apps/agent-bus/src/bin.ts bind-existing-ledger \
      --expected-installation "$approved_installation" \
      --expected-incarnation "$approved_incarnation" \
      --expected-head "$approved_head" --expected-commit "$approved_cid"
-   "$approved_bun" --no-env-file --config=/dev/null src/bin.ts verify-serve-binding
+   "$approved_bun" --no-env-file --config=/dev/null apps/agent-bus/src/bin.ts verify-serve-binding
    ./scripts/install-launch-agents.sh --runtime-only --bun "$approved_bun"
    ```
 

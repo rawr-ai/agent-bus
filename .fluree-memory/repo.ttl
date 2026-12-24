@@ -145,7 +145,7 @@ mem:constraint-01m5xn3cfyazcft2fzpm61vfvp a mem:Constraint ;
     mem:createdAt "2026-10-27T03:05:13.982763Z"^^xsd:dateTime .
 
 mem:constraint-01m5xpmd26mdncn7hmmkp0b53j a mem:Constraint ;
-    mem:content "Never edit, branch or switch the primary agent-bus checkout: it stays clean and detached at the exact reviewed deployed commit, leaving main free for Graphite. The LaunchAgent's serve runs src/bin.ts from it, and every Claude session's wake hook runs it through the installer's managed launcher, so a half-edited or switched tree breaks serve at its next restart and the hooks at their next run. Develop in a worktree; the primary moves only when a reviewed deploy activates a new commit." ;
+    mem:content "Never edit, branch or switch the primary agent-bus checkout: it stays clean and detached at the exact reviewed deployed commit, leaving main free for Graphite. A source binding runs serve and Claude wake hooks from that checkout through the managed launcher. A release binding uses the immutable package and retains the checkout for recovery. Develop in a worktree; the primary moves only when a reviewed deploy activates a new commit." ;
     mem:tag "hooks" ;
     mem:tag "operations" ;
     mem:tag "serve" ;
@@ -155,7 +155,7 @@ mem:constraint-01m5xpmd26mdncn7hmmkp0b53j a mem:Constraint ;
     mem:artifactRef "AGENTS.md" ;
     mem:artifactRef "docs/runbooks/deploy.md" ;
     mem:artifactRef "docs/runbooks/install.md" ;
-    mem:artifactRef "src/bin.ts" ;
+    mem:artifactRef "apps/agent-bus/src/bin.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-27T03:32:00.198214Z"^^xsd:dateTime ;
     mem:updatedAt "2026-11-03T02:35:11.670017+00:00"^^xsd:dateTime ;
@@ -198,7 +198,7 @@ mem:constraint-01m5xxtabswcyy08b31skk6s4z a mem:Constraint ;
     mem:rationale "Codex's requires_mcp_tool_approval requires approval when destructiveHint is true, or when a tool isn't read-only and destructiveHint or openWorldHint is unset or true; only policy never with full disk write access, or a server approval mode of approve, skips that. Found live when a read-only-sandbox thread ran its nudge and bus_read was refused; the Stop hook masked it by delivering at turn end." .
 
 mem:constraint-01m5zvh3rypm1qrxpmr95bc8y8 a mem:Constraint ;
-    mem:content "src/bin.ts's shebang must keep bun's --no-env-file (#!/usr/bin/env -S bun --no-env-file): the Claude wake hook runs in the session's project directory, and bun otherwise loads that project's .env, which can set AGENT_BUS_PORT or other variables and point the hook at the wrong bus." ;
+    mem:content "The apps/agent-bus/src/bin.ts shebang must keep bun's --no-env-file (#!/usr/bin/env -S bun --no-env-file): the Claude wake hook runs in the session's project directory, and bun otherwise loads that project's .env, which can set AGENT_BUS_PORT or other variables and point the hook at the wrong bus." ;
     mem:tag "bun" ;
     mem:tag "claude" ;
     mem:tag "env" ;
@@ -206,7 +206,7 @@ mem:constraint-01m5zvh3rypm1qrxpmr95bc8y8 a mem:Constraint ;
     mem:scope mem:repo ;
     mem:severity "must" ;
     mem:artifactRef "docs/frames/finish-swap.md" ;
-    mem:artifactRef "src/bin.ts" ;
+    mem:artifactRef "apps/agent-bus/src/bin.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-27T23:36:04.126583Z"^^xsd:dateTime .
 
@@ -310,7 +310,7 @@ mem:decision-01m5y0xfhgx4cre4rg53xnyzwh a mem:Decision ;
     mem:scope mem:repo ;
     mem:artifactRef "resources/store/providers/fluree/adapter.ts" ;
     mem:artifactRef "src/Query.ts" ;
-    mem:artifactRef "src/bin.ts" ;
+    mem:artifactRef "apps/agent-bus/src/bin.ts" ;
     mem:artifactRef "test/fluree-server.ts" ;
     mem:artifactRef "test/jsonl-ledger.ts" ;
     mem:branch "main" ;
@@ -341,7 +341,7 @@ mem:decision-01m5y0xfnyv3fhekaj29gcg196 a mem:Decision ;
     mem:tag "wake" ;
     mem:scope mem:repo ;
     mem:artifactRef "docs/frames/simplification-pass.md" ;
-    mem:artifactRef "src/bin.ts" ;
+    mem:artifactRef "apps/agent-bus/src/bin.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-27T06:31:43.550044Z"^^xsd:dateTime ;
     mem:updatedAt "2026-10-27T23:36:04.033848Z"^^xsd:dateTime ;
@@ -349,7 +349,7 @@ mem:decision-01m5y0xfnyv3fhekaj29gcg196 a mem:Decision ;
     mem:alternatives "deleting the command at once (recorded failures until each app-server restarts),two deploys with the no-op first (guards only against one recorded failure),keeping the hook (message text in the turn and an extra empty turn)" .
 
 mem:decision-01m5zvh3qar2276yby9g3xqbmd a mem:Decision ;
-    mem:content "The Claude Code plugin's hook runs the deployed checkout through the installer's managed launcher (`agent-bus claude-wake`), not through ${CLAUDE_PLUGIN_ROOT}: claude plugin install from a local-directory marketplace copies the plugin into Claude Code's per-version plugin cache, so a path inside the plugin root is a stale copy. The launcher is a regular file the installer writes, binding the exact pinned Bun and the canonical checkout's src/bin.ts, and the installer checks it runs with a launchd-style PATH from /." ;
+    mem:content "The Claude Code plugin's hook runs the selected installation through the installer's managed launcher (`agent-bus claude-wake`), not through ${CLAUDE_PLUGIN_ROOT}: claude plugin install from a local-directory marketplace copies the plugin into Claude Code's per-version plugin cache, so a path inside the plugin root is a stale copy. The launcher is a regular file the installer writes, binding the exact pinned Bun and the CLI of the selected source checkout or sealed release." ;
     mem:tag "claude" ;
     mem:tag "deploy" ;
     mem:tag "hooks" ;
@@ -443,7 +443,7 @@ mem:fact-01m5y0xfrbrcwbym2ws681paww a mem:Fact ;
     mem:tag "hooks" ;
     mem:scope mem:repo ;
     mem:artifactRef "docs/platforms/codex.md" ;
-    mem:artifactRef "src/bin.ts" ;
+    mem:artifactRef "apps/agent-bus/src/bin.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-27T06:31:43.627731Z"^^xsd:dateTime ;
     mem:updatedAt "2026-10-29T01:15:03.351151Z"^^xsd:dateTime .

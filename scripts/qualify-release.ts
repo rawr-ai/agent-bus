@@ -55,6 +55,7 @@ import {
   releaseLauncher,
   removeOwned,
   sha256,
+  sourceEntry,
   verify,
 } from "./release.ts";
 import { authoredSkill, verifySkillWire } from "./skill-wire.ts";
@@ -160,7 +161,7 @@ try {
   const marker = `agent-bus-qualify-${crypto.randomUUID()}`;
   markInstalled(join(clone, "services/bus/node_modules/sparqljs/sparql.js"), marker);
   const probe = join(root, "clone-bundle.js");
-  bundle({ src: clone, entry: "src/bin.ts", outfile: probe, bun });
+  bundle({ src: clone, entry: sourceEntry(clone), outfile: probe, bun });
   check("patchedCloneBundleCarriesMarker", readFileSync(probe, "utf8").includes(marker));
   const a = build({ repo: clone, commit, bun, out: join(root, "out-a") });
   check(

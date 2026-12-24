@@ -16,7 +16,12 @@ const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
 
 const cli = (dir: string, ...args: string[]) => {
   const result = Bun.spawnSync(
-    [process.execPath, "--no-env-file", join(import.meta.dir, "../src/bin.ts"), ...args],
+    [
+      process.execPath,
+      "--no-env-file",
+      join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
+      ...args,
+    ],
     { env: { ...process.env, AGENT_BUS_DIR: dir, AGENT_BUS_PORT: "9" }, timeout: 5_000 }
   );
   return {
@@ -28,7 +33,12 @@ const cli = (dir: string, ...args: string[]) => {
 
 const serve = async (dir: string) => {
   const supervisor = spawnSupervised(
-    [process.execPath, "--no-env-file", join(import.meta.dir, "../src/bin.ts"), "serve"],
+    [
+      process.execPath,
+      "--no-env-file",
+      join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
+      "serve",
+    ],
     { env: { ...process.env, AGENT_BUS_DIR: dir, AGENT_BUS_PORT: "9" }, stderr: "pipe" }
   );
   let timer: ReturnType<typeof setTimeout> | undefined;

@@ -63,7 +63,7 @@ const cli = release
       process.execPath,
       "--no-env-file",
       "--config=/dev/null",
-      resolve(import.meta.dir, "../src/bin.ts"),
+      resolve(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
     ];
 const reader = "fixture/mailbox-restart-reader";
 const author = "fixture/mailbox-restart-sender";

@@ -3989,7 +3989,7 @@ describe("one session per address", () => {
     const cli = Bun.spawnSync(
       [
         process.execPath,
-        join(import.meta.dir, "../src/bin.ts"),
+        join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
         "join",
         "--address",
         "claude/a",
@@ -4006,7 +4006,7 @@ describe("one session per address", () => {
 
   const serve = async (dir: string) => {
     const supervisor = spawnSupervised(
-      [process.execPath, join(import.meta.dir, "../src/bin.ts"), "serve"],
+      [process.execPath, join(import.meta.dir, "../apps/agent-bus/src/bin.ts"), "serve"],
       {
         env: { ...process.env, AGENT_BUS_PORT: "9", AGENT_BUS_DIR: dir },
         stderr: "pipe",
@@ -5310,7 +5310,7 @@ describe("mcp over http", () => {
               [
                 process.execPath,
                 "--no-env-file",
-                join(import.meta.dir, "../src/bin.ts"),
+                join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
                 "compact-context",
                 "--runtime",
                 "codex",
@@ -5413,7 +5413,10 @@ describe("mcp over http", () => {
     mkdirSync(join(home, ".bun", "bin"), { recursive: true });
     symlinkSync(process.execPath, join(home, ".bun", "bin", "bun"));
     mkdirSync(join(home, ".local", "bin"), { recursive: true });
-    symlinkSync(join(import.meta.dir, "../src/bin.ts"), join(home, ".local", "bin", "agent-bus"));
+    symlinkSync(
+      join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
+      join(home, ".local", "bin", "agent-bus")
+    );
     const decoys = join(home, "decoys");
     mkdirSync(decoys);
     for (const name of ["bun", "agent-bus"]) {
@@ -5466,7 +5469,7 @@ describe("mcp over http", () => {
         const child = Bun.spawn(
           [
             process.execPath,
-            join(import.meta.dir, "../src/bin.ts"),
+            join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
             "join",
             "--address",
             "other/cli",
@@ -5532,7 +5535,7 @@ describe("mcp over http", () => {
         const child = Bun.spawn(
           [
             process.execPath,
-            join(import.meta.dir, "../src/bin.ts"),
+            join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
             "join",
             "--address",
             "other/associated-cli",
@@ -5601,7 +5604,7 @@ describe("mcp over http", () => {
         const child = Bun.spawn(
           [
             process.execPath,
-            join(import.meta.dir, "../src/bin.ts"),
+            join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
             "join",
             "--address",
             address,
@@ -5655,7 +5658,7 @@ describe("mcp over http", () => {
         const child = Bun.spawn(
           [
             process.execPath,
-            join(import.meta.dir, "../src/bin.ts"),
+            join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
             "join",
             "--address",
             address,
@@ -5693,7 +5696,7 @@ describe("mcp over http", () => {
     const cli = (...args: Array<string>) =>
       Effect.promise(async () => {
         const child = Bun.spawn(
-          [process.execPath, join(import.meta.dir, "../src/bin.ts"), ...args],
+          [process.execPath, join(import.meta.dir, "../apps/agent-bus/src/bin.ts"), ...args],
           {
             timeout: 20_000,
             stdin: "ignore",
@@ -5743,7 +5746,7 @@ describe("mcp over http", () => {
     const hook = (session: string, source?: string) =>
       Effect.promise(async () => {
         const child = Bun.spawn(
-          [process.execPath, join(import.meta.dir, "../src/bin.ts"), "claude-wake"],
+          [process.execPath, join(import.meta.dir, "../apps/agent-bus/src/bin.ts"), "claude-wake"],
           {
             stdin: new Blob([
               JSON.stringify({

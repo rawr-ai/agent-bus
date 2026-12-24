@@ -51,8 +51,7 @@ export default [
     /(?:\.\.\/){3}plugin\/skills\/agent-bus\/(?:SKILL|references\/[a-z-]+)\.md/
   ),
 
-  // Retire these exact links as BUS-78 moves the executable, peer and viewer.
-  boundaries(["src/bin.ts"], /@agent-bus\/app\/(?:cli|serve|hooks)/),
+  // Retire these exact links as BUS-78 moves the peer and viewer.
   boundaries(["src/private-web/{main,service}.ts"], /@agent-bus\/private-peer\/server/),
   boundaries(
     ["apps/private-peer/src/host.ts"],

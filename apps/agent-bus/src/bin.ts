@@ -1,5 +1,4 @@
 #!/usr/bin/env -S bun --no-env-file
-import type { Commands, OperatorCommands } from "@agent-bus/app/cli";
 import { defaultCodex } from "@agent-bus/native/providers/codex/helper";
 import { defined } from "@agent-bus/protocol/commands";
 import { Runtime } from "@agent-bus/protocol/identity";
@@ -8,20 +7,21 @@ import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { Console, Effect, Layer, Logger, Option } from "effect";
 import { Command, Flag } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
+import type { Commands, OperatorCommands } from "../cli";
 
 const port = Number(process.env.AGENT_BUS_PORT ?? 8096);
 const endpoint = `http://127.0.0.1:${port}/mcp`;
 
 // Load a process only after its command parses. Hooks stay on their latency-sensitive path.
-const writer = Effect.promise(() => import("@agent-bus/app/serve"));
+const writer = Effect.promise(() => import("./serve"));
 const operator = <K extends keyof OperatorCommands>(command: K, input: OperatorCommands[K]) =>
   Effect.flatMap(
-    Effect.promise(() => import("@agent-bus/app/cli")),
+    Effect.promise(() => import("../cli")),
     (app) => app.runInstallation(command, input)
   );
 const participant = <K extends keyof Commands>(command: K, input: Commands[K]) =>
   Effect.flatMap(
-    Effect.promise(() => import("@agent-bus/app/cli")),
+    Effect.promise(() => import("../cli")),
     (app) => app.run(port, command, input)
   );
 
@@ -251,7 +251,7 @@ const claudeWakeHook = Command.make("claude-wake", {}, () =>
     const input = yield* Effect.tryPromise(() => Bun.stdin.text()).pipe(
       Effect.orElseSucceed(() => "")
     );
-    const { wake } = yield* Effect.promise(() => import("@agent-bus/app/hooks"));
+    const { wake } = yield* Effect.promise(() => import("./hooks"));
     const nudge = yield* wake(port, input);
     if (Option.isNone(nudge)) return;
     // An asyncRewake hook that exits 2 wakes the session, which is shown its stderr.
@@ -269,7 +269,7 @@ const compactContext = Command.make(
   { runtime: Flag.Literals("runtime", ["claude", "codex"]) },
   ({ runtime }) =>
     Effect.gen(function* () {
-      const { compact } = yield* Effect.promise(() => import("@agent-bus/app/hooks"));
+      const { compact } = yield* Effect.promise(() => import("./hooks"));
       const context = yield* compact(port, runtime, () => Bun.stdin.stream());
       if (Option.isSome(context)) yield* Console.log(context.value);
     })

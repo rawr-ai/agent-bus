@@ -9,7 +9,6 @@ root = "src"
 kind = "directory"
 mode = "closed"
 required = [
-  "bin.ts",
   "private-web",
 ]
 allowed = []

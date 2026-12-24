@@ -55,7 +55,7 @@ test("CLI requires both target flags for a grant while preserving targetless ini
         [
           process.execPath,
           "--no-env-file",
-          join(import.meta.dir, "../src/bin.ts"),
+          join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
           "initialize-installation",
           ...args,
         ],

@@ -27,7 +27,11 @@ import { childrenOf, ownership } from "./processes.ts";
 import { createFixtureLedger, fixtureAttach } from "./serve-binding-fixture.ts";
 import { KILL_AFTER_MS, spawnSupervised } from "./supervised.ts";
 
-const cli = [process.execPath, "--no-env-file", join(import.meta.dir, "../src/bin.ts")];
+const cli = [
+  process.execPath,
+  "--no-env-file",
+  join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
+];
 
 async function start(
   env: Record<string, string> & { HOME: string },

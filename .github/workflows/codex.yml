@@ -7,7 +7,6 @@ on:
       - runtime/codex/**
       - scripts/fixtures/qualify-codex-queue.ts
       - scripts/fixtures/qualify-codex-handback.ts
-      - src/bin.ts
       - packages/protocol/**
       - plugin/skills/agent-bus/**
       - apps/agent-bus/**

@@ -383,7 +383,7 @@ test("one public orientation composes selected context, guidance and explicit as
     const cli = Bun.spawn(
       [
         process.execPath,
-        join(import.meta.dir, "../src/bin.ts"),
+        join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
         "orient",
         "--directory",
         "project",
