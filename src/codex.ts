@@ -12,7 +12,7 @@ import {
   type Scope,
   Stream,
 } from "effect";
-import { Bus, type Coverage, cover, type WakePending } from "./Bus.ts";
+import { Bus, type Coverage, type CoverageSince, type WakePending } from "./Bus.ts";
 import type { Subscriber } from "./domain.ts";
 import { RequestOrigin } from "./fluree-request-summary.ts";
 import { Ledger, NativePresenceRead } from "./Ledger.ts";
@@ -855,7 +855,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
             );
           }
         });
-      const post = (found: WakePending) =>
+      const post = (found: WakePending, coverageSince: CoverageSince) =>
         Effect.gen(function* () {
           const { subscriber } = found;
           attempted = subscriber;
@@ -865,7 +865,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           if ((joined()?.until ?? 0) > now) return undefined;
           const retry = current()?.queued;
           const covered = retry ?? current()?.covered;
-          const { news, coverage } = cover(covered?.coverage, found);
+          const { news, coverage } = coverageSince(covered?.coverage);
           const again = covered !== undefined && !news;
           const early =
             again && now < covered.at + Duration.toMillis(reconcileDelay(covered.reconciles));

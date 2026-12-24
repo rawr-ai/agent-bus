@@ -1,4 +1,4 @@
-import { Effect, Option, Stream } from "effect";
+import { Duration, Effect, Option, Stream } from "effect";
 import {
   InvalidQuery,
   LedgerError,
@@ -389,7 +389,7 @@ export const makeMailboxReader = ({
       Stream.runHead
     );
     if (timeoutSeconds === undefined) return Option.getOrElse(yield* arrival, () => ready);
-    const arrived = yield* Effect.timeoutOption(arrival, `${timeoutSeconds} seconds`);
+    const arrived = yield* Effect.timeoutOption(arrival, Duration.seconds(timeoutSeconds));
     // Expiry interrupts the read. Once its write was attempted, an empty result would hide
     // a possible commit. Return the same recovery id as an unconfirmed acknowledgement.
     if (Option.isNone(arrived) && acknowledging !== undefined)

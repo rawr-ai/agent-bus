@@ -274,7 +274,7 @@ const bindingOnly = async (fixture: Awaited<ReturnType<typeof open>>) => {
     layerBus("fixture-installation").pipe(Layer.provide(services))
   );
   cleanups.push(() => runtime.dispose());
-  const bus = await runtime.runPromise(Bus.Bus);
+  const bus = await runtime.runPromise(BusFixture);
   return {
     check: (expectedBinding: (typeof WakeBindingCheck.Type)["binding"], owner = session) =>
       runtime.runPromise(bus.checkWakeBinding({ address, session: owner, expectedBinding })),

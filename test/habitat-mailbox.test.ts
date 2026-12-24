@@ -62,6 +62,7 @@ type Scenario =
   | "participant"
   | "membership"
   | "messaging"
+  | "observation"
   | "position";
 
 async function fixture(scenario?: Scenario) {
@@ -144,6 +145,7 @@ async function fixture(scenario?: Scenario) {
           Effect.gen(function* () {
             const origin = yield* RequestOrigin;
             if (origin === "bus_wake") return ledger.changes;
+            if (origin === "bus_observe_wake") return Stream.fromEffect(Deferred.await(release));
             if (origin === "bus_wait") {
               return Stream.never.pipe(
                 Stream.onStart(Deferred.succeed(waiting, undefined)),
@@ -175,6 +177,8 @@ async function fixture(scenario?: Scenario) {
         mailboxAt: (address, cut) =>
           Effect.gen(function* () {
             const state = yield* ledger.mailboxAt(address, cut);
+            if (scenario === "observation" && (yield* RequestOrigin) === "bus_observe_wake")
+              yield* Deferred.succeed(waiting, undefined);
             if (
               address === inbox &&
               (yield* RequestOrigin) === "codex_delivery" &&
@@ -241,6 +245,57 @@ async function fixture(scenario?: Scenario) {
             status: "FOUND",
             position: joined.cursor,
           });
+          return;
+        }
+        if (scenario === "observation") {
+          const holder = { address: inbox, session: sessionFor(inbox) };
+          const join = { ...holder, runtime: "claude", cwd: "/repo" } as const;
+          yield* owner.membership.join(join);
+          yield* owner.membership.join({
+            address: sender,
+            session: sessionFor(sender),
+            runtime: "other",
+            cwd: "/repo",
+          });
+          const { wake } = clients.bus.withInvocation({ invocation: { actor: "interactive" } });
+          // After the initial snapshot takes the address permit, replay starts a different
+          // run for the same session. Only then let the wait see a change.
+          const pending = yield* wake
+            .observeWake({ ...holder, timeoutSeconds: 30 })
+            .pipe(Effect.flip, Effect.forkChild);
+          yield* Deferred.await(waiting);
+          const replay = yield* owner.membership.join({ ...join, replay: true });
+          const sent = yield* owner.messaging.publish({
+            from: sender,
+            session: sessionFor(sender),
+            to: [inbox],
+            body: "after replay",
+          });
+          if (!sent.id) throw new Error("Missing publish id");
+          const head = yield* ledger.end;
+          yield* Deferred.succeed(release, undefined);
+          expect(yield* Fiber.join(pending)).toMatchObject({
+            code: "INVALID_QUERY",
+            message: expect.stringContaining("binding is stale"),
+          });
+          const captured = yield* wake.observeWake(holder);
+          if (!captured.nextCoverage) throw new Error("Missing wake coverage");
+          expect(captured).toMatchObject({
+            ready: true,
+            news: true,
+            nextCoverage: { cursor: replay.cursor, rung: [sent.id] },
+          });
+          const check = { ...holder, expectedBinding: captured.binding };
+          expect((yield* wake.checkWakeBinding(check)).binding).toEqual(captured.binding);
+          expect(
+            yield* wake.observeWake({ ...check, previousCoverage: captured.nextCoverage })
+          ).toMatchObject({ ready: true, news: false });
+          // Caller-retained coverage cannot consume Claude's wake or the owner's unread mail.
+          expect((yield* owner.wake.wake({ session: holder.session })).addresses).toEqual([inbox]);
+          expect((yield* owner.mailbox.read({ ...holder, peek: true })).messages).toMatchObject([
+            { id: sent.id },
+          ]);
+          expect(yield* ledger.end).toBe(head);
           return;
         }
         if (scenario === "membership") {
@@ -754,6 +809,11 @@ async function exercise(scenario?: Scenario) {
 
 test("Habitat wake observation reconfirms the owner's empty scan before reporting no mail", async () => {
   const { events } = await exercise("position");
+  expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
+}, 30_000);
+
+test("Habitat fences wake waits across replay and keeps observation separate from Claude wakes", async () => {
+  const { events } = await exercise("observation");
   expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
 }, 30_000);
 

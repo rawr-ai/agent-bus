@@ -5,9 +5,11 @@ import {
   makeMailboxAccess,
   makeOwnership,
   makeStanding,
+  makeWakeAccess,
 } from "../services/bus/src/service/model/policy/index.ts";
 import { makeMembership } from "../services/bus/src/service/modules/membership/model/policy/index.ts";
 import { makeMessaging } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
+import { makeWakeObserver } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
 import { Bus, makeBus, originFor } from "../src/Bus.ts";
 import { Ledger } from "../src/Ledger.ts";
 import { MAX_STORED_ENTRY_BYTES } from "../src/message-carrier.ts";
@@ -21,6 +23,7 @@ export class BusFixture extends Context.Service<
   Bus["Service"] &
     ReturnType<typeof makeMembership> &
     ReturnType<typeof makeMessaging> &
+    ReturnType<typeof makeWakeObserver> &
     Pick<ReturnType<typeof makeMailboxAccess>, "mailbox">
 >()("agent-bus/test/BusFixture") {}
 
@@ -38,7 +41,9 @@ export const layerBus = (
       const standing = makeStanding(ledger, gateway);
       const locateOrigin = (cwd: string | undefined) => originFor(cwd, hostOf);
       const { mailbox, delivery } = makeMailboxAccess(ownership, ledger, permits);
-      const bus = makeBus(ownership, standing, ledger, permits, delivery);
+      const wake = makeWakeAccess(ownership, standing, ledger, permits, delivery);
+      const observer = makeWakeObserver(wake);
+      const bus = makeBus(ownership, wake, ledger, permits, delivery);
       const membership = makeMembership(ownership, ledger, permits, locateOrigin);
       const messaging = makeMessaging(
         ownership,
@@ -49,7 +54,7 @@ export const layerBus = (
         storedEntryBytes
       );
       return Context.make(Bus, bus).pipe(
-        Context.add(BusFixture, { ...bus, ...membership, ...messaging, mailbox })
+        Context.add(BusFixture, { ...bus, ...observer, ...membership, ...messaging, mailbox })
       );
     })
   );

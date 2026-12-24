@@ -1,17 +1,13 @@
 import { hostname } from "node:os";
 import type { AddressPermits } from "@agent-bus/coordination/contract";
-import { Context, Deferred, Duration, Effect, Exit, Option, Schema, Stream } from "effect";
+import { Context, Deferred, Duration, Effect, Exit, Option, Stream } from "effect";
 import {
-  type Activity,
-  InvalidQuery,
   LedgerError,
   latestPresences,
   type Message,
-  type MuteScope,
   type NotJoined,
   NotOwner,
   Origin,
-  runOf,
   type Subscriber,
   validSession,
 } from "./domain.ts";
@@ -24,17 +20,6 @@ import {
 } from "./mailbox-read.ts";
 import { advancingWakeReader, encodeProof } from "./native-wake.ts";
 import type { Pin } from "./Query.ts";
-import {
-  CheckWakeBindingRequest,
-  MAX_WAKE_COVERAGE_IDS,
-  MAX_WAKE_OBSERVATION_BYTES,
-  ObserveWakeRequest,
-  sameWakeBinding,
-  type WakeBinding,
-  WakeBindingCheck,
-  WakeObservation,
-  wakeObservationCarrierBytes,
-} from "./wake-observation.ts";
 
 /** Process-wide retained routing bytes and keys for native Codex wake. */
 const MAX_NATIVE_WAKE_PROOF_BYTES = 512 * 1024;
@@ -64,28 +49,9 @@ export interface Coverage {
   readonly cursor: number;
 }
 
-/**
- * Whether a wake's eligible mail is news against what an earlier wake of the same join rang for,
- * and the coverage it moves to. News is eligible mail not yet rung for, or a read since: a partial
- * read rings again. Held-back mail becoming eligible rings once; suppression shrinking the
- * eligible set never rings, and mail rung for doesn't ring again when it becomes eligible again.
- * Coverage keeps only unread mail, so it stays bounded by the unread mail.
- */
-export const cover = (
-  covered: Coverage | undefined,
-  { messages, unread, cursor }: WakePending
-): { readonly news: boolean; readonly coverage: Coverage } => {
-  const rung = new Set(covered?.rung);
-  const news =
-    covered === undefined ||
-    covered.cursor !== cursor ||
-    messages.some((message) => !rung.has(message.id));
-  const still = new Set(unread);
-  for (const message of messages) rung.add(message.id);
-  return {
-    news,
-    coverage: { rung: [...rung].filter((id) => still.has(id)), cursor },
-  };
+export type CoverageSince = (previous: Coverage | undefined) => {
+  readonly news: boolean;
+  readonly coverage: Coverage;
 };
 
 /** What a session's wake wait found. */
@@ -114,14 +80,6 @@ export class Bus extends Context.Service<
     ) => Effect.Effect<A, E | LedgerError | NotJoined | NotOwner>;
     readonly peers: Effect.Effect<ReadonlyArray<Subscriber>, LedgerError>;
     readonly localPeers: Effect.Effect<ReadonlyArray<Subscriber>, LedgerError>;
-    /** Checks captured native authority without consulting mail, cursor or wake eligibility. */
-    readonly checkWakeBinding: (
-      input: CheckWakeBindingRequest
-    ) => Effect.Effect<WakeBindingCheck, LedgerError | NotJoined | NotOwner | InvalidQuery>;
-    /** Pure ownership-checked wake evidence; the caller alone retains or commits coverage. */
-    readonly observeWake: (
-      input: ObserveWakeRequest
-    ) => Effect.Effect<WakeObservation, LedgerError | NotJoined | NotOwner | InvalidQuery>;
     /**
      * Hands an address's unread messages to `nudge`, and marks none of them
      * read: only the owner's read does. With nothing for the subscriber, it
@@ -144,7 +102,7 @@ export class Bus extends Context.Service<
     /** The same delivery decision with only the fields the native wake needs. */
     readonly deliverWake: <A, E, E2 = never>(
       address: string,
-      nudge: (pending: WakePending) => Effect.Effect<A, E>,
+      nudge: (pending: WakePending, coverageSince: CoverageSince) => Effect.Effect<A, E>,
       options?: DeliveryOptions<E2>
     ) => Effect.Effect<A | undefined, LedgerError | NotJoined | E | E2>;
     /**
@@ -257,27 +215,20 @@ export const restoreMarks = (
   }
 };
 
-/** Wake borrows the service's standing reader and starts a fresh directory cache for each slice. */
-type AmbientState = { readonly activity: Activity; readonly mutes: ReadonlyArray<MuteScope> };
-type WakeStanding = {
-  readonly standingAt: (
-    address: string,
-    t: number,
+type WakeRules = {
+  readonly eligibleOf: <M extends WakeMessage>(
+    subscriber: Subscriber,
+    entries: ReadonlyArray<DeliveryEntry<M>>,
     cut: Pin
-  ) => Effect.Effect<AmbientState, LedgerError>;
-  readonly ambientPass: () => (
-    state: AmbientState,
-    peer: Subscriber,
-    message: Pick<Message, "to">,
-    t: number
-  ) => Effect.Effect<boolean>;
+  ) => Effect.Effect<ReadonlyArray<M>, LedgerError>;
+  readonly cover: (
+    covered: Coverage | undefined,
+    pending: WakePending
+  ) => { readonly news: boolean; readonly coverage: Coverage };
 };
 
 /** Capabilities borrowed by the remaining wake and orientation operations. */
-type WriterOwnership = Pick<
-  MailboxAccess,
-  "local" | "ownedIn" | "touch" | "noSession" | "changeWaits"
-> &
+type WriterOwnership = Pick<MailboxAccess, "local" | "touch" | "noSession" | "changeWaits"> &
   Pick<Bus["Service"], "peers" | "localPeers"> & {
     readonly owned: (
       address: string,
@@ -298,7 +249,7 @@ type DeliveryAccess = Pick<MailboxAccess, "mailboxBasis" | "rememberEmpty"> & {
 
 export const makeBus = (
   ownership: WriterOwnership,
-  standing: WakeStanding,
+  { eligibleOf, cover }: WakeRules,
   ledger: MailboxReader &
     Pick<Ledger["Service"], "mailboxRouteSubjectsAt" | "presenceAt" | "changes">,
   permits: AddressPermits,
@@ -311,44 +262,7 @@ export const makeBus = (
     confirmNativeCut,
   }: DeliveryAccess
 ) => {
-  const { peers, localPeers, local, touch, noSession, ownedIn, owned, recordHook, changeWaits } =
-    ownership;
-  /**
-   * The wake law (docs/frames/reachable-inactivity.md): direct mail always wakes, and
-   * reactivates by being direct mail after the anchor; a pierce wakes without reactivating;
-   * otherwise mail wakes an active or unknown address through an unmuted ambient route.
-   * Activity is read at the slice's cut, only when some mail is ambient. Direct and pierced
-   * mail needs no standing, so a standing that can't be read leaves only that mail eligible;
-   * with none, the pass fails, as an unreadable entry does. Either way the ambient mail stays
-   * unread until the ledger can be read again.
-   */
-  const eligibleOf = <M extends WakeMessage>(
-    subscriber: Subscriber,
-    entries: ReadonlyArray<DeliveryEntry<M>>,
-    cut: Pin
-  ) =>
-    Effect.gen(function* () {
-      const { address } = subscriber;
-      const reaches = (message: WakeMessage) =>
-        message.to.includes(address) || (message.pierce ?? []).includes(address);
-      const all = entries.map((entry) => entry.message);
-      const direct = all.filter(reaches);
-      if (direct.length === all.length) return all;
-      const read =
-        direct.length === 0
-          ? Option.some(yield* standing.standingAt(address, cut.head, cut))
-          : yield* Effect.option(standing.standingAt(address, cut.head, cut));
-      if (Option.isNone(read)) return direct;
-      const allowsAmbient = standing.ambientPass();
-      const eligible: Array<M> = [];
-      for (const { message, end } of entries) {
-        if (reaches(message) || (yield* allowsAmbient(read.value, subscriber, message, end))) {
-          eligible.push(message);
-        }
-      }
-      return eligible;
-    });
-
+  const { peers, localPeers, local, touch, noSession, owned, recordHook, changeWaits } = ownership;
   const withOwner = <A, E>(
     address: string,
     session: string | undefined,
@@ -418,240 +332,6 @@ export const makeBus = (
       return routing;
     }).pipe(Effect.withSpan("Bus.wakeEntries"));
 
-  const wakeHolding = (address: string, session: string | undefined, at?: number) =>
-    Effect.gen(function* () {
-      const read = yield* ledger.presenceAt(at);
-      const subscriber = yield* ownedIn(latestPresences(read.entries), address, session);
-      if (!local(subscriber)) {
-        return yield* new InvalidQuery({
-          message: "This holding did not join from this installation; nothing was changed.",
-        });
-      }
-      const binding: WakeBinding = {
-        address,
-        session: subscriber.presence.session ?? "",
-        runtime: subscriber.presence.runtime,
-        installation: subscriber.presence.installation ?? "",
-        incarnation: read.cut.incarnation,
-        run: runOf(subscriber),
-      };
-      return { subscriber, binding, cut: read.cut };
-    });
-
-  const currentWakeHolding = (
-    address: string,
-    session: string | undefined,
-    previous: { readonly subscriber: Subscriber; readonly cut: Pin }
-  ) =>
-    Effect.gen(function* () {
-      const current = yield* wakeHolding(address, session);
-      if (
-        current.cut.incarnation !== previous.cut.incarnation ||
-        current.subscriber.joinId !== previous.subscriber.joinId
-      ) {
-        return yield* new InvalidQuery({
-          message:
-            "The holding or ledger changed during observation; retry without advancing coverage.",
-        });
-      }
-      return current;
-    });
-
-  const checkWakeBinding = Effect.fn("Bus.checkWakeBinding")(function* (
-    input: CheckWakeBindingRequest
-  ) {
-    const checked = yield* Schema.decodeUnknownEffect(CheckWakeBindingRequest, {
-      onExcessProperty: "error",
-    })(input).pipe(
-      Effect.mapError(
-        () =>
-          new InvalidQuery({
-            message: "Invalid wake binding check arguments; nothing was changed.",
-          })
-      )
-    );
-    if (Buffer.byteLength(JSON.stringify(checked), "utf8") > MAX_WAKE_OBSERVATION_BYTES) {
-      return yield* new InvalidQuery({
-        message:
-          "Wake binding check arguments exceed the complete input budget; nothing was changed.",
-      });
-    }
-    if (!validSession(checked.session)) return yield* noSession(checked.address);
-    return yield* Effect.gen(function* () {
-      const first = yield* wakeHolding(checked.address, checked.session);
-      if (!sameWakeBinding(checked.expectedBinding, first.binding)) {
-        return yield* new InvalidQuery({
-          message:
-            "The wake binding is stale; obtain fresh authority for the current holding. Nothing was changed.",
-        });
-      }
-      const current = yield* currentWakeHolding(checked.address, checked.session, first);
-      const result = { binding: current.binding, observationCut: current.cut };
-      if (wakeObservationCarrierBytes(result) > MAX_WAKE_OBSERVATION_BYTES) {
-        return yield* new InvalidQuery({
-          message:
-            "The complete wake binding result exceeds this observer's capacity; nothing was changed.",
-        });
-      }
-      return yield* Schema.decodeUnknownEffect(WakeBindingCheck)(result).pipe(
-        Effect.mapError(
-          () =>
-            new LedgerError({
-              message: "The complete wake binding evidence could not be validated.",
-            })
-        )
-      );
-    }).pipe(permits.exclusive(checked.address));
-  });
-
-  const observeOnce = (input: ObserveWakeRequest, bind?: (binding: WakeBinding) => void) =>
-    Effect.gen(function* () {
-      const { address, session, expectedBinding, previousCoverage } = input;
-      const refuse = (message: string) => new InvalidQuery({ message });
-      const first = yield* wakeHolding(address, session);
-      const { subscriber, binding, cut } = first;
-      for (const expected of [expectedBinding, previousCoverage?.binding]) {
-        if (expected !== undefined && !sameWakeBinding(expected, binding)) {
-          return yield* refuse(
-            "The wake binding is stale; obtain fresh authority for the current holding. Nothing was changed."
-          );
-        }
-      }
-      // Retain this wait's first authorized holding even if its initial slice times out.
-      bind?.(binding);
-      const basis = yield* mailboxBasis(subscriber, cut);
-      const cursor = basis.position;
-      if (previousCoverage !== undefined && previousCoverage.cursor > cursor) {
-        return yield* refuse(
-          "Wake coverage is ahead of this holding's read position; nothing was changed."
-        );
-      }
-      const entries = yield* wholeRead(basis);
-      const messages = yield* eligibleOf(subscriber, entries, cut);
-      const ready = messages.length > 0;
-      let latestEligibleAt: { readonly millis: number; readonly tail: string } | undefined;
-      for (const message of messages) {
-        // Native messages are ISO timestamps. Refuse damaged primary evidence instead
-        // of manufacturing an occurrence time from the observer's clock.
-        const parts =
-          /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.(\d+))?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(
-            message.ts
-          );
-        const year = Number(parts?.[1]);
-        const month = Number(parts?.[2]);
-        const day = Number(parts?.[3]);
-        const calendar = new Date(0);
-        calendar.setUTCFullYear(year, month - 1, day);
-        const timestamp = parts === null ? Number.NaN : Date.parse(message.ts);
-        if (
-          !Number.isFinite(timestamp) ||
-          calendar.getUTCFullYear() !== year ||
-          calendar.getUTCMonth() !== month - 1 ||
-          calendar.getUTCDate() !== day
-        ) {
-          return yield* new LedgerError({ message: "An eligible message timestamp is invalid." });
-        }
-        const tail = (parts?.[4] ?? "").slice(3).replace(/0+$/, "");
-        const tailLength = Math.max(tail.length, latestEligibleAt?.tail.length ?? 0);
-        if (
-          latestEligibleAt === undefined ||
-          timestamp > latestEligibleAt.millis ||
-          (timestamp === latestEligibleAt.millis &&
-            tail.padEnd(tailLength, "0") > latestEligibleAt.tail.padEnd(tailLength, "0"))
-        )
-          latestEligibleAt = { millis: timestamp, tail };
-      }
-      const covered = cover(previousCoverage, {
-        subscriber,
-        cursor,
-        unread: entries.map((entry) => entry.message.id),
-        messages,
-      });
-      const nextCoverage = ready ? { binding, ...covered.coverage } : previousCoverage;
-      const result: WakeObservation = {
-        binding,
-        observationCut: cut,
-        ready,
-        news: ready && covered.news,
-        ...(latestEligibleAt === undefined
-          ? {}
-          : {
-              latestEligibleAt: new Date(latestEligibleAt.millis)
-                .toISOString()
-                .replace(/Z$/, `${latestEligibleAt.tail}Z`),
-            }),
-        ...(nextCoverage === undefined ? {} : { nextCoverage }),
-      };
-      if (
-        (nextCoverage?.rung.length ?? 0) > MAX_WAKE_COVERAGE_IDS ||
-        wakeObservationCarrierBytes(result) > (input.maxResultBytes ?? MAX_WAKE_OBSERVATION_BYTES)
-      ) {
-        return yield* refuse(
-          "Complete wake coverage exceeds this observer's capacity; no partial evidence was returned and nothing was changed. Read mail or reduce backlog before retrying."
-        );
-      }
-      // A remote writer does not share our lock. Fence changes observed before return admission.
-      yield* currentWakeHolding(address, session, first);
-      const observation = yield* Schema.decodeUnknownEffect(WakeObservation)(result).pipe(
-        Effect.mapError(
-          () => new LedgerError({ message: "The complete wake evidence could not be validated." })
-        )
-      );
-      if (entries.length === 0) yield* rememberEmpty(basis);
-      return observation;
-    }).pipe(permits.exclusive(input.address), Effect.withSpan("Bus.observeWake.snapshot"));
-
-  const observeWake = Effect.fn("Bus.observeWake")(function* (input: ObserveWakeRequest) {
-    const checked = yield* Schema.decodeUnknownEffect(ObserveWakeRequest, {
-      onExcessProperty: "error",
-    })(input).pipe(
-      Effect.mapError(
-        () =>
-          new InvalidQuery({
-            message: "Invalid wake observation arguments; nothing was changed.",
-          })
-      )
-    );
-    if (Buffer.byteLength(JSON.stringify(checked), "utf8") > MAX_WAKE_OBSERVATION_BYTES) {
-      return yield* new InvalidQuery({
-        message:
-          "Wake observation arguments exceed the complete input budget; nothing was changed.",
-      });
-    }
-    if (!validSession(checked.session)) return yield* noSession(checked.address);
-    if (
-      checked.previousCoverage !== undefined &&
-      new Set(checked.previousCoverage.rung).size !== checked.previousCoverage.rung.length
-    ) {
-      return yield* new InvalidQuery({
-        message: "Wake coverage ids must be unique; nothing was changed.",
-      });
-    }
-    const timeoutSeconds = checked.timeoutSeconds ?? 0;
-    if (timeoutSeconds === 0) return yield* observeOnce(checked);
-    let binding = checked.expectedBinding;
-    // Subscribe alongside the first look. Each wait keeps its initial run, never rebinds.
-    const watch = Stream.merge(Stream.succeed(undefined), ledger.changes).pipe(
-      Stream.mapEffect(() =>
-        observeOnce(
-          { ...checked, ...(binding === undefined ? {} : { expectedBinding: binding }) },
-          (found) => {
-            binding = found;
-          }
-        )
-      ),
-      Stream.filter((found) => found.ready && found.news),
-      Stream.runHead
-    );
-    const found = Option.flatten(yield* Effect.timeoutOption(watch, `${timeoutSeconds} seconds`));
-    return Option.isSome(found)
-      ? found.value
-      : yield* observeOnce({
-          ...checked,
-          ...(binding === undefined ? {} : { expectedBinding: binding }),
-        });
-  });
-
   const deliverWith =
     <M extends WakeMessage>(
       read: (basis: MailboxBasis) => Effect.Effect<ReadonlyArray<DeliveryEntry<M>>, LedgerError>,
@@ -660,7 +340,7 @@ export const makeBus = (
     ) =>
     <A, E, E2 = never>(
       address: string,
-      nudge: (pending: Pending<M>) => Effect.Effect<A, E>,
+      nudge: (pending: Pending<M>, coverageSince: CoverageSince) => Effect.Effect<A, E>,
       { accepts, idle }: DeliveryOptions<E2> = {}
     ) =>
       Effect.gen(function* () {
@@ -680,12 +360,13 @@ export const makeBus = (
           const eligible = yield* eligibleOf(subscriber, entries, cut);
           yield* confirm(cut);
           if (eligible.length > 0) {
-            return yield* nudge({
+            const pending = {
               subscriber,
               messages: eligible,
               unread: entries.map((entry) => entry.message.id),
               cursor: basis.position,
-            });
+            };
+            return yield* nudge(pending, (previous) => cover(previous, pending));
           }
           // Suppressed: nothing wakes it, and its unread mail stays unread and unacknowledged.
           return undefined;
@@ -747,14 +428,13 @@ export const makeBus = (
         }
         const unread = yield* deliverClaude(
           peer.address,
-          (found) => {
+          (found, coverageSince) => {
             const { subscriber } = found;
             // The mark as it was under the lock: if it has moved by the commit (another
             // owner's wake, after a takeover), this reading is stale and is dropped.
             const previous = woken.get(subscriber.address);
-            const { news, coverage } = cover(
-              previous?.joinId === subscriber.joinId ? previous.coverage : undefined,
-              found
+            const { news, coverage } = coverageSince(
+              previous?.joinId === subscriber.joinId ? previous.coverage : undefined
             );
             return Effect.succeed({
               address: subscriber.address,
@@ -831,8 +511,6 @@ export const makeBus = (
     withOwner,
     peers,
     localPeers,
-    checkWakeBinding,
-    observeWake,
     deliver,
     deliverWake,
     wake,

@@ -702,6 +702,31 @@ test.each(["while idle", "during a read before acknowledgement"] as const)(
   TIMEOUT
 );
 
+test.each(["observation", "mailbox"])(
+  "%s accepts a positive timeout written in exponential notation",
+  (kind) =>
+    fixture(async ({ a }) => {
+      await joinInbox(a);
+      const before = await head(a);
+      const timeoutSeconds = 1e-7;
+      if (kind === "observation") {
+        const result = await bus(a, (service) =>
+          service.observeWake({ address: inbox, session: owner, timeoutSeconds })
+        );
+        expect(result).toMatchObject({
+          ready: false,
+          news: false,
+          observationCut: { head: before },
+        });
+      } else {
+        const result = await wait(a, { timeoutSeconds });
+        expect(result.messages).toEqual([]);
+        expect(result.receipt).toBeUndefined();
+      }
+      expect(await head(a)).toBe(before);
+    })
+);
+
 test.each([0, 1])(
   "a wait with timeoutSeconds %i completes its first read before waiting for arrivals",
   (timeoutSeconds) =>

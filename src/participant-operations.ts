@@ -5,10 +5,7 @@ import type { Ledger } from "./Ledger.ts";
 import { updateBulletin, updateDirectory } from "./Orientation.ts";
 import { orient } from "./OrientationView.ts";
 import type { BulletinUpdate, DirectoryUpdate, OrientRequest } from "./orientation-model.ts";
-import type { WakeInput } from "./participant-operations-contract.ts";
 import { QueryGateway } from "./Query.ts";
-import { MAX_WAIT_SECONDS } from "./timing.ts";
-import type { CheckWakeBindingRequest, ObserveWakeRequest } from "./wake-observation.ts";
 
 export const orientationReader =
   (gateway: QueryGateway["Service"], pool: Semaphore.Semaphore) =>
@@ -28,11 +25,3 @@ export function orientationOperations(environment: Environment, pool: Semaphore.
       timedOrient(params).pipe(withRequestOrigin("bus_orientation")),
   };
 }
-
-export const wakeOperations = (bus: Bus["Service"]) => ({
-  wake: ({ session, fresh }: typeof WakeInput.Type) =>
-    bus.wake(session, MAX_WAIT_SECONDS, fresh).pipe(withRequestOrigin("bus_wake")),
-  observeWake: (params: typeof ObserveWakeRequest.Type) =>
-    bus.observeWake(params).pipe(withRequestOrigin("bus_observe_wake")),
-  checkWakeBinding: (params: typeof CheckWakeBindingRequest.Type) => bus.checkWakeBinding(params),
-});
