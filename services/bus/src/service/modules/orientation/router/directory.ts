@@ -10,5 +10,5 @@ export const directory = module.directory.effect(function* ({ input, context, er
     return yield* Effect.fail(
       errors.INVALID_QUERY({ message: "Invalid directory input.", data: {} })
     );
-  return yield* context.orientation.directory(input).pipe(Effect.mapError(busFailure(errors)));
+  return yield* context.orientation.directory(input).pipe(busFailure(errors));
 });

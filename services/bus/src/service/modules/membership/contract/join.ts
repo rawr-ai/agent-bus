@@ -4,8 +4,8 @@ import {
   CurrentJoined,
   JoinInput,
 } from "../../../../../../../src/participant-operations-contract.ts";
-import { wire } from "../../../model/dto";
+import { refusals, wire } from "../../../model/dto";
 
 const input = wire(JoinInput);
 const output = wire(CurrentJoined);
-export const join = oc.input(standard(input)).output(standard(output));
+export const join = oc.errors(refusals.claim).input(standard(input)).output(standard(output));

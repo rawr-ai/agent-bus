@@ -4,8 +4,11 @@ import {
   CheckWakeBindingRequest,
   WakeBindingCheck,
 } from "../../../../../../../src/wake-observation.ts";
-import { wire } from "../../../model/dto";
+import { refusals, wire } from "../../../model/dto";
 
 const input = wire(CheckWakeBindingRequest);
 const output = wire(WakeBindingCheck);
-export const checkWakeBinding = oc.input(standard(input)).output(standard(output));
+export const checkWakeBinding = oc
+  .errors(refusals.owned)
+  .input(standard(input))
+  .output(standard(output));

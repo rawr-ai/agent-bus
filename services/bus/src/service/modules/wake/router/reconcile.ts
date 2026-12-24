@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { withRequestOrigin } from "../../../../../../../src/fluree-request-summary.ts";
+import { busFailure } from "../../../model/errors";
 import { module } from "../module";
 
 export const reconcile = module.reconcile.effect(function* ({ context, errors }) {
@@ -8,7 +9,7 @@ export const reconcile = module.reconcile.effect(function* ({ context, errors })
     context.withDeadlineLog,
     withRequestOrigin("codex_delivery"),
     Effect.tapError((error) => Effect.logWarning("Delivery cycle failed", error)),
-    Effect.mapError(({ message }) => errors.LEDGER_ERROR({ message }))
+    busFailure(errors)
   );
   return { scanned: true as const };
 });

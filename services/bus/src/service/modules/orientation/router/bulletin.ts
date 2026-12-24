@@ -10,5 +10,5 @@ export const bulletin = module.bulletin.effect(function* ({ input, context, erro
     return yield* Effect.fail(
       errors.INVALID_QUERY({ message: "Invalid bulletin input.", data: {} })
     );
-  return yield* context.orientation.bulletin(input).pipe(Effect.mapError(busFailure(errors)));
+  return yield* context.orientation.bulletin(input).pipe(busFailure(errors));
 });

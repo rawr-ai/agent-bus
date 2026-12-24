@@ -4,8 +4,8 @@ import {
   ActivityInput,
   ActivityResult,
 } from "../../../../../../../src/participant-operations-contract.ts";
-import { wire } from "../../../model/dto";
+import { refusals, wire } from "../../../model/dto";
 
 const input = wire(ActivityInput);
 const output = wire(ActivityResult);
-export const activity = oc.input(standard(input)).output(standard(output));
+export const activity = oc.errors(refusals.owned).input(standard(input)).output(standard(output));

@@ -4,8 +4,11 @@ import {
   OwnedAddresses,
   OwnedInput,
 } from "../../../../../../../src/participant-operations-contract.ts";
-import { wire } from "../../../model/dto";
+import { refusals, wire } from "../../../model/dto";
 
 const input = wire(OwnedInput);
 const output = wire(OwnedAddresses);
-export const ownedAddresses = oc.input(standard(input)).output(standard(output));
+export const ownedAddresses = oc
+  .errors(refusals.request)
+  .input(standard(input))
+  .output(standard(output));

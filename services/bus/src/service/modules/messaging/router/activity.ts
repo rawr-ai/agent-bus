@@ -10,5 +10,5 @@ export const activity = module.activity.effect(function* ({ input, context, erro
     return yield* Effect.fail(
       errors.INVALID_QUERY({ message: "Invalid activity input.", data: {} })
     );
-  return yield* context.messaging.activity(input).pipe(Effect.mapError(busFailure(errors)));
+  return yield* context.messaging.activity(input).pipe(busFailure(errors));
 });

@@ -4,6 +4,7 @@ import {
 } from "@agent-bus/plugin-installation";
 import { type Commands, participantTopic } from "@agent-bus/plugin-participant";
 import { defineEntrypoint } from "@habitat-ai/sdk/app";
+import { ORPCError } from "@orpc/client";
 import { Effect, FileSystem } from "effect";
 import { HttpClient } from "effect/http";
 import { BusCallError } from "../../src/client.ts";
@@ -17,13 +18,7 @@ import { type FirstUse, installationProfile } from "./runtime/profiles/installat
 import { invoke } from "./src/argv";
 
 function refusal(error: unknown) {
-  if (
-    error instanceof Error &&
-    "defined" in error &&
-    error.defined === true &&
-    "code" in error &&
-    error.code === "BUS_CALL"
-  ) {
+  if (error instanceof ORPCError && error.defined && error.code === "BUS_CALL") {
     return new BusCallError({ message: error.message });
   }
   throw error;
@@ -51,7 +46,7 @@ export function run<K extends keyof Commands>(port: number, command: K, input: C
 export type { Commands };
 
 function installationRefusal(error: unknown) {
-  if (error instanceof Error && "defined" in error && error.defined === true && "code" in error) {
+  if (error instanceof ORPCError && error.defined) {
     const message = error.message;
     switch (error.code) {
       case "LedgerError":

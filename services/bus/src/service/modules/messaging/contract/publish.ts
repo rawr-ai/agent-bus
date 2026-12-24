@@ -4,8 +4,11 @@ import {
   PublishInput,
   PublishResult,
 } from "../../../../../../../src/participant-operations-contract.ts";
-import { wire } from "../../../model/dto";
+import { refusals, wire } from "../../../model/dto";
 
 const input = wire(PublishInput);
 const output = wire(PublishResult);
-export const publish = oc.input(standard(input)).output(standard(output));
+export const publish = oc
+  .errors(refusals.guardedWrite)
+  .input(standard(input))
+  .output(standard(output));
