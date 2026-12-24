@@ -5,9 +5,13 @@ import { RuntimeSchema } from "@habitat-ai/sdk/runtime/schema";
 import { defineService, resourceDep, type ServiceConstructorInput } from "@habitat-ai/sdk/service";
 import { TelemetryRuntimeResource } from "@habitat-ai/sdk/telemetry";
 import { Type } from "typebox";
-import type { Bus } from "../../../../src/Bus.ts";
 import type { makeQueryExecution } from "../../../../src/query-execution.ts";
-import type { makeMailboxAccess, Ownership, StandingPolicy } from "./model/policy";
+import type {
+  makeMailboxAccess,
+  Ownership,
+  orientationReader,
+  StandingPolicy,
+} from "./model/policy";
 import type { makeWriterWake } from "./modules/wake/model/policy";
 
 const invocation = Type.Object(
@@ -34,7 +38,7 @@ export type Context = {
     readonly standing: StandingPolicy;
     readonly mailbox: ReturnType<typeof makeMailboxAccess>["mailbox"];
     readonly wake: ReturnType<typeof makeWriterWake>;
-    readonly bus: Bus["Service"];
+    readonly timedOrient: ReturnType<typeof orientationReader>;
     readonly queries: ReturnType<typeof makeQueryExecution>;
   };
   readonly config: Empty;

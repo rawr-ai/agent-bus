@@ -9,14 +9,11 @@ root = "src"
 kind = "directory"
 mode = "closed"
 required = [
-  "Bus.ts",
   "Fluree.ts",
   "FlureeHistory.ts",
   "FlureeMailbox.ts",
   "FlureePresence.ts",
   "Ledger.ts",
-  "Orientation.ts",
-  "OrientationView.ts",
   "Query.ts",
   "RankedSelections.ts",
   "activity-read.ts",
@@ -54,7 +51,6 @@ required = [
   "orientation-read.ts",
   "participant-contract.ts",
   "participant-operations-contract.ts",
-  "participant-operations.ts",
   "private-web",
   "query-contract.ts",
   "query-execution.ts",

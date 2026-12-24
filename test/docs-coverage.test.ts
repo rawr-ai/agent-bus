@@ -100,9 +100,10 @@ const resultNames = new Set(tools.flatMap(resultFieldsOf));
  * those files replaced by its value, so a page can state "10 seconds" or "32768". Any other
  * interpolation stays as written, for a `<placeholder>` or ellipsis in the page to stand for.
  */
-const busSource = "src/Bus.ts";
 const mailboxReaderSource = "services/bus/src/service/modules/mailbox/model/policy/reader.ts";
 const participantSources = [
+  "services/bus/src/service/modules/orientation/model/policy/operations.ts",
+  "services/bus/src/service/modules/orientation/model/policy/designation.ts",
   "services/bus/src/service/modules/wake/model/policy/delivery.ts",
   "services/bus/src/service/modules/wake/model/policy/session.ts",
   "services/bus/src/service/modules/wake/model/policy/codex.ts",
@@ -118,8 +119,6 @@ const participantSources = [
 ];
 const SOURCES = (() => {
   const rootFiles = [
-    "Bus",
-    "participant-operations",
     "query-execution",
     "mcp-tools",
     "Ledger",
@@ -640,8 +639,8 @@ describe("refusals quote the code", () => {
     expect(missing).toEqual([]);
   });
 
-  test("every engine, participant and mailbox refusal literal has a row in interfaces.md", () => {
-    const lines = [busSource, ...participantSources].flatMap((file) => read(file).split("\n"));
+  test("every participant and mailbox refusal literal has a row in interfaces.md", () => {
+    const lines = participantSources.flatMap((file) => read(file).split("\n"));
     const help = lines[lines.findIndex((line) => line.startsWith("const sessionHelp =")) + 1] ?? "";
     const mailboxLines = read(mailboxReaderSource).split("\n");
     const literals = [

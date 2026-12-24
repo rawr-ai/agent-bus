@@ -6,11 +6,11 @@ import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Context, Effect, Layer } from "effect";
 import { InvalidQuery } from "../src/domain.ts";
 import { Ledger } from "../src/Ledger.ts";
-import { updateBulletin } from "../src/Orientation.ts";
 import { BULLETIN_UNIT_BYTES, bulletinView, jsonBytes } from "../src/orientation-model.ts";
 import { QueryGateway } from "../src/Query.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
+import { updateBulletin } from "./orientation.ts";
 
 test("publication refuses an oversized projection even when its stored record fits", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-bus-projection-bound-"));

@@ -24,7 +24,6 @@ import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { CodexError, type Daemon, type Queue, type Queued } from "../resources/native/contract.ts";
-import * as Bus from "../src/Bus.ts";
 import * as Fluree from "../src/Fluree.ts";
 import * as Ledger from "../src/Ledger.ts";
 import type { QueryGateway } from "../src/Query.ts";
@@ -43,7 +42,7 @@ export const uuid = () => Bun.randomUUIDv7();
 export const bodies = (messages: ReadonlyArray<{ readonly body: string }>) =>
   messages.map((message) => message.body);
 
-export type Services = Bus.Bus | BusFixture | Ledger.Ledger | QueryGateway;
+export type Services = BusFixture | Ledger.Ledger | QueryGateway;
 type Store = Layer.Layer<Ledger.Ledger | QueryGateway, unknown, never>;
 
 export interface FlureeConfig {

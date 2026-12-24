@@ -15,7 +15,6 @@ import {
   makeMailboxReader,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import type { Holds } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
-import * as Bus from "../src/Bus.ts";
 import { activityAt, type Standing } from "../src/domain.ts";
 import * as Ledger from "../src/Ledger.ts";
 import {
@@ -1176,10 +1175,7 @@ describe("bus_activity over MCP: strict input (jsonl)", () => {
   const overMcp = async (
     check: (tools: {
       readonly call: (args: Record<string, unknown>) => Promise<CallToolResult>;
-      readonly runtime: ManagedRuntime.ManagedRuntime<
-        Bus.Bus | BusFixture | Ledger.Ledger,
-        unknown
-      >;
+      readonly runtime: ManagedRuntime.ManagedRuntime<BusFixture | Ledger.Ledger, unknown>;
     }) => Promise<void>
   ) => {
     const dir = tempDir();

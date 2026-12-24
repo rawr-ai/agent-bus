@@ -1,13 +1,19 @@
 import { Context } from "effect";
-import { Bus } from "../../../../../../src/Bus.ts";
-import { orientationOperations } from "../../../../../../src/participant-operations.ts";
+import { Ledger } from "../../../../../../src/Ledger.ts";
+import { QueryGateway } from "../../../../../../src/Query.ts";
 import { service } from "../../impl";
+import { makeDesignation, orientationOperations } from "./model/policy";
 
 export const module = service.orientation.use(({ context, next }) => {
   const { coordination, store } = context.deps;
-  const orientation = orientationOperations(
-    Context.add(store.context, Bus, context.scope.bus),
-    coordination.pool
+  const writes = makeDesignation(
+    context.scope.ownership,
+    coordination.permits,
+    Context.get(store.context, Ledger),
+    Context.get(store.context, QueryGateway),
+    context.deps.native.originFor
   );
-  return next({ context: { orientation } });
+  return next({
+    context: { orientation: orientationOperations(writes, context.scope.timedOrient) },
+  });
 });

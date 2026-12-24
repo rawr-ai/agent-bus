@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
+import { orient } from "../services/bus/src/service/model/policy";
 import { LedgerError } from "../src/domain.ts";
 import { messageIri, revisionIri, scopeIri, witnessIri } from "../src/Ledger.ts";
-import { orient } from "../src/OrientationView.ts";
 import {
   BULLETIN_BODY_BYTES,
   BULLETIN_UNIT_BYTES,

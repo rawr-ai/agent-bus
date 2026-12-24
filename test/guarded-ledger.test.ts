@@ -78,7 +78,11 @@ const open = async (config: Awaited<ReturnType<typeof freshLedger>>, url = confi
     throw error;
   }
   const designate = (value: Designation) =>
-    runtime.runPromise(Effect.flatMap(Ledger, (ledger) => ledger.designate(value)));
+    runtime.runPromise(
+      Effect.flatMap(Ledger, (ledger) =>
+        Effect.flatMap(ledger.presenceAt(), ({ cut }) => ledger.designate(value, cut))
+      )
+    );
   const witness = (operation: string) =>
     runtime.runPromise(Effect.flatMap(Ledger, (ledger) => ledger.readWitness(operation)));
   const read = (from: number) => runtime.runPromise(Effect.flatMap(Ledger, (l) => l.read(from)));
@@ -733,7 +737,9 @@ test("interrupting an update before headers or mid-body releases the request and
       const counts = relay.counts();
       const hold = relay.arm(fault);
       const fiber = store.runtime.runFork(
-        Effect.flatMap(Ledger, (ledger) => ledger.designate(input))
+        Effect.flatMap(Ledger, (ledger) =>
+          Effect.flatMap(ledger.presenceAt(), ({ cut }) => ledger.designate(input, cut))
+        )
       );
       await within(hold.reached);
       await within(Effect.runPromise(Fiber.interrupt(fiber)));

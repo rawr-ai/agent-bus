@@ -32,7 +32,6 @@ import {
   type Moved,
   restoreMarks,
 } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
-import * as Bus from "../src/Bus.ts";
 import { claudeWake, formatWake } from "../src/claude.ts";
 import * as Client from "../src/client.ts";
 import { appServerQueue, daemonBorrower, startDaemon } from "../src/codex.ts";
@@ -4186,7 +4185,7 @@ describe("one session per address", () => {
 
 describe("claude wake", () => {
   const run = <A, E>(
-    effect: Effect.Effect<A, E, Bus.Bus | BusFixture | Ledger.Ledger | QueryGateway>
+    effect: Effect.Effect<A, E, BusFixture | Ledger.Ledger | QueryGateway>
   ): Promise<A> => Effect.runPromise(Effect.provide(effect, jsonl().layer));
   const a = sid("claude/a");
   const joinBoth = (bus: BusFixture["Service"]) =>
@@ -4249,7 +4248,6 @@ describe("claude wake", () => {
         const ledger = yield* Ledger.Ledger;
         const gateway = yield* QueryGateway;
         const environment = Layer.mergeAll(
-          Layer.succeed(Bus.Bus)(yield* Bus.Bus),
           Layer.succeed(BusFixture)(bus),
           Layer.succeed(Ledger.Ledger)(ledger),
           Layer.succeed(QueryGateway)(gateway)

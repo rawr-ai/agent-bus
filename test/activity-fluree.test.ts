@@ -16,7 +16,6 @@ import { LedgerError, Message, MessageJson, Origin, Presence } from "../src/doma
 import { toNode } from "../src/Fluree.ts";
 import * as Ledger from "../src/Ledger.ts";
 import { messageIri, scopeIri } from "../src/Ledger.ts";
-import { updateDirectory } from "../src/Orientation.ts";
 import { QueryGateway } from "../src/Query.ts";
 import {
   act,
@@ -54,6 +53,7 @@ import { BusFixture } from "./bus-fixture.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { insertRaw } from "./fluree-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
+import { updateDirectory } from "./orientation.ts";
 import * as Serve from "./serve.ts";
 
 const x = "claude/x";

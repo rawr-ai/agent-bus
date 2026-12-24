@@ -1,4 +1,5 @@
 import { Duration, Effect, Schema, type Scope } from "effect";
+import type { Origin } from "../../src/domain.ts";
 import type { readEligibility, Stored } from "../../src/rollout.ts";
 
 export class CodexError extends Schema.TaggedError<CodexError>()("CodexError", {
@@ -54,8 +55,12 @@ export interface Queue {
   readonly rollout: (threadId: string) => Effect.Effect<Stored, CodexError>;
 }
 
-export interface Native {
+export interface CodexConnections {
   readonly daemon: Daemon;
   readonly openQueue: Effect.Effect<Queue, CodexError, Scope.Scope>;
   readonly readEligibility: typeof readEligibility;
+}
+
+export interface Native extends CodexConnections {
+  readonly originFor: (cwd: string | undefined) => Effect.Effect<Origin>;
 }

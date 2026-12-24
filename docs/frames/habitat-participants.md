@@ -13,7 +13,7 @@ Forwarding clients can import [tool declarations](../../src/mcp-tools.ts)
 without the writer. The private build checks the emitted bundle for that
 separation.
 
-The [participant operations](../../src/participant-operations.ts) use the
+The [participant operations](https://github.com/rawr-ai/agent-bus/blob/a2e48b861c320a870fb0027d1ff02c7e61ef6ef3/src/participant-operations.ts) use the
 same Bus and query pool as reads and reconciliation.
 
 - Membership projects public fields explicitly. Only takeover supplies a

@@ -750,7 +750,7 @@ export const layerFluree = (
           return { valid: true, current } as const;
         });
 
-      const designationBody = (input: Designation, json: string) => {
+      const designationBody = (input: Designation, json: string, slot: string) => {
         const subject = scopeIri(input.scope);
         const current = { "@id": subject, "bus:currentRevision": input.expected };
         const target =
@@ -788,8 +788,8 @@ export const layerFluree = (
               ];
         const notification = toGuardedNode(input.notification, json);
         return {
-          "@context": context,
           where: [
+            ...vacantSuccessor(slot),
             ...target,
             ...fence,
             [
@@ -850,7 +850,7 @@ export const layerFluree = (
         };
       };
 
-      const designate = (input: Designation) =>
+      const designate = (input: Designation, basis: Pin) =>
         Effect.gen(function* () {
           if (
             !validScope(input.scope) ||
@@ -869,22 +869,19 @@ export const layerFluree = (
           // Checked before the send, where a failure is still definite; after it, only UNKNOWN.
           yield* storable(input.notification);
           const json = yield* encode(input.notification).pipe(Effect.mapError(invalidDesignation));
-          const update = guardedSend(
-            "write",
-            HttpClientRequest.post(`${api}/update?ledger=${ledger}`).pipe(
-              HttpClientRequest.bodyJsonUnsafe(designationBody(input, json))
-            )
-          ).pipe(Effect.flatMap(decode(UpdateResponse)));
-          // A failed or undecodable response says nothing about whether Fluree committed.
-          const response = yield* Effect.option(bounded(update));
-          if (Option.isNone(response) || response.value.t < 1) {
+          // A presence transition consumes the publisher's slot even on the other writer.
+          // Retain the authorized cut through dispatch. Never adopt a later owner's slot.
+          const before = yield* bounded(checkEntryCut(1, basis));
+          const slot = yield* bounded(ownership.prepare(input.notification.from, basis));
+          const response = yield* Effect.option(update(designationBody(input, json, slot)));
+          if (Option.isNone(response) || response.value < before) {
             return witnessOutcome(yield* readWitness(input.operation), input.intent);
           }
           return yield* bounded(
             Effect.gen(function* () {
               const id = yield* guardedIncarnation;
               if (id !== instance) return { status: "UNKNOWN" } satisfies DesignationResult;
-              const cut = { head: response.value.t, incarnation: id };
+              const cut = { head: response.value, incarnation: id };
               const witness = yield* witnessAt(input.operation, cut);
               let outcome = witnessOutcome(witness, input.intent);
               if (witness.status === "ABSENT") {
@@ -947,6 +944,10 @@ export const layerFluree = (
         return { entries, next: head } satisfies Slice;
       });
 
+      const unavailable = () =>
+        new LedgerError({
+          message: "The entry snapshot is unavailable or the ledger was replaced.",
+        });
       const checkEntryCut = (from: number, cut: Pin) =>
         Effect.gen(function* () {
           if (
@@ -955,13 +956,12 @@ export const layerFluree = (
             !Number.isSafeInteger(from) ||
             from < 0 ||
             from > cut.head ||
-            (yield* guardedIncarnation) !== instance ||
-            (yield* guardedHead) < cut.head
-          ) {
-            return yield* new LedgerError({
-              message: "The entry snapshot is unavailable or the ledger was replaced.",
-            });
-          }
+            (yield* guardedIncarnation) !== instance
+          )
+            return yield* unavailable();
+          const head = yield* guardedHead;
+          if (head < cut.head) return yield* unavailable();
+          return head;
         });
 
       const entryHistory = (

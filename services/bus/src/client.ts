@@ -2,7 +2,6 @@ import { sealService } from "@habitat-ai/sdk/service";
 import type { RouterContractClient } from "@orpc/contract";
 import { createRouterClient } from "@orpc/server";
 import { Context as NativeContext, Stream } from "effect";
-import { makeBus } from "../../../src/Bus.ts";
 import { Ledger } from "../../../src/Ledger.ts";
 import { QueryGateway } from "../../../src/Query.ts";
 import { makeQueryExecution } from "../../../src/query-execution.ts";
@@ -13,6 +12,7 @@ import {
   makeOwnership,
   makeStanding,
   makeWakeAccess,
+  orientationReader,
 } from "./service/model/policy";
 import { makeWriterWake } from "./service/modules/wake/model/policy";
 import { router } from "./service/router";
@@ -37,7 +37,7 @@ function writerScope({ store, coordination, native }: Context["deps"]): Context[
     standing,
     mailbox,
     wake: makeWriterWake(ownership, wake, writer, delivery, native),
-    bus: makeBus(ownership, coordination.permits),
+    timedOrient: orientationReader(gateway, coordination.pool),
     queries: makeQueryExecution(gateway, coordination.pool),
   };
 }

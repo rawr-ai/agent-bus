@@ -6,18 +6,18 @@ import {
   orientationDirectories,
   UnverifiedPage,
   verifySnapshot,
-} from "./catalogue.ts";
-import { InvalidQuery, LedgerError, type QueryCapacity } from "./domain.ts";
+} from "../../../../../../src/catalogue.ts";
+import { InvalidQuery, LedgerError, type QueryCapacity } from "../../../../../../src/domain.ts";
 import {
   bulletinView,
   jsonBytes,
   type OrientationRecovery,
   OrientationRecovery as OrientationRecoverySchema,
   type OrientRequest,
-} from "./orientation-model.ts";
-import { bulletinAt, DAMAGE_MESSAGE, directoryAt } from "./orientation-read.ts";
-import { atCommit, QueryGateway } from "./Query.ts";
-import { MAX_ENVELOPE_BYTES } from "./query-contract.ts";
+} from "../../../../../../src/orientation-model.ts";
+import { bulletinAt, DAMAGE_MESSAGE, directoryAt } from "../../../../../../src/orientation-read.ts";
+import { atCommit, QueryGateway } from "../../../../../../src/Query.ts";
+import { MAX_ENVELOPE_BYTES } from "../../../../../../src/query-contract.ts";
 
 const Candidates = Schema.Array(
   Schema.Struct({ id: Schema.String, name: Schema.String, revision: Schema.String })
@@ -438,3 +438,8 @@ export const orient = (
     })
   );
 };
+
+export const orientationReader =
+  (gateway: QueryGateway["Service"], pool: Semaphore.Semaphore) =>
+  (input: OrientRequest, budget?: number) =>
+    orient(input, budget, pool).pipe(Effect.provideService(QueryGateway, gateway));

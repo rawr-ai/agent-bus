@@ -1,20 +1,6 @@
 import { hostname } from "node:os";
-import type { AddressPermits } from "@agent-bus/coordination/contract";
-import { Context, Duration, Effect } from "effect";
-import type { LedgerError, NotJoined, NotOwner, Subscriber } from "./domain.ts";
-import { Origin } from "./domain.ts";
-
-export class Bus extends Context.Service<
-  Bus,
-  {
-    /** Runs a publisher operation under the same ownership lock as ordinary sends. */
-    readonly withOwner: <A, E>(
-      address: string,
-      session: string | undefined,
-      action: (owner: Subscriber) => Effect.Effect<A, E>
-    ) => Effect.Effect<A, E | LedgerError | NotJoined | NotOwner>;
-  }
->()("agent-bus/Bus") {}
+import { Duration, Effect } from "effect";
+import { Origin } from "../../../../src/domain.ts";
 
 /** Optional origin metadata must not hold the address lock for seconds
  * when the OS stalls Git while opening a working directory. */
@@ -54,28 +40,3 @@ export const originFor = Effect.fn("Bus.originFor")(function* (
     ...(branch === undefined ? {} : { branch }),
   });
 });
-
-export const makeBus = (
-  {
-    owned,
-  }: {
-    readonly owned: (
-      address: string,
-      session: string | undefined
-    ) => Effect.Effect<Subscriber, LedgerError | NotJoined | NotOwner>;
-  },
-  permits: Pick<AddressPermits, "claiming">
-) => {
-  const withOwner = <A, E>(
-    address: string,
-    session: string | undefined,
-    action: (owner: Subscriber) => Effect.Effect<A, E>
-  ) =>
-    owned(address, session).pipe(
-      Effect.flatMap(action),
-      permits.claiming(address),
-      Effect.withSpan("Bus.withOwner")
-    );
-
-  return Bus.of({ withOwner });
-};

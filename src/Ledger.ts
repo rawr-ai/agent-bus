@@ -177,8 +177,10 @@ export class Ledger extends Context.Service<
      */
     readonly append: (message: Message) => Effect.Effect<void, LedgerError | InvalidQuery>;
     readonly readWitness: (operation: string) => Effect.Effect<WitnessRead, LedgerError>;
+    /** Guard the update with the publisher presence seen at authorization. */
     readonly designate: (
-      designation: Designation
+      designation: Designation,
+      basis: Pin
     ) => Effect.Effect<DesignationResult, LedgerError | InvalidQuery>;
     readonly read: (from: number) => Effect.Effect<Slice, LedgerError>;
     /**
