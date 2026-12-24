@@ -1,9 +1,7 @@
-import { MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
 import { Duration } from "effect";
 
 /**
- * Shared timing and limits for delivery, the Claude
- * wake, `serve` and the MCP and CLI calls, by the name the docs' table of
+ * Shared timing and limits for delivery and `serve`, by the name the docs' table of
  * timeouts and schedules gives it. The store's own query and read bounds stay
  * beside the store code (`resources/store/providers/fluree/adapter.ts`).
  */
@@ -14,21 +12,6 @@ import { Duration } from "effect";
 export const POLL_INTERVAL = Duration.seconds(15);
 /** The pause before reconnecting Fluree's event stream. */
 export const RECONNECT_INTERVAL = Duration.seconds(5);
-
-// The MCP layer and the CLI (`mcp.ts`, `serve.ts`, `client.ts`, `claude.ts`).
-
-/** The deadline of one CLI call to `serve`. */
-export const CALL_TIMEOUT_SECONDS = 30;
-/** Whole synchronous compact recovery, including stdin, connection and tool discovery. */
-export const COMPACT_DEADLINE = Duration.seconds(4);
-/** Complete compact context including its trailing newline; overflow emits nothing. */
-export const COMPACT_OUTPUT_BYTES = 2048;
-/** The Claude wake hook's deadline for one `bus_wake` call. */
-export const WAKE_CALL_TIMEOUT_SECONDS = MAX_WAIT_SECONDS + 5;
-/** The pause between the hook's failing calls. */
-export const WAKE_RETRY = Duration.seconds(5);
-/** How long failing calls are retried before the hook gives up until the session's next arming point. */
-export const WAKE_FAILING_FOR = Duration.minutes(10);
 
 /** Extra work allowed for direct-recipient hints between slow peer checks. */
 export const RECIPIENT_HINT_TIMEOUT = Duration.seconds(2);

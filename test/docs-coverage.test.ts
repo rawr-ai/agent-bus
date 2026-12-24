@@ -23,14 +23,29 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { Duration, Effect, Layer, ManagedRuntime } from "effect";
+import { WAKE_FAILING_FOR, WAKE_RETRY } from "../apps/agent-bus/src/claude.ts";
+import { COMPACT_DEADLINE, COMPACT_OUTPUT_BYTES } from "../apps/agent-bus/src/compact.ts";
 import { IDLE_TIMEOUT_SECONDS } from "../apps/agent-bus/src/listener.ts";
+import { WAKE_CALL_TIMEOUT_SECONDS } from "../resources/upstream/providers/loopback/hooks.ts";
+import { CALL_TIMEOUT_SECONDS } from "../resources/upstream/providers/loopback/transport.ts";
 import { prepareWatchTool } from "../src/private-web/events.ts";
 import * as timing from "../src/timing.ts";
 import { layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import * as Serve from "./serve.ts";
 
-const Timing = { ...timing, IDLE_TIMEOUT_SECONDS, MAX_WAIT_SECONDS, SAVED_QUERY_DEADLINE_SECONDS };
+const Timing = {
+  ...timing,
+  CALL_TIMEOUT_SECONDS,
+  WAKE_CALL_TIMEOUT_SECONDS,
+  WAKE_RETRY,
+  WAKE_FAILING_FOR,
+  COMPACT_DEADLINE,
+  COMPACT_OUTPUT_BYTES,
+  IDLE_TIMEOUT_SECONDS,
+  MAX_WAIT_SECONDS,
+  SAVED_QUERY_DEADLINE_SECONDS,
+};
 const root = resolve(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
 
@@ -130,9 +145,11 @@ const participantSources = [
   "services/bus/src/service/modules/membership/model/policy/orientation.ts",
 ];
 const SOURCES = (() => {
-  const rootFiles = ["client", "bin", "installation-store"].map((file) => `src/${file}.ts`);
+  const rootFiles = ["bin", "installation-store"].map((file) => `src/${file}.ts`);
   const sources = [
     ...rootFiles,
+    "resources/upstream/providers/loopback/transport.ts",
+    "services/participant/src/service/modules/commands/model/policy/caller.ts",
     "resources/store/contract.ts",
     "services/bus/src/service/model/policy/query-page.ts",
     "test/query-observations.ts",

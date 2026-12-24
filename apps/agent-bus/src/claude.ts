@@ -1,8 +1,11 @@
-import { Woken } from "@agent-bus/protocol/commands";
 import { validSession } from "@agent-bus/protocol/identity";
+import type { HookCalls } from "@agent-bus/upstream/contract";
 import { Clock, Duration, Effect, Option, Schema } from "effect";
-import * as Client from "./client.ts";
-import { WAKE_CALL_TIMEOUT_SECONDS, WAKE_FAILING_FOR, WAKE_RETRY } from "./timing.ts";
+
+/** The pause between the hook's failing calls. */
+export const WAKE_RETRY = Duration.seconds(5);
+/** How long failing calls are retried before the hook gives up until the session's next arming point. */
+export const WAKE_FAILING_FOR = Duration.minutes(10);
 
 /** The session and lifecycle fields of a Claude Code hook's input that the wake uses. */
 const HookInput = Schema.fromJsonString(
@@ -49,9 +52,8 @@ const parentAlive = () => {
  * `CLAUDE_CODE_SESSION_ID` (after `/clear`, the new one).
  */
 export const claudeWake = (
-  url: string,
   input: string,
-  call: ReturnType<typeof Client.call> = Client.call(url),
+  wake: HookCalls["wake"],
   failingFor: Duration.Duration = WAKE_FAILING_FOR,
   /** Whether the session that started the hook is still there; an orphaned hook stops. */
   alive: () => boolean = parentAlive()
@@ -68,7 +70,7 @@ export const claudeWake = (
     const args = { session, ...(fresh ? { fresh: true } : {}) };
     let failingSince: number | undefined;
     while (alive()) {
-      const result = yield* Effect.result(call("bus_wake", Woken, args, WAKE_CALL_TIMEOUT_SECONDS));
+      const result = yield* Effect.result(wake(args));
       if (result._tag === "Success") {
         failingSince = undefined;
         const { addresses, owns, superseded } = result.success;

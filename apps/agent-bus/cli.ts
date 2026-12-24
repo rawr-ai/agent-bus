@@ -4,16 +4,15 @@ import {
 } from "@agent-bus/plugin-installation";
 import { type Commands, participantTopic } from "@agent-bus/plugin-participant";
 import { LedgerError } from "@agent-bus/protocol/errors";
+import { BusCallError } from "@agent-bus/upstream/contract";
 import { defineEntrypoint } from "@habitat-ai/sdk/app";
 import { ORPCError } from "@orpc/client";
 import { Effect, FileSystem } from "effect";
 import { HttpClient } from "effect/http";
-import { BusCallError } from "../../src/client.ts";
 import { InstallationError } from "../../src/installation.ts";
 import { NoStore } from "../../src/installation-store.ts";
 import { app } from "./agent-bus.app";
 import { processes } from "./runtime/processes";
-import { clientProfile } from "./runtime/profiles/client";
 import { type FirstUse, installationProfile } from "./runtime/profiles/installation";
 import { invoke } from "./src/argv";
 
@@ -25,22 +24,30 @@ function refusal(error: unknown) {
 }
 
 export function run<K extends keyof Commands>(port: number, command: K, input: Commands[K]) {
-  const entrypoint = defineEntrypoint({
-    id: "cli",
-    app,
-    process: processes.client,
-    profile: clientProfile(port),
-    identity: {
-      app: app.id,
-      process: processes.client.id,
-      entrypoint: "cli",
-      deployment: "local",
-      source: "cli",
-    },
+  return Effect.gen(function* () {
+    const { clientProfile } = yield* Effect.promise(() => import("./runtime/profiles/client"));
+    const entrypoint = defineEntrypoint({
+      id: "cli",
+      app,
+      process: processes.client,
+      profile: clientProfile(port),
+      identity: {
+        app: app.id,
+        process: processes.client.id,
+        entrypoint: "cli",
+        deployment: "local",
+        source: "cli",
+      },
+    });
+    return yield* invoke(
+      entrypoint,
+      participantTopic,
+      command,
+      input,
+      import.meta.dir,
+      refusal
+    ).pipe(Effect.asVoid);
   });
-  return invoke(entrypoint, participantTopic, command, input, import.meta.dir, refusal).pipe(
-    Effect.asVoid
-  );
 }
 
 export type { Commands };

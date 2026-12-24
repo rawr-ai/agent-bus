@@ -5,6 +5,7 @@
   "exports": {
     "./runtime": "./runtime.ts",
     "./contract": "./contract.ts",
+    "./providers/loopback/hooks": "./providers/loopback/hooks.ts",
     "./providers/loopback": "./providers/loopback/index.ts"
   },
   "dependencies": {

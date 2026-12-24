@@ -19,7 +19,7 @@ const browser = await Bun.build({
 if (!browser.success || !browser.metafile) throw new Error("Viewer browser build failed");
 const browserGraph = JSON.stringify(browser.metafile);
 if (
-  /viewer\/server\/|(?:apps|plugins|services|resources)\/|packages\/protocol\/src\/(?:guidance|wire|version)\.ts|plugin\/skills\/|src\/client\.ts|(?:^|[/\\])(?:stories|\.storybook|test|tests)[/\\]|@storybook|stagehand/.test(
+  /viewer\/server\/|(?:apps|plugins|services|resources)\/|packages\/protocol\/src\/(?:guidance|wire|version)\.ts|plugin\/skills\/|(?:^|[/\\])(?:stories|\.storybook|test|tests)[/\\]|@storybook|stagehand/.test(
     browserGraph
   )
 ) {

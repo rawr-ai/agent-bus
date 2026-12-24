@@ -16,12 +16,25 @@ import { Joined, Left, OwnedAddresses, Published } from "@agent-bus/protocol/com
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
 import { Messages } from "@agent-bus/protocol/participant";
+import { Peers } from "@agent-bus/protocol/query";
 import { Ledger, QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
-import { Clock, Deferred, Duration, Effect, Fiber, Layer, Logger, Option, Schema } from "effect";
+import {
+  Clock,
+  ConfigProvider,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  Schema,
+} from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
+import { claudeWake, formatWake } from "../apps/agent-bus/src/claude.ts";
 import {
   type Borrowed,
   CodexError,
@@ -29,6 +42,8 @@ import {
   type Queue,
   type Queued,
 } from "../resources/native/contract.ts";
+import { BusCallError, type HookCalls } from "../resources/upstream/contract.ts";
+import * as Client from "../resources/upstream/providers/loopback/transport.ts";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import {
   commitMarks,
@@ -38,8 +53,10 @@ import {
   type Moved,
   restoreMarks,
 } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
-import { claudeWake, formatWake } from "../src/claude.ts";
-import * as Client from "../src/client.ts";
+import {
+  runtimeOf,
+  sessionFor,
+} from "../services/participant/src/service/modules/commands/model/policy/index.ts";
 import { appServerQueue, daemonBorrower, startDaemon } from "../src/codex.ts";
 import {
   eligibility,
@@ -3803,16 +3820,24 @@ describe("one session per address", () => {
   test("the CLI presents the runtime's own id, never another runtime's", () =>
     Effect.runPromise(
       Effect.gen(function* () {
+        const select = (
+          runtime: Parameters<typeof sessionFor>[0],
+          explicit: string | undefined,
+          env: Record<string, string>
+        ) =>
+          sessionFor(runtime, explicit).pipe(
+            Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env)))
+          );
         const claudeShell = { CLAUDE_CODE_SESSION_ID: "claude-id" };
         // A Codex process started from a Claude shell inherits the Claude id.
         const inherited = { ...claudeShell, CODEX_THREAD_ID: "codex-id" };
-        expect(yield* Client.sessionFor("claude", undefined, claudeShell)).toBe("claude-id");
-        expect(yield* Client.sessionFor("codex", undefined, inherited)).toBe("codex-id");
-        expect(yield* Client.sessionFor("codex", "given", inherited)).toBe("given");
-        const missing = yield* Effect.flip(Client.sessionFor("codex", undefined, claudeShell));
+        expect(yield* select("claude", undefined, claudeShell)).toBe("claude-id");
+        expect(yield* select("codex", undefined, inherited)).toBe("codex-id");
+        expect(yield* select("codex", "given", inherited)).toBe("given");
+        const missing = yield* Effect.flip(select("codex", undefined, claudeShell));
         expect(missing._tag).toBe("BusCallError");
         const placeholder = { AGENT_BUS_SESSION: "${AGENT_BUS_SESSION}" };
-        const other = yield* Effect.flip(Client.sessionFor("other", undefined, placeholder));
+        const other = yield* Effect.flip(select("other", undefined, placeholder));
         expect(other._tag).toBe("BusCallError");
         expect(other.message).toBe(
           "No usable session id for runtime other: pass --session, or run where $AGENT_BUS_SESSION is set."
@@ -4442,24 +4467,24 @@ describe("claude wake", () => {
         expect((yield* soon(bus, a)).addresses).toEqual(["claude/a"]);
         let calls = 0;
         const lost = yield* Deferred.make<void>();
-        const call = ((_name: string, _schema: unknown, args: Record<string, unknown>) =>
+        const call: HookCalls["wake"] = (args) =>
           Effect.gen(function* () {
             calls += 1;
             expect(args).toEqual({ session: a, fresh: true });
-            const found = yield* bus.wake(a, 5, args.fresh === true);
+            const found = yield* bus.wake(a, 5, args.fresh === true).pipe(Effect.orDie);
             if (calls === 1) {
               expect(found.addresses).toEqual(["claude/a"]);
               yield* Deferred.succeed(lost, undefined);
-              return yield* new Client.BusCallError({ message: "response lost" });
+              return yield* new BusCallError({ message: "response lost" });
             }
             return found;
-          })) as unknown as ReturnType<typeof Client.call>;
+          });
         const compact = JSON.stringify({
           session_id: a,
           hook_event_name: "SessionStart",
           source: "compact",
         });
-        const hook = yield* Effect.forkChild(claudeWake("unused", compact, call));
+        const hook = yield* Effect.forkChild(claudeWake(compact, call));
         yield* Deferred.await(lost);
         yield* TestClock.adjust("5 seconds");
         expect(yield* Fiber.join(hook)).toEqual(Option.some(formatWake("claude/a")));
@@ -4859,33 +4884,27 @@ describe("claude wake", () => {
 
 describe("claude wake hook", () => {
   /** A stand-in for the bus that answers each call with the next result, recording the calls. */
-  const scripted = (results: ReadonlyArray<Effect.Effect<unknown, Client.BusCallError>>) => {
-    const calls: Array<readonly [string, Record<string, unknown>]> = [];
-    const call = ((name: string, _schema: unknown, args: Record<string, unknown>) => {
-      calls.push([name, args]);
-      return results[Math.min(calls.length, results.length) - 1];
-    }) as unknown as ReturnType<typeof Client.call>;
+  const scripted = (results: ReadonlyArray<ReturnType<HookCalls["wake"]>>) => {
+    const calls: Array<Parameters<HookCalls["wake"]>[0]> = [];
+    const call: HookCalls["wake"] = (args) => {
+      calls.push(args);
+      return results[Math.min(calls.length, results.length) - 1]!;
+    };
     return { call, calls };
   };
   const input = JSON.stringify({ session_id: sid("claude/a"), hook_event_name: "Stop" });
   const answer = (addresses: ReadonlyArray<string>, owns = true, superseded = false) =>
     Effect.succeed({ addresses, owns, superseded });
-  const failure = Effect.fail(new Client.BusCallError({ message: "no" }));
-  // The stand-in never calls out, but the hook's type still names an HTTP client.
-  const wake = (hookInput: string, call: ReturnType<typeof Client.call>) =>
-    Effect.runPromise(
-      claudeWake("unused", hookInput, call).pipe(Effect.provide(FetchHttpClient.layer))
-    );
+  const failure = Effect.fail(new BusCallError({ message: "no" }));
+  const wake = (hookInput: string, call: HookCalls["wake"]) =>
+    Effect.runPromise(claudeWake(hookInput, call));
 
   test("waits through empty answers, then nudges once per address, naming only the address", async () => {
     const { call, calls } = scripted([answer([]), answer(["claude/a", "claude/b"])]);
     expect(await wake(input, call)).toEqual(
       Option.some(`${formatWake("claude/a")}\n${formatWake("claude/b")}`)
     );
-    expect(calls).toEqual([
-      ["bus_wake", { session: sid("claude/a") }],
-      ["bus_wake", { session: sid("claude/a") }],
-    ]);
+    expect(calls).toEqual([{ session: sid("claude/a") }, { session: sid("claude/a") }]);
     expect(formatWake("claude/a")).toStartWith(
       '[agent-bus] New messages for "claude/a". Use bus_read'
     );
@@ -4933,8 +4952,8 @@ describe("claude wake hook", () => {
     expect(await wake(compact, call)).toEqual(Option.some(formatWake("claude/a")));
     expect(calls).toHaveLength(2);
     expect(calls).toEqual([
-      ["bus_wake", { session: sid("claude/a"), fresh: true }],
-      ["bus_wake", { session: sid("claude/a"), fresh: true }],
+      { session: sid("claude/a"), fresh: true },
+      { session: sid("claude/a"), fresh: true },
     ]);
 
     for (const [hook_event_name, source] of [
@@ -4952,7 +4971,7 @@ describe("claude wake hook", () => {
           ordinary.call
         )
       ).toEqual(Option.none());
-      expect(ordinary.calls).toEqual([["bus_wake", { session: sid("claude/a") }]]);
+      expect(ordinary.calls).toEqual([{ session: sid("claude/a") }]);
     }
   });
 
@@ -4965,13 +4984,13 @@ describe("claude wake hook", () => {
           hook_event_name: "SessionStart",
           source: "compact",
         });
-        const fiber = yield* Effect.forkChild(claudeWake("unused", compact, retried.call));
+        const fiber = yield* Effect.forkChild(claudeWake(compact, retried.call));
         yield* TestClock.adjust("5 seconds");
         expect(yield* Fiber.join(fiber)).toEqual(Option.some(formatWake("claude/a")));
         expect(retried.calls).toHaveLength(3);
-        expect(retried.calls[0]?.[1]).toEqual({ session: sid("claude/a"), fresh: true });
-        expect(retried.calls[1]?.[1]).toEqual(retried.calls[0]?.[1]);
-        expect(retried.calls[2]?.[1]).toEqual(retried.calls[0]?.[1]);
+        expect(retried.calls[0]).toEqual({ session: sid("claude/a"), fresh: true });
+        expect(retried.calls[1]).toEqual(retried.calls[0]);
+        expect(retried.calls[2]).toEqual(retried.calls[0]);
       }).pipe(Effect.provide(Layer.merge(TestClock.layer(), FetchHttpClient.layer)))
     ));
 
@@ -4980,14 +4999,12 @@ describe("claude wake hook", () => {
       Effect.gen(function* () {
         // Unreachable, then refused (a bus from before bus_wake, or its store down), then up.
         const retried = scripted([failure, failure, answer(["claude/a"])]);
-        const fiber = yield* Effect.forkChild(claudeWake("unused", input, retried.call));
+        const fiber = yield* Effect.forkChild(claudeWake(input, retried.call));
         yield* TestClock.adjust("10 seconds");
         expect(yield* Fiber.join(fiber)).toEqual(Option.some(formatWake("claude/a")));
 
         const down = scripted([failure]);
-        const giving = yield* Effect.forkChild(
-          claudeWake("unused", input, down.call, Duration.minutes(10))
-        );
+        const giving = yield* Effect.forkChild(claudeWake(input, down.call, Duration.minutes(10)));
         yield* TestClock.adjust("10 minutes");
         expect(yield* Fiber.join(giving)).toEqual(Option.none());
         expect(down.calls.length).toBe(121);
@@ -5212,10 +5229,10 @@ describe("mcp over http", () => {
           session: sid("claude/a"),
           cwd: process.cwd(),
         });
-        expect(yield* Client.runtimeOf(url, "claude/a")).toBe("claude");
-        expect((yield* Effect.flip(Client.runtimeOf(url, "claude/nobody")))._tag).toBe(
-          "BusCallError"
-        );
+        const lookup = () =>
+          Client.call(url)("bus_peers", Peers, {}).pipe(Effect.provide(FetchHttpClient.layer));
+        expect(yield* runtimeOf(lookup, "claude/a")).toBe("claude");
+        expect((yield* Effect.flip(runtimeOf(lookup, "claude/nobody")))._tag).toBe("BusCallError");
       }).pipe(Effect.provide(Layer.merge(layer, FetchHttpClient.layer)))
     );
   });

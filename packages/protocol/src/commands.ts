@@ -306,3 +306,9 @@ export const OwnedInput = Schema.Struct({
 });
 
 export const LeaveInput = Schema.Struct({ address: Address, session: Session });
+
+/** Drops undefined fields, which tool arguments omit rather than send. */
+export const defined = <T extends Record<string, unknown>>(fields: T) =>
+  Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as {
+    [K in keyof T]?: Exclude<T[K], undefined>;
+  };

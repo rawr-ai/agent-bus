@@ -1,6 +1,8 @@
+import { defined } from "@agent-bus/protocol/commands";
 import { Association } from "@agent-bus/protocol/identity";
+import type { BusCallError } from "@agent-bus/upstream/contract";
 import { Effect, Schema } from "effect";
-import * as Client from "../../../../../../../src/client.ts";
+import { sessionFor } from "../model/policy";
 import { module } from "../module";
 
 const associationsJson = Schema.fromJsonString(Schema.Array(Association));
@@ -16,10 +18,8 @@ export const join = module.join.effect(function* ({ input, context, errors }) {
             })
           )
         );
-  const refused = ({ message }: Client.BusCallError) => errors.BUS_CALL({ message });
-  const session = yield* Client.sessionFor(input.runtime, input.session).pipe(
-    Effect.mapError(refused)
-  );
+  const refused = ({ message }: BusCallError) => errors.BUS_CALL({ message });
+  const session = yield* sessionFor(input.runtime, input.session).pipe(Effect.mapError(refused));
   const topics =
     input.topics === undefined
       ? undefined
@@ -35,7 +35,7 @@ export const join = module.join.effect(function* ({ input, context, errors }) {
         cwd: input.cwd,
         replay: input.replay,
         ...(input.orient ? { orient: true } : {}),
-        ...Client.defined({
+        ...defined({
           associations,
           topics,
           codexThreadId: input.codexThread,
