@@ -106,7 +106,7 @@ async function bundle(root: string, out: string, isolated: boolean): Promise<Bui
     throw new Error("Host runtime was not bundled.");
   if (/["'`]\/(?:Users|home)\/|["'`][A-Za-z]:\\+Users\\+/u.test(hostSource))
     throw new Error("Host bundle contains a private build locator.");
-  const peerEntry = join(root, "src/private-web/main.ts");
+  const peerEntry = join(root, "apps/private-peer/src/main.ts");
   const peerBuild = await Bun.build({
     entrypoints: [peerEntry],
     outdir: out,

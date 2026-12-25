@@ -1,19 +1,17 @@
 import { isAbsolute } from "node:path";
-import { runPrivatePeer } from "./service.ts";
+import { runPrivatePeer } from "../server";
 
 export { identityEvidence } from "@agent-bus/identity/providers/clerk";
 export {
   authorizationDiagnostics,
-  eventsProgram,
-  prepareWatchTool,
-  servePeer,
-} from "@agent-bus/private-peer/server";
-export {
   decodeServiceConfig,
+  eventsProgram,
   hostConfig,
   initializeWatchAuthority,
+  prepareWatchTool,
   runPrivatePeer,
-} from "./service.ts";
+  servePeer,
+} from "../server";
 
 if (import.meta.main) {
   const configFile = process.argv[2];

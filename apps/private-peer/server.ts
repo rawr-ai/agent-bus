@@ -2,7 +2,9 @@ import { defineEntrypoint, startApp } from "@habitat-ai/sdk/app";
 import { app } from "./private-peer.app";
 import { processes } from "./runtime/processes";
 import { peerProfile } from "./runtime/profiles/peer";
-import { type PeerOptions, privateHost } from "./src/host";
+import { hostConfig, loadPrivateConfig, watchOptions } from "./src/config";
+import { authorizationDiagnostics, eventsProgram, prepareWatchTool } from "./src/events";
+import { type PeerEvents, type PeerOptions, privateHost } from "./src/host";
 
 export type { PeerEvents, PeerOptions } from "./src/host";
 export async function servePeer(options: PeerOptions) {
@@ -36,5 +38,60 @@ export async function servePeer(options: PeerOptions) {
     throw new Error("Private peer resource cleanup failed.");
 }
 
-export { authorizationDiagnostics, eventsProgram, prepareWatchTool } from "./src/events";
+export {
+  decodeEventsKey,
+  decodeServiceConfig,
+  decodeSessionKey,
+  initializeWatchAuthority,
+} from "./src/config";
 export { bindIdentity, type PeerInvocation } from "./src/identity";
+export { authorizationDiagnostics, eventsProgram, hostConfig, prepareWatchTool };
+
+type RunHost = (
+  config: ReturnType<typeof hostConfig>,
+  ...program: Parameters<PeerOptions["runHost"]>
+) => Promise<void>;
+
+export const runPrivatePeer = async (options: {
+  readonly configFile: string;
+  readonly runHost: RunHost;
+  readonly signal?: AbortSignal;
+}) => {
+  try {
+    const { config, identity, eventsKey } = loadPrivateConfig(options.configFile, options.signal);
+    const selected = config.sources[config.binding];
+    const events = config.events;
+    const watch: PeerEvents | undefined =
+      events === undefined || eventsKey === undefined
+        ? undefined
+        : {
+            ...watchOptions(config, options.configFile),
+            configure: ({ identity, wake, authority }) => ({
+              prepareWatch: prepareWatchTool({ identity, wake, authority }),
+              events: eventsProgram({
+                identity,
+                wake,
+                authority,
+                resource: config.resource,
+                diagnostics: authorizationDiagnostics(config.requestDiagnostics),
+                storage: {
+                  path: events.storagePath,
+                  maxBytes: events.maxBytes,
+                  encryptionKey: eventsKey.toString("base64"),
+                },
+              }),
+            }),
+          };
+    await servePeer({
+      busPort: selected.port,
+      expectedBusVersion: selected.expectedBusVersion,
+      cwd: process.cwd(),
+      identity,
+      ...(watch ? { events: watch } : {}),
+      runHost: (tools, lifecycle) => options.runHost(hostConfig(config), tools, lifecycle),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
+  } catch {
+    throw new Error("Private peer service could not start or complete.");
+  }
+};

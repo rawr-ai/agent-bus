@@ -4,7 +4,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import type { WakePort } from "@agent-bus/forwarding/contract";
 import { readPrivateJson } from "@agent-bus/identity/providers/clerk";
-import type * as PeerBundle from "../../src/private-web/main.ts";
+import type * as PeerBundle from "@agent-bus/private-peer/server";
 
 const config = JSON.parse(readFileSync(process.argv.at(-1) ?? "", "utf8")) as {
   readonly entry: string;
@@ -26,7 +26,7 @@ const candidate: unknown = await import(pathToFileURL(config.peerEntry).href);
 const isPeerBundle = (
   value: unknown
 ): value is Pick<
-  typeof PeerBundle,
+  typeof PeerBundle & typeof import("@agent-bus/identity/providers/clerk"),
   | "authorizationDiagnostics"
   | "identityEvidence"
   | "servePeer"

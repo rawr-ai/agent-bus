@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "id": "require_agent_bus_source_placement",
-  "title": "Keep the legacy Agent Bus source tree shrinking",
+  "title": "Forbid a top-level src path",
   "placement": {
     "niche": "repository",
     "blueprint": "_self",
@@ -12,14 +12,14 @@
   },
   "ownerProject": "agent-bus",
   "lane": "enforced",
-  "forbids": "new source paths or stale inventory entries under the legacy src tree",
-  "why": "Production code belongs to a Habitat owner. During migration, a closed list keeps the remaining root files visible as operations move to their owners.",
-  "remediate": "Place new code in its owning Habitat project. Remove retired paths from the structure rule in the same change.",
-  "message": "The legacy src tree differs from its reviewed inventory.",
+  "forbids": "a repository-root src tree",
+  "why": "Runtime code belongs in the app, plugin, service, resource or shared package that owns it.",
+  "remediate": "Move the code into its Habitat owner and remove the repository-root src path.",
+  "message": "The repository root cannot contain src.",
   "pathCoverage": [
     {
       "kind": "exact-path",
-      "patterns": ["src/**"]
+      "patterns": ["src", "src/**"]
     }
   ],
   "supportFiles": {

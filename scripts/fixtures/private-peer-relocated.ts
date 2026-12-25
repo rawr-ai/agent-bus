@@ -4,9 +4,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import type * as Service from "@agent-bus/private-peer/server";
 import { Schema } from "effect";
 import type { InvocationIdentity, ToolInvocation } from "mcp-openapi";
-import type * as Service from "../../src/private-web/service.ts";
 import { type ModernHttp, modernHttp } from "../private-modern-http.ts";
 import { verifySkillWire } from "../skill-wire.ts";
 

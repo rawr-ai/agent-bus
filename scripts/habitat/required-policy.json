@@ -279,7 +279,7 @@
     {
       "owner": "agent-bus",
       "root": ".",
-      "overlay": "fc63d59034b213b643b0245aeea26394fdd910ee4d64cc9c1bf24116fd8cf16f"
+      "overlay": "12c41fc1299f98f6da44249b0cbdcef89238211a3e7fbc8b6f53f5ca6bf1c85d"
     },
     {
       "owner": "provider-coordination-memory",

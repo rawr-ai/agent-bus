@@ -8,13 +8,14 @@ See [deploy's prerequisites](deploy.md#before-you-start). Record the owned host 
 
 ## When a hosted peer is connected
 
-For an existing approved hosted connection, include the private host in the release and rollback record. Its [separate version binding](../architecture/interfaces.md#release-tools) is not covered by release `status`. A routine rebind inside the existing exposure and identity scope follows that commission; a change to exposure, subject, grant, resource or permissions needs its own decision. The complete sequence remains *Unverified as an operator procedure*; narrower rehearsals are marked below. The binding behavior was checked in [service configuration](../../src/private-web/service.ts) and [per-exchange admission](../../resources/forwarding/providers/loopback/client.ts), not exercised live by this documentation change.
+For an existing approved hosted connection, include the private host in the release and rollback record. Its [separate version binding](../architecture/interfaces.md#release-tools) is not covered by release `status`. A routine rebind inside the existing exposure and identity scope follows that commission; a change to exposure, subject, grant, resource or permissions needs its own decision. The complete sequence remains *Unverified as an operator procedure*; narrower rehearsals are marked below. The binding behavior was checked in [service configuration](../../apps/private-peer/src/config.ts) and [per-exchange admission](../../resources/forwarding/providers/loopback/client.ts), not exercised live by this documentation change.
 
 1. **Record the owned host and its previous binding.** Identify its actual process/service, bundle and runtime, private configuration, selected Bus port/version, connector and tunnel ownership. Set `private_config` to the actual absolute configuration path in that owned service's arguments. Preserve the previous configuration in a protected private backup, along with OAuth, grant, session-key and token-storage state. From a trusted development worktree with frozen dependencies and the pinned Bun first on `PATH`, inspect only the selected non-secret binding:
 
    ```sh
    bun --no-env-file -e '
-   import { decodeServiceConfig, readPrivateJson } from "./src/private-web/service.ts";
+   import { decodeServiceConfig } from "@agent-bus/private-peer/server";
+   import { readPrivateJson } from "@agent-bus/identity/providers/clerk";
    try {
      const c = decodeServiceConfig(readPrivateJson(process.argv[1]));
      console.log(JSON.stringify({ binding: c.binding, source: c.sources[c.binding] }));

@@ -9,14 +9,12 @@ import { parseArgs } from "node:util";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { identityEvidence, peerSession } from "@agent-bus/identity/providers/clerk";
 import type { PeerInvocation } from "@agent-bus/private-peer/server";
-import { servePeer } from "@agent-bus/private-peer/server";
+import { decodeServiceConfig, hostConfig, servePeer } from "@agent-bus/private-peer/server";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
-
-import { decodeServiceConfig, hostConfig } from "../src/private-web/service.ts";
 import { layerBus } from "../test/bus-fixture.ts";
 import { freshLedger, stopFlureeServer } from "../test/fluree-server.ts";
 import * as Serve from "../test/serve.ts";
