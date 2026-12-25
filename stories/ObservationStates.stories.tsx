@@ -1,18 +1,18 @@
-import { ResponseError } from "@orpc/client";
-import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, userEvent, waitFor, within } from "storybook/test";
-import { projectThread } from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
-import { PRESENCE_TREE_ENTRIES, presenceTreePage } from "../test/presence-tree";
-import type { ViewerClient } from "../viewer/shared/client-types";
+import type { ViewerClient } from "@agent-bus/viewer/client";
 import type {
   HistoryObservation,
   PeersObservation,
   PublicMessage,
   ThreadInput,
   ThreadObservation,
-} from "../viewer/shared/public";
-import { App } from "../viewer/src/App";
-import { formatTime } from "../viewer/src/Text";
+} from "@agent-bus/viewer-contract";
+import { ResponseError } from "@orpc/client";
+import type { Meta, StoryObj } from "@storybook/react-vite";
+import { expect, userEvent, waitFor, within } from "storybook/test";
+import { App } from "../plugins/web/app/viewer/src/browser/App";
+import { formatTime } from "../plugins/web/app/viewer/src/browser/Text";
+import { projectThread } from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
+import { PRESENCE_TREE_ENTRIES, presenceTreePage } from "../test/presence-tree";
 import { enterValue } from "./enter-value";
 import { historyOf, peersOf, resetStoryBus, responseError, threadOf } from "./story-bus";
 

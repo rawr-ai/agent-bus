@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "@agent-bus/viewer-contract"
+ownerProject = "@agent-bus/viewer-contract"
+blueprint = "package"
+blueprintVersion = 1
+
+[roots]
+project = "packages/viewer-contract"
+
+[selections]

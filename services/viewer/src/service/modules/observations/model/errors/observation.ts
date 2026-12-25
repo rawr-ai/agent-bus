@@ -1,5 +1,5 @@
+import type { IdentityField } from "@agent-bus/viewer-contract";
 import { Data } from "effect";
-import type { IdentityField } from "../../../../../../../../viewer/shared/public.ts";
 export class ObservationUnavailable extends Data.TaggedError("ObservationUnavailable") {}
 export class ObservationTimeout extends Data.TaggedError("ObservationTimeout") {}
 /** The bus answered an investigation page with an error: a refusal or its own failure. */

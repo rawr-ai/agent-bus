@@ -2,9 +2,9 @@ import {
   MAX_CONCURRENT_READS,
   OPERATION_TIMEOUT_MILLIS,
 } from "@agent-bus/pages/providers/loopback";
+import { MAX_REQUEST_BYTES } from "@agent-bus/viewer-contract/limits";
 import type { ServerMountRecord } from "@habitat-ai/sdk/runtime/harnesses";
-import { assertPortFree, isAddressInUse, ViewerPortInUse } from "../../../viewer/server/port.ts";
-import { MAX_REQUEST_BYTES } from "../../../viewer/shared/limits.ts";
+import { assertPortFree, isAddressInUse, ViewerPortInUse } from "./port.ts";
 
 const error = (status: number, message: string) =>
   new Response(message, {

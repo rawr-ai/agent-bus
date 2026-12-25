@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { MAX_RENDERED_MARKDOWN_LENGTH, safeWebUrl } from "../viewer/src/markdown-policy.ts";
+import {
+  MAX_RENDERED_MARKDOWN_LENGTH,
+  safeWebUrl,
+} from "../plugins/web/app/viewer/src/browser/markdown-policy.ts";
 
 describe("message Markdown URL policy", () => {
   test.each([

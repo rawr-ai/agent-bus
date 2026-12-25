@@ -2,14 +2,14 @@ import { heapStats } from "bun:jsc";
 import { expect, test } from "bun:test";
 import type { Pages } from "@agent-bus/pages/contract";
 import { connect } from "@agent-bus/pages/providers/loopback";
+import type { ViewerClient } from "@agent-bus/viewer/client";
 import { createClient } from "@agent-bus/viewer/client";
 import { createORPCClient, ORPCError, ResponseError } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import { Context, Effect, Exit, Layer, Option, Schema, Scope, Semaphore } from "effect";
+import { ViewerPortInUse } from "../apps/viewer/src/port.ts";
 import { createViewer } from "../apps/viewer/web.ts";
-import { ViewerPortInUse } from "../viewer/server/port.ts";
-import type { ViewerClient } from "../viewer/shared/client-types.ts";
-import { failureFromStatus } from "../viewer/src/observation-resource.ts";
+import { failureFromStatus } from "../plugins/web/app/viewer/src/browser/observation-resource.ts";
 import { borrowed } from "./viewer-pages.ts";
 import { MAX_MESSAGE_BYTES, ObservationReader, readerLayer } from "./viewer-reader.ts";
 

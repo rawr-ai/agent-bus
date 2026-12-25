@@ -1,19 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { Schema } from "effect";
 import {
-  projectHistory,
-  projectPeers,
-  projectThread,
-} from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
-import {
-  DEFAULT_HISTORY_LIMIT,
   HistoryInputSchema,
   HistoryObservationSchema,
   MAX_HISTORY_LIMIT,
   PeersObservationSchema,
   PublicPeerSchema,
   ThreadObservationSchema,
-} from "../viewer/shared/public.ts";
+} from "@agent-bus/viewer-contract";
+import { Schema } from "effect";
+import { DEFAULT_HISTORY_LIMIT } from "../plugins/web/app/viewer/src/browser/defaults";
+import {
+  projectHistory,
+  projectPeers,
+  projectThread,
+} from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
 
 const AT = "2026-01-02T03:04:05.000Z";
 const MARK = "MARKER-private-7f3a9c";

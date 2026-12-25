@@ -2,12 +2,13 @@
 // Run after viewer:build: `bun test/viewer-reading-fixture.ts [--smoke]`. Exports are
 // import-safe: nothing starts unless this file is the entry point. All content is inert test
 // data. No URL inside it is ever fetched, and no real bus, ledger, store or credential is used.
+
+import type { ViewerClient } from "@agent-bus/viewer/client";
+import type { PublicMessage, PublicPeer } from "@agent-bus/viewer-contract";
+import { INVESTIGATION_PAGE_SIZE } from "@agent-bus/viewer-contract/limits";
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
-import { assertPortFree } from "../viewer/server/port.ts";
-import type { ViewerClient } from "../viewer/shared/client-types.ts";
-import { INVESTIGATION_PAGE_SIZE } from "../viewer/shared/limits.ts";
-import type { PublicMessage, PublicPeer } from "../viewer/shared/public.ts";
+import { assertPortFree } from "../apps/viewer/src/port.ts";
 import { busPage, type PageOperation, peerRow } from "./bus-pages.ts";
 import { spawnSupervised } from "./supervised.ts";
 

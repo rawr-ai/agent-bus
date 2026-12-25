@@ -1,0 +1,14 @@
+{
+  "name": "@agent-bus/viewer-contract",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/public.ts",
+    "./limits": "./src/limits.ts",
+    "./validation": "./src/validation.ts"
+  },
+  "dependencies": {
+    "@agent-bus/history-contract": "workspace:*",
+    "effect": "4.2.2"
+  }
+}

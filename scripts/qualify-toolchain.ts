@@ -49,8 +49,8 @@ try {
   // These scopes are an independent coverage oracle, not imported from the launcher.
   for (const project of [
     "tsconfig.json",
-    "viewer/tsconfig.server.json",
-    "viewer/tsconfig.browser.json",
+    "tsconfig.viewer-server.json",
+    "tsconfig.viewer-browser.json",
     "tsconfig.storybook.json",
     "tsconfig.browser-tests.json",
   ]) {

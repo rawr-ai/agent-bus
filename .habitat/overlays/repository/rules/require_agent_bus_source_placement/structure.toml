@@ -5,4 +5,4 @@ name = "no-root-source"
 root = "."
 kind = "directory"
 mode = "open"
-forbidden = ["src"]
+forbidden = ["src", "viewer"]

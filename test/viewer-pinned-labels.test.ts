@@ -1,14 +1,18 @@
 // Every word a pinned investigation shows about its state, written out by hand: the screen
 // renders only these functions, so this table is the wording oracle for every end.
 import { expect, test } from "bun:test";
-import type { InvestigationEntry, InvestigationReference } from "../viewer/shared/public.ts";
-import { countsLabel, coverageLabel, statusLabel } from "../viewer/src/features/pinned/labels.ts";
+import type { InvestigationEntry, InvestigationReference } from "@agent-bus/viewer-contract";
+import {
+  countsLabel,
+  coverageLabel,
+  statusLabel,
+} from "../plugins/web/app/viewer/src/browser/features/pinned/labels.ts";
 import {
   emptyProgress,
   type Progress,
   type TraversalPhase,
   type TraversalSnapshot,
-} from "../viewer/src/features/pinned/traversal.ts";
+} from "../plugins/web/app/viewer/src/browser/features/pinned/traversal.ts";
 
 const reference: InvestigationReference = {
   name: "history",

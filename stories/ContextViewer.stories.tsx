@@ -1,8 +1,8 @@
+import type { ViewerClient } from "@agent-bus/viewer/client";
+import type { PublicMessage } from "@agent-bus/viewer-contract";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, userEvent, waitFor, within } from "storybook/test";
-import type { ViewerClient } from "../viewer/shared/client-types";
-import type { PublicMessage } from "../viewer/shared/public";
-import { App } from "../viewer/src/App";
+import { App } from "../plugins/web/app/viewer/src/browser/App";
 import { historyOf, peersOf, resetStoryBus, threadOf } from "./story-bus";
 
 const messages: PublicMessage[] = [

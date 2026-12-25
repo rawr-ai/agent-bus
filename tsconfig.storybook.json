@@ -1,4 +1,4 @@
 {
-  "extends": "./viewer/tsconfig.browser.json",
-  "include": ["viewer/src", "stories", ".storybook"]
+  "extends": "./tsconfig.viewer-browser.json",
+  "include": ["plugins/web/app/viewer/src/browser", "stories", ".storybook"]
 }

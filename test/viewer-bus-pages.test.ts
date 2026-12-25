@@ -1,6 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { MAX_ENVELOPE_BYTES } from "@agent-bus/protocol/query";
+import {
+  checkReference,
+  isSupportedContinuation,
+  type PublicMessage,
+} from "@agent-bus/viewer-contract";
 import { Schema } from "effect";
+import {
+  acceptPage,
+  emptyProgress,
+  type Step,
+} from "../plugins/web/app/viewer/src/browser/features/pinned/traversal.ts";
 import {
   CATALOGUE_VERSION,
   operations,
@@ -14,12 +24,6 @@ import {
   storyBusPages,
   threadOf,
 } from "../stories/story-bus.ts";
-import {
-  checkReference,
-  isSupportedContinuation,
-  type PublicMessage,
-} from "../viewer/shared/public.ts";
-import { acceptPage, emptyProgress, type Step } from "../viewer/src/features/pinned/traversal.ts";
 import { PAGE_CATALOGUE_VERSION, PAGE_UNITS } from "./bus-pages.ts";
 import { PRESENCE_TREE, presenceTreePage } from "./presence-tree.ts";
 import {

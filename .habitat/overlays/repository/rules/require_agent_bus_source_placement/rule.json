@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "id": "require_agent_bus_source_placement",
-  "title": "Forbid a top-level src path",
+  "title": "Forbid the legacy source and viewer roots",
   "placement": {
     "niche": "repository",
     "blueprint": "_self",
@@ -12,14 +12,14 @@
   },
   "ownerProject": "agent-bus",
   "lane": "enforced",
-  "forbids": "a repository-root src tree",
+  "forbids": "repository-root src and viewer trees",
   "why": "Runtime code belongs in the app, plugin, service, resource or shared package that owns it.",
-  "remediate": "Move the code into its Habitat owner and remove the repository-root src path.",
-  "message": "The repository root cannot contain src.",
+  "remediate": "Move the code into its Habitat owner and remove the legacy path.",
+  "message": "The repository root cannot contain src or viewer.",
   "pathCoverage": [
     {
       "kind": "exact-path",
-      "patterns": ["src", "src/**"]
+      "patterns": ["src", "src/**", "viewer", "viewer/**"]
     }
   ],
   "supportFiles": {

@@ -7,7 +7,7 @@ await rm(output, { recursive: true, force: true });
 await mkdir(resolve(output, "public"), { recursive: true });
 
 const browser = await Bun.build({
-  entrypoints: [resolve(root, "viewer/index.html")],
+  entrypoints: [resolve(root, "plugins/web/app/viewer/src/browser/index.html")],
   outdir: resolve(output, "public"),
   target: "browser",
   minify: true,
@@ -17,13 +17,16 @@ const browser = await Bun.build({
   metafile: true,
 });
 if (!browser.success || !browser.metafile) throw new Error("Viewer browser build failed");
-const browserGraph = JSON.stringify(browser.metafile);
-if (
-  /viewer\/server\/|(?:apps|plugins|services|resources)\/|packages\/protocol\/src\/(?:guidance|wire|version)\.ts|plugin\/skills\/|(?:^|[/\\])(?:stories|\.storybook|test|tests)[/\\]|@storybook|stagehand/.test(
-    browserGraph
-  )
-) {
-  throw new Error("Server or test-workbench code entered the browser build");
+const browserRoot = "plugins/web/app/viewer/src/browser/";
+// The cache qualifier links installed dependencies from outside its disposable root.
+const dependency = (path: string) => path.split("/").includes("node_modules");
+const shared = (path: string) =>
+  path.startsWith("packages/viewer-contract/src/") ||
+  path === "packages/history-contract/src/index.ts";
+for (const path of Object.keys(browser.metafile.inputs)) {
+  const workbench = /(?:^|\/)(?:stories|\.storybook|test|tests)\/|@storybook|stagehand/.test(path);
+  if (!workbench && (dependency(path) || path.startsWith(browserRoot) || shared(path))) continue;
+  throw new Error(`Unexpected implementation in the viewer browser: ${path}`);
 }
 const manifest = browser.outputs.map((artifact) => {
   const file = artifact.path.split("/").at(-1);
@@ -37,7 +40,7 @@ const manifest = browser.outputs.map((artifact) => {
 await Bun.write(resolve(output, "public/manifest.json"), JSON.stringify(manifest));
 
 const server = await Bun.build({
-  entrypoints: [resolve(root, "viewer/server/main.ts")],
+  entrypoints: [resolve(root, "apps/viewer/src/main.ts")],
   outdir: output,
   target: "bun",
   minify: true,
@@ -48,18 +51,17 @@ const server = await Bun.build({
 if (!server.success || !server.metafile) throw new Error("Viewer server build failed");
 for (const artifact of Object.values(server.metafile.outputs)) {
   for (const [path, input] of Object.entries(artifact.inputs)) {
-    if (!input.bytesInOutput || path.includes("node_modules/")) continue;
+    if (!input.bytesInOutput || dependency(path)) continue;
     const allowed = [
-      "viewer/",
       "apps/viewer/",
       "services/viewer/",
       "resources/pages/",
       "plugins/server/internal/viewer/",
-      "plugins/web/app/viewer/",
     ];
     if (
       path !== "packages/protocol/src/wire.ts" &&
-      path !== "packages/history-contract/src/index.ts" &&
+      path !== "plugins/web/app/viewer/src/index.ts" &&
+      !shared(path) &&
       !allowed.some((root) => path.startsWith(root))
     ) {
       throw new Error(`Unexpected implementation in the viewer server: ${path}`);

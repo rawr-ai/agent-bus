@@ -23,5 +23,5 @@
     ]
   },
   "include": ["test", "scripts", "packages", "resources", "services", "plugins", "apps"],
-  "exclude": ["scripts/check-storybook-plays.ts"]
+  "exclude": ["scripts/check-storybook-plays.ts", "plugins/web/app/viewer/src/browser"]
 }

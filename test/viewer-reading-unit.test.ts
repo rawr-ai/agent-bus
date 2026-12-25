@@ -1,17 +1,21 @@
 import { describe, expect, test } from "bun:test";
-import {
-  projectHistory,
-  projectThread,
-} from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
-import { type HistoryInput, type PublicMessage, type Snapshot } from "../viewer/shared/public";
-import type { ConversationContext } from "../viewer/src/features/conversations/model";
+import { type HistoryInput, type PublicMessage, type Snapshot } from "@agent-bus/viewer-contract";
+import type { ConversationContext } from "../plugins/web/app/viewer/src/browser/features/conversations/model";
 import {
   EMPTY_READING_SNAPSHOT,
   type ReadingIntent,
   type ReadingUnit,
   reconcileReadingUnit,
-} from "../viewer/src/reading-unit";
-import { treeLabel, upstreamNotes, windowLabel } from "../viewer/src/snapshot-labels";
+} from "../plugins/web/app/viewer/src/browser/reading-unit";
+import {
+  treeLabel,
+  upstreamNotes,
+  windowLabel,
+} from "../plugins/web/app/viewer/src/browser/snapshot-labels";
+import {
+  projectHistory,
+  projectThread,
+} from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
 import { busPage, entryRow, searchRow } from "./bus-pages";
 import { PRESENCE_TREE, presenceTreePage, presenceTreeRows } from "./presence-tree";
 

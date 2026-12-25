@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import type { HistoryObservation, PublicMessage } from "../viewer/shared/public.ts";
+import type { HistoryObservation, PublicMessage } from "@agent-bus/viewer-contract";
 import {
   buildConversationIndex,
   type ConversationContext,
   contextKey,
   conversationsForContext,
   messageMatchesContext,
-} from "../viewer/src/features/conversations/model.ts";
+} from "../plugins/web/app/viewer/src/browser/features/conversations/model.ts";
 
 const message = (id: string, fields: Partial<PublicMessage> = {}): PublicMessage => ({
   id,

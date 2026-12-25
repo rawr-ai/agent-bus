@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
 import { expect, fn, userEvent, within } from "storybook/test";
-import { AutoRefreshToggle } from "../viewer/src/features/investigation/AutoRefreshToggle";
+import { AutoRefreshToggle } from "../plugins/web/app/viewer/src/browser/features/investigation/AutoRefreshToggle";
 
 function Controlled({ enabled: initial, onToggle }: { enabled: boolean; onToggle: () => void }) {
   const [enabled, setEnabled] = useState(initial);

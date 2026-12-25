@@ -1,6 +1,6 @@
 import type { Preview } from "@storybook/react-vite";
-import "../viewer/src/style.css";
-import "../viewer/src/conversation.css";
+import "../plugins/web/app/viewer/src/browser/style.css";
+import "../plugins/web/app/viewer/src/browser/conversation.css";
 
 const preview: Preview = {
   globalTypes: {
