@@ -16,17 +16,17 @@ import {
   identifyOwner,
   readPrivateJson,
 } from "@agent-bus/identity/providers/clerk";
-import { SqliteWatchStore, watchAuthorityPath } from "@agent-bus/watches/providers/sqlite";
-import { Effect, Layer, ManagedRuntime } from "effect";
-import { FetchHttpClient } from "effect/http";
-import { TestClock } from "effect/testing";
 import {
   decodeEventsKey,
   decodeServiceConfig,
   decodeSessionKey,
   hostConfig,
   initializeWatchAuthority,
-} from "../src/private-web/service.ts";
+} from "@agent-bus/private-peer/server";
+import { SqliteWatchStore, watchAuthorityPath } from "@agent-bus/watches/providers/sqlite";
+import { Effect, Layer, ManagedRuntime } from "effect";
+import { FetchHttpClient } from "effect/http";
+import { TestClock } from "effect/testing";
 import { PEER_PERMISSION, resolveFor } from "./hosted-identity.ts";
 
 const provider = {

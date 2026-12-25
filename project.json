@@ -5,8 +5,17 @@
   "targets": {
     "check": { "executor": "nx:noop" },
     "check:boundaries": {
+      "executor": "nx:run-commands",
       "cache": false,
-      "options": { "command": "eslint ." }
+      "inputs": [
+        "...",
+        "default",
+        "^default",
+        "{workspaceRoot}/eslint.config.mjs",
+        "{workspaceRoot}/tools/eslint-rules/**/*",
+        { "externalDependencies": ["eslint"] }
+      ],
+      "options": { "command": "eslint .", "cwd": "." }
     },
     "typecheck": {
       "executor": "nx:run-commands",
@@ -15,7 +24,6 @@
         "toolchain",
         "{workspaceRoot}/tsconfig*.json",
         "{workspaceRoot}/viewer/tsconfig*.json",
-        "{workspaceRoot}/src/**/*.ts",
         "{workspaceRoot}/packages/**/*",
         "{workspaceRoot}/resources/**/*",
         "{workspaceRoot}/services/**/*",
@@ -113,7 +121,6 @@
       "cache": true,
       "inputs": [
         "toolchain",
-        "{workspaceRoot}/src/**/*.ts",
         "{workspaceRoot}/packages/history-contract/**/*",
         "{workspaceRoot}/packages/protocol/**/*",
         "{workspaceRoot}/services/bus/src/**/*.ts",

@@ -5,7 +5,13 @@ import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { busPeer } from "@agent-bus/forwarding/providers/loopback";
 import { identityEvidence, peerSession } from "@agent-bus/identity/providers/clerk";
-import { type PeerEvents, type PeerOptions, servePeer } from "@agent-bus/private-peer/server";
+import {
+  decodeServiceConfig,
+  hostConfig,
+  type PeerEvents,
+  type PeerOptions,
+  servePeer,
+} from "@agent-bus/private-peer/server";
 import { Message, Origin } from "@agent-bus/protocol/messages";
 import { Messages } from "@agent-bus/protocol/participant";
 import { WakeBinding } from "@agent-bus/protocol/wake";
@@ -23,7 +29,6 @@ import {
 import { type PeerActor, peerTools } from "../apps/private-peer/src/tools.ts";
 import { hostedTools } from "../scripts/fixtures/hosted-tools.ts";
 import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
-import { decodeServiceConfig, hostConfig } from "../src/private-web/service.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { accessFor, PEER_PERMISSION, resolveFor } from "./hosted-identity.ts";

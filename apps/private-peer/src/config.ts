@@ -1,13 +1,6 @@
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { openClerk, Provider, readPrivateJson } from "@agent-bus/identity/providers/clerk";
-import {
-  authorizationDiagnostics,
-  eventsProgram,
-  type PeerEvents,
-  prepareWatchTool,
-  servePeer,
-} from "@agent-bus/private-peer/server";
 import { mailGuidance } from "@agent-bus/protocol/guidance";
 import {
   initializeWatchAuthority as initializeAuthority,
@@ -117,7 +110,7 @@ export const decodeServiceConfig = (input: unknown) => {
   return config;
 };
 
-const watchOptions = (config: typeof ServiceConfig.Type, configFile: string) => {
+export const watchOptions = (config: typeof ServiceConfig.Type, configFile: string) => {
   const events = config.events;
   if (events === undefined) throw invalid();
   const canonical = (path: string) => {
@@ -201,11 +194,6 @@ The bridge supplies conversation identity. Never invent it or take over without 
     },
   },
 });
-type RunHost = (
-  config: ReturnType<typeof hostConfig>,
-  ...program: Parameters<Parameters<typeof servePeer>[0]["runHost"]>
-) => Promise<void>;
-
 export const decodeSessionKey = (value: unknown) => {
   const { key } = Schema.decodeUnknownSync(Schema.Struct({ key: Text }), {
     onExcessProperty: "error",
@@ -236,70 +224,35 @@ export const decodeEventsKey = (
   return bytes;
 };
 
-/** Entry of the private consumer bundle. Its adapter imports only the checksum-pinned direct host. */
-export const runPrivatePeer = async (options: {
-  readonly configFile: string;
-  readonly runHost: RunHost;
-  readonly signal?: AbortSignal;
-}) => {
-  try {
-    const config = decodeServiceConfig(readPrivateJson(options.configFile));
-    const sessionKey = decodeSessionKey(readPrivateJson(config.sessionKeyFile, 4096));
-    const eventsKey =
-      config.events === undefined
-        ? undefined
-        : decodeEventsKey(readPrivateJson(config.events.encryptionKeyFile, 4096), sessionKey, [
-            config.oauth.encryptionKey,
-            config.oauth.jwtSigningKey,
-            config.oauth.clientSecret,
-          ]);
-    if (
-      config.events !== undefined &&
-      (config.events.storagePath === resolve(options.configFile) ||
-        config.events.encryptionKeyFile === resolve(options.configFile) ||
-        eventsKey === undefined)
-    )
-      throw invalid();
+/** Bind the private session key here. Discovery waits for the selected profile to acquire identity. */
+export const loadPrivateConfig = (configFile: string, signal?: AbortSignal) => {
+  const config = decodeServiceConfig(readPrivateJson(configFile));
+  const sessionKey = decodeSessionKey(readPrivateJson(config.sessionKeyFile, 4096));
+  const eventsKey =
+    config.events === undefined
+      ? undefined
+      : decodeEventsKey(readPrivateJson(config.events.encryptionKeyFile, 4096), sessionKey, [
+          config.oauth.encryptionKey,
+          config.oauth.jwtSigningKey,
+          config.oauth.clientSecret,
+        ]);
+  if (
+    config.events !== undefined &&
+    (config.events.storagePath === resolve(configFile) ||
+      config.events.encryptionKeyFile === resolve(configFile) ||
+      eventsKey === undefined)
+  )
+    throw invalid();
 
-    const selected = config.sources[config.binding];
-    const events = config.events;
-    const watch: PeerEvents | undefined =
-      events === undefined || eventsKey === undefined
-        ? undefined
-        : {
-            ...watchOptions(config, options.configFile),
-            configure: ({ identity, wake, authority }) => ({
-              prepareWatch: prepareWatchTool({ identity, wake, authority }),
-              events: eventsProgram({
-                identity,
-                wake,
-                authority,
-                resource: config.resource,
-                diagnostics: authorizationDiagnostics(config.requestDiagnostics),
-                storage: {
-                  path: events.storagePath,
-                  maxBytes: events.maxBytes,
-                  encryptionKey: eventsKey.toString("base64"),
-                },
-              }),
-            }),
-          };
-    await servePeer({
-      busPort: selected.port,
-      expectedBusVersion: selected.expectedBusVersion,
-      cwd: process.cwd(),
-      identity: openClerk({
-        provider: config.provider,
-        principals: config.principals,
-        resource: config.resource,
-        key: sessionKey,
-        signal: options.signal,
-      }),
-      ...(watch ? { events: watch } : {}),
-      runHost: (tools, lifecycle) => options.runHost(hostConfig(config), tools, lifecycle),
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
-    });
-  } catch {
-    throw new Error("Private peer service could not start or complete.");
-  }
+  return {
+    config,
+    eventsKey,
+    identity: openClerk({
+      provider: config.provider,
+      principals: config.principals,
+      resource: config.resource,
+      key: sessionKey,
+      signal,
+    }),
+  };
 };

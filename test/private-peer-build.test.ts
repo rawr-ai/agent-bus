@@ -122,12 +122,12 @@ qualify(
       const tar = join(root, "source.tar");
       must(["git", "-C", dirty, "archive", "--format=tar", "-o", tar, commit!]);
       must(["/usr/bin/tar", "-xf", tar, "-C", dirty]);
-      const peer = join(dirty, "src/private-web/main.ts");
+      const peer = join(dirty, "apps/private-peer/src/main.ts");
       expect(lstatSync(peer).isFile()).toBe(true);
       expect(lstatSync(peer).nlink).toBe(1);
       writeFileSync(peer, `${readFileSync(peer, "utf8")}\nthrow new Error("dirty fixture");\n`);
       writeFileSync(
-        join(dirty, "src/private-web/untracked-override.ts"),
+        join(dirty, "apps/private-peer/src/untracked-override.ts"),
         "throw new Error('untracked');\n"
       );
       mkdirSync(join(dirty, "node_modules/mcp-openapi/dist"), { recursive: true });
@@ -136,7 +136,7 @@ qualify(
         "throw new Error('ignored dependency');\n"
       );
       expect(
-        run(["git", "-C", dirty, "diff", "--quiet", "--", "src/private-web/main.ts"]).status
+        run(["git", "-C", dirty, "diff", "--quiet", "--", "apps/private-peer/src/main.ts"]).status
       ).toBe(1);
       expect(
         run(["git", "-C", dirty, "check-ignore", "-q", "node_modules/mcp-openapi/dist/index.js"])
@@ -166,7 +166,10 @@ qualify(
       const wrongArchive = join(root, "wrong-host.tgz");
       writeFileSync(wrongArchive, "not the approved archive");
       expect(run(args(repo, commit!, tree!, wrongArchive), repo).status).not.toBe(0);
-      writeFileSync(join(dirty, ".git/info/attributes"), "src/private-web/main.ts export-ignore\n");
+      writeFileSync(
+        join(dirty, ".git/info/attributes"),
+        "apps/private-peer/src/main.ts export-ignore\n"
+      );
       expect(run(args(dirty), repo).status).not.toBe(0);
       // An unreachable synthetic commit in this disposable fixture points outside its tree.
       const outside = join(root, "outside-source.ts");

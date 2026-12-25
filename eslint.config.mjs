@@ -51,8 +51,7 @@ export default [
     /(?:\.\.\/){3}plugin\/skills\/agent-bus\/(?:SKILL|references\/[a-z-]+)\.md/
   ),
 
-  // Retire these exact links as BUS-78 moves the peer and viewer.
-  boundaries(["src/private-web/{main,service}.ts"], /@agent-bus\/private-peer\/server/),
+  // Retire these exact links as BUS-78 moves the viewer.
   boundaries(
     ["apps/viewer/src/host.ts"],
     /(?:\.\.\/){3}viewer\/(?:server\/port|shared\/limits)\.ts/
@@ -78,6 +77,10 @@ export default [
   boundaries(
     ["scripts/qualify-private-peer.ts"],
     /@agent-bus\/app\/ledger/,
+    /@agent-bus\/private-peer\/server/
+  ),
+  boundaries(
+    ["scripts/fixtures/private-peer-relocated.ts", "test/fixtures/private-events-host.ts"],
     /@agent-bus\/private-peer\/server/
   ),
   boundaries(

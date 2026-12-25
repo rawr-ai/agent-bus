@@ -1,31 +1,8 @@
 schemaVersion = 1
 
-# Remove names with the implementation they represent. Retire this inventory
-# when the last root entry moves to its Habitat owner.
-
 [[scopes]]
-name = "legacy-source"
-root = "src"
+name = "no-root-source"
+root = "."
 kind = "directory"
-mode = "closed"
-required = [
-  "private-web",
-]
-allowed = []
-
-[[scopes]]
-name = "legacy-private-web"
-root = "src/private-web"
-kind = "directory"
-mode = "closed"
-required = [
-  "main.ts",
-  "service.ts",
-]
-allowed = []
-
-[[scopes]]
-name = "legacy-source-files"
-root = "src/**/*.ts"
-kind = "file"
-mode = "closed"
+mode = "open"
+forbidden = ["src"]

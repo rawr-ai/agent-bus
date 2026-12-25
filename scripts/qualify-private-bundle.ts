@@ -101,17 +101,34 @@ try {
   writeFileSync(skillOracle, JSON.stringify(authoredSkill(process.cwd())), { mode: 0o600 });
   const invalidConfig = join(dir, "private-config.json");
   writeFileSync(invalidConfig, "{}\n", { mode: 0o600 });
-  const smoke = Bun.spawnSync(
-    [
-      process.execPath,
-      "--no-env-file",
-      "--no-install",
-      "--config=/dev/null",
-      join(relocated, "main.js"),
-      invalidConfig,
-    ],
-    { cwd: dir, env: { HOME: dir, PATH: "/usr/bin:/bin" }, stdout: "pipe", stderr: "pipe" }
-  );
+  const start = (...args: string[]) =>
+    Bun.spawnSync(
+      [
+        process.execPath,
+        "--no-env-file",
+        "--no-install",
+        "--config=/dev/null",
+        join(relocated, "main.js"),
+        ...args,
+      ],
+      {
+        cwd: dir,
+        env: { HOME: dir, PATH: "/usr/bin:/bin" },
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 5000,
+      }
+    );
+  for (const args of [["private-config.json"], [invalidConfig, "extra"]]) {
+    const refused = start(...args);
+    assert.equal(refused.exitCode, 1);
+    assert.equal(refused.stdout.byteLength, 0);
+    assert.equal(
+      refused.stderr.toString().trim(),
+      "Supply one absolute private peer configuration path."
+    );
+  }
+  const smoke = start(invalidConfig);
   const startupFailure = "Private peer could not start or complete.";
   assert(!smoke.success);
   assert(smoke.stderr.toString().includes(startupFailure));
