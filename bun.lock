@@ -18,6 +18,7 @@
         "@agent-bus/protocol": "workspace:*",
         "@agent-bus/store": "workspace:*",
         "@agent-bus/viewer": "workspace:*",
+        "@agent-bus/viewer-contract": "workspace:*",
         "@agent-bus/watches": "workspace:*",
         "@effect/platform-bun": "4.2.2",
         "@habitat-ai/sdk": "0.28.0",
@@ -90,6 +91,7 @@
       "name": "@agent-bus/viewer-host",
       "dependencies": {
         "@agent-bus/pages": "workspace:*",
+        "@agent-bus/viewer-contract": "workspace:*",
         "@habitat-ai/sdk": "0.28.0",
         "effect": "4.2.2",
       },
@@ -105,6 +107,13 @@
       "dependencies": {
         "effect": "4.2.2",
         "typebox": "1.4.9",
+      },
+    },
+    "packages/viewer-contract": {
+      "name": "@agent-bus/viewer-contract",
+      "dependencies": {
+        "@agent-bus/history-contract": "workspace:*",
+        "effect": "4.2.2",
       },
     },
     "plugins/cli/topics/bus": {
@@ -263,6 +272,7 @@
       "dependencies": {
         "@agent-bus/pages": "workspace:*",
         "@agent-bus/protocol": "workspace:*",
+        "@agent-bus/viewer-contract": "workspace:*",
         "@habitat-ai/sdk": "0.28.0",
         "@orpc/client": "2.0.0-beta.54",
         "@orpc/contract": "2.0.0-beta.54",
@@ -319,6 +329,8 @@
     "@agent-bus/upstream": ["@agent-bus/upstream@workspace:resources/upstream"],
 
     "@agent-bus/viewer": ["@agent-bus/viewer@workspace:services/viewer"],
+
+    "@agent-bus/viewer-contract": ["@agent-bus/viewer-contract@workspace:packages/viewer-contract"],
 
     "@agent-bus/viewer-host": ["@agent-bus/viewer-host@workspace:apps/viewer"],
 

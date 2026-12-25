@@ -1,10 +1,3 @@
-import { ResponseError } from "@orpc/client";
-import {
-  projectHistory,
-  projectPeers,
-  projectThread,
-} from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
-import { busPage, entryRow, peerRow, searchRow } from "../test/bus-pages";
 import {
   type HistoryInput,
   type HistoryObservation,
@@ -12,7 +5,14 @@ import {
   type PublicMessage,
   type ThreadInput,
   type ThreadObservation,
-} from "../viewer/shared/public";
+} from "@agent-bus/viewer-contract";
+import { ResponseError } from "@orpc/client";
+import {
+  projectHistory,
+  projectPeers,
+  projectThread,
+} from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
+import { busPage, entryRow, peerRow, searchRow } from "../test/bus-pages";
 
 /**
  * A synthetic bus for stories: observations are recorded at commits of a ledger, and entries

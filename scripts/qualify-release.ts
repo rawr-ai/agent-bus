@@ -37,13 +37,13 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import type { ViewerClient } from "@agent-bus/viewer/client";
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import { freshLedger, stopFlureeServer } from "../test/fluree-server.ts";
 import { createFixtureLedger, fixtureAttach } from "../test/serve-binding-fixture.ts";
 import { sourceIsolated, sourceIsolationRefusesRead } from "../test/source-isolation.ts";
 import { spawnSupervised } from "../test/supervised.ts";
-import type { ViewerClient } from "../viewer/shared/client-types.ts";
 import { modernHttp } from "./private-modern-http.ts";
 import {
   build,
@@ -492,7 +492,7 @@ try {
       deniedClientPaths
     ),
     {
-      cwd: join(rel, "app"),
+      cwd: home,
       env: {
         ...empty,
         AGENT_BUS_VIEWER_PORT: String(viewerPort),

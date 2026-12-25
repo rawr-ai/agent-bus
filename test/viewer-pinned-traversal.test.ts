@@ -2,6 +2,13 @@
 // page faults, transport stops, busy retries, deadlines and cancellation. The server keeps no
 // traversal state, so these rules are only here. Expected ends are written from the frame.
 import { expect, test } from "bun:test";
+import type { ViewerClient } from "@agent-bus/viewer/client";
+import type {
+  InvestigationPage,
+  InvestigationPageInput,
+  InvestigationReference,
+} from "@agent-bus/viewer-contract";
+import { MAX_CONTINUATION_LENGTH } from "@agent-bus/viewer-contract/limits";
 import {
   createORPCClient,
   createORPCErrorFromJson,
@@ -9,14 +16,6 @@ import {
   RPCSerializer,
 } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
-import type { ViewerClient } from "../viewer/shared/client-types";
-import { MAX_CONTINUATION_LENGTH } from "../viewer/shared/limits";
-import type {
-  InvestigationPage,
-  InvestigationPageInput,
-  InvestigationReference,
-} from "../viewer/shared/public";
-import { requestBytes } from "../viewer/shared/request-size";
 import {
   acceptPage,
   classifyRejection,
@@ -26,7 +25,8 @@ import {
   type Progress,
   type Step,
   type TraversalEnd,
-} from "../viewer/src/features/pinned/traversal";
+} from "../plugins/web/app/viewer/src/browser/features/pinned/traversal";
+import { requestBytes } from "../plugins/web/app/viewer/src/browser/request-size";
 
 const reference: InvestigationReference = {
   name: "history",

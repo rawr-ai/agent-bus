@@ -1,20 +1,20 @@
-import { createORPCErrorFromJson } from "@orpc/client";
-import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, userEvent, waitFor, within } from "storybook/test";
-import { projectInvestigationPage } from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
-import { busPage, entryRow } from "../test/bus-pages";
-import type { ViewerClient } from "../viewer/shared/client-types";
+import type { ViewerClient } from "@agent-bus/viewer/client";
 import {
   type InvestigationPage,
   type InvestigationPageInput,
   type InvestigationReference,
-} from "../viewer/shared/public";
+} from "@agent-bus/viewer-contract";
+import { createORPCErrorFromJson } from "@orpc/client";
+import type { Meta, StoryObj } from "@storybook/react-vite";
+import { expect, userEvent, waitFor, within } from "storybook/test";
 import {
   PinnedInvestigation,
   type ReadPage,
-} from "../viewer/src/features/pinned/PinnedInvestigation";
-import { investigationHash } from "../viewer/src/features/pinned/reference";
-import { ViewerRoute } from "../viewer/src/ViewerRoute";
+} from "../plugins/web/app/viewer/src/browser/features/pinned/PinnedInvestigation";
+import { investigationHash } from "../plugins/web/app/viewer/src/browser/features/pinned/reference";
+import { ViewerRoute } from "../plugins/web/app/viewer/src/browser/ViewerRoute";
+import { projectInvestigationPage } from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
+import { busPage, entryRow } from "../test/bus-pages";
 import { enterValue } from "./enter-value";
 import { responseError } from "./story-bus";
 
@@ -596,7 +596,7 @@ const LONG: InvestigationReference = {
   },
 };
 /**
- * The page's ThemeToggle applies the stored preference (its key in viewer/src/ThemeToggle.tsx),
+ * The page's ThemeToggle applies the stored preference (its key in the browser’s ThemeToggle.tsx),
  * else the host's colour scheme, over the story's theme global; storing dark makes the story's
  * theme independent of the host. Restores the previous value, or its absence.
  */

@@ -1,5 +1,4 @@
 import type { Pages } from "@agent-bus/pages/contract";
-import { Cause, Effect, type Scope } from "effect";
 import {
   type HistoryInput,
   type HistoryObservation,
@@ -13,7 +12,8 @@ import {
   type PeersObservation,
   type ThreadInput,
   type ThreadObservation,
-} from "../../../../../../../../viewer/shared/public.ts";
+} from "@agent-bus/viewer-contract";
+import { Cause, Effect, type Scope } from "effect";
 import {
   BusError,
   type Failure,

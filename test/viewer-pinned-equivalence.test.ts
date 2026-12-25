@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, MessageJson, Origin } from "@agent-bus/protocol/messages";
 import { Ledger } from "@agent-bus/store/contract";
+import type { ViewerClient } from "@agent-bus/viewer/client";
+import { checkReference, type InvestigationReference } from "@agent-bus/viewer-contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -17,13 +19,11 @@ import { RPCLink } from "@orpc/client/fetch";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { createViewer } from "../apps/viewer/web.ts";
-import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
-import type { ViewerClient } from "../viewer/shared/client-types.ts";
-import { checkReference, type InvestigationReference } from "../viewer/shared/public.ts";
 import {
   createPinnedTraversal,
   type TraversalSnapshot,
-} from "../viewer/src/features/pinned/traversal.ts";
+} from "../plugins/web/app/viewer/src/browser/features/pinned/traversal.ts";
+import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { layerBus } from "./bus-fixture.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import * as Serve from "./serve.ts";

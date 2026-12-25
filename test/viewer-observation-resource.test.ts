@@ -3,7 +3,7 @@ import { createORPCErrorFromJson, ResponseError } from "@orpc/client";
 import {
   createObservationResource,
   failureFromStatus,
-} from "../viewer/src/observation-resource.ts";
+} from "../plugins/web/app/viewer/src/browser/observation-resource.ts";
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void;

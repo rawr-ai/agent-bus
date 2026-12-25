@@ -1,4 +1,3 @@
-import { Option, Schema } from "effect";
 import {
   ACTIVITIES,
   ACTIVITY_REASONS,
@@ -23,7 +22,7 @@ import {
   type ThreadInput,
   ThreadInputSchema,
   type ThreadObservation,
-} from "../../../../../../../../viewer/shared/public.ts";
+} from "@agent-bus/viewer-contract";
 import {
   canonical,
   fail,
@@ -31,7 +30,8 @@ import {
   isRecord,
   own,
   type Raw,
-} from "../../../../../../../../viewer/shared/validation.ts";
+} from "@agent-bus/viewer-contract/validation";
+import { Option, Schema } from "effect";
 
 type PublicOrigin = NonNullable<PublicMessage["origin"]>;
 const text = (record: Raw, key: string): string | undefined => {

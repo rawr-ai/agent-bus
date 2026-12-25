@@ -1,5 +1,5 @@
+import { checkReference } from "@agent-bus/viewer-contract";
 import { Effect } from "effect";
-import { checkReference } from "../../../../../../../viewer/shared/public.ts";
 import { observationResult, unavailable } from "../model/errors";
 import { module } from "../module";
 export const investigationPage = module.investigationPage.effect(function* ({

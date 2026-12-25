@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, within } from "storybook/test";
-import { ViewerErrorBoundary } from "../viewer/src/ViewerErrorBoundary";
+import { ViewerErrorBoundary } from "../plugins/web/app/viewer/src/browser/ViewerErrorBoundary";
 
 function RejectedObservation(): never {
   throw new Error("Conversation observation rejected");

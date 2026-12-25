@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { createAnnouncer } from "../viewer/src/announcements.ts";
-import type { ObservationSnapshot } from "../viewer/src/observation-resource.ts";
+import { createAnnouncer } from "../plugins/web/app/viewer/src/browser/announcements.ts";
+import type { ObservationSnapshot } from "../plugins/web/app/viewer/src/browser/observation-resource.ts";
 
 type Value = { readonly ids: ReadonlyArray<string>; readonly omitted: number };
 const snapshot = (

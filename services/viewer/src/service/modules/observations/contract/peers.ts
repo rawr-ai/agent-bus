@@ -1,7 +1,7 @@
+import { PeersObservationSchema } from "@agent-bus/viewer-contract";
 import { standard } from "@habitat-ai/sdk/service/schema";
 import { oc } from "@orpc/contract";
 import { Type } from "typebox";
-import { PeersObservationSchema } from "../../../../../../../viewer/shared/public.ts";
 import { wire } from "../model/dto";
 
 const input = Type.Object({}, { additionalProperties: false });

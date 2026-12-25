@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, userEvent, within } from "storybook/test";
-import { MessageBody } from "../viewer/src/MessageBody";
+import { MessageBody } from "../plugins/web/app/viewer/src/browser/MessageBody";
 
 const rich = `## Review notes\n\n- [x] First item\n- [ ] Second item\n\n> A quoted reply\n\n| Name | Result |\n| --- | --- |\n| status | ready |\n\n\`\`\`ts\nconst value = "plain text";\n\`\`\`\n\n[Safe link](https://example.com/path) [Unsafe](javascript:alert(1))\n\n![Remote image](https://example.com/image.png)\n\n<script>not executable</script>\n\nDirection: \u202e end`;
 const meta = {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
+import { checkReference } from "@agent-bus/viewer-contract";
 import type { Page } from "@browserbasehq/stagehand";
 import { PAGE_CATALOGUE_VERSION } from "../../test/bus-pages";
 import {
@@ -10,7 +11,6 @@ import {
   STRESS_MESSAGES,
   startFixture,
 } from "../../test/viewer-reading-fixture";
-import { checkReference } from "../../viewer/shared/public";
 import {
   assertNoExternalLoads,
   auditExternalLoads,

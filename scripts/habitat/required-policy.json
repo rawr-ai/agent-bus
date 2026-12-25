@@ -255,6 +255,17 @@
       }
     },
     {
+      "owner": "@agent-bus/viewer-contract",
+      "root": "packages/viewer-contract",
+      "instance": {
+        "id": "@agent-bus/viewer-contract",
+        "blueprint": "package",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "ce261afe30f88276c7851381f2ff08db70196622d130b49bf897bcd5acb204ce"
+      }
+    },
+    {
       "owner": "@agent-bus/viewer-host",
       "root": "apps/viewer",
       "instance": {
@@ -279,7 +290,7 @@
     {
       "owner": "agent-bus",
       "root": ".",
-      "overlay": "12c41fc1299f98f6da44249b0cbdcef89238211a3e7fbc8b6f53f5ca6bf1c85d"
+      "overlay": "3b7f91f7027f1c00e8c8f4e52aa6b183c4d6dfd3d0b977ee8c9f87a7678b9a9f"
     },
     {
       "owner": "provider-coordination-memory",

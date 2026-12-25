@@ -1,13 +1,10 @@
+import type { HistoryInput } from "@agent-bus/viewer-contract";
+import { MAX_PARTICIPANT_LENGTH, MAX_QUERY_LENGTH } from "@agent-bus/viewer-contract/limits";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
 import { expect, fn, userEvent, waitFor, within } from "storybook/test";
-import {
-  DEFAULT_HISTORY_LIMIT,
-  MAX_PARTICIPANT_LENGTH,
-  MAX_QUERY_LENGTH,
-} from "../viewer/shared/limits";
-import type { HistoryInput } from "../viewer/shared/public";
-import { InvestigationControls } from "../viewer/src/features/investigation/InvestigationControls";
+import { DEFAULT_HISTORY_LIMIT } from "../plugins/web/app/viewer/src/browser/defaults";
+import { InvestigationControls } from "../plugins/web/app/viewer/src/browser/features/investigation/InvestigationControls";
 import { enterValue } from "./enter-value";
 
 function Controlled({

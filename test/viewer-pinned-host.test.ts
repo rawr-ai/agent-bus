@@ -3,18 +3,18 @@
 // on the path the traversal sends.
 import { expect, test } from "bun:test";
 import type { Pages } from "@agent-bus/pages/contract";
+import type { ViewerClient } from "@agent-bus/viewer/client";
+import type { InvestigationReference } from "@agent-bus/viewer-contract";
+import { MAX_CONTINUATION_LENGTH, MAX_REQUEST_BYTES } from "@agent-bus/viewer-contract/limits";
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import { Deferred, Effect, Semaphore } from "effect";
 import { createViewer } from "../apps/viewer/web.ts";
-import type { ViewerClient } from "../viewer/shared/client-types.ts";
-import { MAX_CONTINUATION_LENGTH, MAX_REQUEST_BYTES } from "../viewer/shared/limits.ts";
-import type { InvestigationReference } from "../viewer/shared/public.ts";
-import { requestBytes } from "../viewer/shared/request-size.ts";
 import {
   createPinnedTraversal,
   type TraversalSnapshot,
-} from "../viewer/src/features/pinned/traversal.ts";
+} from "../plugins/web/app/viewer/src/browser/features/pinned/traversal.ts";
+import { requestBytes } from "../plugins/web/app/viewer/src/browser/request-size.ts";
 import { borrowed } from "./viewer-pages.ts";
 
 const reference: InvestigationReference = {

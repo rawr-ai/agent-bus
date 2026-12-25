@@ -4,9 +4,6 @@
 
 import { describe, expect, test } from "bun:test";
 import { HistoryArgs } from "@agent-bus/history-contract";
-import { Effect, Exit, Schema } from "effect";
-import { history } from "../services/bus/src/service/model/policy/catalogue.ts";
-import { projectInvestigationPage } from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
 import {
   checkReference,
   IDENTITY_FIELDS,
@@ -17,7 +14,10 @@ import {
   type InvestigationReference,
   isSupportedContinuation,
   MAX_CONTINUATION_LENGTH,
-} from "../viewer/shared/public.ts";
+} from "@agent-bus/viewer-contract";
+import { Effect, Exit, Schema } from "effect";
+import { history } from "../services/bus/src/service/model/policy/catalogue.ts";
+import { projectInvestigationPage } from "../services/viewer/src/service/modules/observations/model/policy/projection.ts";
 import { unavailableQueries } from "./query-observations.ts";
 
 const FAILED = "Public observation rejected";

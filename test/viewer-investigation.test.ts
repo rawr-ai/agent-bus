@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
-import type { HistoryInput } from "../viewer/shared/public";
-import { createAutoRefreshScheduler } from "../viewer/src/auto-refresh";
-import { canonicalHistoryInput, historyInputKey } from "../viewer/src/history-criteria";
-import { createObservationResource } from "../viewer/src/observation-resource";
+import type { HistoryInput } from "@agent-bus/viewer-contract";
+import { createAutoRefreshScheduler } from "../plugins/web/app/viewer/src/browser/auto-refresh";
+import {
+  canonicalHistoryInput,
+  historyInputKey,
+} from "../plugins/web/app/viewer/src/browser/history-criteria";
+import { createObservationResource } from "../plugins/web/app/viewer/src/browser/observation-resource";
 
 const clock = () => {
   let now = 0;

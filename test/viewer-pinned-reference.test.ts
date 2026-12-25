@@ -1,13 +1,13 @@
 // The pinned investigation link: the fragment an agent hands over, read back exactly, and the
 // narrowed window a reader opens from it. checkReference's own cases live with the contract.
 import { expect, test } from "bun:test";
-import type { InvestigationReference } from "../viewer/shared/public.ts";
-import { referenceFits } from "../viewer/shared/request-size.ts";
+import type { InvestigationReference } from "@agent-bus/viewer-contract";
 import {
   investigationHash,
   narrowedReference,
   parseInvestigationFragment,
-} from "../viewer/src/features/pinned/reference.ts";
+} from "../plugins/web/app/viewer/src/browser/features/pinned/reference.ts";
+import { referenceFits } from "../plugins/web/app/viewer/src/browser/request-size.ts";
 
 const reference: InvestigationReference = {
   name: "history",

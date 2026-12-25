@@ -19,8 +19,8 @@
       }
     ],
     "ui": [
-      "{workspaceRoot}/viewer/src/**/*",
-      "{workspaceRoot}/viewer/shared/**/*",
+      "{workspaceRoot}/plugins/web/app/viewer/src/browser/**/*",
+      "{workspaceRoot}/packages/viewer-contract/**/*",
       "{workspaceRoot}/packages/history-contract/**/*"
     ],
     "default": [

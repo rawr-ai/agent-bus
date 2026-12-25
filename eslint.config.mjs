@@ -51,17 +51,6 @@ export default [
     /(?:\.\.\/){3}plugin\/skills\/agent-bus\/(?:SKILL|references\/[a-z-]+)\.md/
   ),
 
-  // Retire these exact links as BUS-78 moves the viewer.
-  boundaries(
-    ["apps/viewer/src/host.ts"],
-    /(?:\.\.\/){3}viewer\/(?:server\/port|shared\/limits)\.ts/
-  ),
-  boundaries(["viewer/server/main.ts"], /(?:\.\.\/){2}apps\/viewer\/web\.ts/),
-  boundaries(
-    ["services/viewer/src/service/**/*.ts"],
-    /(?:\.\.\/){7,8}viewer\/shared\/(?:public|validation)\.ts/
-  ),
-
   // Repository-level fixtures exercise internals without adding public exports.
   boundaries(
     ["test/*.ts"],
@@ -84,7 +73,8 @@ export default [
     /@agent-bus\/private-peer\/server/
   ),
   boundaries(
-    ["stories/*.{ts,tsx}"],
+    ["stories/*.{ts,tsx}", ".storybook/preview.tsx"],
+    /\.\.\/plugins\/web\/app\/viewer\/src\/browser\/[\w/.-]+/,
     /\.\.\/services\/viewer\/src\/service\/modules\/observations\/model\/policy\/projection\.ts/
   ),
 ];

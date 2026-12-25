@@ -63,12 +63,11 @@ try {
     "resources/pages",
     "resources/store",
     "packages/history-contract",
+    "packages/viewer-contract",
     "packages/protocol",
   ];
   for (const name of [
     ...rootFiles,
-    "src",
-    "viewer",
     "apps/viewer",
     "plugins/web/app/viewer",
     "plugins/server/internal/viewer",
@@ -116,7 +115,7 @@ try {
     JSON.stringify(await inventory(join(sandbox, "dist/viewer"))) === JSON.stringify(initial),
     "restored output differs"
   );
-  const cssPath = join(sandbox, "viewer/src/conversation.css");
+  const cssPath = join(sandbox, "plugins/web/app/viewer/src/browser/conversation.css");
   const css = await Bun.file(cssPath).text();
   await Bun.write(cssPath, `${css}\n/* cache qualification sentinel */\n`);
   await expectRun("CSS invalidates viewer build", target, "miss");
@@ -134,7 +133,10 @@ try {
   await expectRun("unit warm hit", unitTarget, "hit");
   await Bun.write(cssPath, `${css}\n/* independent CSS sentinel */\n`);
   await expectRun("CSS does not invalidate pure units", unitTarget, "hit");
-  const modelPath = join(sandbox, "viewer/src/features/conversations/model.ts");
+  const modelPath = join(
+    sandbox,
+    "plugins/web/app/viewer/src/browser/features/conversations/model.ts"
+  );
   const model = await Bun.file(modelPath).text();
   await Bun.write(modelPath, `${model}\nthrow new Error("synthetic cache falsifier");\n`);
   await expectRun("model change misses and fails units", unitTarget, "fail");
@@ -145,7 +147,7 @@ try {
   await Bun.write(lockPath, `${lock}\n`);
   await expectRun("lock bytes invalidate units", unitTarget, "miss");
   await Bun.write(lockPath, lock);
-  const schemaPath = join(sandbox, "viewer/shared/public.ts");
+  const schemaPath = join(sandbox, "packages/viewer-contract/src/public.ts");
   const schema = await Bun.file(schemaPath).text();
   await Bun.write(schemaPath, `${schema}\n// schema cache sentinel\n`);
   await expectRun("public schema invalidates units", unitTarget, "miss");
@@ -162,6 +164,9 @@ try {
     ["request origin", "resources/store/observation.ts"],
     ["store contract", "resources/store/contract.ts"],
     ["entry identity", "services/bus/src/service/model/policy/entry-identity.ts"],
+    ["activity read", "services/bus/src/service/model/policy/activity-read.ts"],
+    ["page fixtures", "test/bus-pages.ts"],
+    ["presence fixtures", "test/presence-tree.ts"],
   ] as const) {
     const path = join(sandbox, file);
     const original = await Bun.file(path).text();
@@ -211,15 +216,15 @@ try {
     "show",
     "projects",
     "--affected",
-    "--files=viewer/src/conversation.css",
+    "--files=plugins/web/app/viewer/src/browser/conversation.css",
     "--json",
   ]);
   assert(
-    selected.code === 0 && JSON.parse(selected.output).includes("agent-bus"),
+    selected.code === 0 && JSON.parse(selected.output).includes("@agent-bus/plugin-viewer-web"),
     "affected CSS project was not selected"
   );
   receipts.push({
-    check: "CSS affected selects the one root project",
+    check: "CSS affected selects the browser plugin",
     elapsedMs: Math.round(selected.elapsed),
   });
   const envPath = join(sandbox, ".env");
