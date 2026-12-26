@@ -1170,6 +1170,16 @@ const optionalKey = <K extends string, V>(key: K, value: V | undefined) =>
 
 // ---- Operations -------------------------------------------------------------------------------
 
+// Label only the provider call. Never attach the criteria or the participant count.
+const queryStage = (
+  stage: "history" | "rank" | "encodings",
+  participants: ReadonlyArray<string> | undefined
+) =>
+  Effect.annotateSpans({
+    "query.stage": stage,
+    "query.scope": participants === undefined ? "unfiltered" : "participant",
+  });
+
 export const history = define({
   name: SavedQuery.history,
   purpose: "Entries in commit order, from the oldest (forward) or the newest (backward).",
@@ -1224,7 +1234,10 @@ export const history = define({
             : ["?t", "?id"],
           limit: size + 1,
         })
-        .pipe(Effect.flatMap(decodeRows(entryRowsAt(at.t))));
+        .pipe(
+          queryStage("history", args.participants),
+          Effect.flatMap(decodeRows(entryRowsAt(at.t)))
+        );
       const direction = backward ? "before" : "after";
       if (!validEntryPage(rows, size, [boundT, boundId], direction))
         return yield* invalidResponse();
@@ -1437,7 +1450,11 @@ const selectRanked = (
         orderBy: [["desc", "?best"], "?t", "?id"],
         limit: policy.entries + 1,
       })
-      .pipe(withSearchPhase("rank"), Effect.flatMap(decodeRows(selectionRows(t))));
+      .pipe(
+        queryStage("rank", args.participants),
+        withSearchPhase("rank"),
+        Effect.flatMap(decodeRows(selectionRows(t)))
+      );
     const entries = rows
       .slice(0, policy.entries)
       .map(([entryT, id, score, subjects]): Selected => ({ t: entryT, id, score, subjects }));
@@ -1505,7 +1522,9 @@ export const search = define({
       const offset = "offset" in at.position ? at.position.offset : 0;
       const selection = at.retained ?? (yield* selectRanked(args, at.t));
       const page = selection.entries.slice(offset, offset + size);
-      const encodings = yield* encodingsOf(at.t, page);
+      const encodings = yield* encodingsOf(at.t, page).pipe(
+        queryStage("encodings", args.participants)
+      );
       const items = page.map((entry, index): Item<SearchRow> => {
         const position = { offset: offset + index + 1 };
         const [only, ...others] = encodings[index] ?? [];
