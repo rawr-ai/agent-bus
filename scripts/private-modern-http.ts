@@ -146,6 +146,8 @@ export const modernRequest = (
   headers: Readonly<Record<string, string>> = {}
 ) =>
   fetch(endpoint, {
+    // A redirect would test another endpoint and could bypass the transport under test.
+    redirect: "manual",
     method: "POST",
     signal: AbortSignal.timeout(30_000),
     headers: {
