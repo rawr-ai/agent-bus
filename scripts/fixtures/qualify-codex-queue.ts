@@ -1,12 +1,31 @@
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { appServerQueue } from "../../resources/native/providers/codex/connections.ts";
+import {
+  appServerQueue,
+  codexConnections,
+} from "../../resources/native/providers/codex/connections.ts";
 import { qualifyHandback } from "./qualify-codex-handback.ts";
 
 const home = process.env.CODEX_HOME;
 if (!home || process.env.HOME !== home || home !== process.argv[2])
   throw new Error("expected a private qualification home");
+// This fixture has HOME === CODEX_HOME, so the writer's default home is distinct.
+mkdirSync(join(home, ".codex"));
+await Effect.runPromise(
+  Effect.scoped(
+    Effect.gen(function* () {
+      const route = codexConnections(join(home, "unused"), yield* Effect.scope);
+      const queue = yield* Effect.result(route.openQueue);
+      const borrow = yield* Effect.result(route.daemon.borrow("synthetic"));
+      for (const result of [queue, borrow]) {
+        if (result._tag !== "Failure" || !result.failure.message.includes("CODEX_HOME"))
+          throw new Error("writer did not refuse conflicting Codex homes before native work");
+      }
+    })
+  )
+);
+
 const syntheticRollout = (home: string) => {
   const threadId = Bun.randomUUIDv7();
   const timestamp = new Date().toISOString();
@@ -183,7 +202,7 @@ for (const [index, binary] of binaries.entries()) {
   const posted = await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const writer = yield* appServerQueue(binary);
+        const writer = yield* appServerQueue(binary, realpathSync(home));
         if ((yield* writer.list(threadId)).length !== 0) throw new Error("expected an empty queue");
         const item = yield* writer.add(threadId, text);
         if (!item.id || !item.clientUserMessageId || item.text !== text)
@@ -202,7 +221,10 @@ for (const [index, binary] of binaries.entries()) {
   await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const reader = yield* appServerQueue(binaries[(index + 1) % binaries.length]!);
+        const reader = yield* appServerQueue(
+          binaries[(index + 1) % binaries.length]!,
+          realpathSync(home)
+        );
         const [listed] = yield* reader.list(threadId);
         if (
           listed?.id !== posted.id ||
