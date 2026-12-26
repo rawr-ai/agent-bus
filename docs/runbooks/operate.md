@@ -248,6 +248,15 @@ Use a trusted loopback collector. It can see operation timing and failures. Keep
 4. For a mailbox or wake timeout, find the `mailbox.deadline` warning and open its trace. The `mailbox.origin` field distinguishes `bus_attention` from `codex_delivery`. The span with `mailbox.deadline` identifies the timer and gives its elapsed time. If the value is `wake`, check the child spans to see where the outer budget went. On interrupted history calls, `mailbox.interrupted` identifies the projection and `mailbox.phase` distinguishes waiting for headers from reading the response body. A sibling failure can also interrupt a call. Keep unread state intact when a read fails.
 5. For a history request, open the trace of `queries.history` and inspect the [stage and scope](../architecture/interfaces.md) of each `QueryGateway.jsonld` span. A search can rank once and retrieve multiple pages. On an interrupted call, `mailbox.phase=headers` means the writer was still waiting for a response and `body` means it was consuming one. Neither proves why the call stopped. Compare other requests on that writer in the same interval.
 
+### Check missing Git fields
+
+*Rehearsed 2026-12-26* with disposable repositories under a GUI LaunchAgent. Use the [stored origin](../architecture/messaging.md#how-an-entry-is-stored) to distinguish a missing field from a projection that omits it.
+
+1. Look up an existing message with `bus_run_query` using `name: "messages"` and `args: { "ids": ["<message-id>"] }`. Check the row's `origin` locally. Without a joined directory there is no Git lookup. A detached checkout can have a repository without a branch.
+2. If the joined directory is present, compare `Bus.originFor` spans on that writer with the per-command deadline. Repeated durations near the deadline suggest a stalled lookup. A successful span can include the fallback. Timing alone cannot identify a permission denial.
+3. Compare disposable checkouts inside and outside the affected folder under the same supervisor and executable. From a nested directory, check `git rev-parse --show-toplevel` and `git branch --show-current`. Bound both probes. Success in a terminal or a successful stat of `.git` alone leaves the writer's access unverified.
+4. If even a plain file read stalls, have the host owner check the folder permission for the exact running executable. Match any system approval timeout to the probe's process and time. Leave unrelated permissions and the publish deadline unchanged. Verify recovery with a fresh write after switching the disposable branch. Replaying an earlier operation only checks its saved result.
+
 ## Count Fluree requests for one window
 
 Use this when process CPU or network traffic persists between writes and you need to identify which Agent Bus operations are sending requests. Choose a two-minute window for a short check or a [35-minute window](#count-short-bursts-over-35-minutes) to catch intermittent bursts. Both are off by default.
