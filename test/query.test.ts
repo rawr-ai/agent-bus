@@ -1405,11 +1405,13 @@ describe("snapshots and cursors", () => {
       anchor: { head: genesis.t, commit: genesis.ledger },
     };
     const recovery = { head: genesis.t + 1, commit: original };
-    const verify = (point?: ServeBinding["anchor"]) =>
+    const laterBinding = { ...binding, anchor: recovery };
+    const verify = (target: ServeBinding, point?: ServeBinding["anchor"]) =>
       Effect.runPromise(
-        verifyServeHistory(binding, point).pipe(Effect.provide(flureeStore(config)))
+        verifyServeHistory(target, point).pipe(Effect.provide(flureeStore(config)))
       );
-    await verify(recovery);
+    await verify(laterBinding);
+    await verify(binding, recovery);
     const plans = [
       { name: "history", args: { direction: "forward", limit: 1 } },
       { name: "search", args: { text: "apricot", limit: 1 } },
@@ -1426,7 +1428,7 @@ describe("snapshots and cursors", () => {
     await bus.append(message({ from: "claude/a", to: ["codex/b"], body: "apricot later" }));
     await fluree.coldCopy("extended");
     expect(await native(genesis.t + 1)).toBe(original);
-    await verify(recovery);
+    await verify(binding, recovery);
     for (const { name, args, cursor, rows } of pages) {
       const later = await bus.run(name, args, { cursor });
       expect(later.rows).toEqual(rows);
@@ -1434,12 +1436,17 @@ describe("snapshots and cursors", () => {
       expect(later.currentHeadT).toBe(genesis.t + 2);
     }
     await fluree.openCopy("genesis");
+    // The backup still serves the original anchor but predates the required recovery cut.
+    await verify(binding);
+    await expect(verify(binding, recovery)).rejects.toThrow("independently known recovery cut");
+    await expect(verify(laterBinding)).rejects.toThrow("Cannot verify the serving binding");
     await write(entries.map((row) => new Message({ ...row, body: "peach" })));
     const current = await bus.run("history", { direction: "forward" });
     expect(current).toMatchObject({ ledger: genesis.ledger, t: genesis.t + 1, complete: true });
     expect(await native(current.t)).not.toBe(original);
-    await verify();
-    await expect(verify(recovery)).rejects.toThrow("independently known recovery cut");
+    await verify(binding);
+    await expect(verify(binding, recovery)).rejects.toThrow("independently known recovery cut");
+    await expect(verify(laterBinding)).rejects.toThrow("Cannot verify the serving binding");
     expect(ids(current.rows)).toEqual(ids(entries));
     expect(current.rows.map((row: Json) => row.body)).toEqual(["peach", "peach", "peach"]);
     for (const { name, args, cursor } of pages) {

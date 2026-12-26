@@ -22,7 +22,7 @@ A restart drops in-memory wake state and held rankings. Restart interrupted sear
 
 ### When versions cannot overlap
 
-If either version cannot safely read the other's writes, stop before the first replacement. Follow the applicable [transition procedure](deploy-transitions.md) for an established paired R1 retirement or first native routing cutover. Use [held binding](#bind-a-release-while-serve-is-held) only when the transition requires writers to stay stopped. A missing binding calls for [recovery](recover.md#the-serving-binding-is-refused). Historical file writers cannot serve today's ledger.
+If either version cannot safely read the other's writes, stop before the first replacement. For the first native routing change, follow the [stable delivery cutover](deploy-transitions.md#switch-to-stable-native-delivery). Use [held binding](#bind-a-release-while-serve-is-held) only when the transition requires writers to stay stopped. A missing binding calls for [recovery](recover.md#the-serving-binding-is-refused). Historical file writers cannot serve today's ledger.
 
 ## Find the page for your change
 
@@ -40,7 +40,7 @@ If either version cannot safely read the other's writes, stop before the first r
 | Hosted skill branch | Create it for the first Habitat vendor lock. Advance it after the named hosted transition passes its client check and every native `serve` fronting the ledger supports the cut. Rewind it before an incompatible downgrade | [Advance the hosted skill branch](deploy-activate.md#advance-the-hosted-skill-branch) |
 | **Roll back** | A deployment step fails or the change must be undone | [Release rollback and partial failure](deploy-activate.md#release-rollback-and-partial-failure) or [Deploy a new version](deploy-activate.md#deploy-a-new-version) step 8 |
 | Primary checkout | The primary is dirty, attached, divergent or its deployed identity is uncertain | [Recover a diverged primary checkout](deploy-activate.md#recover-a-diverged-primary-checkout) |
-| Paired R1 retirement | Before an established paired R1 installation moves to its first successor | [Retire paired mailbox evidence](deploy-transitions.md#retire-paired-mailbox-evidence) |
+| Incomplete paired R1 handoff | A predecessor remains or only one binding exists | [Diagnose the unfinished handoff](deploy-transitions.md#diagnose-an-unfinished-paired-r1-handoff) |
 | Native delivery cutover | On the first upgrade from hostname-based wake routing, at the restart step | [Switch to stable native delivery](deploy-transitions.md#switch-to-stable-native-delivery) |
 | Historical file writers | When diagnosing an earlier cursor format transition or R1 import | [Change the cursor format](deploy-transitions.md#change-the-cursor-format) and [Import file positions into the ledger](deploy-transitions.md#import-file-positions-into-the-ledger) |
 
@@ -67,9 +67,7 @@ layout. For a retained checkout declaring `./src/bin.ts` as the `agent-bus` bin 
 from the comparison. The managed installer independently repeats this check;
 a missing or inconclusive binding refuses before activation. Do not substitute
 a health response, a version string or the provider's self-reported current head.
-Use [retirement](deploy-transitions.md#retire-paired-mailbox-evidence) for the first successor on an R1
-installation, or [recovery](recover.md#the-serving-binding-is-refused) for missing
-evidence. *Unverified as a complete installed sequence.*
+For an unfinished R1 handoff, [preserve both installations](deploy-transitions.md#diagnose-an-unfinished-paired-r1-handoff). For missing evidence, follow [serving-binding recovery](recover.md#the-serving-binding-is-refused). *Unverified as a complete installed sequence.*
 
 ### Bind a release while serve is held
 
