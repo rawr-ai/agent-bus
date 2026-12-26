@@ -24,6 +24,7 @@ export function writerTelemetry(port: unknown): OpenTelemetryNodeConfig {
     defaultAttributes: {},
     exportedAttributePaths: [
       "rpc.method",
+      "origin.git",
       "query.stage",
       "query.scope",
       "mailbox.deadline",
@@ -32,6 +33,7 @@ export function writerTelemetry(port: unknown): OpenTelemetryNodeConfig {
       "mailbox.phase",
     ],
     exportedAttributeValues: {
+      "origin.git": ["deadline", "cooldown", "busy"],
       "query.stage": ["history", "rank", "encodings"],
       "query.scope": ["unfiltered", "participant"],
       "mailbox.deadline": [...deadlineStages],

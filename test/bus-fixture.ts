@@ -2,7 +2,7 @@ import { hostname } from "node:os";
 import { addressPermits } from "@agent-bus/coordination/providers/memory/permits";
 import { Ledger, QueryGateway } from "@agent-bus/store/contract";
 import { Context, Effect, Layer } from "effect";
-import { originFor } from "../resources/native/providers/codex/origin.ts";
+import { makeOriginFor } from "../resources/native/providers/codex/origin.ts";
 import {
   makeOrientationStore,
   records,
@@ -57,7 +57,7 @@ export const layerBus = (
       const permits = addressPermits();
       const ownership = makeOwnership(installation, ledger);
       const standing = makeStanding(ledger, makeOrientationStore(ledger, gateway));
-      const locateOrigin = (cwd: string | undefined) => originFor(cwd, hostOf);
+      const locateOrigin = makeOriginFor(hostOf);
       const { mailbox, delivery } = makeMailboxAccess(ownership, ledger, permits);
       const wake = makeWakeAccess(ownership, standing, ledger, permits, delivery);
       const observer = makeWakeObserver(wake);
