@@ -114,6 +114,37 @@ const packet = Schema.decodeUnknownSync(
   )
 );
 
+function checkHistoryTraces(batches: string[]) {
+  // A search can cross export batches. Associate the provider spans with their own request.
+  const spans = batches.flatMap((batch) =>
+    packet(batch).resourceSpans.flatMap((r) => r.scopeSpans.flatMap((scope) => scope.spans))
+  );
+  spans.sort((a, b) => Number(BigInt(a.startTimeUnixNano) - BigInt(b.startTimeUnixNano)));
+  const attr = (span: (typeof spans)[number], key: string) =>
+    span.attributes.find((a) => a.key === key)?.value.stringValue;
+  const calls = spans.filter(
+    (span) => span.name === "service.operation" && attr(span, "rpc.method") === "queries.history"
+  );
+  const paths = calls.map(({ traceId }) =>
+    spans
+      .filter((span) => span.traceId === traceId && span.name === "QueryGateway.jsonld")
+      .map((span) => [attr(span, "query.stage"), attr(span, "query.scope")])
+  );
+  expect(paths[0]).toEqual([["rank", "unfiltered"]]);
+  expect(paths.slice(-4)).toEqual([
+    [["history", "unfiltered"]],
+    [
+      ["rank", "unfiltered"],
+      ["encodings", "unfiltered"],
+    ],
+    [["history", "participant"]],
+    [
+      ["rank", "participant"],
+      ["encodings", "participant"],
+    ],
+  ]);
+}
+
 function checkTraces(batches: string[], expected: string[]) {
   const instances = new Set<string>();
   const admissions = new Set<string>();
@@ -237,8 +268,22 @@ test("serve ends a subscribed wait with an empty batch and preserves unrelated m
       session: sender.session,
       operation,
       to: [neighbor.address],
+      subject: term,
       body: "private-pending-message",
     });
+    // A new index can briefly return no matches. Wait only on an empty result.
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const { messages } = await ok("bus_history", { query: term, limit: 1 });
+      if (!Array.isArray(messages) || messages.length !== 0) break;
+      await Bun.sleep(100);
+    }
+    for (const participant of [undefined, neighbor.address]) {
+      for (const query of [undefined, term]) {
+        expect(await ok("bus_history", { participant, query, limit: 1 })).toMatchObject({
+          messages: [{ id: operation }],
+        });
+      }
+    }
     await ok("bus_attention", neighbor);
     await observe(first);
     expect(settled).toBe(false);
@@ -252,6 +297,7 @@ test("serve ends a subscribed wait with an empty batch and preserves unrelated m
       status: "fulfilled",
       value: { messages: [], nextReadId: expect.any(String) },
     });
+    checkHistoryTraces(batches);
     const firstInstance = checkTraces(batches, [
       "mailbox.attention 0",
       "membership.join 0",

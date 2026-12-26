@@ -24,12 +24,16 @@ export function writerTelemetry(port: unknown): OpenTelemetryNodeConfig {
     defaultAttributes: {},
     exportedAttributePaths: [
       "rpc.method",
+      "query.stage",
+      "query.scope",
       "mailbox.deadline",
       "mailbox.origin",
       "mailbox.interrupted",
       "mailbox.phase",
     ],
     exportedAttributeValues: {
+      "query.stage": ["history", "rank", "encodings"],
+      "query.scope": ["unfiltered", "participant"],
       "mailbox.deadline": [...deadlineStages],
       "mailbox.origin": [
         "bus_attention",
