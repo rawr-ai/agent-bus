@@ -85,7 +85,7 @@ When a decision, constraint or trap changes, `update` its memory instead of addi
 
 ## Verification
 
-Full developer installs and checks require the [pinned private archive](docs/runbooks/qualify-private-peer.md#before-you-start) before `bun install` in each new worktree.
+For full contributor checks, stage the [pinned private archive](docs/runbooks/qualify-private-peer.md#before-you-start) in each new worktree, then run `bun --no-env-file install --frozen-lockfile` with the pinned Bun. The trusted `@getgrit/cli` postinstall supplies the executable for Habitat policy checks. The fixture and packaged runtime instructions use `--ignore-scripts` for their narrower tasks. A scripts-disabled install can pass `check:fast` and still fail the full check with `SetupFailed`. If Grit is missing, repeat the full install with fresh dependencies in the development worktree.
 
 `bun test` cannot detect type errors or discarded Effects. After each coherent edit batch, run `bun run check:fast` with the Bun pinned in `package.json`, resolve introduced failures, then continue. Put that Bun first on `PATH` in the command's shell: an absolute `bun run` invocation alone does not select it for nested package scripts.
 
