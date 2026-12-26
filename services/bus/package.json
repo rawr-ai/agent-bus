@@ -11,7 +11,7 @@
     "@agent-bus/history-contract": "workspace:*",
     "@agent-bus/native": "workspace:*",
     "@agent-bus/store": "workspace:*",
-    "@habitat-ai/sdk": "0.28.0",
+    "@habitat-ai/sdk": "0.28.2",
     "@orpc/client": "2.0.0-beta.54",
     "@orpc/contract": "2.0.0-beta.54",
     "@orpc/effect": "2.0.0-beta.54",

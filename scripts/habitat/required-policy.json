@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "requiredTargets": [{ "project": "agent-bus", "target": "typecheck" }],
   "owners": [
     {
       "owner": "@agent-bus/app",
