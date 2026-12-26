@@ -4,7 +4,7 @@ Bind the launcher, serve, viewer and plugins to a reviewed packaged release or s
 
 ## Before you start
 
-Start with [deploy's prerequisites](deploy.md#before-you-start). For an ordinary upgrade or source rollback, run the [binding preflight](deploy.md#check-a-paired-admission-target). For the first successor to an established paired R1 installation, follow [retirement](deploy-transitions.md#retire-paired-mailbox-evidence).
+Start with [deploy's prerequisites](deploy.md#before-you-start). For an ordinary upgrade or source rollback, run the [binding preflight](deploy.md#check-a-paired-admission-target). If a paired R1 handoff is incomplete, [stop and reconcile both installations](deploy-transitions.md#diagnose-an-unfinished-paired-r1-handoff).
 
 ## Deploy a packaged release
 

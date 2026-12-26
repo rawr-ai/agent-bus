@@ -58,10 +58,10 @@ export default [
     /@agent-bus\/(?:app\/(?:ledger|server)|private-peer\/server)/
   ),
   boundaries(
-    ["scripts/qualify-*.ts", "scripts/fixtures/*.ts", "tools/retired-r1/handoff.ts"],
+    ["scripts/qualify-*.ts", "scripts/fixtures/*.ts"],
     /@agent-bus\/app\/ledger/,
     /(?:\.\.\/){1,2}services\/bus\/src\/service\/[\w/-]+\.ts/,
-    /(?:\.\.\/){2}resources\/(?:installation\/providers\/files\/identity|native\/providers\/codex\/connections)\.ts/
+    /(?:\.\.\/){2}resources\/native\/providers\/codex\/connections\.ts/
   ),
   boundaries(
     ["scripts/qualify-private-peer.ts"],

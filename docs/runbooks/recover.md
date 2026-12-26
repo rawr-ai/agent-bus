@@ -653,14 +653,13 @@ installed recovery procedure.*
 ## The serving binding is refused
 
 1. **Hold and attribute.** Keep the affected writer and any hosted peer that
-   depends on it held. During paired retirement keep both writers held. Keep
+   depends on it held. For an unfinished R1 handoff keep both writers held. Keep
    the identity, config, original private binding, and all retained admission
    and blocker bytes. Determine whether the refusal is from unavailable or
    inconclusive proof, a changed target, or a missing/foreign binding. Do not
    initialize, rebind, infer a new anchor, or start against a second store at
-   the same alias. If only one retirement publication completed, resume the
-   same proved operation with both original evidence sets under their holds, or
-   reconcile before making any further changes. *Unverified as an installed
+   the same alias. If only one binding was published, [reconcile the pair](deploy-transitions.md#diagnose-an-unfinished-paired-r1-handoff)
+   under both holds before making any further changes. *Unverified as an installed
    procedure.*
 
 2. **Establish the recovery floor before choosing a store.** A normal binding
