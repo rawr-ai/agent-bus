@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { hostname, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Joined, Left, OwnedAddresses, Published } from "@agent-bus/protocol/commands";
 import { LedgerError } from "@agent-bus/protocol/errors";
@@ -2571,7 +2571,16 @@ describe("codex app-server queue", () => {
    * each request it receives, and answers as `mode` says.
    */
   const fakeCodex = (
-    mode: "answers" | "pages" | "loops" | "endless" | "asks" | "refuses" | "silent" | "stubborn"
+    mode:
+      | "answers"
+      | "pages"
+      | "loops"
+      | "endless"
+      | "asks"
+      | "refuses"
+      | "silent"
+      | "stubborn"
+      | "missing-home"
   ) => {
     const dir = tempDir();
     const bin = join(dir, "codex");
@@ -2594,7 +2603,7 @@ for await (const line of console) {
   const message = JSON.parse(line);
   appendFileSync(${JSON.stringify(log)}, line + "\\n");
   if (message.id === undefined) continue;
-  if (message.method === "initialize") reply(message.id, { result: {} });
+  if (message.method === "initialize") reply(message.id, { result: mode === "missing-home" ? {} : { codexHome: process.env.CODEX_HOME } });
   else if (mode === "silent" || mode === "stubborn") continue;
   else if (mode === "refuses") reply(message.id, { error: { code: -32603, message: "no rollout found for thread id " + message.params.threadId } });
   else if (mode === "pages" && message.method === "thread/queue/list") reply(message.id, { result: message.params.cursor === "p2" ? { data: [{ id: "q2", input: [{ type: "text", text: "second page", text_elements: [] }] }], nextCursor: null } : { data: [{ id: "q1", input: [{ type: "text", text: "first page", text_elements: [] }] }], nextCursor: "p2" } });
@@ -2632,8 +2641,20 @@ for await (const line of console) {
 
   const withQueue = <A>(bin: string, use: (queue: Queue) => Effect.Effect<A, CodexError>) =>
     Effect.runPromise(
-      Effect.result(Effect.scoped(Effect.flatMap(appServerQueue(bin, Duration.seconds(1)), use)))
+      Effect.result(
+        Effect.scoped(
+          Effect.flatMap(appServerQueue(bin, realpathSync(dirname(bin)), Duration.seconds(1)), use)
+        )
+      )
     );
+
+  test("a helper without home evidence exits before any thread request", async () => {
+    const codex = fakeCodex("missing-home");
+    const result = await withQueue(codex.bin, (queue) => queue.list("t-1"));
+    expect(result._tag === "Failure" && result.failure.method).toBe("initialize");
+    expect(codex.requests().map((request) => request.method)).toEqual(["initialize"]);
+    expect(() => process.kill(codex.pid(), 0)).toThrow();
+  });
 
   test("lists and adds through a private app-server with plugins disabled", async () => {
     const codex = fakeCodex("answers");
@@ -3050,6 +3071,7 @@ describe("codex thread eligibility", () => {
 describe("codex daemon borrow", () => {
   /** A Unix socket path short enough for macOS's limit, whatever the temp directory. */
   const socketRoot = mkdtempSync("/tmp/ab-");
+  const home = realpathSync(socketRoot);
   let socketId = 0;
   const socketPath = () => join(socketRoot, `d-${++socketId}.sock`);
   afterAll(() => rmSync(socketRoot, { recursive: true, force: true }));
@@ -3065,7 +3087,8 @@ describe("codex daemon borrow", () => {
       threadId: string
     ) => { result: unknown } | { error: { message: string } } | "silent" | "disconnect",
     socket = socketPath(),
-    listing: (count: number) => unknown = () => ({ data: [], nextCursor: null })
+    listing: (count: number) => unknown = () => ({ data: [], nextCursor: null }),
+    codexHome = socketRoot
   ) => {
     const late: Array<(reply?: { result: unknown } | { error: { message: string } }) => void> = [];
     const requests: Array<{ method: string; params?: unknown }> = [];
@@ -3096,7 +3119,7 @@ describe("codex daemon borrow", () => {
           counts.set(message.method, count);
           const reply =
             message.method === "initialize"
-              ? { result: {} }
+              ? { result: { codexHome } }
               : message.method === "thread/loaded/list"
                 ? { result: listing(count) }
                 : answer(message.method, count, message.params?.threadId ?? "");
@@ -3142,11 +3165,36 @@ describe("codex daemon borrow", () => {
         Effect.gen(function* () {
           const scope = yield* Effect.scope;
           return yield* Effect.result(
-            daemonBorrower({ socket, start, timeout, startTimeout, scope }).borrow("t-1")
+            daemonBorrower({ home, socket, start, timeout, startTimeout, scope }).borrow("t-1")
           );
         })
       )
     );
+
+  test("a daemon from another home is disconnected before inspecting or borrowing a thread", async () => {
+    const server = standIn(ok, socketPath(), undefined, dirname(home));
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const daemon = daemonBorrower({
+              home,
+              socket: server.socket,
+              start: Effect.die("must not start another daemon"),
+              scope: yield* Effect.scope,
+            });
+            const result = yield* Effect.result(daemon.borrow("t-1"));
+            expect(result._tag === "Failure" && result.failure.method).toBe("initialize");
+            expect(daemon.blocked?.("t-1")).toBeUndefined();
+            yield* server.disconnected;
+            expect(server.requests.map((request) => request.method)).toEqual(["initialize"]);
+          })
+        )
+      );
+    } finally {
+      await server.stop();
+    }
+  });
 
   test("a borrow checks residency, resumes with a 5 s release, unsubscribes and disconnects", async () => {
     const daemon = standIn(ok);
@@ -3206,6 +3254,7 @@ describe("codex daemon borrow", () => {
         Effect.scoped(
           Effect.gen(function* () {
             const daemon = daemonBorrower({
+              home,
               socket: server.socket,
               start: notStarted,
               scope: yield* Effect.scope,
@@ -3255,6 +3304,7 @@ describe("codex daemon borrow", () => {
         Effect.scoped(
           Effect.gen(function* () {
             const daemon = daemonBorrower({
+              home,
               socket: server.socket,
               start: notStarted,
               scope: yield* Effect.scope,
@@ -3574,17 +3624,19 @@ if (${JSON.stringify(mode)} === "hangs") await Bun.sleep(60_000);
 
   test("starting the daemon runs the CLI's daemon start, and reports why it failed", async () => {
     const starts = fakeCli("starts");
-    expect((await Effect.runPromise(Effect.result(startDaemon(starts.bin))))._tag).toBe("Success");
+    expect((await Effect.runPromise(Effect.result(startDaemon(starts.bin, home))))._tag).toBe(
+      "Success"
+    );
     expect(starts.args()).toEqual(["app-server", "daemon", "start"]);
 
-    const fails = await Effect.runPromise(Effect.result(startDaemon(fakeCli("fails").bin)));
+    const fails = await Effect.runPromise(Effect.result(startDaemon(fakeCli("fails").bin, home)));
     expect(fails._tag === "Failure" && fails.failure.message).toContain(
       "exited with 3: error: no managed daemon package"
     );
 
     const started = Date.now();
     const hangs = await Effect.runPromise(
-      Effect.result(startDaemon(fakeCli("hangs").bin, Duration.millis(300)))
+      Effect.result(startDaemon(fakeCli("hangs").bin, home, Duration.millis(300)))
     );
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(hangs._tag === "Failure" && hangs.failure.message).toContain("no answer within");

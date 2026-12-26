@@ -150,6 +150,8 @@ sequenceDiagram
 
 Codex threads join with their own thread id ([`codexThreadId`](../platforms/codex.md#thread-ids-and-codex_thread_id) must equal `session`). The [wake policy](../../services/bus/src/service/modules/wake/model/policy/codex.ts) formats the nudge and decides when to post, remove, borrow, warn or retry. The [native provider](../../resources/native/providers/codex/index.ts) supplies [queue and daemon connections](../../resources/native/providers/codex/connections.ts) and [rollout checks](../../resources/native/providers/codex/rollout.ts).
 
+At startup the writer resolves [one Codex home](interfaces.md#configuration-and-environment) for the queue helper, daemon startup and control socket. The Bus checks each connection’s reported home against that directory during initialization, before sending a thread request on that connection. A refused daemon connection can follow a successful queue post. The item can still run in an existing client. A home failure leaves manual reads available and never advances a mailbox cursor.
+
 When unread mail qualifies for a wake, `serve` takes two steps.
 
 1. **Post.** Under the address's lock, it puts one fixed nudge in the thread's own queue, through a short-lived app-server of its own, and asks where the thread's rollout is.

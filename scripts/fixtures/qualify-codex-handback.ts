@@ -217,8 +217,9 @@ export const qualifyHandback = async (
         Effect.gen(function* () {
           const scope = yield* Effect.scope;
           const start = Effect.die("qualification must not start a managed daemon");
-          const bus = daemonBorrower({ socket: daemon.socket, start, scope });
+          const bus = daemonBorrower({ home, socket: daemon.socket, start, scope });
           const delayed = daemonBorrower({
+            home,
             socket: proxy.socket,
             start,
             scope,

@@ -1,9 +1,11 @@
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { VERSION } from "@agent-bus/protocol/version";
 import { Deferred, Duration, Effect, Exit, Fiber, Option, Schema, type Scope } from "effect";
 import {
   type Borrowed,
+  type CodexConnections,
   CodexError,
   type Daemon,
   type Queue,
@@ -40,6 +42,16 @@ const decodeReply = Schema.decodeUnknownOption(Reply);
 
 const field = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined;
+
+// Resolve aliases such as /tmp and /private/tmp, without accepting a missing home.
+const canonicalHome = (value: unknown) => {
+  if (typeof value !== "string" || !isAbsolute(value)) return undefined;
+  try {
+    return realpathSync.native(value);
+  } catch {
+    return undefined;
+  }
+};
 
 type Resolve = (reply?: {
   readonly result?: unknown;
@@ -109,12 +121,17 @@ const rpc = (write: (text: string) => void, timeout: Duration.Duration) => {
     }).pipe(timeLimit(method, limit));
 
   /** Opens the session, with the experimental methods (`thread/queue/*`) unlocked when asked. */
-  const initialize = (experimentalApi: boolean) =>
+  const initialize = (experimentalApi: boolean, home: string) =>
     Effect.gen(function* () {
-      yield* request("initialize", {
+      const reply = yield* request("initialize", {
         clientInfo: { name: "agent-bus", title: "agent-bus", version: VERSION },
         capabilities: experimentalApi ? { experimentalApi } : null,
       });
+      if (canonicalHome(field(reply, "codexHome")) !== home)
+        return yield* new CodexError({
+          method: "initialize",
+          message: "could not verify the Codex home",
+        });
       yield* Effect.try({
         try: () => write(JSON.stringify({ jsonrpc: "2.0", method: "initialized" })),
         catch: (cause) => new CodexError({ method: "initialized", message: String(cause) }),
@@ -131,13 +148,14 @@ const rpc = (write: (text: string) => void, timeout: Duration.Duration) => {
  * scope ends it, waiting for it to exit, so nothing it was asked to do can
  * land after the scope closes.
  */
-const appServer = (codex: string | undefined, timeout: Duration.Duration) =>
+const appServer = (codex: string | undefined, home: string, timeout: Duration.Duration) =>
   Effect.gen(function* () {
     const child = yield* Effect.acquireRelease(
       Effect.try({
         try: () =>
           // The queue needs no plugins; a startup marketplace lookup can outlive this child.
           Bun.spawn([codex ?? defaultCodex(), "app-server", "--disable", "plugins"], {
+            env: { ...process.env, CODEX_HOME: home },
             stdin: "pipe",
             stdout: "pipe",
             stderr: "pipe",
@@ -188,7 +206,7 @@ const appServer = (codex: string | undefined, timeout: Duration.Duration) =>
         stderr = (stderr + decoder.decode(chunk, { stream: true })).slice(-500);
       }
     })().catch(() => undefined);
-    return yield* client.initialize(true).pipe(
+    return yield* client.initialize(true, home).pipe(
       Effect.mapError((error) =>
         stderr.trim() === ""
           ? error
@@ -199,9 +217,6 @@ const appServer = (codex: string | undefined, timeout: Duration.Duration) =>
       )
     );
   });
-
-/** The Codex daemon's control socket, which the TUI and SSH projects also use. */
-const defaultSocket = join(homedir(), ".codex", "app-server-control", "app-server-control.sock");
 
 const NOT_LISTENING = "no Codex daemon is listening on its control socket";
 
@@ -233,7 +248,7 @@ const probeDaemon = (socket: string) =>
  * Unix socket, as the TUI connects. The scope closes it, which also drops
  * anything it subscribed to.
  */
-const connectDaemon = (socket: string, timeout: Duration.Duration) =>
+const connectDaemon = (socket: string, home: string, timeout: Duration.Duration) =>
   Effect.gen(function* () {
     yield* probeDaemon(socket);
     // The scope owns the socket from the moment it exists, so a handshake that
@@ -260,7 +275,7 @@ const connectDaemon = (socket: string, timeout: Duration.Duration) =>
     const client = rpc((text) => ws.send(text), timeout);
     ws.onmessage = (event) => client.receive(String(event.data));
     ws.onclose = client.closed;
-    const initialized = yield* client.initialize(false);
+    const initialized = yield* client.initialize(false, home);
     return { ...initialized, terminate: () => ws.terminate() };
   });
 
@@ -275,6 +290,7 @@ const closing = (error: CodexError) => error.message.includes("is closing");
  */
 export const startDaemon = (
   codex: string | undefined,
+  home: string,
   timeout: Duration.Duration = START_TIMEOUT
 ) =>
   Effect.scoped(
@@ -284,6 +300,7 @@ export const startDaemon = (
         Effect.try({
           try: () =>
             Bun.spawn([codex ?? defaultCodex(), "app-server", "daemon", "start"], {
+              env: { ...process.env, CODEX_HOME: home },
               stdin: "ignore",
               stdout: "ignore",
               stderr: "pipe",
@@ -341,6 +358,7 @@ const resident = Effect.fn("Codex.resident")(function* (
  * lost. Keep the reservation when neither reply establishes settlement.
  */
 export const daemonBorrower = (options: {
+  readonly home: string;
   readonly socket: string;
   readonly start: Effect.Effect<void, CodexError>;
   readonly timeout?: Duration.Duration;
@@ -369,7 +387,7 @@ export const daemonBorrower = (options: {
     let cutOff = false;
     const load = Effect.scoped(
       Effect.gen(function* () {
-        const daemon = yield* connectDaemon(options.socket, timeout);
+        const daemon = yield* connectDaemon(options.socket, options.home, timeout);
         if (yield* resident(daemon, threadId)) return "resident" as const;
         // A reply can still arrive during unsubscribe. Observe it until the socket closes.
         const reply = yield* daemon
@@ -494,10 +512,11 @@ const queuedItem = (item: unknown): Queued => {
  */
 export const appServerQueue = (
   codex: string | undefined,
+  home: string,
   timeout: Duration.Duration = QUEUE_TIMEOUT
 ) =>
   Effect.map(
-    appServer(codex, timeout),
+    appServer(codex, home, timeout),
     (server) =>
       ({
         // Every page, so a waiting nudge further down is still found.
@@ -561,7 +580,22 @@ export const appServerQueue = (
   );
 
 /** One borrower per writer. The queue effect opens a short-lived client on demand. */
-export const codexConnections = (codex: string | undefined, scope: Scope.Scope) => ({
-  daemon: daemonBorrower({ socket: defaultSocket, start: startDaemon(codex), scope }),
-  openQueue: appServerQueue(codex),
-});
+export const codexConnections = (
+  codex: string | undefined,
+  scope: Scope.Scope
+): CodexConnections => {
+  const home = canonicalHome(join(homedir(), ".codex"));
+  const configured = process.env.CODEX_HOME;
+  if (!home || (configured !== undefined && canonicalHome(configured) !== home)) {
+    // Refuse only native wakes. Starting the writer and reading mail do not require Codex.
+    const failure = Effect.fail(
+      new CodexError({ method: "connect", message: "cannot verify CODEX_HOME as ~/.codex" })
+    );
+    return { openQueue: failure, daemon: { borrow: () => failure } };
+  }
+  const socket = join(home, "app-server-control", "app-server-control.sock");
+  return {
+    daemon: daemonBorrower({ home, socket, start: startDaemon(codex, home), scope }),
+    openQueue: appServerQueue(codex, home),
+  };
+};
