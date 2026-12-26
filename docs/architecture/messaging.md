@@ -172,7 +172,7 @@ The [message schema](../../packages/protocol/src/messages.ts) defines these entr
 - an `origin`: the machine, and the session's joined directory with its Git repo and branch, worked out when the entry is written;
 - for a presence entry, the presence described above.
 
-Repo and branch are optional metadata for queries. Each `git` call gets 250 ms. If repository discovery times out, the entry retains the host and joined directory. If only the branch lookup times out, it also retains the repository.
+Repo and branch are optional metadata for queries. Each `git` call gets 250 ms. If repository discovery times out, the entry retains the host and joined directory. If only the branch lookup times out, it also retains the repository. A detached checkout has no current branch. Each new write checks the joined directory again, so switching a linked worktree to a different branch takes effect without rejoining. Replaying a completed publish returns the original origin. See [diagnosing missing Git fields](../runbooks/operate.md#check-missing-git-fields).
 
 This is the internal representation used for persistence, ownership and delivery after a restart. `bus_read`, `bus_wait` and `bus_history` project the full message without origin. Saved queries that return message rows, including exact-id lookup, still expose the named origin fields when recorded. These projections expose only public fields, never `presence` or other extra internal objects on an ordinary message even if an old entry contains them. The projections do not rewrite stored entries or affect mailbox positions; [interfaces](interfaces.md#mcp-tools) owns the result contracts.
 
