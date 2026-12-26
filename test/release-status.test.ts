@@ -21,6 +21,7 @@ import {
   pendingStart,
   releaseLauncher,
   removeOwned,
+  sha256,
   status,
 } from "../scripts/release.ts";
 
@@ -29,6 +30,8 @@ const VIEWER = `${SERVE}.viewer`;
 const ID = "1.0.0-aaaaaaaaaaaa";
 let root: string;
 let R: string;
+let bun: string;
+const manifest = JSON.stringify({ bun: { sha256: sha256("approved") } });
 let world: World;
 
 type World = {
@@ -76,7 +79,7 @@ function writeViewerJob(release: string) {
       "/usr/bin/env",
       "-i",
       "AGENT_BUS_VIEWER_PORT=4999",
-      `${release}/runtime/bun`,
+      bun,
       "--no-env-file",
       `${release}/app/dist/viewer/main.js`,
     ],
@@ -91,15 +94,18 @@ beforeEach(() => {
   R = join(root, "data/releases", ID);
   mkdirSync(R, { recursive: true });
   mkdirSync(join(root, "bin"));
+  bun = join(root, "bin/bun");
+  writeFileSync(bun, "approved", { mode: 0o755 });
+  writeFileSync(join(R, "manifest.json"), manifest);
   mkdirSync(paths().marketplace, { recursive: true });
-  writeFileSync(paths().launcher, releaseLauncher(R));
+  writeFileSync(paths().launcher, releaseLauncher(R, bun));
   symlinkSync(join(R, "plugin"), join(paths().marketplace, "plugin"));
   writeViewerJob(R);
   world = {
     serve: "running",
-    serveCommand: `${R}/runtime/bun --no-env-file --config=${R}/app/bunfig.toml ${R}/app/cli.js serve`,
+    serveCommand: `${bun} --no-env-file --config=${R}/app/bunfig.toml ${R}/app/cli.js serve`,
     viewer: "running",
-    viewerCommand: `${R}/runtime/bun --no-env-file ${R}/app/dist/viewer/main.js`,
+    viewerCommand: `${bun} --no-env-file ${R}/app/dist/viewer/main.js`,
     claude: claudeList(ID),
     codex: codexList(ID),
   };
@@ -146,6 +152,7 @@ test("every surface exactly on the launcher's release agrees", () => {
 
 const other = (path: string) => path.replace(`${root}/data/`, `${root}/other/`);
 const disagreements: Array<[string, () => void]> = [
+  ["host Bun changed after installation", () => writeFileSync(bun, "replacement")],
   ["serve loaded but not running", () => (world.serve = "stopped")],
   ["serve not loaded", () => (world.serve = "absent")],
   ["serve that launchd cannot report", () => (world.serve = "error")],
@@ -155,7 +162,7 @@ const disagreements: Array<[string, () => void]> = [
   ],
   [
     "serve on another Bun",
-    () => (world.serveCommand = world.serveCommand.replace(`${R}/runtime/bun`, "/opt/bun/bin/bun")),
+    () => (world.serveCommand = world.serveCommand.replace(bun, "/opt/bun/bin/bun")),
   ],
   [
     "serve without the release's config",
@@ -552,12 +559,13 @@ for (const [name, change] of rawrDisagreements)
 test("standalone agreement works under a custom AGENT_BUS_RELEASES directory", () => {
   const customR = join(root, "custom-store", ID);
   mkdirSync(customR, { recursive: true });
-  writeFileSync(paths().launcher, releaseLauncher(customR));
+  writeFileSync(join(customR, "manifest.json"), manifest);
+  writeFileSync(paths().launcher, releaseLauncher(customR, bun));
   rmSync(join(paths().marketplace, "plugin"));
   symlinkSync(join(customR, "plugin"), join(paths().marketplace, "plugin"));
   rmSync(paths().viewerPlist);
   world.viewer = "absent";
-  world.serveCommand = `${customR}/runtime/bun --no-env-file --config=${customR}/app/bunfig.toml ${customR}/app/cli.js serve`;
+  world.serveCommand = `${bun} --no-env-file --config=${customR}/app/bunfig.toml ${customR}/app/cli.js serve`;
   world.claude = claudeList(ID);
   world.codex = codexList(ID);
 

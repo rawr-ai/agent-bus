@@ -10,7 +10,7 @@ Start with [deploy's prerequisites](deploy.md#before-you-start). For an ordinary
 
 **If this change affects an installed ChatGPT Business connection,** complete the [hosted tools baseline](deploy-hosted-peer.md#accept-hosted-tools-in-work), or the [guidance-only baseline](deploy-hosted-peer.md#accept-a-guidance-only-hosted-release) when eligible, before activation in step 3 or any earlier affected binding or catalogue change.
 
-Use this procedure for an established installation with a valid delivery identity. The package carries its own runtime, bundles and installer. Keep the previous binding and everything still referenced by a live process or a recovery target. Never edit a sealed release.
+Use this procedure for an established installation with a valid delivery identity. The package carries the application, installer and a pin for the host Bun. Use the version selected by the repository on each machine. With that version active, set `approved_bun=$(bun --no-env-file --config=/dev/null -p process.execPath)`. This resolves a version manager’s shim once. Reuse the executable across application updates and keep it installed while a job uses it. A runtime upgrade can require a new macOS Documents decision. Keep the previous binding and everything still referenced by a live process or a recovery target. Never edit a sealed release.
 
 *Observed live 2026-12-22.* Package verification, binding admission, rolling server restarts, viewer activation and the private version rebind passed. Full client agreement remains *Unverified*. Source and release transitions and rollback were rehearsed on disposable launchd jobs.
 
@@ -27,18 +27,19 @@ Use this procedure for an established installation with a valid delivery identit
 
    ```sh
    ls -ld "$R" "$R/runtime" "$R/app" "$R/manifest.json" \
-     "$R/runtime/bun" "$R/app/release.js" "$R/app/bunfig.toml" \
+     "$approved_bun" "$R/app/release.js" "$R/app/bunfig.toml" \
      "$R/app/install-launch-agents.sh"
    shasum -a 256 "$R/manifest.json"
-   grep -A1 -E '"path": "(runtime/bun|app/release.js|app/bunfig.toml|app/install-launch-agents.sh)"' "$R/manifest.json"
-   shasum -a 256 "$R/runtime/bun" "$R/app/release.js" \
+   /usr/bin/plutil -extract bun.sha256 raw -o - "$R/manifest.json"
+   grep -A1 -E '"path": "(app/release.js|app/bunfig.toml|app/install-launch-agents.sh)"' "$R/manifest.json"
+   shasum -a 256 "$approved_bun" "$R/app/release.js" \
      "$R/app/bunfig.toml" "$R/app/install-launch-agents.sh"
    ```
 
    Expected: manifest digest equals `D`, and each listed file hash equals its entry in that anchored manifest; root, runtime, app and bootstrap files are real directories/regular files, not links. Stop on any mismatch before running them. Then verify the complete cohort:
 
    ```sh
-   "$R/runtime/bun" --no-env-file --config="$R/app/bunfig.toml" \
+   "$approved_bun" --no-env-file --config="$R/app/bunfig.toml" \
      "$R/app/release.js" verify "$R" --expect "$D"
    ```
 
@@ -49,15 +50,15 @@ Use this procedure for an established installation with a valid delivery identit
 3. **Bind the launcher and restart only `serve`:**
 
    ```sh
-   /bin/sh "$R/app/install-launch-agents.sh" --release "$R" --expect "$D"
+   /bin/sh "$R/app/install-launch-agents.sh" --release "$R" --expect "$D" --bun "$approved_bun"
    ```
 
-   Expected: launcher selects R's own Bun, sealed config and `app/cli.js`; the existing owned serve plist, Fluree, tunnel, configuration, credentials and identity remain unchanged. Release mode cannot combine with `--bun`, `--remote` or `--runtime-only`. Run the restart, query-tools and end-to-end checks in [deploy checks](deploy-checks.md) before advancing guidance. For an existing [private host](deploy-hosted-peer.md#when-a-hosted-peer-is-connected), verify and update its selected Bus version as part of this host’s update. If first upgrading hostname routing, use [the paired transition](deploy-transitions.md#switch-to-stable-native-delivery), not independent restarts.
+   Expected: launcher selects the verified host Bun and R’s sealed config and `app/cli.js`; the existing owned serve plist, Fluree, tunnel, configuration, credentials and identity remain unchanged. Release mode cannot combine with `--remote` or `--runtime-only`. Run the restart, query-tools and end-to-end checks in [deploy checks](deploy-checks.md) before advancing guidance. For an existing [private host](deploy-hosted-peer.md#when-a-hosted-peer-is-connected), verify and update its selected Bus version as part of this host’s update. If first upgrading hostname routing, use [the paired transition](deploy-transitions.md#switch-to-stable-native-delivery), not independent restarts.
 
 4. **Move an existing viewer, and update plugins when applicable:**
 
    ```sh
-   "$R/runtime/bun" --no-env-file --config="$R/app/bunfig.toml" \
+   "$approved_bun" --no-env-file --config="$R/app/bunfig.toml" \
      "$R/app/release.js" viewer "$R" --expect "$D"
    ```
 
@@ -67,7 +68,7 @@ Use this procedure for an established installation with a valid delivery identit
    - **When the standalone release marketplace owns plugin distribution (`agent-bus@agent-bus`):** repoint `~/.local/share/agent-bus/marketplace/plugin` and refresh clients:
 
      ```sh
-     "$R/runtime/bun" --no-env-file --config="$R/app/bunfig.toml" \
+     "$approved_bun" --no-env-file --config="$R/app/bunfig.toml" \
        "$R/app/release.js" plugin "$R" --expect "$D" \
        --marketplace "$HOME/.local/share/agent-bus/marketplace"
      ```
@@ -77,7 +78,7 @@ Use this procedure for an established installation with a valid delivery identit
 5. **Verify agreement and real behavior on every affected installation.** Use absolute native client executable paths for the intended client homes:
 
    ```sh
-   "$R/runtime/bun" --no-env-file --config="$R/app/bunfig.toml" \
+   "$approved_bun" --no-env-file --config="$R/app/bunfig.toml" \
      "$R/app/release.js" status --claude "$CLAUDE_BIN" --codex "$CODEX_BIN"
    agent-bus --version
    ```

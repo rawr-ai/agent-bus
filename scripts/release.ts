@@ -60,11 +60,10 @@ export const SCHEMA = "agent-bus-release-v1";
 export const RELEASE_BUNFIG = "app/bunfig.toml";
 const BUNFIG_TEXT =
   "# Empty on purpose: release runs name this file so that no caller's bunfig.toml applies.\n";
-export const LAUNCHER_HEADER = "#!/bin/sh\n# agent-bus managed release launcher v2\nexec ";
+export const LAUNCHER_HEADER = "#!/bin/sh\n# agent-bus managed release launcher v3\nexec ";
 
 /** The files every release must hold, beyond what its manifest lists. */
 export const REQUIRED = [
-  "runtime/bun",
   "app/cli.js",
   "app/release.js",
   "app/install-launch-agents.sh",
@@ -75,10 +74,9 @@ export const REQUIRED = [
   "plugin/.codex-plugin/plugin.json",
 ] as const;
 
-const EXECUTABLE = new Set(["runtime/bun"]);
 // The platform package includes executable helpers as well as non-executable resources.
 const executable = (path: string, mode: number) =>
-  EXECUTABLE.has(path) || (path.startsWith("runtime/codex/") && (mode & 0o111) !== 0);
+  path.startsWith("runtime/codex/") && (mode & 0o111) !== 0;
 const FILE_MODE = 0o444;
 const EXEC_MODE = 0o555;
 const DIR_MODE = 0o555;
@@ -295,23 +293,19 @@ export function verify(
     )
       problems.push("manifest needs the stable Codex pin and an executable helper");
   }
-  const runtime = listed.get("runtime/bun");
-  if (runtime !== undefined && manifest.bun?.sha256 !== runtime.sha256)
-    problems.push("manifest Bun hash differs from runtime/bun");
-  if (options.bun !== undefined) {
-    if (!isAbsolute(options.bun)) problems.push("--bun must be absolute");
-    else if (!existsSync(options.bun)) problems.push("approved Bun does not exist");
-    else if (fileSha256(realpathSync(options.bun)) !== manifest.bun?.sha256)
-      problems.push("runtime/bun is not the approved Bun");
-  }
+  const selected = options.bun ?? process.execPath;
+  if (!isAbsolute(selected)) problems.push("--bun must be absolute");
+  else if (!existsSync(selected) || !lstatSync(realpathSync(selected)).isFile())
+    problems.push("approved Bun does not exist or is not a file");
+  else if (fileSha256(selected) !== manifest.bun?.sha256)
+    problems.push("selected Bun differs from the manifest");
   if (problems.length > 0) return done(id, digest);
 
-  // Static checks passed: the code is the anchored code, so it may run.
-  const bun = join(root, "runtime/bun");
+  const bun = realpathSync(selected);
   const cli = join(root, "app/cli.js");
   const bunVersion = run([bun, "--version"]);
   if (bunVersion.status !== 0 || bunVersion.stdout.trim() !== manifest.bun.version)
-    problems.push("runtime/bun does not report the manifest's Bun version");
+    problems.push("selected Bun does not report the manifest's Bun version");
   const config = `--config=${join(root, RELEASE_BUNFIG)}`;
   if (manifest.codexVersion !== undefined) {
     const helper = join(root, "runtime/codex/bin/codex");
@@ -392,6 +386,7 @@ export function seal(
     readonly commit: string;
     readonly tree: string;
     readonly lock: string;
+    readonly bun: string;
     readonly bunVersion: string;
     readonly codexVersion?: string | undefined;
   }
@@ -409,7 +404,7 @@ export function seal(
     tree: meta.tree,
     lock: meta.lock,
     ...(meta.codexVersion === undefined ? {} : { codexVersion: meta.codexVersion }),
-    bun: { version: meta.bunVersion, sha256: fileSha256(join(stage, "runtime/bun")) },
+    bun: { version: meta.bunVersion, sha256: fileSha256(meta.bun) },
     files,
   };
   const text = `${JSON.stringify(manifest, null, 2)}\n`;
@@ -524,7 +519,7 @@ export function build(options: {
     if (!isAbsolute(value)) throw new Error(`${name} must be absolute`);
   const bun = realpathSync(options.bun);
   // The executable selected must be the runtime itself: a shim that runs an absolute Bun
-  // answers --version alike, but copying it would ship the shim, not the runtime.
+  // answers --version alike, but its bytes would pin the shim instead of Bun.
   const runtime = must(
     [bun, "--no-env-file", "--config=/dev/null", "-e", "process.stdout.write(process.execPath)"],
     "asking the selected Bun for its executable"
@@ -598,7 +593,6 @@ export function build(options: {
       const plugin = JSON.parse(readFileSync(path, "utf8"));
       writeFileSync(path, `${JSON.stringify({ ...plugin, version: id }, null, 2)}\n`);
     }
-    writeFileSync(join(stage, "runtime/bun"), readFileSync(bun));
     const codexPackage = join(src, "runtime/codex/package.json");
     // Older source revisions have no managed Codex. Keep their held-release build usable.
     let codexVersion: string | undefined;
@@ -628,6 +622,7 @@ export function build(options: {
       commit,
       tree,
       lock: fileSha256(join(src, "bun.lock")),
+      bun,
       bunVersion,
       codexVersion,
     });
@@ -918,6 +913,7 @@ export function rebindViewer(options: {
   readonly plist: string;
   readonly label: string;
   readonly release: string;
+  readonly bun?: string | undefined;
   /** Checked only: the bindings directory is always the release's own. */
   readonly bindings?: string | undefined;
   readonly launchd?: Launchd | undefined;
@@ -959,7 +955,7 @@ export function rebindViewer(options: {
       "/usr/bin/env",
       "-i",
       ...bound.env,
-      join(options.release, "runtime/bun"),
+      realpathSync(options.bun ?? process.execPath),
       "--no-env-file",
       `${root}${VIEWER_MAIN}`,
     ],
@@ -1023,13 +1019,13 @@ export function restoreViewer(options: {
 // ---------------------------------------------------------------------------
 // status
 
-/** What a launcher binds: a source checkout (v1), a release (v2), or neither. */
+/** What a launcher binds: a source checkout (v1), a release (v3), or neither. */
 export function readLauncher(
   path: string
 ):
   | { readonly kind: "absent" | "foreign" }
   | { readonly kind: "source"; readonly entry: string }
-  | { readonly kind: "release"; readonly release: string } {
+  | { readonly kind: "release"; readonly release: string; readonly bun: string } {
   let stat: ReturnType<typeof lstatSync>;
   try {
     stat = lstatSync(path);
@@ -1040,7 +1036,7 @@ export function readLauncher(
   if (!stat.isFile()) return { kind: "foreign" };
   const text = readFileSync(path, "utf8");
   const release = parseReleaseLauncher(text);
-  if (release !== null) return { kind: "release", release };
+  if (release !== null) return { kind: "release", ...release };
   const v1 =
     /^#!\/bin\/sh\n# agent-bus managed runtime launcher v1\nexec '[^\n]*' --no-env-file '([^\n]*)' "\$@"\n$/.exec(
       text
@@ -1050,21 +1046,32 @@ export function readLauncher(
 
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
-/** The exact v2 launcher text for a release directory. */
-export const releaseLauncher = (release: string) =>
-  `${LAUNCHER_HEADER}${quote(join(release, "runtime/bun"))} --no-env-file --config=${quote(join(release, RELEASE_BUNFIG))} ${quote(join(release, "app/cli.js"))} "$@"\n`;
+export const releaseLauncher = (release: string, bun: string) =>
+  `${LAUNCHER_HEADER}${quote(bun)} --no-env-file --config=${quote(join(release, RELEASE_BUNFIG))} ${quote(join(release, "app/cli.js"))} "$@"\n`;
 
-export function parseReleaseLauncher(text: string): string | null {
+export function parseReleaseLauncher(text: string) {
   if (!text.startsWith(LAUNCHER_HEADER)) return null;
   const match =
-    /^'((?:[^']|'\\'')*)\/runtime\/bun' --no-env-file --config='((?:[^']|'\\'')*)\/app\/bunfig\.toml' '((?:[^']|'\\'')*)\/app\/cli\.js' "\$@"\n$/.exec(
+    /^'((?:[^']|'\\'')*)' --no-env-file --config='((?:[^']|'\\'')*)\/app\/bunfig\.toml' /.exec(
       text.slice(LAUNCHER_HEADER.length)
     );
-  if (match === null || match[1] !== match[2] || match[1] !== match[3]) return null;
-  const release = match[1]!.replaceAll("'\\''", "'");
-  return isAbsolute(release) && normalize(release) === release && releaseLauncher(release) === text
-    ? release
+  if (match === null) return null;
+  const bun = match[1]!.replaceAll("'\\''", "'");
+  const release = match[2]!.replaceAll("'\\''", "'");
+  return [bun, release].every(
+    (path) => isAbsolute(path) && normalize(path) === path && !path.includes("\n")
+  ) && releaseLauncher(release, bun) === text
+    ? { release, bun }
     : null;
+}
+
+function runtimeMatches(release: string, bun: string) {
+  try {
+    const manifest: Manifest = JSON.parse(readFileSync(join(release, "manifest.json"), "utf8"));
+    return lstatSync(bun).isFile() && fileSha256(bun) === manifest.bun.sha256;
+  } catch {
+    return false;
+  }
 }
 
 /** A job as status sees it: launchd's answer, and the running process's own arguments. */
@@ -1095,9 +1102,9 @@ const psCommand = (pid: string) => {
 };
 
 /** The exact command lines a release's serve and viewer run as. */
-export const releaseCommands = (release: string) => ({
-  serve: `${release}/runtime/bun --no-env-file --config=${release}/${RELEASE_BUNFIG} ${release}/app/cli.js serve`,
-  viewer: `${release}/runtime/bun --no-env-file ${release}/app${VIEWER_MAIN}`,
+export const releaseCommands = (release: string, bun: string) => ({
+  serve: `${bun} --no-env-file --config=${release}/${RELEASE_BUNFIG} ${release}/app/cli.js serve`,
+  viewer: `${bun} --no-env-file ${release}/app${VIEWER_MAIN}`,
 });
 
 /**
@@ -1350,7 +1357,8 @@ export function status(options: {
   const launcher = readLauncher(options.launcher);
   const release = launcher.kind === "release" ? launcher.release : null;
   const id = release === null ? null : basename(release);
-  const expected = release === null ? null : releaseCommands(release);
+  const expected =
+    launcher.kind === "release" ? releaseCommands(launcher.release, launcher.bun) : null;
   const marketplace = inspectMarketplace(options.marketplace, release);
   const serve = jobState(launchd, options.label, processOf);
   let viewer: "absent" | "foreign" | "source" | "release" | "unknown" = "absent";
@@ -1438,11 +1446,13 @@ export function status(options: {
       expected !== null &&
       serve.state === "running" &&
       serve.command === expected.serve &&
+      launcher.kind === "release" &&
+      runtimeMatches(release, launcher.bun) &&
       (viewer === "absent"
         ? viewerJob.state === "absent"
         : viewer === "release" &&
           viewerBinding?.root === join(release, "app") &&
-          viewerBinding?.bun === join(release, "runtime/bun") &&
+          viewerBinding?.bun === launcher.bun &&
           viewerJob.state === "running" &&
           viewerJob.command === expected.viewer) &&
       !viewerStartPending &&
@@ -1545,6 +1555,7 @@ export function main(
             plist: viewerPlist(),
             label: viewerLabel(),
             release: verdict.root!,
+            bun: named.get("--bun"),
             bindings: named.get("--bindings"),
             launchd: deps.launchd,
           })

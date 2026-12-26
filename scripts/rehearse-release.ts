@@ -7,7 +7,8 @@
  *
  *   bun run rehearse:release [--a <commit>] [--b <commit>] [--list]
  *
- * A defaults to HEAD~1 and B to HEAD; both must contain the release mechanism.
+ * A defaults to HEAD~1 and B to HEAD. Both revisions must support the same
+ * external Bun pin in their installers and release tools.
  * Everything lives under one temporary home: the launcher, data home, releases,
  * bus directory, LaunchAgent plists and marketplace. Jobs use fixed disposable
  * labels (so launchd's per-label override record never accumulates) and free
@@ -220,7 +221,7 @@ function run(args: string[], extra: Record<string, string> = {}, cwd = root) {
 /** The release tool of one release, run as an operator runs it. */
 const tool = (release: string, ...args: string[]) =>
   run([
-    join(release, "runtime/bun"),
+    bun,
     "--no-env-file",
     `--config=${join(release, "app/bunfig.toml")}`,
     join(release, "app/release.js"),
@@ -314,7 +315,16 @@ function knownInstaller(target: Built) {
   return installer;
 }
 const installRelease = (target: Built, expect = target.digest) =>
-  run(["/bin/sh", knownInstaller(target), "--release", target.dir, "--expect", expect]);
+  run([
+    "/bin/sh",
+    knownInstaller(target),
+    "--release",
+    target.dir,
+    "--expect",
+    expect,
+    "--bun",
+    bun,
+  ]);
 // Held rollback is performed by the current trusted installer, not the older target's copy.
 const installHeld = (target: Built, expect = target.digest, extra: Record<string, string> = {}) =>
   run(
@@ -325,6 +335,8 @@ const installHeld = (target: Built, expect = target.digest, extra: Record<string
       target.dir,
       "--expect",
       expect,
+      "--bun",
+      bun,
       "--bind-only",
     ],
     extra
@@ -450,7 +462,7 @@ async function bound(step: string, expected: string, viaTool: Built) {
     `${step}: launcher reports ${expected === "source" ? "source" : "release"}`,
     expected === "source" ? version.endsWith("+source") : version === `agent-bus v${expected}`
   );
-  const exact = expected === "source" ? null : releaseCommands(join(releases, expected));
+  const exact = expected === "source" ? null : releaseCommands(join(releases, expected), bun);
   const serve = commandOf(loadedPid(LABEL)) ?? "";
   check(
     `${step}: running serve is the bound code`,
@@ -544,8 +556,8 @@ const heldSurfaces = () =>
 const releaseLauncher = (target: Built) => {
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
   return (
-    "#!/bin/sh\n# agent-bus managed release launcher v2\nexec " +
-    `${quote(join(target.dir, "runtime/bun"))} --no-env-file ` +
+    "#!/bin/sh\n# agent-bus managed release launcher v3\nexec " +
+    `${quote(bun)} --no-env-file ` +
     `--config=${quote(join(target.dir, "app/bunfig.toml"))} ` +
     `${quote(join(target.dir, "app/cli.js"))} "$@"\n`
   );
@@ -634,6 +646,12 @@ try {
   // Two releases, built as an operator builds them.
   const built = (commit: string): Built => {
     const release = build({ repo, commit, bun, out: releases });
+    // The builder uses each revision's own verifier. Reject an incompatible
+    // predecessor before starting the ledger or either launchd job.
+    if (tool(release.dir, "verify", release.dir, "--expect", release.manifestSha256).status !== 0)
+      throw new Error(
+        `${release.id} failed verification. Choose --a and --b with compatible external Bun support.`
+      );
     return { id: release.id, dir: release.dir, digest: release.manifestSha256 };
   };
   const A = built(commitA);
@@ -674,7 +692,7 @@ try {
     throw new Error("The source must support the explicit serving-binding contract.");
   for (const target of [A, B]) {
     const probe = run([
-      join(target.dir, "runtime/bun"),
+      bun,
       "--no-env-file",
       `--config=${join(target.dir, "app/bunfig.toml")}`,
       join(target.dir, "app/cli.js"),

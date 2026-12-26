@@ -13,6 +13,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -43,9 +44,10 @@ assert.equal(
   values.expect === undefined,
   "--release requires --expect"
 );
+const bun = realpathSync(process.execPath);
 const sealed =
   values.release !== undefined && values.expect !== undefined
-    ? verify(values.release, { expect: values.expect })
+    ? verify(values.release, { expect: values.expect, bun })
     : null;
 assert(
   sealed === null || (sealed.ok && sealed.root),
@@ -54,13 +56,13 @@ assert(
 const release = sealed?.root;
 const cli = release
   ? [
-      join(release, "runtime/bun"),
+      bun,
       "--no-env-file",
       `--config=${join(release, "app/bunfig.toml")}`,
       join(release, "app/cli.js"),
     ]
   : [
-      process.execPath,
+      bun,
       "--no-env-file",
       "--config=/dev/null",
       resolve(import.meta.dir, "../apps/agent-bus/src/bin.ts"),

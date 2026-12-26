@@ -50,11 +50,11 @@ An ordinary upgrade or source rollback keeps the same serving binding. Before
 changing any viewer, plugin, launcher, checkout or service, verify the exact
 candidate against its independently recorded package digest or approved source
 tree and runtime. Then, in the intended installation's environment, run its
-read-only verifier. For a package:
+read-only verifier. For a package, set `approved_bun` to the [verified host executable](deploy-activate.md#deploy-a-packaged-release).
 
 ```sh
 ( set -o pipefail
-  AGENT_BUS_DIR="$state_dir" "$verified_target/runtime/bun" --no-env-file \
+  AGENT_BUS_DIR="$state_dir" "$approved_bun" --no-env-file \
     --config="$verified_target/app/bunfig.toml" "$verified_target/app/cli.js" \
     verify-serve-binding | cmp -s - <(printf 'serve-binding-v1\n')
 )
@@ -98,7 +98,7 @@ check and replacement.
      test -f "$installer" && test ! -L "$installer" || exit 1
      actual=$(/usr/bin/shasum -a 256 "$installer") || exit 1
      test "${actual%% *}" = "$installer_sha256" || exit 1
-     /bin/sh "$installer" --release "$target" --expect "$target_sha256" --bind-only
+     /bin/sh "$installer" --release "$target" --expect "$target_sha256" --bun "$approved_bun" --bind-only
    )
    ```
 

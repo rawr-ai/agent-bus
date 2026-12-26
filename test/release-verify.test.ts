@@ -4,6 +4,7 @@ import {
   appendFileSync,
   chmodSync,
   cpSync,
+  existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -32,7 +33,7 @@ beforeEach(() => {
 });
 afterEach(() => removeOwned(root));
 
-const check = (path = dir, expect = digest, approved: string | undefined = bun) =>
+const check = (path = dir, expect = digest, approved = bun) =>
   verify(path, { expect, bun: approved });
 
 const reseal = (edit: Parameters<typeof resealRelease>[1]) => resealRelease(dir, edit);
@@ -43,6 +44,9 @@ const refused = (verdict: Verdict, reason: string) => {
 };
 
 test("an intact release verifies, here and after relocation, and reports only identities", () => {
+  const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+  expect(manifest.bun).toEqual({ version: Bun.version, sha256: fileSha256(bun) });
+  expect(existsSync(join(dir, "runtime/bun"))).toBe(false);
   const verdict = check();
   expect(verdict).toEqual({ ok: true, root: dir, id: ID, manifestSha256: digest, problems: [] });
   const elsewhere = join(root, "moved");
@@ -62,8 +66,9 @@ test("a release declaring managed Codex must contain its executable", () => {
 test("a sealed helper needs executable mode, a stable version and the installed CLI selecting it", () => {
   const vendor = join(dir, "runtime/codex");
   const path = join(vendor, "bin/codex");
-  mutate(join(dir, "runtime"), 0o555, () => {
+  mutate(dir, 0o555, () => {
     mkdirSync(join(vendor, "bin"), { recursive: true });
+    chmodSync(join(dir, "runtime"), 0o555);
     writeFileSync(path, "#!/bin/sh\necho codex-cli 1.2.3\n");
     chmodSync(path, 0o555);
     chmodSync(join(vendor, "bin"), 0o555);
@@ -82,6 +87,7 @@ test("a sealed helper needs executable mode, a stable version and the installed 
   });
   refused(check(dir, wrongSelection), "installed CLI does not select the sealed Codex helper");
   chmodSync(path, 0o444);
+  refused(check(dir, wrongSelection), "file mode differs: runtime/codex/bin/codex");
   const noExec = reseal((manifest) => {
     manifest.files.find((entry) => entry.path === "runtime/codex/bin/codex")!.mode = "0444";
   });
@@ -103,21 +109,26 @@ test("a consistent edit of a file and its manifest hash fails the external ancho
   expect(check(dir, newDigest).ok).toBe(true);
 });
 
-test("a different runtime, even one reporting the right version, is not the approved Bun", () => {
-  const runtime = join(dir, "runtime/bun");
-  mutate(join(dir, "runtime"), 0o555, () =>
-    mutate(runtime, 0o555, () => {
-      unlinkSync(runtime);
-      writeFileSync(runtime, `#!/bin/sh\necho ${Bun.version}\n`);
-    })
+test("a mismatched external Bun is refused before its version probe can run", () => {
+  const substitute = join(root, "substitute-bun");
+  const marker = `${substitute}.ran`;
+  writeFileSync(substitute, `#!/bin/sh\ntouch "$0.ran"\necho ${Bun.version}\n`, { mode: 0o755 });
+  refused(check(dir, digest, substitute), "selected Bun differs from the manifest");
+  expect(existsSync(marker)).toBe(false);
+  expect(spawnSync(substitute, ["--version"], { encoding: "utf8" }).stdout.trim()).toBe(
+    Bun.version
   );
+  expect(existsSync(marker)).toBe(true);
+});
+
+test("changing the pinned Bun digest still requires the external release anchor", () => {
+  const substitute = bunWrapper(join(root, "other-bun"), "B");
   const newDigest = reseal((manifest) => {
-    const sha = fileSha256(runtime);
-    for (const file of manifest.files) if (file.path === "runtime/bun") file.sha256 = sha;
-    (manifest.bun as { sha256: string }).sha256 = sha;
+    manifest.bun = { version: Bun.version, sha256: fileSha256(substitute) };
   });
-  refused(check(), "manifest digest does not match");
-  refused(check(dir, newDigest), "runtime/bun is not the approved Bun");
+  refused(check(dir, digest, substitute), "manifest digest does not match");
+  refused(check(dir, newDigest), "selected Bun differs from the manifest");
+  expect(check(dir, newDigest, substitute).ok).toBe(true);
 });
 
 for (const [name, reason, apply] of [
@@ -148,16 +159,16 @@ for (const [name, reason, apply] of [
     },
   ],
   [
-    "an exec bit removed",
-    "file mode differs: runtime/bun",
-    () => chmodSync(join(dir, "runtime/bun"), 0o444),
+    "an exec bit added",
+    "file mode differs: app/cli.js",
+    () => chmodSync(join(dir, "app/cli.js"), 0o555),
   ],
   [
     "a write bit added",
     "file mode differs: app/cli.js",
     () => chmodSync(join(dir, "app/cli.js"), 0o644),
   ],
-  ["setuid", "file mode differs: runtime/bun", () => chmodSync(join(dir, "runtime/bun"), 0o4555)],
+  ["setuid", "file mode differs: app/cli.js", () => chmodSync(join(dir, "app/cli.js"), 0o4444)],
   [
     "a writable directory",
     "directory mode is not 0555: app",

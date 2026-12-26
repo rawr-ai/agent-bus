@@ -1,6 +1,6 @@
 /**
  * A small, real release for tests: the actual plugin tree, the real release
- * tool and installer, a stand-in CLI and a Bun wrapper, sealed by the release
+ * tool and installer, a stand-in CLI and an external Bun pin, sealed by the release
  * tool itself. Building the real CLI bundle is the job of `qualify:release`,
  * not of every test.
  */
@@ -42,13 +42,12 @@ export function bunWrapper(path: string, identity?: string) {
 const cli = (id: string) => `const args = process.argv.slice(2);
 if (args[0] === "--version") console.log(${JSON.stringify(`agent-bus v${id}`)});
 else if (args[0] === "verify-serve-binding") console.log("serve-binding-v1");
-else console.log(JSON.stringify({ runtime: process.env.BINDING_RUNTIME ?? null, args, dotenv: process.env.BINDING_DOTENV ?? null, release: ${JSON.stringify(id)} }));
+else console.log(JSON.stringify({ runtime: process.env.BINDING_RUNTIME ?? null, runtimePath: process.env.BINDING_RUNTIME_PATH, args, dotenv: process.env.BINDING_DOTENV ?? null, release: ${JSON.stringify(id)} }));
 `;
 
 export function fakeRelease(releases: string, id: string, bun: string) {
   const stage = join(releases, `.tmp-${id}`);
   mkdirSync(join(stage, "app/dist/viewer/public"), { recursive: true });
-  mkdirSync(join(stage, "runtime"));
   writeFileSync(join(stage, "app/cli.js"), cli(id));
   writeFileSync(join(stage, "app/release.js"), tool);
   writeFileSync(
@@ -64,18 +63,18 @@ export function fakeRelease(releases: string, id: string, bun: string) {
     const plugin = JSON.parse(readFileSync(path, "utf8"));
     writeFileSync(path, `${JSON.stringify({ ...plugin, version: id }, null, 2)}\n`);
   }
-  writeFileSync(join(stage, "runtime/bun"), readFileSync(bun));
   const digest = seal(stage, {
     id,
     version: "0.0.0",
     commit: "0".repeat(40),
     tree: "1".repeat(40),
     lock: "2".repeat(64),
+    bun,
     bunVersion: Bun.version,
   });
   const dir = join(releases, id);
   renameSync(stage, dir);
-  return { dir, digest };
+  return { dir, digest, bun };
 }
 
 /** Makes a sealed path writable for a deliberate mutation, then restores its mode. */
