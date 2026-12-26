@@ -54,14 +54,17 @@ const { positionals, values } = parseArgs({
     commit: { type: "string" },
     tree: { type: "string" },
     case: { type: "string" },
+    "tunnel-client": { type: "string" },
   },
 });
 const [archive] = positionals;
+const tunnelClient = values["tunnel-client"];
 const selectedCase = values.case ?? "all";
 if (
   positionals.length !== 1 ||
   !archive ||
   !isAbsolute(archive) ||
+  (tunnelClient !== undefined && !isAbsolute(tunnelClient)) ||
   (values.bundle === undefined && values.expect !== undefined) ||
   (values.commit === undefined) !== (values.tree === undefined) ||
   (values.commit !== undefined && values.expect === undefined) ||
@@ -69,7 +72,7 @@ if (
   digest(archive) !== archiveHash
 )
   throw new Error(
-    "Supply the absolute host archive, optional --bundle directory --expect digest [--commit id --tree id] and --case checkpoint|native-expiry."
+    "Supply the absolute host archive, optional --bundle directory --expect digest [--commit id --tree id], optional --case checkpoint|native-expiry and optional --tunnel-client /absolute/path."
   );
 
 const catalog = Schema.decodeUnknownSync(
@@ -568,11 +571,11 @@ try {
     stopping.kill();
     assert.equal(await stopping.exited, 0, "The Events fixture did not stop cleanly.");
   };
-  const connect = async (auth: SyntheticOAuthClient) => {
+  const connect = async (auth: SyntheticOAuthClient, transport = endpoint) => {
     const token = auth.tokens()?.access_token;
     assert(token, "Synthetic OAuth bearer missing.");
     const client = modernHttp(
-      endpoint,
+      transport,
       "events-qualifier",
       { authorization: `Bearer ${token}` },
       { name: "Agent Bus Events qualification", version: "1.0.0" }
@@ -642,12 +645,15 @@ try {
       { parse: (value) => value }
     );
   await readRoot(unmappedClient);
-  const unmappedTool = await unmappedClient.callTool({
-    name: "bus_peers",
-    arguments: {},
-    _meta: { "openai/session": "unmapped-chat" },
-  });
-  assert.equal(unmappedTool.isError, true);
+  const checkUnmapped = async (client: ModernHttp) => {
+    const unmappedTool = await client.callTool({
+      name: "bus_peers",
+      arguments: {},
+      _meta: { "openai/session": "unmapped-chat" },
+    });
+    assert.equal(unmappedTool.isError, true);
+  };
+  await checkUnmapped(unmappedClient);
   assert.notEqual((await first.callTool({ name: "bus_peers", arguments: {} })).isError, true);
   const ownedWithoutCorrelation = await first.callTool({
     name: "bus_join",
@@ -740,6 +746,97 @@ try {
   };
   await call(first, "bus_join", { address: "chatgpt/events-first" }, "chat-first");
   await call(second, "bus_join", { address: "chatgpt/events-second" }, "chat-second");
+  if (tunnelClient) {
+    // Only the MCP transport changes. OAuth and the resource audience stay on the fixture.
+    const connection = join(dir, "proxy-connection.json");
+    const proxy = owned.supervisor(
+      spawnSupervised(
+        [
+          tunnelClient,
+          "dev",
+          "proxy",
+          "--listen",
+          "127.0.0.1:0",
+          "--url-file",
+          connection,
+          "--mcp-server-url",
+          endpoint.href,
+        ],
+        { cwd: dir, env: { HOME: dir, PATH: "/usr/bin:/bin" }, stdout: "ignore", stderr: "ignore" }
+      )
+    );
+    try {
+      await until(() => proxy.exitCode !== null || existsSync(connection), "local MCP proxy");
+      assert.equal(proxy.exitCode, null, "Local MCP proxy exited before readiness.");
+      for (const child of childrenOf(proxy.pid)) owned.process(child);
+      const { mcp_url } = Schema.decodeUnknownSync(Schema.Struct({ mcp_url: Schema.String }))(
+        JSON.parse(readFileSync(connection, "utf8"))
+      );
+      const remote = new URL(mcp_url);
+      assert(
+        remote.protocol === "http:" &&
+          remote.hostname === "127.0.0.1" &&
+          remote.port &&
+          remote.port !== endpoint.port &&
+          !remote.username &&
+          !remote.password
+      );
+      for (const token of [undefined, wrongAudience]) {
+        const response = await modernRequest(
+          remote,
+          "proxy",
+          1,
+          "server/discover",
+          {},
+          token ? { authorization: `Bearer ${token}` } : {}
+        );
+        await response.body?.cancel();
+        assert.equal(response.status, 401);
+        if (!token) assert.match(response.headers.get("www-authenticate") ?? "", /^Bearer\b/i);
+      }
+      const tools = async (client: ModernHttp) =>
+        (await client.listTools()).tools.sort((a, b) => a.name.localeCompare(b.name));
+      const proxied = await connect(firstAuth, remote);
+      assert.deepEqual(await tools(proxied), await tools(first));
+      const ids = [Bun.randomUUIDv7()];
+      const check = async (client: ModernHttp, chat: string, address: string) => {
+        assert.deepEqual(await call(client, "bus_owned_addresses", {}, chat), {
+          addresses: [address],
+        });
+        const result = await call(
+          client,
+          "bus_run_query",
+          { name: "messages", args: { ids } },
+          chat
+        );
+        assert(result?.complete === true && result.exhausted === true && result.damagedTotal === 0);
+        assert.deepEqual(result.rows, []);
+        assert.deepEqual(result.notFound, ids);
+        assert(typeof result.ledger === "string" && Number.isSafeInteger(result.t));
+        const history = await call(
+          client,
+          "bus_history",
+          { participant: "chatgpt/absent", limit: 1 },
+          chat
+        );
+        assert.deepEqual(history?.messages, []);
+        return [result.ledger, result.t];
+      };
+      const cut = await check(first, "chat-first", "chatgpt/events-first");
+      assert.deepEqual(await check(proxied, "chat-first", "chatgpt/events-first"), cut);
+      await checkUnmapped(await connect(unmappedAuth, remote));
+      assert.deepEqual(
+        await check(await connect(secondAuth, remote), "chat-second", "chatgpt/events-second"),
+        cut
+      );
+    } finally {
+      proxy.kill();
+      await proxy.exited;
+    }
+    assert.equal(proxy.exitCode, 0, "Local MCP proxy did not stop cleanly.");
+    await readRoot(first);
+    console.log("Local MCP proxy passed discovery, admission, ownership and same-cut reads.");
+  }
   const prepareWatch = async (client: ModernHttp) => {
     const result = await client.callTool({
       name: "bus_prepare_watch",
