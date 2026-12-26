@@ -227,6 +227,42 @@ describe("publish with an operation (jsonl)", () => {
   );
 
   test(
+    "only a new send needs a fresh origin after checking its operation",
+    async () => {
+      let lookups = 0;
+      let name = "first";
+      const seams: Seams = {};
+      const { bus, text } = await world(seams, {
+        get name() {
+          lookups++;
+          return name;
+        },
+      });
+      lookups = 0;
+      const call = { body: "once", operation: Bun.randomUUIDv7() };
+      const first = sent(await bus.publish(call));
+      expect(first.message.origin?.host).toBe("first");
+      expect(lookups).toBe(1);
+
+      name = "second";
+      const before = text();
+      const retry = sent(await bus.publish(call));
+      expect(retry.replayed).toBe(true);
+      expect(retry.message).toEqual(first.message);
+      mismatch(await bus.publish({ ...call, body: "different" }));
+      seams.readEntry = async () => ({ status: "UNAVAILABLE" });
+      expect(refused(await bus.publish(call))._tag).toBe("LedgerError");
+      expect(text()).toBe(before);
+      expect(lookups).toBe(1);
+
+      const fresh = sent(await bus.publish({ ...call, operation: Bun.randomUUIDv7() }));
+      expect(fresh.message.origin?.host).toBe("second");
+      expect(lookups).toBe(2);
+    },
+    TIMEOUT
+  );
+
+  test(
     "without an operation nothing changes: a fresh id, no replayed, and a repeat is a new message",
     async () => {
       const { bus, stored } = await world();

@@ -185,17 +185,14 @@ export function makePublish(
         ...(wake === undefined ? {} : { wake }),
         ...(replayed ? { replayed: true as const } : {}),
       });
-      const draft = new Message({
-        id: operation ?? Bun.randomUUIDv7(),
-        ts: yield* now,
+      const intent = {
         from: input.from,
         to: [...input.to],
         kind: "message",
         body: input.body,
         ...(input.subject === undefined ? {} : { subject: input.subject }),
         ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }),
-        origin: yield* originFor(sender.cwd),
-      });
+      } as const;
       const mismatch = (id: string) =>
         new InvalidQuery({
           code: "IDENTITY_MISMATCH",
@@ -215,14 +212,15 @@ export function makePublish(
       const isThisSend = (stored: Message) => {
         if (stored.kind !== "message" || stored.from !== input.from) return false;
         const bypass = stored.pierce ?? [];
-        const intent = sendIntentOf(stored, bypass);
+        const recordedIntent = sendIntentOf(stored, bypass);
         if (input.pierce === "all") {
           return (
-            sendIntentOf(draft, bypass) === intent && input.confirm === digestOf(stored, bypass)
+            sendIntentOf(intent, bypass) === recordedIntent &&
+            input.confirm === digestOf(stored, bypass)
           );
         }
-        const named = input.pierce === undefined ? [] : namedPierce(input.pierce, draft.to);
-        return sendIntentOf(draft, named) === intent;
+        const named = input.pierce === undefined ? [] : namedPierce(input.pierce, intent.to);
+        return sendIntentOf(intent, named) === recordedIntent;
       };
       const store = Effect.fn("Bus.publish.store")(function* (message: Message) {
         // Only a new send reaches here. Its entry as stored, pierce set included, must fit
@@ -281,6 +279,12 @@ export function makePublish(
       }
       // Only a new send is admitted. The optional pierce set changes routing, not the public
       // read carrier.
+      const draft = new Message({
+        id: operation ?? Bun.randomUUIDv7(),
+        ts: yield* now,
+        ...intent,
+        origin: yield* originFor(sender.cwd),
+      });
       yield* admitEntry(draft);
       if (input.pierce === undefined) return yield* store(draft);
       const audience = (yield* peers).filter((peer) => isFor(draft, peer));
