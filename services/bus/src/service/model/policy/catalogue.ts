@@ -1378,10 +1378,6 @@ const encodingRows = (t: number) =>
   Schema.Array(
     Schema.Tuple([Schema.String, assertionAt(t), Schema.String, Schema.NullOr(Schema.String)])
   );
-const rankedTextProperties = ["bus:body", "bus:subject"].map((property) => ({
-  "@value": property,
-  "@type": "@id",
-}));
 
 /** Refine only the dispatch being measured. Direct catalogue callers keep their origin. */
 const withSearchPhase = (phase: "rank" | "encodings") =>
@@ -1391,43 +1387,16 @@ const withSearchPhase = (phase: "rank" | "encodings") =>
       origin === "bus_history_text" || origin === "bus_search" ? `${origin}_${phase}` : origin
   );
 
-const rankingInput = (text: string, participants: ReadonlyArray<string> | undefined) => {
-  const term = ["?q", [text]] as const;
-  const message = [...typed("?m", ["message"]), candidate("?m")];
-  if (participants !== undefined) {
-    // VALUES keeps leading question marks literal. Either route can match the same
-    // node, so select it once before scoring its fields.
-    const table = ["values", ["?p", participants]];
-    const members = {
-      "@context": { bus: PREFIXES.bus, xsd: PREFIXES.xsd },
-      select: ["?m"],
-      distinct: true,
-      where: [table, participantMatch("?m")],
-    };
-    // With subjects bound, fixed predicates let Fluree batch both lookups even at
-    // an old commit. Score the original bindings so each keeps its field statistics.
-    return {
-      ...valuesOf([term]),
-      where: [
-        ["query", members],
-        ...message,
-        ["optional", { "@id": "?m", "bus:body": "?body" }],
-        ["optional", { "@id": "?m", "bus:subject": "?subject" }],
-        ["unwind", "?score", "(list (fulltext ?body ?q) (fulltext ?subject ?q))"],
-        ["filter", "(> ?score 0)"],
-      ],
-    };
-  }
-  return {
-    ...valuesOf([term]),
-    where: [
-      ["values", ["?textProperty", rankedTextProperties]],
-      ...message,
-      { "@id": "?m", "?textProperty": "?text" },
-      ["bind", "?score", "(fulltext ?text ?q)"],
-      ["filter", "(> ?score 0)"],
-    ],
+// VALUES keeps leading question marks literal. A node can match both routes.
+const rankingScope = (participants: ReadonlyArray<string> | undefined) => {
+  if (participants === undefined) return [];
+  const members = {
+    "@context": { bus: PREFIXES.bus, xsd: PREFIXES.xsd },
+    select: ["?m"],
+    distinct: true,
+    where: [["values", ["?p", participants]], participantMatch("?m")],
   };
+  return [["query", members]];
 };
 
 /**
@@ -1445,7 +1414,18 @@ const selectRanked = (
     const rows = yield* gateway
       .jsonld(t, {
         select: ["?t", "?id", "(as (max ?score) ?best)", "(as (collect-distinct ?m) ?subjects)"],
-        ...rankingInput(args.text, args.participants),
+        ...valuesOf([["?q", [args.text]]]),
+        where: [
+          ...rankingScope(args.participants),
+          ...typed("?m", ["message"]),
+          candidate("?m"),
+          // Fixed predicates let Fluree batch field lookups even when the index trails
+          // the cut. Score each original binding with its own field statistics.
+          ["optional", { "@id": "?m", "bus:body": "?body" }],
+          ["optional", { "@id": "?m", "bus:subject": "?subject" }],
+          ["unwind", "?score", "(list (fulltext ?body ?q) (fulltext ?subject ?q))"],
+          ["filter", "(> ?score 0)"],
+        ],
         groupBy: ["?t", "?id"],
         orderBy: [["desc", "?best"], "?t", "?id"],
         limit: policy.entries + 1,

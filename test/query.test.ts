@@ -980,7 +980,7 @@ describe("entries", () => {
     }
   });
 
-  test("scoped search preserves string membership after the index passes the requested cut", async () => {
+  test("search preserves title matches and participant membership after the index passes the cut", async () => {
     const fluree = await startFileFlureeServer();
     disposers.push(fluree.stop);
     const config = fluree.freshLedger("search-participant-terms");
@@ -1032,6 +1032,8 @@ describe("entries", () => {
     await updated.arrayBuffer();
     expect(updated.ok).toBe(true);
     expect(await indexCut(config)).toBeGreaterThan(pin.t);
+    const allAtPin = await bus.run("search", { text }, pin);
+    expect(ids(allAtPin.rows).sort()).toEqual(ids(unscoped.rows).sort());
     const historical = await bus.run("search", { text, participants: [participant] }, pin);
     expect(historical).toMatchObject({ t: pin.t, complete: false, damaged: 0, exhausted: true });
     expect(ids(historical.rows).sort()).toEqual([plain.id, title.id].sort());

@@ -375,7 +375,7 @@ For a continuation, pass the opaque `next` unchanged. It binds the operation, ca
 
 Each returned entry's `t` must be a whole transaction number from 1 through the selected transaction. The bus refuses an invalid assertion time even in the extra row used to decide whether another page exists. A typed subject without an ID can still count as damage without a known transaction.
 
-For a participant-scoped `search`, the same graph node must match the sender or a recorded recipient and score positively on its subject or body. The bus supplies all participant strings in one `VALUES` table, selects each matching node once and scores the subject and body separately. All searches group by entry, take the highest score and keep every qualifying node for the damage check, including lower-scoring copies. The ranking limit applies to entries after grouping.
+For a participant-scoped `search`, the same graph node must match the sender or a recorded recipient and score positively on its subject or body. The bus supplies all participant strings in one `VALUES` table and selects each matching node once. All searches score the subject and body separately using fixed predicates, group by entry, take the highest score and keep every qualifying node for the damage check, including lower-scoring copies. The ranking limit applies to entries after grouping.
 
 Each `history` or `thread` page must follow the requested order of transaction and ID and start strictly beyond the last consumed key in that direction. A reply that repeats a consumed key or reverses direction fails before another cursor can be issued.
 
