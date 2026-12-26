@@ -1,42 +1,80 @@
-import { hostname } from "node:os";
+import { homedir, hostname } from "node:os";
+import { join, normalize, sep } from "node:path";
 import { Origin } from "@agent-bus/protocol/messages";
-import { Duration, Effect } from "effect";
+import { Clock, Effect, Option, Semaphore } from "effect";
 
-/** Optional origin metadata must not hold the address lock for seconds
- * when the OS stalls Git while opening a working directory. */
-const GIT_TIMEOUT = Duration.millis(250);
+const GIT_TIMEOUT_MS = 250;
+const RETRY_MS = [30_000, 300_000, 3_600_000] as const;
 
-/**
- * Runs git in a directory, or returns undefined when it is not a repo, no
- * longer exists, or takes longer than GIT_TIMEOUT.
- */
 const git = (cwd: string, args: ReadonlyArray<string>) =>
   Effect.tryPromise(async (signal) => {
     const child = Bun.spawn(["git", ...args], { cwd, stdout: "pipe", stderr: "ignore", signal });
     const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
     const text = out.trim();
     return code === 0 && text !== "" ? text : undefined;
-  }).pipe(
-    Effect.timeout(GIT_TIMEOUT),
-    Effect.orElseSucceed(() => undefined)
-  );
+  }).pipe(Effect.orElseSucceed(() => undefined));
 
 /**
- * Where an entry was written: this machine, and the session's directory with
- * its repo and branch. They are optional metadata for queries: a branch can't
- * be recovered once its worktree or branch is gone.
+ * Killing Git bounds the write, but a macOS Documents approval may still occupy
+ * a system worker. Share the probe and retry budget across that folder's repos
+ * for this provider's lifetime. Never reuse a previous write's Git metadata.
  */
-export const originFor = Effect.fn("Bus.originFor")(function* (
-  cwd: string | undefined,
-  hostOf = hostname
-) {
-  if (cwd === undefined) return new Origin({ host: hostOf() });
-  const repo = yield* git(cwd, ["rev-parse", "--show-toplevel"]);
-  const branch = repo === undefined ? undefined : yield* git(cwd, ["branch", "--show-current"]);
-  return new Origin({
-    host: hostOf(),
-    cwd,
-    ...(repo === undefined ? {} : { repo }),
-    ...(branch === undefined ? {} : { branch }),
+export const makeOriginFor = (
+  hostOf = hostname,
+  run = git,
+  documents = process.platform === "darwin" ? join(homedir(), "Documents") : undefined
+) => {
+  const probe = Semaphore.makeUnsafe(1);
+  let retryAt = 0;
+  let stage = 0;
+  const pause = Effect.gen(function* () {
+    retryAt = (yield* Clock.currentTimeMillis) + RETRY_MS[stage]!;
+    stage = Math.min(stage + 1, RETRY_MS.length - 1);
   });
-});
+
+  return Effect.fn("Bus.originFor")(function* (cwd: string | undefined) {
+    const host = hostOf();
+    if (cwd === undefined) return new Origin({ host });
+    const path = normalize(cwd);
+    const guarded =
+      documents !== undefined && (path === documents || path.startsWith(documents + sep));
+    if (guarded && (yield* Clock.currentTimeMillis) < retryAt) {
+      yield* Effect.annotateCurrentSpan("origin.git", "cooldown");
+      return new Origin({ host, cwd });
+    }
+
+    const lookup = Effect.gen(function* () {
+      const root = yield* Effect.timeoutOption(
+        run(cwd, ["rev-parse", "--show-toplevel"]),
+        GIT_TIMEOUT_MS
+      );
+      const repo = Option.getOrUndefined(root);
+      const head =
+        repo === undefined
+          ? Option.some(undefined)
+          : yield* Effect.timeoutOption(run(cwd, ["branch", "--show-current"]), GIT_TIMEOUT_MS);
+      const branch = Option.getOrUndefined(head);
+      if (Option.isNone(root) || Option.isNone(head)) {
+        if (guarded) yield* pause;
+        yield* Effect.annotateCurrentSpan("origin.git", "deadline");
+      } else if (guarded && repo !== undefined) {
+        stage = 0;
+        retryAt = 0;
+      }
+      return new Origin({
+        host,
+        cwd,
+        ...(repo === undefined ? {} : { repo }),
+        ...(branch === undefined ? {} : { branch }),
+      });
+    });
+    if (!guarded) return yield* lookup;
+    const attempt = yield* lookup.pipe(
+      Effect.onInterrupt(() => pause),
+      probe.withPermitsIfAvailable(1)
+    );
+    if (Option.isSome(attempt)) return attempt.value;
+    yield* Effect.annotateCurrentSpan("origin.git", "busy");
+    return new Origin({ host, cwd });
+  });
+};

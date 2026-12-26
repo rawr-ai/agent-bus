@@ -4,7 +4,7 @@ import { Effect, Exit, Scope } from "effect";
 import type { CodexConnections } from "../../contract.ts";
 import { nativeResource } from "../../runtime.ts";
 import { codexConnections } from "./connections.ts";
-import { originFor } from "./origin";
+import { makeOriginFor } from "./origin";
 
 export const codexProvider = (
   codex: string | undefined,
@@ -18,7 +18,7 @@ export const codexProvider = (
     build: () => {
       const scope = Scope.makeUnsafe();
       return providerFx.acquireRelease({
-        acquire: Effect.sync(() => ({ ...connect(codex, scope), originFor })).pipe(
+        acquire: Effect.sync(() => ({ ...connect(codex, scope), originFor: makeOriginFor() })).pipe(
           Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause)))
         ),
         release: () => Scope.close(scope, Exit.void),
