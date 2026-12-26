@@ -24,8 +24,8 @@
 #
 # --release /abs/releases/<id> --expect <manifest sha256> binds the managed command to a
 # verified release instead of a source checkout (docs/frames/release-packaging.md). It needs
-# no checkout: a release carries this installer as app/install-launch-agents.sh, its own Bun
-# and its verifier. The release must sit directly in AGENT_BUS_RELEASES (default
+# no checkout. A release pins the host Bun by hash and carries its installer and
+# verifier. Pass --bun with the real executable when PATH uses a shim. The release must sit directly in AGENT_BUS_RELEASES (default
 # ~/.local/share/agent-bus/releases) and match the anchored manifest digest. Like
 # --runtime-only it touches only the launcher and the serve LaunchAgent, and it records the
 # previous launcher in the releases directory's sibling bindings/. Either mode adopts a
@@ -57,8 +57,8 @@ usage() {
   echo "usage: $0 [--remote SSH_HOST] [--bun /absolute/path/to/bun]"
   echo "       $0 --remote SSH_HOST --prepare-attachment [--bun /absolute/path/to/bun]"
   echo "       $0 --runtime-only --bun /absolute/path/to/bun"
-  echo "       $0 --release /absolute/releases/<id> --expect <manifest sha256>"
-  echo "       $0 --release /absolute/releases/<id> --expect <manifest sha256> --bind-only"
+  echo "       $0 --release /absolute/releases/<id> --expect <manifest sha256> [--bun /absolute/path/to/bun]"
+  echo "       $0 --release /absolute/releases/<id> --expect <manifest sha256> [--bun /absolute/path/to/bun] --bind-only"
   echo "AGENT_BUS_REPO may select an absolute source root, including for explicit rollback."
 }
 fail() { echo "$*" >&2; exit 1; }
@@ -126,7 +126,6 @@ esac
 if [ -n "$release" ]; then
   [ "$runtime_only" = false ] || fail "--release cannot be combined with --runtime-only"
   [ -z "$remote" ] || fail "--release cannot be combined with --remote"
-  [ -z "$bun_bin" ] || fail "--release runs the release's own Bun; omit --bun"
   [ -n "$expect" ] || fail "--release requires --expect with the recorded manifest digest"
 fi
 
@@ -143,12 +142,12 @@ if [ -z "$release" ]; then
     entry="$legacy"
   fi
   [ -f "$entry" ] && [ ! -L "$entry" ] || fail "expected a regular source entry: $entry"
-  if [ -z "$bun_bin" ]; then
-    bun_bin=$(command -v bun) || fail "bun is not on PATH; supply --bun /absolute/path/to/bun"
-    bun_bin="$(cd "$(dirname "$bun_bin")" && pwd -P)/$(basename "$bun_bin")"
-  fi
-  [ -f "$bun_bin" ] && [ -x "$bun_bin" ] || fail "Bun is not an executable file: $bun_bin"
 fi
+if [ -z "$bun_bin" ]; then
+  bun_bin=$(command -v bun) || fail "bun is not on PATH; supply --bun /absolute/path/to/bun"
+  bun_bin="$(cd "$(dirname "$bun_bin")" && pwd -P)/$(basename "$bun_bin")"
+fi
+[ -f "$bun_bin" ] && [ -x "$bun_bin" ] || fail "Bun is not an executable file: $bun_bin"
 bus_dir="${AGENT_BUS_DIR:-$HOME/.agent-bus}"
 fluree_dir="$bus_dir/fluree"
 port="${AGENT_BUS_FLUREE_PORT:-8095}"
@@ -175,28 +174,29 @@ if [ -n "$release" ]; then
   [ -d "$release" ] && [ ! -L "$release" ] || fail "release is not a real directory: $release"
   release="$release_parent/$(basename "$release")"
   # Anchor with system tools before running anything the release holds: its manifest must
-  # be the recorded one, and every file run here (its Bun, verifier and Bun config) a
+  # be the recorded one, and every file run here (host Bun, verifier and Bun config) a
   # regular file, not a link, with the bytes that manifest lists.
-  for part in manifest.json app runtime; do
+  for part in manifest.json app; do
     [ -e "$release/$part" ] && [ ! -L "$release/$part" ] || fail "Release did not verify: $part is missing or a link: $release"
   done
-  [ -f "$release/manifest.json" ] && [ -d "$release/app" ] && [ -d "$release/runtime" ] \
-    || fail "Release did not verify: its manifest, app or runtime has the wrong type: $release"
+  [ -f "$release/manifest.json" ] && [ -d "$release/app" ] \
+    || fail "Release did not verify: its manifest or app has the wrong type: $release"
   # Types before any hash: shasum would wait forever on a FIFO.
-  for listed in runtime/bun app/release.js app/bunfig.toml; do
+  for listed in app/release.js app/bunfig.toml; do
     [ -f "$release/$listed" ] && [ ! -L "$release/$listed" ] \
       || fail "Release did not verify: $listed is not a regular file: $release"
   done
   digest=$(/usr/bin/shasum -a 256 "$release/manifest.json" 2>/dev/null) || digest=""
   [ "${digest%% *}" = "$expect" ] || fail "Release did not verify against the expected manifest digest: $release"
   want=$(/usr/bin/plutil -extract bun.sha256 raw -o - "$release/manifest.json" 2>/dev/null) || want=""
-  have=$(/usr/bin/shasum -a 256 "$release/runtime/bun" 2>/dev/null) || have=""
-  [ -n "$want" ] && [ "${have%% *}" = "$want" ] || fail "Release did not verify: its Bun differs from its manifest: $release"
+  bun_bin=$(/bin/realpath "$bun_bin") || fail "Cannot resolve Bun"
+  have=$(/usr/bin/shasum -a 256 "$bun_bin" 2>/dev/null) || have=""
+  [ -n "$want" ] && [ "${have%% *}" = "$want" ] || fail "Release did not verify: selected Bun differs from its manifest: $bun_bin"
   checked=""
   i=0
   while listed=$(/usr/bin/plutil -extract "files.$i.path" raw -o - "$release/manifest.json" 2>/dev/null); do
     case "$listed" in
-      runtime/bun|app/release.js|app/bunfig.toml)
+      app/release.js|app/bunfig.toml)
         file="$release/$listed"
         [ -f "$file" ] && [ ! -L "$file" ] || fail "Release did not verify: $listed is not a regular file: $release"
         want=$(/usr/bin/plutil -extract "files.$i.sha256" raw -o - "$release/manifest.json" 2>/dev/null) || want=""
@@ -207,13 +207,12 @@ if [ -n "$release" ]; then
     esac
     i=$((i + 1))
   done
-  for listed in runtime/bun app/release.js app/bunfig.toml; do
+  for listed in app/release.js app/bunfig.toml; do
     case "$checked " in *" $listed "*) ;; *) fail "Release did not verify: its manifest does not list $listed: $release" ;; esac
   done
-  bun_bin="$release/runtime/bun"
   # The release's own verifier checks every file; it writes nothing, not even Bun's cache.
   (cd / && env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
-    "$bun_bin" --no-env-file --config="$release/app/bunfig.toml" "$release/app/release.js" verify "$release" --expect "$expect" >/dev/null) \
+    "$bun_bin" --no-env-file --config="$release/app/bunfig.toml" "$release/app/release.js" verify "$release" --expect "$expect" --bun "$bun_bin" >/dev/null) \
     || fail "Release did not verify against the expected manifest digest: $release"
 fi
 
@@ -277,16 +276,14 @@ if (info.isFile()) {
     )
       accept();
   }
-  // A release launcher (v2) is owned only in its exact generated shape (the anchored
-  // pattern fixes every byte), for a release directly inside the releases directory.
-  const v2 = "#!/bin/sh\n# agent-bus managed release launcher v2\nexec ";
-  if (content.startsWith(v2)) {
-    const match = /^'((?:[^']|'\\'')*)\/runtime\/bun' --no-env-file --config='((?:[^']|'\\'')*)\/app\/bunfig\.toml' '((?:[^']|'\\'')*)\/app\/cli\.js' "\$@"\n$/.exec(
-      content.slice(v2.length)
-    );
-    const release = match?.[1]?.replaceAll("'\\''", "'");
+  // Accept the old bundled runtime only in the exact v2 form we installed.
+  const match = /^#!\/bin\/sh\n# agent-bus managed release launcher v([23])\nexec '((?:[^']|'\\'')*)' --no-env-file --config='((?:[^']|'\\'')*)\/app\/bunfig\.toml' '((?:[^']|'\\'')*)\/app\/cli\.js' "\$@"\n$/.exec(content);
+  if (match) {
+    const runtime = match[2].replaceAll("'\\''", "'");
+    const release = match[3].replaceAll("'\\''", "'");
     if (
-      match !== null && release !== undefined && match[1] === match[2] && match[1] === match[3] &&
+      match[3] === match[4] && runtime.startsWith("/") && normalize(runtime) === runtime &&
+      !runtime.includes("\n") && (match[1] === "3" || runtime === release + "/runtime/bun") &&
       release.startsWith("/") && !release.includes("\n") && normalize(release) === release &&
       dirname(release) === releases && !release.split("/").at(-1).startsWith(".")
     )
@@ -501,8 +498,8 @@ install_runtime() {
   launcher_tmp=$(mktemp "$launcher.tmp.XXXXXX")
   if [ -n "$release" ]; then
     {
-      printf '#!/bin/sh\n# agent-bus managed release launcher v2\nexec '
-      shell_quote "$release/runtime/bun"
+      printf '#!/bin/sh\n# agent-bus managed release launcher v3\nexec '
+      shell_quote "$bun_bin"
       printf ' --no-env-file --config='
       shell_quote "$release/app/bunfig.toml"
       printf ' '

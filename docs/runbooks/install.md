@@ -14,7 +14,7 @@ Choose the path that matches the machine:
 
 - **First bus host.** Use the approved canonical checkout that `serve` will run, kept clean and detached. Source bootstrap binds the managed launcher to that checkout and an exact Bun executable. See [deploy](deploy.md#before-you-start) for controlled rebinding.
 - **Another machine.** Start from a working bus host and check the [attachment prerequisites](#add-another-machine). A fresh installation can attach to a ledger born with the current ownership era. An existing paired migration with an era introduced after the first commit supports only its identified installations. Preserve its evidence and identity if attachment is refused. [Paired transition requirements](deploy-transitions.md#import-file-positions-into-the-ledger)
-- **Established installation.** Use [packaged deployment](deploy-activate.md#deploy-a-packaged-release) to bind the launcher to a sealed release and its own Bun. This path reuses the installation's valid `installation-id`. Provision Fluree and the tunnel through source bootstrap first, and retain the source rollback material.
+- **Established installation.** Use [packaged deployment](deploy-activate.md#deploy-a-packaged-release) to bind the launcher to a sealed release and the matching installed Bun. This path reuses the installation's valid `installation-id`. Provision Fluree and the tunnel through source bootstrap first, and retain the source rollback material.
 
 1. Check the prerequisites and [verify that the fresh job is absent](#check-for-an-existing-job) before installing.
 2. [Install on the bus host](#install-on-the-bus-host), then [add another machine](#add-another-machine) if needed.

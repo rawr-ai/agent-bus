@@ -43,6 +43,15 @@ const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 // Release and activation cases run several bounded commands plus fixture setup and cleanup.
 const RELEASE_TEST_TIMEOUT_MS = 30_000;
 
+const releaseArgs = ({ dir, digest, bun }: ReturnType<typeof fakeRelease>) => [
+  "--release",
+  dir,
+  "--expect",
+  digest,
+  "--bun",
+  bun,
+];
+
 async function command(args: string[], env: Record<string, string>, cwd: string, stdin = "") {
   const child = Bun.spawn(args, {
     cwd,
@@ -139,7 +148,7 @@ else console.log(JSON.stringify({runtime: process.env.BINDING_RUNTIME, args: pro
   ])
     await executable(
       path!,
-      `export BINDING_RUNTIME=${identity}\nexec ${quote(process.execPath)} "$@"`
+      `export BINDING_RUNTIME=${identity} BINDING_RUNTIME_PATH="$0"\nexec ${quote(process.execPath)} "$@"`
     );
   for (const dir of [tools, join(home, ".local/bin"), join(home, ".bun/bin")])
     await executable(join(dir, "bun"), 'echo "PATH decoy Bun ran" >&2\nexit 93');
@@ -266,10 +275,8 @@ test(
         previous = entry;
       }
       const release = await f.release("1.0.0-aaaaaaaaaaaa");
-      expect(await f.install(["--release", release.dir, "--expect", release.digest])).toMatchObject(
-        { exitCode: 0 }
-      );
-      expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(release.dir));
+      expect(await f.install(releaseArgs(release))).toMatchObject({ exitCode: 0 });
+      expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(release.dir, release.bun));
     } finally {
       await f.dispose();
     }
@@ -1212,7 +1219,7 @@ printf '%s' "$CLEAR"`
       ) => {
         await writeFile(checks, "");
         const outcome = await command(
-          ["/bin/sh", copy, "--release", target.dir, "--expect", target.digest, "--bind-only"],
+          ["/bin/sh", copy, ...releaseArgs(target), "--bind-only"],
           {
             ...f.env,
             STEP: String(step),
@@ -1267,7 +1274,7 @@ printf '%s' "$CLEAR"`
         expect(await witnesses()).toEqual(before);
         expect((await lstat(bindings)).mode).toBe(directory.mode);
         expect((await lstat(f.launcher)).ino).toBe(inode);
-        expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(a.dir));
+        expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(a.dir, a.bun));
         expect(await readdir(join(f.home, ".local/bin"))).toEqual(files);
       }
       const enable = join(f.root, "enable-late");
@@ -1304,7 +1311,7 @@ if (process.argv[2] === "verify-serve-binding") {
       expect(await witnesses()).toEqual(before);
       expect((await lstat(f.launcher)).ino).toBe(inode);
       expect(await held(b)).toMatchObject({ exitCode: 0, stderr: "" });
-      expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(b.dir));
+      expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(b.dir, b.bun));
       const bound = await witnesses();
       expect(bound.length).toBe(before.length + 1);
       const boundInode = (await lstat(f.launcher)).ino;
@@ -1313,7 +1320,7 @@ if (process.argv[2] === "verify-serve-binding") {
       expect(await witnesses()).toEqual(bound);
       expect(await held(a)).toMatchObject({ exitCode: 0, stderr: "" });
       expect(await witnesses()).toHaveLength(bound.length + 1);
-      expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(a.dir));
+      expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(a.dir, a.bun));
       expect(await readFile(f.plist)).toEqual(plist);
       expect(await snapshot(f.bus)).toEqual(state);
     } finally {
@@ -1350,19 +1357,12 @@ test(
       for (const target of [a, b]) {
         await writeFile(f.toolLog, "");
         const result = await command(
-          [
-            "/bin/sh",
-            join(target.dir, "app/install-launch-agents.sh"),
-            "--release",
-            target.dir,
-            "--expect",
-            target.digest,
-          ],
+          ["/bin/sh", join(target.dir, "app/install-launch-agents.sh"), ...releaseArgs(target)],
           withoutSource,
           f.root
         );
         expect(result).toMatchObject({ exitCode: 0, stderr: "" });
-        expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(target.dir));
+        expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(target.dir, target.bun));
         expect((await lstat(f.launcher)).mode & 0o777).toBe(0o755);
         expect(await readFile(f.plist, "utf8")).toBe(plist);
         expect(await readFile(f.toolLog, "utf8")).not.toMatch(/fluree|tunnel|scp|ssh/);
@@ -1375,6 +1375,7 @@ test(
           expect(ran).toMatchObject({ exitCode: 0, stderr: "" });
           expect(JSON.parse(ran.stdout)).toEqual({
             runtime: "A",
+            runtimePath: f.bunA,
             args: expectedArgs,
             dotenv: null,
             release: target.dir.split("/").at(-1),
@@ -1390,7 +1391,9 @@ test(
       expect(records[0]).toMatch(/^launcher\.\d{8}T\d{6}Z\.\d+\.before-1\.0\.0-aaaaaaaaaaaa$/);
       expect(await readFile(join(bindings, records[0]!), "utf8")).toBe(sourceLauncher);
       expect(records[1]).toMatch(/\.before-1\.0\.0-bbbbbbbbbbbb$/);
-      expect(await readFile(join(bindings, records[1]!), "utf8")).toBe(releaseLauncher(a.dir));
+      expect(await readFile(join(bindings, records[1]!), "utf8")).toBe(
+        releaseLauncher(a.dir, a.bun)
+      );
       // Rolling back to source uses the runtime-only path, which owns a release launcher.
       expect(await f.install(["--runtime-only", "--bun", f.bunB])).toMatchObject({
         exitCode: 0,
@@ -1407,19 +1410,58 @@ test(
 );
 
 test(
+  "a v2 launcher upgrades through PATH and pins the resolved global Bun",
+  async () => {
+    const f = await fixture();
+    try {
+      expect(await f.install()).toMatchObject({ exitCode: 0 });
+      const previous = join(f.releases, "1.0.0-aaaaaaaaaaaa");
+      const legacy =
+        "#!/bin/sh\n# agent-bus managed release launcher v2\nexec " +
+        `${quote(join(previous, "runtime/bun"))} --no-env-file ` +
+        `--config=${quote(join(previous, "app/bunfig.toml"))} ${quote(join(previous, "app/cli.js"))} "$@"\n`;
+      await writeFile(f.launcher, legacy);
+      const target = await f.release("1.0.0-bbbbbbbbbbbb");
+      const args = ["--release", target.dir, "--expect", target.digest];
+      const pathBun = join(f.tools, "bun");
+      await rm(pathBun);
+      await symlink(f.bunA, pathBun);
+      expect(await f.install(args)).toMatchObject({ exitCode: 0, stderr: "" });
+      const bindings = join(f.home, ".local/share/agent-bus/bindings");
+      const records = await readdir(bindings);
+      expect(records).toHaveLength(1);
+      expect(await readFile(join(bindings, records[0]!), "utf8")).toBe(legacy);
+      expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(target.dir, f.bunA));
+      await rm(pathBun);
+      await symlink(f.bunB, pathBun);
+      const ran = await command([f.launcher, "--help"], f.env, f.root);
+      expect(ran.exitCode).toBe(0);
+      expect(JSON.parse(ran.stdout)).toMatchObject({ runtimePath: f.bunA, runtime: "A" });
+      const before = await snapshot(f.root);
+      const refused = await f.install(args);
+      expect(refused.exitCode).not.toBe(0);
+      expect(refused.stderr).toContain("Bun differs");
+      expect(await snapshot(f.root)).toEqual(before);
+    } finally {
+      await f.dispose();
+    }
+  },
+  RELEASE_TEST_TIMEOUT_MS
+);
+
+test(
   "release mode refuses bad arguments, unverified or misplaced releases before any write",
   async () => {
     const f = await fixture();
     try {
       expect(await f.install()).toMatchObject({ exitCode: 0, stderr: "" });
       const good = await f.release("1.0.0-cccccccccccc");
-      // Changed after sealing, under the recorded digest: its Bun, then its CLI.
-      const swappedBun = await f.release("1.0.0-dddddddddddd");
-      mutate(join(swappedBun.dir, "runtime"), 0o555, () =>
-        mutate(join(swappedBun.dir, "runtime/bun"), 0o555, () =>
-          appendFileSync(join(swappedBun.dir, "runtime/bun"), "# changed\n")
-        )
-      );
+      // A substitute could forward to the exact version while executing arbitrary code first.
+      const substitute = join(f.root, "substitute-bun");
+      await executable(substitute, `echo ran >> ${quote(f.toolLog)}\nexec ${quote(f.bunA)} "$@"`);
+      const fifo = join(f.root, "fifo-bun");
+      expect(Bun.spawnSync(["/usr/bin/mkfifo", fifo]).exitCode).toBe(0);
+      chmodSync(fifo, 0o755);
       const changedCli = await f.release("1.0.0-abababababab");
       mutate(join(changedCli.dir, "app"), 0o555, () =>
         mutate(join(changedCli.dir, "app/cli.js"), 0o444, () =>
@@ -1431,30 +1473,24 @@ test(
       const lenient = await f.release("1.0.0-acacacacacac");
       replaceSealed(lenient.dir, "app/release.js", "process.exit(0);\n");
       const outside = fakeRelease(f.root, "1.0.0-eeeeeeeeeeee", f.bunA);
-      const releaseArgs = (dir: string, digest: string) => ["--release", dir, "--expect", digest];
       const cases: Array<[string[], string]> = [
-        [releaseArgs(good.dir, "0".repeat(64)), "did not verify"],
-        [releaseArgs(swappedBun.dir, swappedBun.digest), "its Bun differs from its manifest"],
-        [releaseArgs(changedCli.dir, changedCli.digest), "did not verify"],
-        [releaseArgs(lenient.dir, lenient.digest), "did not verify"],
-        [releaseArgs(outside.dir, outside.digest), "not directly inside"],
-        [releaseArgs(join(f.releases, "missing"), good.digest), "does not exist"],
+        [releaseArgs({ ...good, digest: "0".repeat(64) }), "did not verify"],
+        [releaseArgs({ ...good, bun: substitute }), "Bun differs"],
+        [releaseArgs({ ...good, bun: fifo }), "not an executable file"],
+        [releaseArgs(changedCli), "did not verify"],
+        [releaseArgs(lenient), "did not verify"],
+        [releaseArgs(outside), "not directly inside"],
+        [releaseArgs({ ...good, dir: join(f.releases, "missing") }), "does not exist"],
         [["--release", "relative", "--expect", good.digest], "absolute directory"],
         [["--release", good.dir], "requires --expect"],
-        [[...releaseArgs(good.dir, good.digest), "--bun", f.bunA], "omit --bun"],
+        [[...releaseArgs(good), "--bun", f.bunA], "more than once"],
         [
           ["--expect", good.digest, "--runtime-only", "--bun", f.bunA],
           "--expect requires --release",
         ],
-        [
-          [...releaseArgs(good.dir, good.digest), "--runtime-only", "--bun", f.bunA],
-          "cannot be combined with --runtime-only",
-        ],
-        [
-          [...releaseArgs(good.dir, good.digest), "--remote", "host"],
-          "cannot be combined with --remote",
-        ],
-        [[...releaseArgs(good.dir, good.digest), "--release", good.dir], "more than once"],
+        [[...releaseArgs(good), "--runtime-only"], "cannot be combined with --runtime-only"],
+        [[...releaseArgs(good), "--remote", "host"], "cannot be combined with --remote"],
+        [[...releaseArgs(good), "--release", good.dir], "more than once"],
       ];
       for (const [args, reason] of cases) {
         await writeFile(f.toolLog, "");
@@ -1472,24 +1508,34 @@ test(
   RELEASE_TEST_TIMEOUT_MS
 );
 
-for (const kind of ["marker-only", "appended", "outside-releases", "relative", "dot-release"]) {
+for (const kind of [
+  "marker-only",
+  "appended",
+  "outside-releases",
+  "relative",
+  "dot-release",
+  "v2-external-bun",
+  "relative-bun",
+]) {
   test(
     `refuses a ${kind} release launcher before any write or service operation`,
     async () => {
       const f = await fixture();
       try {
         const good = await f.release("1.0.0-ffffffffffff");
-        const genuine = releaseLauncher(good.dir);
+        const genuine = releaseLauncher(good.dir, good.bun);
         const content = {
           "marker-only": "#!/bin/sh\n# agent-bus managed release launcher v2\necho foreign\n",
           appended: `${genuine}echo foreign\n`,
-          "outside-releases": releaseLauncher(join(f.root, "elsewhere/1.0.0-ffffffffffff")),
-          relative: releaseLauncher("releases/1.0.0-ffffffffffff"),
-          "dot-release": releaseLauncher(join(f.releases, ".tmp-1.0.0-ffffffffffff")),
+          "v2-external-bun": genuine.replace("launcher v3", "launcher v2"),
+          "relative-bun": releaseLauncher(good.dir, "bun"),
+          "outside-releases": releaseLauncher(join(f.root, "elsewhere/1.0.0-ffffffffffff"), f.bunA),
+          relative: releaseLauncher("releases/1.0.0-ffffffffffff", f.bunA),
+          "dot-release": releaseLauncher(join(f.releases, ".tmp-1.0.0-ffffffffffff"), f.bunA),
         }[kind]!;
         await writeFile(f.launcher, content, { mode: 0o755 });
         const before = await snapshot(f.root);
-        const result = await f.install(["--release", good.dir, "--expect", good.digest]);
+        const result = await f.install(releaseArgs(good));
         expect(result.exitCode).not.toBe(0);
         expect(result.stderr).toContain("Refusing foreign launcher");
         expect(await snapshot(f.root)).toEqual(before);
@@ -1540,11 +1586,13 @@ test(
       renameSync(join(linkedApp.dir, "app"), join(f.root, "app-moved"));
       symlinkSync(appCopy, join(linkedApp.dir, "app"));
       chmodSync(linkedApp.dir, 0o555);
-      // A FIFO in the Bun's place: a hash would wait on it forever, so its type is checked first.
+      // A FIFO in the config's place: a hash would wait on it forever, so its type is checked first.
       const fifo = await f.release("1.0.0-a8a8a8a8a8a8");
-      mutate(join(fifo.dir, "runtime"), 0o555, () => {
-        unlinkSync(join(fifo.dir, "runtime/bun"));
-        expect(Bun.spawnSync(["/usr/bin/mkfifo", join(fifo.dir, "runtime/bun")]).exitCode).toBe(0);
+      mutate(join(fifo.dir, "app"), 0o555, () => {
+        unlinkSync(join(fifo.dir, "app/bunfig.toml"));
+        expect(Bun.spawnSync(["/usr/bin/mkfifo", join(fifo.dir, "app/bunfig.toml")]).exitCode).toBe(
+          0
+        );
       });
       // A manifest, sealed under its own digest, that no longer lists the Bun config.
       const unlisted = await f.release("1.0.0-a5a5a5a5a5a5");
@@ -1557,12 +1605,12 @@ test(
         [linked.dir, linked.digest, "app/release.js is not a regular file"],
         [linkedApp.dir, linkedApp.digest, "app is missing or a link"],
         [unlisted.dir, unlistedDigest, "its manifest does not list app/bunfig.toml"],
-        [fifo.dir, fifo.digest, "runtime/bun is not a regular file"],
+        [fifo.dir, fifo.digest, "app/bunfig.toml is not a regular file"],
       ];
       for (const [dir, digest, reason] of cases) {
         await writeFile(f.toolLog, "");
         const before = await snapshot(f.root);
-        const result = await f.install(["--release", dir, "--expect", digest]);
+        const result = await f.install(releaseArgs({ dir, digest, bun: f.bunA }));
         expect(result.exitCode).not.toBe(0);
         expect(result.stderr).toContain(reason);
         expect(existsSync(ran)).toBe(false);
@@ -1576,7 +1624,7 @@ test(
       ] as const) {
         const control = await f.release(id);
         const digest = replaceSealed(control.dir, path, content);
-        await f.install(["--release", control.dir, "--expect", digest]);
+        await f.install(releaseArgs({ ...control, digest }));
         expect(existsSync(ran)).toBe(true);
         unlinkSync(ran);
       }
@@ -1610,15 +1658,15 @@ test(
       for (const [path, reason] of cases) {
         await writeFile(f.toolLog, "");
         const before = await snapshot(f.root);
-        const result = await f.install(["--release", path, "--expect", good.digest]);
+        const result = await f.install(releaseArgs({ ...good, dir: path }));
         expect(result.exitCode).not.toBe(0);
         expect(result.stderr).toContain(reason);
         expect(await snapshot(f.root)).toEqual(before);
         expect(await readFile(f.toolLog, "utf8")).toBe("");
       }
-      const bound = await f.install(["--release", `${good.dir}//`, "--expect", good.digest]);
+      const bound = await f.install(releaseArgs({ ...good, dir: `${good.dir}//` }));
       expect(bound).toMatchObject({ exitCode: 0, stderr: "" });
-      expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(good.dir));
+      expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(good.dir, good.bun));
     } finally {
       await f.dispose();
     }
@@ -1662,10 +1710,7 @@ else if (flag === "verify-serve-binding") { ${probe} }
         await writeFile(f.entry, `if (process.argv[2] === "verify-serve-binding") { ${probe} }\n`);
         await writeFile(f.toolLog, "");
         const before = await snapshot(f.root);
-        for (const args of [
-          ["--runtime-only", "--bun", f.bunA],
-          ["--release", old.dir, "--expect", digest],
-        ]) {
+        for (const args of [["--runtime-only", "--bun", f.bunA], releaseArgs({ ...old, digest })]) {
           const refused = await f.install(args);
           expect(refused.exitCode).not.toBe(0);
           expect(refused.stderr).toContain(diagnostic);
@@ -1705,7 +1750,7 @@ test.skipIf(process.platform !== "darwin")(
       });
       await writeFile(f.toolLog, "");
       const unidentified = await snapshot(f.root);
-      const refused = await f.install(["--release", good.dir, "--expect", good.digest], unset);
+      const refused = await f.install(releaseArgs(good), unset);
       expect(refused.exitCode).toBe(1);
       expect(refused.stderr).toContain(`No valid installation-id in ${otherBus}`);
       expect(await snapshot(f.root)).toEqual(unidentified);
@@ -1728,10 +1773,7 @@ test.skipIf(process.platform !== "darwin")(
           KeepAlive: true,
           RunAtLoad: true,
         });
-        for (const args of [
-          ["--release", good.dir, "--expect", good.digest],
-          ["--runtime-only", "--bun", f.bunA],
-        ]) {
+        for (const args of [releaseArgs(good), ["--runtime-only", "--bun", f.bunA]]) {
           const kept = await snapshot(f.plist);
           await writeFile(f.toolLog, "");
           expect(await f.install(args, overrides)).toMatchObject({ exitCode: 0, stderr: "" });
@@ -1818,10 +1860,7 @@ test.skipIf(process.platform !== "darwin")(
       for (const [, prepare, overrides, reason] of cases) {
         await rm(f.plist, { force: true });
         await prepare();
-        for (const args of [
-          ["--release", good.dir, "--expect", good.digest],
-          ["--runtime-only", "--bun", f.bunA],
-        ]) {
+        for (const args of [releaseArgs(good), ["--runtime-only", "--bun", f.bunA]]) {
           await writeFile(f.toolLog, "");
           const before = await snapshot(f.root);
           const result = await f.install(args, overrides);
@@ -1846,14 +1885,14 @@ test(
       expect(await f.install()).toMatchObject({ exitCode: 0, stderr: "" });
       const plist = await snapshot(f.plist);
       const good = await f.release("1.0.0-c3c3c3c3c3c3");
-      const args = ["--release", good.dir, "--expect", good.digest];
+      const args = releaseArgs(good);
       const failed = await f.install(args, { FAIL_BOOTSTRAP: "1" });
       expect(failed.exitCode).not.toBe(0);
-      expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(good.dir));
+      expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(good.dir, good.bun));
       expect(await snapshot(f.plist)).toEqual(plist);
       expect((await readdir(f.agents)).filter((name) => name.includes(".tmp."))).toEqual([]);
       expect(await f.install(args)).toMatchObject({ exitCode: 0, stderr: "" });
-      expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(good.dir));
+      expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(good.dir, good.bun));
       expect(await snapshot(f.plist)).toEqual(plist);
     } finally {
       await f.dispose();
@@ -1870,7 +1909,7 @@ test(
       expect(await f.install()).toMatchObject({ exitCode: 0, stderr: "" });
       const good = await f.release("1.0.0-cccccccccccc");
       const identity = join(f.bus, "installation-id");
-      const activate = () => f.install(["--release", good.dir, "--expect", good.digest]);
+      const activate = () => f.install(releaseArgs(good));
       const refusals: Array<[string, () => Promise<void>]> = [
         ["missing", () => rm(identity, { force: true })],
         ["not a UUID", () => writeFile(identity, "hostname.local\n", { mode: 0o600 })],

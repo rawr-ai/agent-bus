@@ -7,8 +7,8 @@
  *   disposable clone reaches a bundle of that clone (positive control) but not the
  *   release built from it. This checkout is only read: its installed dependency
  *   and status are the same afterwards.
- * - The runtime itself: the release's Bun is the builder's executable, byte for
- *   byte, and a relocated copy reports its own path as its executable.
+ * - Both releases pin the external Bun used to build them and omit its binary.
+ *   The relocated writer and viewer run with that same executable.
  * - Self-contained: no bundle loads a module from outside itself, and no file
  *   names the build root, this checkout or the home directory.
  * - Native-only: the production install needs no private-host archive; neither
@@ -243,6 +243,11 @@ try {
         )
     );
     const manifest = JSON.parse(readFileSync(join(built.dir, "manifest.json"), "utf8")) as Manifest;
+    check(`noBundledBun:${label}`, !inventory.includes("runtime/bun"));
+    check(
+      `pinsBuilderBun:${label}`,
+      manifest.bun.version === Bun.version && manifest.bun.sha256 === fileSha256(bun)
+    );
     check(
       `noPrivatePathsInManifest:${label}`,
       manifest.files.every(({ path }) => !privatePath(path))
@@ -253,12 +258,10 @@ try {
     );
     check(
       `noPrivateHostMetadata:${label}`,
-      inventory
-        .filter((path) => path !== "runtime/bun")
-        .every((path) => {
-          const body = readFileSync(join(built.dir, path), "latin1");
-          return privateMarkers.every((marker) => !body.includes(marker));
-        })
+      inventory.every((path) => {
+        const body = readFileSync(join(built.dir, path), "latin1");
+        return privateMarkers.every((marker) => !body.includes(marker));
+      })
     );
   }
 
@@ -271,12 +274,10 @@ try {
   const forbidden = [repo, homedir(), realpathSync(tmpdir()), root].filter(
     (path) => path.length > 1
   );
-  const leaks = filesUnder(a.dir)
-    .filter((path) => path !== "runtime/bun")
-    .filter((path) => {
-      const text = readFileSync(join(a.dir, path), "latin1");
-      return forbidden.some((needle) => text.includes(needle));
-    });
+  const leaks = filesUnder(a.dir).filter((path) => {
+    const text = readFileSync(join(a.dir, path), "latin1");
+    return forbidden.some((needle) => text.includes(needle));
+  });
   check("namesNoBuildCheckoutOrHomePath", leaks.length === 0);
   if (leaks.length > 0) facts.leakingFiles = leaks.join(",");
 
@@ -288,7 +289,6 @@ try {
   removeOwned(join(root, "out-b"));
   const rel = join(moved, a.id);
   check("relocatedVerifies", verify(rel, { expect: a.manifestSha256, bun }).ok);
-  check("releaseBunIsTheBuilderBun", fileSha256(join(rel, "runtime/bun")) === fileSha256(bun));
 
   // A decoy caller directory: a dotenv, and a bunfig that preloads a marker writer.
   const decoy = join(root, "decoy");
@@ -303,15 +303,6 @@ try {
     `require("node:fs").writeFileSync(${JSON.stringify(preloadMark)}, "1");\n`
   );
   const empty = { HOME: home, PATH: "/usr/bin:/bin" };
-  const ownPath = spawnSync(
-    join(rel, "runtime/bun"),
-    ["--no-env-file", "--config=/dev/null", "-e", "process.stdout.write(process.execPath)"],
-    { cwd: decoy, env: empty, encoding: "utf8", timeout: 20_000 }
-  );
-  check(
-    "relocatedRuntimeReportsItsOwnPath",
-    ownPath.status === 0 && ownPath.stdout === join(rel, "runtime/bun")
-  );
   const runIn = (args: string[]) =>
     spawnSync(args[0]!, args.slice(1), {
       cwd: decoy,
@@ -320,14 +311,14 @@ try {
       timeout: 20_000,
     });
 
-  // Control: without an explicit config, the release's Bun loads the decoy's preload.
-  runIn([join(rel, "runtime/bun"), "--no-env-file", join(rel, "app/cli.js"), "--version"]);
+  // Control: without an explicit config, the pinned Bun loads the decoy's preload.
+  runIn([bun, "--no-env-file", join(rel, "app/cli.js"), "--version"]);
   check("bareRunLoadsCallerBunfig", existsSync(preloadMark));
   if (existsSync(preloadMark)) unlinkSync(preloadMark);
 
   // The launcher activation writes for this release, run from the decoy.
   const launcher = join(root, "agent-bus");
-  writeFileSync(launcher, releaseLauncher(rel), { mode: 0o755 });
+  writeFileSync(launcher, releaseLauncher(rel, bun), { mode: 0o755 });
   const version = runIn([launcher, "--version"]);
   check(
     "relocatedLauncherReportsItsId",
@@ -413,7 +404,7 @@ try {
   releaseServer = spawnSupervised(
     sourceIsolated(
       [
-        join(rel, "runtime/bun"),
+        bun,
         "--no-env-file",
         "--no-install",
         `--config=${join(rel, RELEASE_BUNFIG)}`,
@@ -482,7 +473,7 @@ try {
   viewer = spawnSupervised(
     sourceIsolated(
       [
-        join(rel, "runtime/bun"),
+        bun,
         "--no-env-file",
         "--no-install",
         `--config=${join(rel, RELEASE_BUNFIG)}`,

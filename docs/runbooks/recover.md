@@ -682,7 +682,7 @@ installed recovery procedure.*
    exact served artifact verified, run:
 
    ```sh
-   AGENT_BUS_DIR="$state_dir" "$verified_release/runtime/bun" --no-env-file \
+   AGENT_BUS_DIR="$state_dir" "$approved_bun" --no-env-file \
      --config="$verified_release/app/bunfig.toml" "$verified_release/app/cli.js" \
      verify-serve-binding --expected-recovery-head "$recovery_head" \
      --expected-recovery-commit "$recovery_cid"

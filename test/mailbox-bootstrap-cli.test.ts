@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -23,6 +23,7 @@ import { initializeInstallation } from "./installation-fixture.ts";
 import { ownership } from "./processes.ts";
 import { spawnSupervised } from "./supervised.ts";
 
+const bun = realpathSync(process.execPath);
 const candidateValues = [
   process.env.AGENT_BUS_CANDIDATE_RELEASE,
   process.env.AGENT_BUS_CANDIDATE_RELEASE_SHA256,
@@ -39,11 +40,7 @@ let verifiedCandidate: ReadonlyArray<string> | undefined;
 const candidateCommand = (home: string): ReadonlyArray<string> => {
   const [root, anchor, commit, tree] = candidateValues;
   if (root === undefined || anchor === undefined || commit === undefined || tree === undefined) {
-    return [
-      process.execPath,
-      "--no-env-file",
-      join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
-    ];
+    return [bun, "--no-env-file", join(import.meta.dir, "../apps/agent-bus/src/bin.ts")];
   }
   if (verifiedCandidate !== undefined) return verifiedCandidate;
   if (
@@ -54,7 +51,7 @@ const candidateCommand = (home: string): ReadonlyArray<string> => {
   ) {
     throw new Error("Candidate release anchors are invalid.");
   }
-  for (const directory of [root, join(root, "runtime"), join(root, "app")]) {
+  for (const directory of [root, join(root, "app")]) {
     if (!lstatSync(directory).isDirectory())
       throw new Error("Candidate release directory is invalid.");
   }
@@ -68,26 +65,26 @@ const candidateCommand = (home: string): ReadonlyArray<string> => {
     Schema.Struct({
       commit: Schema.String,
       tree: Schema.String,
-      bun: Schema.Struct({ sha256: Schema.String }),
+      bun: Schema.Struct({ version: Schema.String, sha256: Schema.String }),
       files: Schema.Array(Schema.Struct({ path: Schema.String, sha256: Schema.String })),
     })
   )(JSON.parse(bytes.toString("utf8")));
   if (manifest.commit !== commit || manifest.tree !== tree)
     throw new Error("Candidate commit or tree differs from the anchor.");
-  for (const name of ["runtime/bun", "app/bunfig.toml", "app/release.js", "app/cli.js"]) {
+  if (manifest.bun.version !== Bun.version || digest(readFileSync(bun)) !== manifest.bun.sha256)
+    throw new Error("The selected Bun does not match the anchored candidate runtime.");
+  for (const name of ["app/bunfig.toml", "app/release.js", "app/cli.js"]) {
     const file = join(root, name);
     const entries = manifest.files.filter((entry) => entry.path === name);
     if (
       !lstatSync(file).isFile() ||
       entries.length !== 1 ||
       entries[0] === undefined ||
-      digest(readFileSync(file)) !== entries[0].sha256 ||
-      (name === "runtime/bun" && manifest.bun.sha256 !== entries[0].sha256)
+      digest(readFileSync(file)) !== entries[0].sha256
     ) {
       throw new Error("Candidate bootstrap file does not match its anchored manifest.");
     }
   }
-  const bun = join(root, "runtime/bun");
   const bunfig = `--config=${join(root, "app/bunfig.toml")}`;
   const result = Bun.spawnSync(
     [
@@ -326,14 +323,7 @@ test("partial packaged-candidate selection fails before executing a candidate", 
   const root = await newRoot();
   try {
     const result = Bun.spawnSync(
-      [
-        process.execPath,
-        "--no-env-file",
-        "test",
-        import.meta.path,
-        "--test-name-pattern",
-        "never-selected",
-      ],
+      [bun, "--no-env-file", "test", import.meta.path, "--test-name-pattern", "never-selected"],
       {
         cwd: join(import.meta.dir, ".."),
         env: {

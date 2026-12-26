@@ -138,7 +138,7 @@ const bound = (id: string) => ({
   ...source,
   ProgramArguments: [
     ...(source.ProgramArguments as string[]).slice(0, 6),
-    join(release(id), "runtime/bun"),
+    realpathSync(process.execPath),
     "--no-env-file",
     join(release(id), "app/dist/viewer/main.js"),
   ],
@@ -448,7 +448,10 @@ function customRelease() {
 function cli(launchd: Launchd, ...args: string[]) {
   const printed = spyOn(console, "log").mockImplementation(() => {});
   try {
-    const code = main([...args, "--plist", plist, "--viewer-label", LABEL], { launchd });
+    const code = main(
+      [...args, "--bun", join(root, "bun"), "--plist", plist, "--viewer-label", LABEL],
+      { launchd }
+    );
     return { code, output: JSON.parse(String(printed.mock.calls.at(-1)?.[0])) };
   } finally {
     printed.mockRestore();
