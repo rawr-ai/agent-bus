@@ -6,7 +6,7 @@ Exercise the hosted peer projection and its pinned direct host against a disposa
 
 Use a development worktree, the pinned Bun and Fluree on `PATH`, and `openssl` for a disposable local certificate. Put the pinned Bun first on `PATH` for nested commands too, and check `bun --revision` against the [selected host cohort](../platforms/mcp-openapi.md#direct-host-and-http-admission); an absolute parent executable alone does not select nested bare `bun` commands. Older host runtimes are not a supported fallback. The tests start a supervised disposable Fluree instance and never load live provider credentials or a live ledger.
 
-The full developer install needs the pinned private host archive. From the checkout root, run the bootstrap below. Downloads require `gh` signed in with read access to `rawr-ai/mcp-openapi`. For an approved local handoff, set `APPROVED_HOST_ARCHIVE` to the archive path and run `bun --no-env-file run bootstrap:private-artifact --from "$APPROVED_HOST_ARCHIVE"`.
+The fixture and full developer install both need the pinned private host archive. The commands below install dependencies for this fixture. For [full contributor checks](../../AGENTS.md#verification), omit `--ignore-scripts` so Bun installs the Habitat policy checker. Run from the checkout root. Downloads require `gh` signed in with read access to `rawr-ai/mcp-openapi`. For an approved local handoff, set `APPROVED_HOST_ARCHIVE` to the archive path and run `bun --no-env-file run bootstrap:private-artifact --from "$APPROVED_HOST_ARCHIVE"`.
 
 ```sh
 bun --no-env-file run bootstrap:private-artifact
