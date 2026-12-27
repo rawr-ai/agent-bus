@@ -14,7 +14,8 @@ import {
 import type { Pin } from "@agent-bus/store/contract";
 import { Duration, Effect, Option, Schema, Stream } from "effect";
 import type { WakeAccess } from "../../../../model/policy";
-import { latestPresences, runOf, type Subscriber } from "../../../../model/policy/subscriptions";
+import { latestPresences, type Subscriber } from "../../../../model/policy/subscriptions";
+import { wakeBinding } from "./delivery";
 
 export function makeWakeObserver({
   ownedIn,
@@ -37,14 +38,7 @@ export function makeWakeObserver({
           message: "This holding did not join from this installation; nothing was changed.",
         });
       }
-      const binding: WakeBinding = {
-        address,
-        session: subscriber.presence.session ?? "",
-        runtime: subscriber.presence.runtime,
-        installation: subscriber.presence.installation ?? "",
-        incarnation: read.cut.incarnation,
-        run: runOf(subscriber),
-      };
+      const binding = wakeBinding(subscriber, read.cut);
       return { subscriber, binding, cut: read.cut };
     });
 

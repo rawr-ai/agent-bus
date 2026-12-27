@@ -2,18 +2,22 @@ import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Deferred, Effect, Fiber } from "effect";
-import type { ReservedAdd } from "../resources/native/contract.ts";
+import { BunFileSystem, BunPath } from "@effect/platform-bun";
+import { Deferred, Effect, Fiber, Layer } from "effect";
+import { CodexError, type ReservedAdd } from "../resources/native/contract.ts";
 import { senderStorage } from "../resources/native/providers/codex/journal.ts";
 import {
   type OriginalConnection,
   retainedCodex,
 } from "../resources/native/providers/codex/retained.ts";
 import {
+  type CodexAssignment,
+  deliverOnce,
   formatNudge,
   retainedPeer,
   type SenderAuthority,
 } from "../services/bus/src/service/modules/wake/model/policy";
+import { BusFixture, layerBus } from "./bus-fixture.ts";
 import {
   close,
   closing,
@@ -24,6 +28,8 @@ import {
   serving,
   status,
 } from "./codex-sender-fixture.ts";
+import { layerJsonl } from "./jsonl-ledger.ts";
+import { takeMail } from "./mailbox-reader.ts";
 import { ownership } from "./processes.ts";
 
 const run = Effect.runPromise;
@@ -132,6 +138,232 @@ function evidence(clientUserMessageId: string) {
   const done = { ...running, status: "completed", completedAt: 1 } as const;
   return { pending, running, done };
 }
+
+test("a managed wake follows eligible mail across sender reopen, renewal, partial read and replay", () =>
+  fixture(async (root) => {
+    const layer = layerBus(owner.installation).pipe(
+      Layer.provide(layerJsonl(join(root, "ledger.jsonl"))),
+      Layer.provide(Layer.merge(BunFileSystem.layer, BunPath.layer))
+    );
+    await run(
+      Effect.gen(function* () {
+        const bus = yield* BusFixture;
+        const { address, threadId: session } = nudge;
+        const recipient = {
+          address,
+          session,
+          codexThreadId: session,
+          runtime: "codex" as const,
+          topics: ["quiet"],
+          cwd: root,
+        };
+        const writer = {
+          address: "fixture/writer",
+          session: "writer",
+          runtime: "other" as const,
+          cwd: root,
+        };
+        yield* bus.join(recipient);
+        yield* bus.join(writer);
+        const mute = (on: boolean) =>
+          bus.activity({
+            address,
+            session,
+            operation: Bun.randomUUIDv7(),
+            mutes: on ? [{ scope: "topic", topic: "quiet" }] : [],
+          });
+        yield* mute(true);
+        for (const to of ["#quiet", address])
+          yield* bus.publish({ from: writer.address, session: writer.session, to: [to], body: to });
+        const pass = Effect.scoped(
+          Effect.gen(function* () {
+            const f = senderFixture(root);
+            const sender = yield* f.open(
+              Effect.succeed({
+                ...f.peer,
+                openQueue: Effect.map(f.peer.openQueue, (q) => ({
+                  ...q,
+                  addReserved: (id, text, reservation) =>
+                    q.addReserved(id, text, reservation).pipe(
+                      Effect.map((item) => ({
+                        ...item,
+                        id: "queue-" + reservation.clientUserMessageId,
+                      }))
+                    ),
+                })),
+                // An independent receipt from the original connection for every completed nudge.
+                inspect: (sent) =>
+                  Effect.succeed({
+                    complete: true,
+                    unprovenRoutes: 0,
+                    observations: sent.map((row) => ({
+                      ...evidence(row.clientUserMessageId).done,
+                      operationId: row.operationId,
+                      turnId: row.operationId,
+                    })),
+                  }),
+              })
+            );
+            const { binding } = yield* bus.observeWake({ address, session });
+            const peer = (yield* bus.localPeers).find((p) => p.address === address);
+            if (!peer) throw new Error("missing holder");
+            const route: CodexAssignment = {
+              kind: "managed",
+              owner,
+              sender,
+              binding,
+              joinId: peer.joinId,
+            };
+            yield* deliverOnce(bus, { assignments: () => [route] }, new Map());
+          })
+        );
+        yield* pass;
+        yield* bus.join(recipient);
+        yield* pass;
+        expect(dispatches(root)).toHaveLength(1);
+        yield* mute(false);
+        yield* pass; // A newly eligible, older ID, at the same cursor.
+        yield* mute(true);
+        yield* pass;
+        yield* mute(false);
+        yield* pass;
+        expect(dispatches(root)).toHaveLength(2);
+        expect((yield* takeMail(bus, address, session, 1)).map((m) => m.body)).toEqual(["#quiet"]);
+        yield* pass;
+        expect(dispatches(root)).toHaveLength(3);
+        expect((yield* takeMail(bus, address, session)).map((m) => m.body)).toEqual([address]);
+        yield* pass;
+        expect(dispatches(root)).toHaveLength(3);
+        yield* bus.join({ ...recipient, replay: true });
+        yield* pass;
+        expect(new Set(dispatches(root)).size).toBe(4);
+      }).pipe(Effect.provide(layer))
+    );
+  }));
+
+const binding = {
+  address: nudge.address,
+  session: nudge.threadId,
+  runtime: "codex" as const,
+  installation: owner.installation,
+  incarnation: "ledger",
+  run: "run",
+};
+const pendingMail = { cursor: 1, messages: [{ id: "a", ts: "now", to: [nudge.address] }] };
+
+test("a reopened sweep can recover a late receipt for unchanged mail before the native row disappears", () =>
+  fixture(async (root) => {
+    const f = senderFixture(root);
+    await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const sender = yield* f.open(
+            Effect.succeed({
+              ...f.peer,
+              openQueue: Effect.map(f.peer.openQueue, (q) => ({
+                ...q,
+                addReserved: (id, text, reservation) =>
+                  q
+                    .addReserved(id, text, reservation)
+                    .pipe(
+                      Effect.andThen(
+                        Effect.fail(new CodexError({ method: "add", message: "lost reply" }))
+                      )
+                    ),
+              })),
+            })
+          );
+          yield* sender.wake(owner, binding, pendingMail, () => true);
+        })
+      )
+    );
+    const [client] = dispatches(root);
+    if (!client) throw new Error("no native dispatch");
+    await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const next = senderFixture(root);
+          let pending = true;
+          const sender = yield* next.open(
+            Effect.succeed({
+              ...next.peer,
+              inspect: (sent) =>
+                Effect.succeed({
+                  complete: true,
+                  unprovenRoutes: 0,
+                  observations: sent.map(({ operationId }) => ({
+                    ...(pending ? evidence(client).pending : evidence(client).done),
+                    operationId,
+                  })),
+                }),
+            })
+          );
+          yield* sender.wake(owner, binding, pendingMail, () => true);
+          pending = false;
+          next.state.authority = closing;
+          yield* sender.manage(close);
+          expect(yield* sender.manage(status)).toEqual(drained());
+          expect(dispatches(root)).toEqual([client]);
+        })
+      )
+    );
+  }));
+
+test.each(["writer", "holding"])(
+  "a proven refusal before the write by the %s leaves the mail eligible under a fresh assignment",
+  (source) =>
+    fixture(async (root) => {
+      const f = senderFixture(root);
+      let assigned = true;
+      let issued = false;
+      const original: OriginalConnection = {
+        ownerId: owner.ownerId,
+        assigned: () => source !== "writer" || assigned,
+        async request(method, _params, admit) {
+          if (method === "thread/queue/list" && admit()) return { data: [], nextCursor: null };
+          if (method === "thread/queue/add") {
+            assigned = false;
+            issued = admit();
+          }
+          throw new Error("refused");
+        },
+      };
+      await run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const sender = yield* f.open(
+              Effect.succeed(
+                retainedPeer(
+                  retainedCodex(original),
+                  () => serving,
+                  () => 0
+                )
+              )
+            );
+            yield* refused(
+              sender.wake({ ...owner, ownerId: "b".repeat(64) }, binding, pendingMail, () => true)
+            );
+            yield* refused(
+              sender.wake(owner, binding, pendingMail, () => source !== "holding" || assigned)
+            );
+            expect(assigned).toBe(false);
+            expect(issued).toBe(false);
+          })
+        )
+      );
+      await run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const next = senderFixture(root);
+            const sender = yield* next.open();
+            yield* sender.wake(owner, binding, pendingMail, () => true);
+            yield* sender.wake(owner, binding, pendingMail, () => true);
+            expect(dispatches(root)).toHaveLength(1);
+          })
+        )
+      );
+    })
+);
 
 test.each(["reserved", "accepted", "receipted"])(
   "writer death at %s never reissues the add",

@@ -1,4 +1,10 @@
-export { deliverOnce, formatNudge, type Holds } from "./codex";
+export {
+  type CodexAssignment,
+  type CodexDestinations,
+  deliverOnce,
+  formatNudge,
+  type Holds,
+} from "./codex";
 export { makeDelivery } from "./delivery";
 export type { SenderFact } from "./inventory";
 export { makeWakeObserver } from "./observation";

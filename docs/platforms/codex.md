@@ -16,6 +16,22 @@ listed no tools. These checks used ephemeral threads and a loopback relay
 that recorded methods, protocol versions and status codes. The Desktop UI
 and existing sessions were outside the comparison.
 
+**Verified in disposable homes on 2026-12-27.** On both Codex 0.174.0 and
+bundled 0.180.0-alpha.5.1, two signed-out Unix WebSocket app-servers each
+loaded a copy of the same thread ID. A turn through a loopback model and a
+direct `mcpServer/tool/call` control reached the stdio MCP child of the
+selected writer. In all eight calls the OS parent distinguished the two
+writers. Codex supplied the selected `_meta.threadId` even when the direct
+call provided a different metadata value. The child lacked
+`CODEX_THREAD_ID`. The calling client can select a thread in a direct RPC.
+The writer and selected thread alone cannot identify who authorized a call.
+
+**Read in both versions.** The launcher-supplied MCP socket is selected
+only for a stdio app-server in the [stable](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/app-server/src/message_processor.rs#L428-L434)
+and [bundled](https://github.com/openai/codex/blob/60f833706f78dd3b923817d27484e6c6b1d79684/codex-rs/app-server/src/message_processor.rs#L460-L465)
+sources. A Unix WebSocket app-server can still launch a regular stdio MCP
+child as in the experiment above.
+
 ## The app-servers on a machine
 
 A Codex thread runs in an app-server: the process that holds its state, runs its turns and serves clients over JSON-RPC. A machine can run several at once, all sharing `~/.codex`.

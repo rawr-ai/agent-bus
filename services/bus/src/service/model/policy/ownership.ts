@@ -12,6 +12,7 @@ const sessionHelp =
 interface Seen {
   last?: string;
   waits: number;
+  membership?: symbol;
 }
 
 /** One writer observes the same holders, hooks and open waits across all invocations. */
@@ -104,6 +105,16 @@ export function makeOwnership(installation: string, ledger: Pick<Ledger["Service
     conflict,
     unresolvedMailbox,
     observations: (address: string): Readonly<Seen> => seenOf(address),
+    // A default borrow can outlive the address permit. Invalidate before a possible
+    // presence write, including one whose outcome the ledger cannot confirm.
+    invalidateHolding: (address: string) => {
+      seenOf(address).membership = Symbol();
+    },
+    watchHolding: (address: string) => {
+      const seen = seenOf(address);
+      const membership = seen.membership;
+      return () => seen.membership === membership;
+    },
     changeWaits: (address: string, delta: 1 | -1) => {
       seenOf(address).waits += delta;
     },

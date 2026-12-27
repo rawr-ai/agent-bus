@@ -1,7 +1,6 @@
-import type { CodexConnections } from "@agent-bus/native/contract";
 import type { Ledger } from "@agent-bus/store/contract";
 import type { makeMailboxAccess, Ownership, WakeAccess } from "../../../../model/policy";
-import { deliverOnce, type Holds } from "./codex";
+import { type CodexDestinations, deliverOnce, type Holds } from "./codex";
 import { makeDelivery } from "./delivery";
 import { makeWakeObserver } from "./observation";
 import { wakeOperations } from "./operations";
@@ -13,7 +12,7 @@ export function makeWriterWake(
   wake: WakeAccess,
   writer: Ledger["Service"],
   delivery: ReturnType<typeof makeMailboxAccess>["delivery"],
-  native: CodexConnections
+  destinations: CodexDestinations
 ) {
   const { deliverWake, deliverClaude } = makeDelivery(wake, writer, delivery);
   const sessionWake = makeSessionWake(ownership, writer.changes, deliverClaude);
@@ -21,7 +20,6 @@ export function makeWriterWake(
   const local = { localPeers: ownership.localPeers, deliverWake };
   return {
     ...wakeOperations(sessionWake, makeWakeObserver(wake)),
-    // Production still has exactly one installation-verified home.
-    reconcile: () => deliverOnce(local, () => native, holds, writer.recentRecipients),
+    reconcile: () => deliverOnce(local, destinations, holds, writer.recentRecipients),
   };
 }

@@ -3,10 +3,13 @@ import type {
   CodexError,
   HomeAdmission,
   ReservedQueue,
+  SenderChange,
   SenderStorage,
 } from "@agent-bus/native/contract";
+import type { WakeBinding } from "@agent-bus/protocol/wake";
 import { Effect, Exit, Schema, Scope, Semaphore } from "effect";
 import { formatNudge, nudgeHead } from "./codex";
+import type { WakePending } from "./delivery";
 import {
   conflict,
   inputDigest,
@@ -49,7 +52,7 @@ export interface SenderPeer {
   /** A separate read path remains available after closure. Inspect the requested submissions.
    * Report all retained routes, including implicit children, even without recorded adds. */
   readonly inspect: (
-    sent: ReadonlyArray<Omit<Submission, "input"> & { readonly operationId: string }>,
+    sent: ReadonlyArray<Omit<Submission, "input" | "wake"> & { readonly operationId: string }>,
     current: () => boolean
   ) => Effect.Effect<
     {
@@ -102,6 +105,10 @@ export type SendNudge = {
   readonly threadId: string;
   readonly address: string;
 };
+type WakeClaim = {
+  readonly marks: readonly [string, ...string[]];
+  readonly current: () => boolean;
+};
 export type SenderRequest = Attempt & { readonly action: "close" | "status" };
 export type SenderReply = Attempt &
   (
@@ -129,6 +136,16 @@ export function openSender(
     const loaded = restoreSubmissions(yield* journal.read);
     if (!loaded || (receipt && receipt !== loaded.closeId)) return yield* refuse();
     let { rows, closeId, conflicted } = loaded;
+    // Index marks once on reopen. An ordinary pass should visit only the eligible mail.
+    const covered = new Set<string>();
+    // The first unresolved add blocks further submissions on that thread, even when
+    // the mail that prompted it is now muted or the read position has changed.
+    const unanswered = new Map<string, string>();
+    const index = (id: string, row: Submission) => {
+      for (const mark of row.wake ?? []) covered.add(mark);
+      if (row.queueId === null) unanswered.set(row.threadId, id);
+    };
+    for (const [id, row] of rows) index(id, row);
     // Finalizers run in reverse order. End the provider's own loads before
     // awaiting all helpers, and release the exclusive journal last.
     let drain: Effect.Effect<unknown> = Effect.void;
@@ -173,7 +190,7 @@ export function openSender(
     if (!current()) return yield* refuse();
 
     const commit = (
-      changes: ReadonlyMap<string, string>,
+      changes: ReadonlyMap<string, SenderChange>,
       update?: () => void,
       current?: () => boolean
     ) =>
@@ -198,11 +215,11 @@ export function openSender(
         current
       ).pipe(Effect.andThen(gate.close), Effect.andThen(Effect.fail(refuse())));
 
-    const refresh = (view: SenderAuthority, target?: string) =>
+    const refresh = (view: SenderAuthority, target?: string, assigned?: () => boolean) =>
       Effect.gen(function* () {
         // An observed conflict fences all sends but must not prevent closing the original.
         if (conflicted) return null;
-        const unchanged = () => still(view) === true;
+        const unchanged = () => still(view) === true && assigned?.() !== false;
         const snapshot = yield* peer
           .inspect(
             Array.from(rows, ([operationId, row]) => ({
@@ -215,7 +232,7 @@ export function openSender(
             unchanged
           )
           .pipe(Effect.timeout(NUDGE_TIMEOUT), Effect.mapError(refuse));
-        if (!still(view) || snapshot.complete !== true) return yield* refuse();
+        if (!unchanged() || snapshot.complete !== true) return yield* refuse();
         const observed = inventory(rows, snapshot.observations, snapshot.unprovenRoutes);
         if (observed === "conflict") return yield* contradict(unchanged);
         if (observed.changes.size)
@@ -226,118 +243,196 @@ export function openSender(
             },
             unchanged
           );
-        if (!still(view) || !observed.counts) return yield* refuse();
+        if (!unchanged() || !observed.counts) return yield* refuse();
         return observed.counts;
       });
 
-    const send = ({ operationId, threadId, address }: SendNudge) =>
-      serial.withPermit(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const view = current();
-            if (
-              !view ||
-              view.intent !== "serve" ||
-              view.priorWorkSettled !== true ||
-              conflicted ||
-              closeId ||
-              gate.isClosed() ||
-              typeof address !== "string" ||
-              address.trim() === "" ||
-              !validToken(operationId) ||
-              !validToken(threadId)
-            )
-              return yield* refuse();
-            const text = formatNudge(address);
-            const input = inputDigest(text);
-            const old = rows.get(operationId);
-            if (old) {
-              if (old.threadId !== threadId || old.input !== input) return yield* refuse();
-              return old.queueId === null ? ("uncertain" as const) : ("accepted" as const);
-            }
-            const outstanding = () =>
-              [...rows.values()].some(
-                (row) =>
-                  row.threadId === threadId && (row.queueId === null || !row.execution?.completed)
-              );
-            if (outstanding()) {
-              yield* refresh(view, threadId);
-              if (outstanding()) return yield* refuse();
-            }
-            const queue = yield* peer.openQueue;
-            if (
-              (yield* queue.list(threadId)).some((item) => item.text.startsWith(nudgeHead(address)))
-            )
-              return yield* refuse();
-            if ((yield* validate(files, owner)) || !still(view) || closeId || gate.isClosed())
-              return yield* refuse();
-            const clientUserMessageId = Bun.randomUUIDv7();
-            const reserved: Submission = {
-              threadId,
-              clientUserMessageId,
-              input,
-              queueId: null,
-              execution: null,
-            };
-            const record = (row: Submission) =>
-              commit(new Map([[operationId, JSON.stringify(row)]]), () => {
-                rows.set(operationId, row);
-              });
-            yield* record(reserved);
-            let spent = false;
-            let active = true;
-            const added = yield* Effect.result(
-              queue
-                .addReserved(threadId, text, {
-                  clientUserMessageId,
-                  admit: () => {
-                    if (!active || spent || closeId || gate.isClosed() || !still(view))
-                      return false;
-                    spent = true;
-                    return true;
-                  },
-                })
-                .pipe(
-                  Effect.ensuring(
-                    Effect.sync(() => {
-                      active = false;
-                    })
-                  )
-                )
-            );
-            // Closing changes authority to make new writes. It does not invalidate an
-            // exact receipt from the original connection for a write already issued.
-            if (
-              added._tag === "Failure" ||
-              !spent ||
-              !current() ||
-              !matchesAdd(reserved, added.success)
-            )
-              return "uncertain" as const;
-            if ([...rows.values()].some((row) => row.queueId === added.success.id))
-              return yield* contradict();
-            yield* record({ ...reserved, queueId: added.success.id });
-            return "accepted" as const;
-          }).pipe(
-            Effect.timeoutOrElse({
-              duration: NUDGE_TIMEOUT,
-              orElse: () => {
-                const row = rows.get(operationId);
-                if (
-                  !row ||
-                  row.threadId !== threadId ||
-                  row.input !== inputDigest(formatNudge(address))
-                )
-                  return Effect.fail(refuse());
-                return Effect.succeed(
-                  row.queueId === null ? ("uncertain" as const) : ("accepted" as const)
-                );
-              },
-            }),
-            Effect.mapError(refuse)
+    const submit = ({ operationId, threadId, address }: SendNudge, claim?: WakeClaim) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const view = current();
+          if (
+            !view ||
+            (claim && !claim.current()) ||
+            view.intent !== "serve" ||
+            view.priorWorkSettled !== true ||
+            conflicted ||
+            closeId ||
+            gate.isClosed() ||
+            typeof address !== "string" ||
+            address.trim() === "" ||
+            !validToken(operationId) ||
+            !validToken(threadId)
           )
+            return yield* refuse();
+          const text = formatNudge(address);
+          const input = inputDigest(text);
+          const old = rows.get(operationId);
+          if (old) {
+            if (old.threadId !== threadId || old.input !== input) return yield* refuse();
+            return old.queueId === null ? ("uncertain" as const) : ("accepted" as const);
+          }
+          const outstanding = () =>
+            [...rows.values()].some(
+              (row) =>
+                row.threadId === threadId && (row.queueId === null || !row.execution?.completed)
+            );
+          if (outstanding()) {
+            yield* refresh(view, threadId, claim?.current);
+            if (outstanding()) return yield* refuse();
+          }
+          if (claim && !claim.current()) return yield* refuse();
+          const queue = yield* peer.openQueue;
+          if (
+            (yield* queue.list(threadId)).some((item) => item.text.startsWith(nudgeHead(address)))
+          )
+            return yield* refuse();
+          if (
+            (yield* validate(files, owner)) ||
+            !still(view) ||
+            closeId ||
+            gate.isClosed() ||
+            (claim && !claim.current())
+          )
+            return yield* refuse();
+          const clientUserMessageId = Bun.randomUUIDv7();
+          const reserved: Submission = {
+            threadId,
+            clientUserMessageId,
+            input,
+            ...(claim && { wake: claim.marks }),
+            queueId: null,
+            execution: null,
+          };
+          const record = (row: Submission) =>
+            commit(new Map([[operationId, JSON.stringify(row)]]), () => {
+              rows.set(operationId, row);
+              index(operationId, row);
+            });
+          yield* record(reserved);
+          let spent = false;
+          let active = true;
+          const added = yield* Effect.result(
+            queue
+              .addReserved(threadId, text, {
+                clientUserMessageId,
+                admit: () => {
+                  if (!active) return false;
+                  active = false;
+                  if (closeId || gate.isClosed() || !still(view) || (claim && !claim.current()))
+                    return false;
+                  spent = true;
+                  return true;
+                },
+              })
+              .pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    active = false;
+                  })
+                )
+              )
+          );
+          // The original link must spend admit() before writing. A failed request with
+          // its callback sealed and unspent could not dispatch, including a refusal by
+          // the link itself. Interruption skips this path. Never infer this from a queue.
+          if (claim && !spent && added._tag === "Failure") {
+            yield* commit(
+              new Map([[operationId, { removeIfEqual: JSON.stringify(reserved) }]]),
+              () => {
+                rows.delete(operationId);
+                unanswered.delete(threadId);
+                for (const mark of claim.marks) covered.delete(mark);
+              }
+            );
+            return yield* refuse();
+          }
+          // Closing changes authority to make new writes. It does not invalidate an
+          // exact receipt from the original connection for a write already issued.
+          if (
+            added._tag === "Failure" ||
+            !spent ||
+            !current() ||
+            !matchesAdd(reserved, added.success)
+          )
+            return "uncertain" as const;
+          if ([...rows.values()].some((row) => row.queueId === added.success.id))
+            return yield* contradict();
+          yield* record({ ...reserved, queueId: added.success.id });
+          return "accepted" as const;
+        }).pipe(
+          Effect.timeoutOrElse({
+            duration: NUDGE_TIMEOUT,
+            orElse: () => {
+              const row = rows.get(operationId);
+              if (
+                !row ||
+                row.threadId !== threadId ||
+                row.input !== inputDigest(formatNudge(address))
+              )
+                return Effect.fail(refuse());
+              return Effect.succeed(
+                row.queueId === null ? ("uncertain" as const) : ("accepted" as const)
+              );
+            },
+          }),
+          Effect.mapError(refuse)
         )
       );
+
+    const send = (input: SendNudge) => serial.withPermit(submit(input));
+    // The writer checks the exact join. A verified renewal keeps the run, so leave the
+    // individual join out of the marks. A partial read changes the cursor and rings again.
+    // Reserve only fresh IDs. A shrinking eligible set is never itself news.
+    const wake = (
+      expected: Enrollment,
+      binding: WakeBinding,
+      { cursor, messages }: Pick<WakePending, "cursor" | "messages">,
+      assigned: () => boolean
+    ) =>
+      serial
+        .withPermit(
+          Effect.suspend(() => {
+            if (
+              binding.installation !== owner.installation ||
+              enrollmentKey(expected) !== key ||
+              !assigned()
+            )
+              return Effect.fail(refuse());
+            const { address, session, runtime, installation, incarnation, run } = binding;
+            const scope = inputDigest(
+              JSON.stringify([address, session, runtime, installation, incarnation, run, cursor])
+            );
+            const fresh = new Set<string>();
+            for (const { id } of messages) {
+              const mark = inputDigest(scope + id);
+              if (!covered.has(mark)) fresh.add(mark);
+            }
+            const [first, ...rest] = fresh;
+            if (first === undefined) {
+              // No second add. A late queue row can still settle an unanswered reservation.
+              const operation = unanswered.get(session);
+              if (!operation || rows.get(operation)?.queueId !== null) return Effect.void;
+              const view = current();
+              if (
+                view?.intent !== "serve" ||
+                !view.priorWorkSettled ||
+                conflicted ||
+                closeId ||
+                gate.isClosed()
+              )
+                return Effect.fail(refuse());
+              return refresh(view, session, assigned).pipe(Effect.asVoid);
+            }
+            return submit(
+              { operationId: Bun.randomUUIDv7(), threadId: session, address },
+              { marks: [first, ...rest], current: assigned }
+            ).pipe(Effect.asVoid);
+          })
+        )
+        .pipe(
+          Effect.timeoutOrElse({ duration: NUDGE_TIMEOUT, orElse: () => Effect.fail(refuse()) })
+        );
 
     const manage = (command: SenderRequest): Effect.Effect<SenderReply, RecoveryRefused> => {
       const request = { ...command };
@@ -407,7 +502,7 @@ export function openSender(
         );
       });
     };
-    return { send, manage };
+    return { send, manage, wake };
   }).pipe(Effect.mapError(refuse));
 
   return Effect.gen(function* () {
