@@ -17,8 +17,6 @@
  * Fluree-side seams use the frame's stored representation and the HTTP boundary, never
  * Ledger method names, so they hold whatever the adapter's methods are called.
  */
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Ledger, type QueryGateway } from "@agent-bus/store/contract";
@@ -32,9 +30,10 @@ import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { flureeServer, ledgerOn } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { takeMail } from "./mailbox-reader.ts";
+import { testDirectory } from "./temporary.ts";
 
 export const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
-export const tempDir = () => mkdtempSync(join(tmpdir(), "agent-bus-activity-"));
+export const tempDir = () => testDirectory("agent-bus-activity-");
 export const cwd = process.cwd();
 /** Each test address's session id. */
 export const sid = (address: string) => `session:${address}`;

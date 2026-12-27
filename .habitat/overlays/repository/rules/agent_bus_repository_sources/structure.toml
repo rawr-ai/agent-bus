@@ -177,6 +177,7 @@ required = [
   "storybook-play-verdict.test.ts",
   "supervised.test.ts",
   "supervised.ts",
+  "temporary.ts",
   "tool-environment.test.ts",
   "viewer-announcements.test.ts",
   "viewer-bus-pages.test.ts",

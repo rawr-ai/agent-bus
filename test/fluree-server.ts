@@ -65,7 +65,7 @@ const launch = async (): Promise<Server> => {
       "--cors-enabled=false",
       ...auth,
     ],
-    { stdout: "ignore", stderr: "ignore" }
+    { privateTmpdir: true, stdout: "ignore", stderr: "ignore" }
   );
   child = spawned;
   try {

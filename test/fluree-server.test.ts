@@ -3,8 +3,7 @@
 // that process is killed outright. Its stop resolves only once the server process has exited.
 // The server is identified from `ps` as its supervisor's one child, not from the code under test.
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   alive,
@@ -17,11 +16,11 @@ import {
   STOP_TIMEOUT_MS,
   signalable,
 } from "./processes.ts";
+import { testDirectory } from "./temporary.ts";
 
 const root = join(import.meta.dir, "..");
 const files = ["./test/fluree-lifecycle/first-file.ts", "./test/fluree-lifecycle/second-file.ts"];
 const owned = ownership();
-const scratch: string[] = [];
 
 interface Recorded {
   readonly supervisor: number;
@@ -44,13 +43,12 @@ const own = (recorded: Recorded) => {
 
 /** One `bun test` child over both files, in the repository so its bunfig preload applies. */
 const run = async (env: Record<string, string> = {}) => {
-  const dir = mkdtempSync(join(tmpdir(), "agent-bus-fluree-lifecycle-"));
-  scratch.push(dir);
+  const dir = testDirectory("agent-bus-fluree-lifecycle-");
   const pidFile = join(dir, "pids");
   const child = owned.parent(
     Bun.spawn([process.execPath, "test", ...files], {
       cwd: root,
-      env: { ...process.env, FLUREE_PID_FILE: pidFile, ...env },
+      env: { ...process.env, TMPDIR: dir, FLUREE_PID_FILE: pidFile, ...env },
       stdout: "pipe",
       stderr: "pipe",
     })
@@ -70,13 +68,13 @@ const run = async (env: Record<string, string> = {}) => {
   for (const record of records.values()) own(record);
   // Checked once the child has exited, before anything here could stop the server.
   const server = serverOf(records.get("first"));
+  expect(readdirSync(dir)).toEqual(["pids"]);
   return { code, output, records, server, survived: alive(server) };
 };
 
 afterEach(async () => {
   // A failing check must not leave its own server behind: stop only what this test started.
   await owned.stop();
-  for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
 }, STOP_TIMEOUT_MS);
 
 test("two files share one server, which has exited when their test process has", async () => {
@@ -115,10 +113,12 @@ test("the stop resolves only once the server process has exited", async () => {
   expect(report.running).toEqual([]);
 }, 60_000);
 
-test("a process killed with SIGKILL leaves no server behind", async () => {
+test("a process killed with SIGKILL leaves no server or server scratch behind", async () => {
+  const dir = testDirectory("agent-bus-fluree-lifecycle-");
   const child = owned.parent(
     Bun.spawn([process.execPath, "./test/fluree-lifecycle/killed-with-server.ts"], {
       cwd: root,
+      env: { ...process.env, TMPDIR: dir },
       stdout: "pipe",
       stderr: "ignore",
     })
@@ -128,11 +128,17 @@ test("a process killed with SIGKILL leaves no server behind", async () => {
   const server = serverOf(report);
   const supervisor = identify(report.supervisor);
   expect(supervisor).toBeDefined();
+  const [scratch] = readdirSync(dir);
+  if (!scratch) throw new Error("The running server has no private directory");
+  writeFileSync(join(dir, scratch, "marker"), "temporary");
+  writeFileSync(join(dir, "sibling"), "keep");
   // No stop, afterAll or finally runs: only the supervisor can end the server.
   child.kill("SIGKILL");
   await child.exited;
   expect(await exitsWithin(server)).toBe(true);
   expect(await exitsWithin(supervisor as Identity)).toBe(true);
+  expect(readdirSync(dir)).toEqual(["sibling"]);
+  expect(readFileSync(join(dir, "sibling"), "utf8")).toBe("keep");
 }, 60_000);
 
 test("a pid that is not one process above init is refused without any signal", () => {

@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
   mkdirSync,
@@ -86,8 +86,9 @@ import { takeMail } from "./mailbox-reader.ts";
 import { unavailableQueries } from "./query-observations.ts";
 import * as Serve from "./serve.ts";
 import { spawnSupervised } from "./supervised.ts";
+import { testDirectory } from "./temporary.ts";
 
-const tempDir = () => mkdtempSync(join(tmpdir(), "agent-bus-test-"));
+const tempDir = () => testDirectory("agent-bus-test-");
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 
 const busOn = (ledger: Layer.Layer<Ledger | QueryGateway, unknown, never>) =>
@@ -3597,8 +3598,12 @@ describe("codex thread eligibility", () => {
 
 describe("codex daemon borrow", () => {
   /** A Unix socket path short enough for macOS's limit, whatever the temp directory. */
-  const socketRoot = mkdtempSync("/tmp/ab-");
-  const home = realpathSync(socketRoot);
+  let socketRoot: string;
+  let home: string;
+  beforeAll(() => {
+    socketRoot = mkdtempSync("/tmp/ab-");
+    home = realpathSync(socketRoot);
+  });
   let socketId = 0;
   const socketPath = () => join(socketRoot, `d-${++socketId}.sock`);
   afterAll(() => rmSync(socketRoot, { recursive: true, force: true }));

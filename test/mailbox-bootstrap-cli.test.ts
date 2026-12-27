@@ -640,6 +640,7 @@ test("an isolated unauthenticated first install initializes before config and st
           "--cors-enabled=false",
         ],
         {
+          privateTmpdir: true,
           env: { HOME: root.home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
           stdout: "ignore",
           stderr: "ignore",
