@@ -1,6 +1,8 @@
 export {
   type CodexAssignment,
   type CodexDestinations,
+  type CodexHome,
+  type CodexInventory,
   deliverOnce,
   formatNudge,
   type Holds,
