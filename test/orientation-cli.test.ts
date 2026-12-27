@@ -134,7 +134,8 @@ const recordingServer = (
     | "transport"
     | "orient-missing-output"
     | "orient-missing-read"
-    | "orient-missing-echo"
+    | "orient-missing-echo",
+  publishProperties: Record<string, unknown> = {}
 ) => {
   const calls: Array<unknown> = [];
   let requests = 0;
@@ -151,7 +152,9 @@ const recordingServer = (
       } else if (mode === "publish" && message.method === "tools/list") {
         result = {
           ...base,
-          tools: [{ name: "bus_publish", inputSchema: { type: "object", properties: {} } }],
+          tools: [
+            { name: "bus_publish", inputSchema: { type: "object", properties: publishProperties } },
+          ],
         };
       } else if (mode === "publish" && message.method === "tools/call") {
         calls.push(message.params);
@@ -357,9 +360,9 @@ test("association CLI preserves a real owner refusal without changing presence o
   }
 });
 
-test("explicit callers publish once despite a new wake standing and inherited ids", async () => {
+const publishFixture = (properties?: Record<string, unknown>) => {
   const dir = mkdtempSync(join(tmpdir(), "bus-cli-caller-"));
-  const { server, calls, requests } = recordingServer("publish");
+  const { server, calls, requests } = recordingServer("publish", properties);
   const invoke = async (...args: string[]) => {
     const child = Bun.spawn(
       [
@@ -391,6 +394,86 @@ test("explicit callers publish once despite a new wake standing and inherited id
     return { code, out, err };
   };
   const publish = ["publish", "--from", "fixture/from", "--to", "fixture/to", "--body", "hello"];
+  return {
+    invoke,
+    publish,
+    calls,
+    requests,
+    close: () => {
+      server.stop(true);
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+};
+
+test("publish rejects invalid references locally and refuses to drop them on older writers", async () => {
+  const { invoke, publish, calls, requests, close } = publishFixture();
+  try {
+    const issue = { namespace: "linear/workspace", id: "BUS-5" };
+    const pr = { namespace: "github/github.com/org/repo", id: "5" };
+    for (const [flag, value] of [
+      ["--issue-ref", "{"],
+      ["--pr-ref", JSON.stringify({ ...pr, extra: true })],
+      ["--issue-ref", JSON.stringify({ ...issue, namespace: "linear" })],
+      ["--issue-ref", JSON.stringify({ ...issue, url: "https://example.org/?private" })],
+    ] as const) {
+      const result = await invoke(...publish, flag, value);
+      expect(result.code).toBe(1);
+      expect(result.err).toContain(flag);
+      expect(requests()).toBe(0);
+    }
+    for (const [flag, ref] of [
+      ["--issue-ref", issue],
+      ["--pr-ref", pr],
+    ] as const) {
+      const before = requests();
+      const result = await invoke(...publish, "--session", "given", flag, JSON.stringify(ref));
+      expect(result.code).toBe(1);
+      expect(result.err).toContain("No publish was sent");
+      expect(requests()).toBeGreaterThan(before);
+      expect(calls).toEqual([]);
+    }
+  } finally {
+    close();
+  }
+}, 30000);
+
+test("publish requires support for each supplied field and sends only the requested reference", async () => {
+  const { invoke, publish, calls, close } = publishFixture({
+    issueRef: {
+      type: "object",
+      properties: { namespace: { type: "string" }, id: { type: "string" } },
+      required: ["namespace", "id"],
+    },
+  });
+  try {
+    const issueRef = { namespace: "linear/workspace", id: "BUS-5" };
+    const send = (issue: object) =>
+      invoke(...publish, "--session", "given", "--issue-ref", JSON.stringify(issue));
+    const refused = await send({ ...issueRef, url: "https://example.org/BUS-5" });
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain("No publish was sent");
+    expect(calls).toEqual([]);
+    expect((await send(issueRef)).code).toBe(0);
+    expect(calls).toEqual([
+      {
+        name: "bus_publish",
+        arguments: {
+          from: "fixture/from",
+          to: ["fixture/to"],
+          body: "hello",
+          session: "given",
+          issueRef,
+        },
+      },
+    ]);
+  } finally {
+    close();
+  }
+}, 30000);
+
+test("explicit callers publish once despite a new wake standing and inherited ids", async () => {
+  const { invoke, publish, calls, requests, close } = publishFixture();
   try {
     expect(await invoke("initialize-installation")).toEqual({ code: 0, out: "", err: "" });
     expect((await invoke(...publish, "--session", "")).code).toBe(1);
@@ -413,7 +496,6 @@ test("explicit callers publish once despite a new wake standing and inherited id
       ]);
     }
   } finally {
-    server.stop(true);
-    rmSync(dir, { recursive: true, force: true });
+    close();
   }
 }, 30000);

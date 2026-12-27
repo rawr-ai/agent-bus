@@ -105,6 +105,17 @@ test("one-row pages end at the bound on page 200, or complete when page 200 is e
   expect([complete.end?.kind, complete.used]).toEqual(["complete", 200]);
 });
 
+test("an exhausted work index can be empty without ruling out a linked message", () => {
+  const last = page({ exhausted: true, complete: false });
+  expect(acceptPage(emptyProgress, last, true)).toMatchObject({ end: { kind: "indexed" } });
+  expect(acceptPage(emptyProgress, { ...last, complete: true }, true)).toMatchObject({
+    end: { kind: "rejected" },
+  });
+  expect(acceptPage(emptyProgress, last)).toMatchObject({
+    end: { kind: "fault", fault: "unclaimed-end" },
+  });
+});
+
 test("empty, damage-only and omitting pages end with their own labels", () => {
   expect(ends([last([])])).toEqual(["complete", 0]);
   expect(ends([more(entries(3)), { ...more([]), damaged: 2, damagedTotal: 2 }])).toEqual([

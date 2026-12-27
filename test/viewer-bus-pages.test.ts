@@ -96,8 +96,13 @@ const expectEnvelope = (value: unknown) => {
   expect(Number.isSafeInteger(page.t) && (page.t as number) >= 1).toBe(true);
   if ("currentHeadT" in page) expect(page.currentHeadT as number).toBeGreaterThan(page.t as number);
   expect(page.exhausted).toBe(!("next" in page));
+  const args = record(page.args);
+  const indexedOnly = operation.name === "history" && ("issueRef" in args || "prRef" in args);
   expect(page.complete).toBe(
-    page.exhausted === true && page.damagedTotal === 0 && operation.coverage === "entries"
+    page.exhausted === true &&
+      page.damagedTotal === 0 &&
+      operation.coverage === "entries" &&
+      !indexedOnly
   );
   expect(page.damaged as number).toBeLessThanOrEqual(page.damagedTotal as number);
   if (operation.name === "thread") {

@@ -21,6 +21,7 @@
     "./wire": "./src/wire.ts"
   },
   "dependencies": {
+    "@agent-bus/history-contract": "workspace:*",
     "effect": "4.2.2",
     "typebox": "1.4.9"
   }

@@ -89,6 +89,8 @@ const publicMessage = {
   body: 'Complete fixture body: "quoted", backslash \\, newline\n, euro \u20ac and \u{1f642}.',
   subject: "public subject",
   replyTo: "earlier-message",
+  issueRef: { namespace: "linear/workspace", id: "issue-1" },
+  prRef: { namespace: "github/github.com/example/repo", id: "38" },
   origin: { host: "fixture-host", cwd: "/workspace", repo: "/workspace", branch: "fixture" },
 };
 const privateMarker = "synthetic-private-claim";

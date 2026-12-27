@@ -15,7 +15,7 @@ import {
 } from "react";
 import { MAX_INVESTIGATION_ENTRIES } from "../../defaults";
 import { commitAttributes, commitLabel } from "../../snapshot-labels";
-import { Text } from "../../Text";
+import { Text, WorkFields } from "../../Text";
 import { ThemeToggle } from "../../ThemeToggle";
 import { ConversationMessage } from "../conversations/ConversationMessage";
 import { countsLabel, coverageLabel, statusLabel } from "./labels";
@@ -86,6 +86,7 @@ function Identity({ reference }: { reference: InvestigationReference }) {
         <dt>Catalogue version</dt>
         <dd>{reference.catalogueVersion}</dd>
       </div>
+      <WorkFields {...criteria} />
       <div>
         <dt>Participants</dt>
         <dd>

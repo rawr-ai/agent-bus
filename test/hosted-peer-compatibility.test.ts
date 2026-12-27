@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { busPeer } from "@agent-bus/forwarding/providers/loopback";
-import { MIN_READ_RESULT_BYTES } from "@agent-bus/protocol/mailbox";
+import { AckInput, MIN_READ_RESULT_BYTES, ReadInput, WaitInput } from "@agent-bus/protocol/mailbox";
 import { Lookup } from "@agent-bus/protocol/mcp";
 import {
   CheckWakeBindingRequest,
@@ -24,12 +24,13 @@ const freePort = () => {
 };
 
 /**
- * A stand-in native Bus with read and wait plus incompatible wake descriptors.
+ * A stand-in native Bus with read and wait, legacy publish and incompatible wake descriptors.
  * `hold` keeps an invoked call pending, so a test can fail the exchange after dispatch.
  */
 const fakeBus = async (options: {
   readonly version: string;
   readonly readAdmission?: boolean;
+  readonly keyed?: boolean;
   readonly hold?: boolean;
   readonly port?: number;
   /** The released a18838d descriptor: maxResultBytes is an integer of at least 128, no maximum. */
@@ -49,8 +50,18 @@ const fakeBus = async (options: {
   const input = options.readAdmission === true ? admitted : legacy;
   const output = Schema.Struct({ messages: Schema.Array(Schema.Unknown) });
   const toolkit = Toolkit.make(
-    Tool.make("bus_read", { parameters: input, success: output }),
-    Tool.make("bus_wait", { parameters: input, success: output }),
+    Tool.make("bus_read", { parameters: options.keyed ? ReadInput : input, success: output }),
+    Tool.make("bus_wait", { parameters: options.keyed ? WaitInput : input, success: output }),
+    Tool.make("bus_ack", { parameters: options.keyed ? AckInput : legacy, success: output }),
+    Tool.make("bus_publish", {
+      parameters: Schema.Struct({
+        from: Schema.String,
+        session: Schema.String,
+        to: Schema.Array(Schema.String),
+        body: Schema.String,
+      }),
+      success: Schema.Struct({ id: Schema.String, ts: Schema.String }),
+    }),
     Tool.make("bus_observe_wake", {
       parameters: Schema.Struct({
         ...ObserveWakeRequest.fields,
@@ -85,6 +96,12 @@ const fakeBus = async (options: {
       toolkit.toLayer({
         bus_read: handle,
         bus_wait: handle,
+        bus_ack: handle,
+        bus_publish: () =>
+          Effect.sync(() => {
+            state.calls++;
+            return { id: "sent", ts: "2026-01-01T00:00:00Z" };
+          }),
         bus_observe_wake: unexpectedWake,
         bus_check_wake_binding: unexpectedWake,
       })
@@ -254,14 +271,59 @@ test("a native version mismatch is its own not-sent reason, before any tool call
   }
 });
 
+test("a matching version with a legacy writer accepts only sends without work references", async () => {
+  const bus = await fakeBus({ version: "same-version" });
+  const send = { from: "chatgpt/sender", to: ["chatgpt/reader"], body: BODY };
+  try {
+    for (const key of ["issueRef", "prRef"]) {
+      const { results, lines } = await twice(bus.port, "same-version", "bus_publish", {
+        ...send,
+        [key]: { namespace: "fixture/work", id: "42" },
+      });
+      for (const result of results) {
+        expect(result.isError).toBe(true);
+        expect(publicText(result)).toContain("not sent");
+      }
+      expect(operatorRecords(lines)).toEqual([
+        { reason: "unavailable", timestamp: expect.any(String) },
+      ]);
+    }
+    expect(bus.state.calls).toBe(0);
+    const { results } = await twice(bus.port, "same-version", "bus_publish", send);
+    expect(bus.state.calls).toBe(2);
+    for (const result of results) expect(result.isError).not.toBe(true);
+  } finally {
+    await bus.dispose();
+  }
+});
+
+test("opt-in reads cannot consume a batch on a keyed writer missing work fields", async () => {
+  const bus = await fakeBus({ version: "same-version", keyed: true });
+  try {
+    const args = { address: "chatgpt/reader", readId: Bun.randomUUIDv7() };
+    for (const name of ["bus_read", "bus_wait"]) {
+      const { results } = await twice(bus.port, "same-version", name, {
+        ...args,
+        ...(name === "bus_wait" ? { timeoutSeconds: 0 } : {}),
+        includeWorkRefs: true,
+      });
+      for (const result of results) expect(publicText(result)).toContain("not sent");
+    }
+    expect(bus.state.calls).toBe(0);
+    const { results } = await twice(bus.port, "same-version", "bus_read", args);
+    expect(bus.state.calls).toBe(2);
+    for (const result of results) expect(publicText(result)).toBe('{"messages":[]}');
+  } finally {
+    await bus.dispose();
+  }
+});
+
 test("a missing connection or tool keeps its own not-sent reason and calls nothing", async () => {
   const bus = await fakeBus({ version: "native-1.0.0", readAdmission: true });
   try {
-    // The fixture Bus serves no bus_publish.
-    const { results, lines } = await twice(bus.port, "native-1.0.0", "bus_publish", {
-      from: "chatgpt/sender",
-      to: ["chatgpt/reader"],
-      body: BODY,
+    // The fixture Bus serves no bus_join.
+    const { results, lines } = await twice(bus.port, "native-1.0.0", "bus_join", {
+      address: `chatgpt/${BODY}`,
     });
     for (const result of results) {
       expect(result.isError).toBe(true);
@@ -344,12 +406,12 @@ test("each refusal reason keeps its own budget and re-arms only on its own evide
     fakeBus({ version, readAdmission: true, hold, port });
   try {
     let bus = await serving("native-1.0.0");
-    // The fixture serves no bus_publish; another tool's success does not re-arm it.
-    expect(
-      await call("bus_publish", { from: "chatgpt/a", to: ["chatgpt/b"], body: BODY })
-    ).toContain("connection or required tool");
+    // The fixture serves no bus_join; another tool's success does not re-arm it.
+    expect(await call("bus_join", { address: "chatgpt/a" })).toContain(
+      "connection or required tool"
+    );
     expect(await read()).toBe('{"messages":[]}');
-    await call("bus_publish", { from: "chatgpt/a", to: ["chatgpt/b"], body: BODY });
+    await call("bus_join", { address: "chatgpt/a" });
     expect(lines).toHaveLength(1);
     await bus.dispose();
     expect(await read()).toContain("connection or required tool");

@@ -4,6 +4,7 @@ import {
   type HistoryInput,
   HistoryInputSchema,
   type HistoryObservation,
+  hasWorkFilter,
   IDENTITY_FIELDS,
   type IdentityField,
   INVESTIGATION_PAGE_SIZE,
@@ -15,6 +16,7 @@ import {
   MAX_THREAD_MESSAGES,
   type PeersObservation,
   type PublicMessage,
+  PublicMessageSchema,
   type PublicMute,
   type PublicPeer,
   RUNTIMES,
@@ -72,6 +74,14 @@ const toOrigin = (raw: unknown): PublicOrigin | undefined => {
   };
 };
 
+const decodeWork = Schema.decodeUnknownOption(
+  Schema.Struct({
+    issueRef: PublicMessageSchema.fields.issueRef,
+    prRef: PublicMessageSchema.fields.prRef,
+  }),
+  { onExcessProperty: "error" }
+);
+
 const toMessage = (raw: unknown): PublicMessage | undefined => {
   if (!isRecord(raw)) return undefined;
   const id = text(raw, "id");
@@ -83,7 +93,12 @@ const toMessage = (raw: unknown): PublicMessage | undefined => {
   const replyTo = optionalText(raw, "replyTo");
   const hasOrigin = Object.hasOwn(raw, "origin");
   const origin = hasOrigin ? toOrigin(raw.origin) : undefined;
+  const work = decodeWork({
+    ...(Object.hasOwn(raw, "issueRef") ? { issueRef: own(raw, "issueRef") } : {}),
+    ...(Object.hasOwn(raw, "prRef") ? { prRef: own(raw, "prRef") } : {}),
+  });
   if (
+    Option.isNone(work) ||
     id === undefined ||
     ts === undefined ||
     from === undefined ||
@@ -106,6 +121,7 @@ const toMessage = (raw: unknown): PublicMessage | undefined => {
     ...(subject === undefined ? {} : { subject }),
     ...(replyTo === undefined ? {} : { replyTo }),
     ...(origin === undefined ? {} : { origin }),
+    ...work.value,
   };
 };
 
@@ -471,7 +487,7 @@ export const projectInvestigationPage = (
       damaged > damagedTotal ||
       typeof exhausted !== "boolean" ||
       typeof complete !== "boolean" ||
-      (complete && (!exhausted || damagedTotal > 0)) ||
+      (complete && (!exhausted || damagedTotal > 0 || hasWorkFilter(reference.criteria))) ||
       next === null ||
       (currentHeadT !== undefined && (!isCommit(currentHeadT) || currentHeadT <= reference.t))
     ) {
@@ -479,6 +495,12 @@ export const projectInvestigationPage = (
     }
     const { items, omitted } = project(rows, "id", (record) => {
       const message = toMessage(record);
+      for (const field of ["issueRef", "prRef"] as const) {
+        const filter = reference.criteria[field];
+        const recorded = message?.[field];
+        if (filter && (filter.namespace !== recorded?.namespace || filter.id !== recorded.id))
+          return undefined;
+      }
       const t = isRecord(record) ? own(record, "t") : undefined;
       return message === undefined || !isCommit(t) || t > reference.t ? undefined : { t, message };
     });

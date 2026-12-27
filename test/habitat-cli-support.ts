@@ -87,6 +87,12 @@ export function cliProof(url: URL, ledger: Ledger["Service"]) {
     // Omit runtime and session so publish has to discover the address's runtime first.
     const absent = "fixture/absent";
     const operation = Bun.randomUUIDv7();
+    const issueRef = { namespace: "linear/workspace", id: "BUS-5" };
+    const prRef = {
+      namespace: "github/github.com/org/repo",
+      id: "5",
+      url: "https://github.com/org/repo/pull/5",
+    };
     const send = (from: string) => [
       "publish",
       "--from",
@@ -95,6 +101,10 @@ export function cliProof(url: URL, ledger: Ledger["Service"]) {
       absent,
       "--body",
       "hello",
+      "--issue-ref",
+      JSON.stringify(issueRef),
+      "--pr-ref",
+      JSON.stringify(prRef),
       "--operation",
       operation,
     ];
@@ -109,7 +119,7 @@ export function cliProof(url: URL, ledger: Ledger["Service"]) {
       next: before + 2,
       entries: [
         { message: { from: address, presence: { session, runtime: "other" } } },
-        { message: { id: operation, from: address, to: [absent], body: "hello" } },
+        { message: { id: operation, from: address, to: [absent], body: "hello", issueRef, prRef } },
       ],
     });
     expect(existsSync(dir)).toBe(false);

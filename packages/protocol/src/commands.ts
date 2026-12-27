@@ -3,7 +3,7 @@ import { ACTIVITY_REASONS, MuteScope } from "./activity.ts";
 import { Association, Runtime } from "./identity.ts";
 import { MAX_INDEXED_FIELD_BYTES, MAX_ORIGIN_CWD_BYTES, WAKE_LISTED_BYTES } from "./limits.ts";
 import { NextReadId } from "./mailbox.ts";
-import { RecipientStanding } from "./messages.ts";
+import { MessageReferences, RecipientStanding } from "./messages.ts";
 import { OrientationResult } from "./orientation.ts";
 import { Activity, Address, Session } from "./participant.ts";
 // Numbers are Finite or Int: Schema.Number's JSON Schema also admits "NaN" and "Infinity"
@@ -251,6 +251,7 @@ export const PublishInput = Schema.Struct({
       description: "The id of the message this answers. Links the conversation; only to routes it.",
     })
   ),
+  ...MessageReferences.fields,
   pierce: Schema.optionalKey(
     Schema.Union([Schema.Array(Schema.String), Schema.Literal("all")]).annotate({
       description:

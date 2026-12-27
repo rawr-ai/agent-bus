@@ -218,6 +218,7 @@ async function main() {
         "viewer-observation-states--withheld-presence-keeps-tree",
         "viewer-stopped--render-defect",
         "viewer-pinned-investigation--complete-with-entries",
+        "viewer-pinned-investigation--indexed-work",
         "viewer-pinned-investigation--complete-empty",
         "viewer-pinned-investigation--bound-after-progress",
         "viewer-pinned-investigation--damaged-with-partial",

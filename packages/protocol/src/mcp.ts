@@ -100,11 +100,13 @@ export const Takeover = Tool.make("bus_takeover", {
   .annotate(Tool.Destructive, true);
 
 export const Publish = Tool.make("bus_publish", {
-  description: `Send from an address you own. To mention one quiet subscriber for this post, use to: ["#topic"] and pierce: ["address"]. This bypasses inactivity or mutes for that subscriber without reactivating them; others receive the topic normally. Naming an inactive peer directly in to reactivates them. For safe retries, supply a lowercase UUIDv7 operation before sending; retry an unconfirmed result with the identical call and operation. The operation becomes the message id; a matching retry returns its id and ts, with replayed when the retry certainly wrote nothing. A different send under that operation is refused, as is a send whose sender presence changes between ownership check and commit. The audience in to can be peer addresses, #topics or * for everyone. The full public carrier, counting recorded origin in both its text and structured copies, must fit ${MAX_ENTRY_CARRIER_BYTES / (1024 * 1024)} MiB, including recipients and escaping. Set replyTo to the id being answered; it links messages, not recipients. Name in the body who, if anyone, is asked to respond. A result with wake names addressed recipients whose observed registration was not joined or lacked a native wake's prerequisites; the message is still stored. No wake never means a recipient was woken.`,
+  description: `Send from an address you own. To mention one quiet subscriber for this post, use to: ["#topic"] and pierce: ["address"]. This bypasses inactivity or mutes for that subscriber without reactivating them; others receive the topic normally. Naming an inactive peer directly in to reactivates them. For safe retries, supply a lowercase UUIDv7 operation before sending; retry an unconfirmed result with the identical call and operation. The operation becomes the message id; a matching retry returns its id and ts, with replayed when the retry certainly wrote nothing. A different send under that operation is refused, as is a send whose sender presence changes between ownership check and commit. The audience in to can be peer addresses, #topics or * for everyone. The full public carrier, counting recorded origin in both its text and structured copies, must fit ${MAX_ENTRY_CARRIER_BYTES / (1024 * 1024)} MiB, including recipients and escaping. Set replyTo to the message id being answered. Optional issueRef and prRef are public links. Use the stable ID in its source namespace. Include every reference unchanged on a retry or confirmation. Name in the body who, if anyone, is asked to respond. A result with wake names addressed recipients whose observed registration was not joined or lacked a native wake's prerequisites; the message is still stored. No wake never means a recipient was woken.`,
   parameters: PublishInput,
   success: PublishResult,
   failure: Failure,
-}).annotateMerge(Local);
+})
+  .annotateMerge(Local)
+  .annotate(Tool.Strict, true);
 
 // A write, though not destructive: it changes only the caller's own address.
 export const SetActivity = Tool.make("bus_activity", {
@@ -155,21 +157,27 @@ export const Attention = Tool.make("bus_attention", {
   parameters: AttentionInput,
   success: AttentionResult,
   failure: Failure,
-}).annotateMerge(Lookup);
+})
+  .annotateMerge(Lookup)
+  .annotate(Tool.Strict, true);
 
 export const Read = Tool.make("bus_read", {
   description: `Use on ordinary wakes. A normal read marks the returned messages read, oldest first. For a large backlog, set limit to a batch you can handle. Reply with bus_publish, setting replyTo to the message id and choosing the audience. For origin or linked replies use bus_run_query: messages with args {ids:[id]} or thread with args {id}. ${READ_RECOVERY} Use peek: true only when the current tool list declares peek and bus_ack. A fresh peek leaves mail unread until you pass its receipt to bus_ack. A recorded readId replays even on a peek. Never acknowledge a replay.`,
   parameters: ReadInput,
   success: ReadResult,
   failure: Failure,
-}).annotateMerge(Local);
+})
+  .annotateMerge(Local)
+  .annotate(Tool.Strict, true);
 
 export const Wait = Tool.make("bus_wait", {
   description: `Read unread mail immediately, then wait up to timeoutSeconds (default and maximum ${MAX_WAIT_SECONDS}) if the first read was empty. Returns the same full messages as bus_read and marks them read. A timeout before an acknowledgement is attempted returns an empty list. If the timeout cuts off an acknowledgement, the error gives its readId. ${READ_RECOVERY}`,
   parameters: WaitInput,
   success: ReadResult,
   failure: Failure,
-}).annotateMerge(Local);
+})
+  .annotateMerge(Local)
+  .annotate(Tool.Strict, true);
 
 export const Ack = Tool.make("bus_ack", {
   description:
@@ -196,11 +204,13 @@ export const ListPeers = Tool.make("bus_peers", {
 
 export const History = Tool.make("bus_history", {
   description:
-    "Past messages, newest last: without query, the newest limit messages; with query, the best full-text matches. Filter by a participant address. Does not change what is unread. Returns the full body and other inbox fields without recorded origin. For origin, call bus_run_query with name 'messages' and args {ids:[id]}. This preset reads history or search at one commit but does not return its snapshot; use bus_run_query for snapshots, paging and completeness.",
+    "Past messages, newest last: without query, the newest limit messages; with query, the best full-text matches. Filter by a participant address. For issueRef or prRef, use bus_run_query with name 'history'. Does not change what is unread. Returns the full body and other inbox fields without recorded origin. For origin, call bus_run_query with name 'messages' and args {ids:[id]}. This preset reads history or search at one commit but does not return its snapshot; use bus_run_query for snapshots, paging and completeness.",
   parameters: HistoryInput,
   success: Messages,
   failure: Failure,
-}).annotateMerge(Lookup);
+})
+  .annotateMerge(Lookup)
+  .annotate(Tool.Strict, true);
 
 export const Query = Tool.make("bus_query", {
   description: `Run one read-only SPARQL SELECT over the bus ledger at one commit t (head by default) and return its bindings. No FROM, GRAPH or SERVICE; updates and other query forms are refused. Rows are bindings, not messages. At most ${MAX_SPARQL_ROWS} rows and ${MAX_ENVELOPE_BYTES} bytes: complete is false when a cap cut the result. Prefixes bus:, xsd:, rdf: and f: are predeclared; bus_queries describes the graph. Prefer bus_run_query's saved queries.`,
@@ -210,11 +220,13 @@ export const Query = Tool.make("bus_query", {
 }).annotateMerge(Lookup);
 
 export const RunQuery = Tool.make("bus_run_query", {
-  description: `Run one saved query from the catalogue (bus_queries lists them, with argument and row schemas) at one commit t, and return one page. Pass next back as cursor, with the same name and args, for the following page at the same t (search continues the ranking of its first page while the bus holds it: see its note and selection). exhausted means no page follows; complete means exhausted with every record read, which ranked and predicate-only queries never claim. Whole rows fit in at most ${MAX_ENVELOPE_BYTES} UTF-8 JSON bytes by default, or in maxPageBytes when supplied. The call has ${SAVED_QUERY_DEADLINE_SECONDS} seconds, including waiting for a query permit.`,
+  description: `Run one saved query from the catalogue (bus_queries lists them, with argument and row schemas) at one commit t, and return one page. Pass next back as cursor, with the same name and args, for the following page at the same t (search continues the ranking of its first page while the bus holds it: see its note and selection). exhausted means no page follows; complete means exhausted with every record read, which ranked, predicate-only and work-filtered queries never claim. Whole rows fit in at most ${MAX_ENVELOPE_BYTES} UTF-8 JSON bytes by default, or in maxPageBytes when supplied. The call has ${SAVED_QUERY_DEADLINE_SECONDS} seconds, including waiting for a query permit.`,
   parameters: SavedQueryInput,
   success: QueryEnvelope,
   failure: Failure,
-}).annotateMerge(Lookup);
+})
+  .annotateMerge(Lookup)
+  .annotate(Tool.Strict, true);
 
 export const Queries = Tool.make("bus_queries", {
   description:

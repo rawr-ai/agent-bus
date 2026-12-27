@@ -53,7 +53,11 @@ export const busPage = (input: PageInput) => {
     damaged: input.damaged ?? damagedTotal,
     damagedTotal,
     exhausted,
-    complete: exhausted && damagedTotal === 0 && input.name !== "search",
+    complete:
+      exhausted &&
+      damagedTotal === 0 &&
+      input.name !== "search" &&
+      !(input.name === "history" && (input.args.issueRef || input.args.prRef)),
     ...(input.next === undefined ? {} : { next: input.next }),
     note: "Synthetic page.",
     ...input.extra,

@@ -1,5 +1,6 @@
 import { MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
 import { MIN_READ_RESULT_BYTES } from "@agent-bus/protocol/mailbox";
+import { supportsWorkReferences } from "@agent-bus/protocol/messages";
 import { MAX_WAKE_OBSERVATION_BYTES } from "@agent-bus/protocol/wake";
 import { Effect, ManagedRuntime } from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
@@ -14,6 +15,15 @@ import { wakePort } from "./wake.ts";
 
 const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+const compactMessageSchema = (name: string, output: unknown) => {
+  if (!object(output) || !object(output.properties)) return undefined;
+  const attention = name === "bus_attention";
+  const list = output.properties[attention ? "items" : "messages"];
+  if (!object(list) || !object(list.items)) return undefined;
+  if (!attention) return list.items;
+  return object(list.items.properties) ? list.items.properties.message : undefined;
+};
 
 const wakeCapability = (tool: {
   readonly name: string;
@@ -155,7 +165,7 @@ export const busPeer = async (options: {
     options.expectedBusVersion,
     options.diagnostics ?? ((line) => console.error(line))
   );
-  const exchange: Exchange = (name, args, signal) => {
+  const exchange: Exchange = (name, args, signal, requirement) => {
     let dispatched = false;
     let mismatch = false;
     let observed: unknown;
@@ -170,6 +180,12 @@ export const busPeer = async (options: {
           const listed = yield* client.listTools();
           const tool = listed.find((candidate) => candidate.name === name);
           if (!tool) return yield* Effect.fail(new Error("Bus tool unavailable."));
+          if (
+            (name === "bus_publish" && !supportsWorkReferences(tool.inputSchema, args)) ||
+            (requirement === "work-references" &&
+              !supportsWorkReferences(compactMessageSchema(name, tool.outputSchema), "result"))
+          )
+            return yield* Effect.fail(new Error("Bus work references unavailable."));
           // An older Bus ignores readId and peek and consumes the mail: refuse before sending.
           if ((name === "bus_ack" || "readId" in args || "peek" in args) && !keyedReads(listed))
             return yield* Effect.fail(new Error("Bus keyed reads unavailable."));

@@ -2,7 +2,7 @@ import { LedgerError } from "@agent-bus/protocol/errors";
 import { type Message, MessageJson } from "@agent-bus/protocol/messages";
 import { Effect, Schema } from "effect";
 import { storable } from "../../model/policy/entry-admission";
-import { messageIri } from "../../model/policy/entry-identity.ts";
+import { messageIri, workKeys } from "../../model/policy/entry-identity.ts";
 
 export const entryContext = {
   bus: "https://rawr.ai/ns/agent-bus#",
@@ -35,6 +35,7 @@ export const toNode = (message: Message, json: string) => ({
   "bus:to": [...message.to],
   "bus:body": message.body,
   "bus:json": json,
+  ...(message.issueRef || message.prRef ? { "bus:workKey": workKeys(message) } : {}),
   ...optional("bus:subject", message.subject),
   ...optional(
     "bus:replyTo",

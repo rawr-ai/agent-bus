@@ -20,7 +20,9 @@ type NativeName = Extract<
 export type Exchange = (
   name: NativeName | "bus_observe_wake" | "bus_check_wake_binding",
   args: Record<string, unknown>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  /** Require a compatible result before a consuming operation can be dispatched. */
+  requirement?: "work-references"
 ) => Promise<ExchangeResult>;
 
 export interface WakePort {

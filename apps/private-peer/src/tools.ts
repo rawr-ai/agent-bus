@@ -1,11 +1,13 @@
 import {
   BeforeDispatch,
   type Exchange,
+  type ExchangeResult,
   HOSTED_RESULT_BYTES,
   VersionMismatch,
 } from "@agent-bus/forwarding/contract";
 import { hiddenFields, prepareHostedCall } from "@agent-bus/hosted/client";
 import * as native from "@agent-bus/protocol/mcp";
+import { Predicate, Schema, Struct } from "effect";
 import { wire } from "./wire";
 export interface PeerActor {
   readonly session?: string | undefined;
@@ -36,12 +38,53 @@ const failure = (message: string) => ({
   content: [{ type: "text", text: message }],
 });
 
+const includeWorkRefs = Schema.optionalKey(
+  Schema.Boolean.annotate({
+    description: "Include issueRef and prRef when present. Omitted by default for older clients.",
+  })
+);
+
+// A cached hosted schema rejects new message keys even after a read has committed.
+// Project only the two new fields out of both channels, leaving receipt evidence intact.
+const legacyMessage = (message: unknown) => {
+  if (!Predicate.isObject(message)) throw new Error("Invalid message.");
+  return Struct.omit(message, ["issueRef", "prRef"]);
+};
+const legacyResult = (result: ExchangeResult): ExchangeResult => {
+  const data = result.structuredContent;
+  if (!data) throw new Error("Missing message result.");
+  const structuredContent = { ...data };
+  if (Array.isArray(data.messages)) {
+    structuredContent.messages = data.messages.map(legacyMessage);
+  } else if (Array.isArray(data.items)) {
+    structuredContent.items = data.items.map((item: unknown) => {
+      if (!Predicate.isObject(item)) throw new Error("Invalid attention item.");
+      return { ...item, message: legacyMessage(item.message) };
+    });
+  } else throw new Error("Invalid message result.");
+  return {
+    ...result,
+    structuredContent,
+    content: [{ type: "text", text: JSON.stringify(structuredContent) }],
+  };
+};
+
 /** Ownership parameters are never accepted from a caller, even as excess input. */
 export const peerTools = (exchange: Exchange, cwd: string) =>
   specs.map((tool) => {
     const hidden = hiddenFields(tool.name);
-    const parameters = wire(tool.parametersSchema, hidden);
     const name = tool.name;
+    const compact =
+      name === "bus_read" ||
+      name === "bus_wait" ||
+      name === "bus_history" ||
+      name === "bus_attention";
+    const parameters = wire(
+      compact
+        ? Schema.Struct({ ...tool.parametersSchema.fields, includeWorkRefs })
+        : tool.parametersSchema,
+      hidden
+    );
     const description =
       name === "bus_join"
         ? "Join a chatgpt/ address for this conversation. Rejoin your own address deliberately to update topics, associations or note; a read does not need a rejoin. Another conversation's holding is refused. Without an accepted optional Events watch, read interactively or wait for an expected reply."
@@ -95,9 +138,12 @@ export const peerTools = (exchange: Exchange, cwd: string) =>
           );
         if (prepared.refusal === "address")
           return failure("Hosted joins and takeovers require a chatgpt/ address.");
-        const { args } = prepared;
+        const { includeWorkRefs: requested, ...args } = prepared.args;
         try {
-          return await exchange(name, args, context.signal);
+          if (compact && requested === true)
+            return await exchange(name, args, context.signal, "work-references");
+          const result = await exchange(name, args, context.signal);
+          return compact && !result.isError ? legacyResult(result) : result;
         } catch (error) {
           if (error instanceof VersionMismatch)
             return failure(

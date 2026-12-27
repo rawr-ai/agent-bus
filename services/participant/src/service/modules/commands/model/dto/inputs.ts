@@ -33,6 +33,8 @@ export const inputs = {
       body: Type.String(),
       subject: text,
       replyTo: text,
+      issueRef: text,
+      prRef: text,
       operation: text,
     },
     closed

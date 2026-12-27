@@ -38,6 +38,12 @@ A topic and an address can appear together in `to`; an address matching both rec
 
 A reply sets `replyTo` to the id of the message it answers. `replyTo` doesn't route: the reply goes only to whatever its own `to` names. It never inherits the original sender or recipients, including `*`. History returns that id so a reader can relate messages; the ledger also stores it as a link. The bus doesn't check that the id exists.
 
+### Links to external work
+
+A sender can attach one issue and one pull request using the [publish fields](interfaces.md#bus_publish). A link describes that message. Replies have their own references. A body mention, URL, reply target or recipient never adds a link. Work references affect neither audience nor activation. The sender must repeat the exact values, including any URL, for a retry or a confirmed pierce.
+
+The Bus stores only the sender's claim. The tracker owns status, hierarchy, access and relationships between issues and pull requests. A caller with tracker access can combine separate [history queries](interfaces.md#bus_run_query) at the same commit. Keep any work inferred from authorized tracker data separate from the links supplied by senders.
+
 ### Presence: joins and leaves
 
 The Bus service’s messaging module decides whether to send a message or change activity. Both operations claim the same address lock as membership changes. Publication checks the current sender even on a retry. Activity can return a recorded command’s receipt at its original commit after the holder changes. Publication and wake delivery share the rules for activity and mutes. A preview checks suppression at the preview head. Delivery checks standing at the end of the unread slice and resolves directory mutes at each message’s commit.
@@ -118,6 +124,8 @@ An empty result writes no acknowledgement. Repeating a recorded `readId` within 
 
 On Fluree, each initialized mailbox has one marker and one reference to its current receipt. Only the receipt holds the position: the commit `t` through which mail has been acknowledged, or the starting cut before the first read. A join that sets a starting position writes the presence, receipt and reference in one commit; an offline import can also establish a position. An acknowledgement records the run, subscription, data cut, range, ordered message-id digest and result size. The same commit replaces the reference, conditional on both the marker and the previous reference still having the assertions the reader observed. A takeover inherits that reference rather than copying a position.
 
+The stored v1 acknowledgement measures the original public fields, including origin and excluding later work references. The read budget covers the entire current batch, including references and origin, even when a client hides either. On replay the Bus verifies the old evidence, then checks the current byte requirement. A smaller budget cannot change the batch or advance the cursor.
+
 ### Checking a mailbox receipt
 
 Each position read follows the current reference at the pinned commit. A missing or inconsistent reference stops the read. A lookup by operation id also checks that the reference pointed to this receipt at the receipt's own commit. Neither the receipt nor its reference is mail. The installation that holds the address performs the read. The position survives a move to another installation.
@@ -168,7 +176,7 @@ The [message schema](../../packages/protocol/src/messages.ts) defines these entr
 - a time-ordered UUIDv7 `id` and an ISO `ts`;
 - `from`, `to` and `kind` (message or presence);
 - an optional `subject`, and a `body`;
-- an optional `replyTo`;
+- an optional `replyTo` and optional `issueRef` and `prRef` objects,
 - an `origin`: the machine, and the session's joined directory with its Git repo and branch, worked out when the entry is written;
 - for a presence entry, the presence described above.
 
@@ -176,14 +184,17 @@ Repo and branch are optional metadata for queries. Each `git` call gets 250 ms. 
 
 On macOS, an approval request can outlive Git. The writer allows one Git lookup at a time across the current user’s Documents folder, matched by normalized path without opening files. Concurrent writes there skip Git immediately. A command timeout or interruption during the lookup pauses further attempts there for 30 seconds, then 5 minutes, then one hour for each subsequent timeout. Only a new write after the pause can retry. A completed lookup in a repository resets the delay, including a detached checkout. This state lasts for the provider’s lifetime. Skipped lookups retain the host and joined directory and never borrow metadata from an earlier write. Other directories continue independently. See [diagnosing missing Git fields](../runbooks/operate.md#check-missing-git-fields).
 
-This is the internal representation used for persistence, ownership and delivery after a restart. `bus_read`, `bus_wait` and `bus_history` project the full message without origin. Saved queries that return message rows, including exact-id lookup, still expose the named origin fields when recorded. These projections expose only public fields, never `presence` or other extra internal objects on an ordinary message even if an old entry contains them. The projections do not rewrite stored entries or affect mailbox positions; [interfaces](interfaces.md#mcp-tools) owns the result contracts.
+This is the internal representation used for persistence, ownership and delivery after a restart. Native `bus_read`, `bus_wait` and `bus_history` project the full message without origin. [Hosted compact results](interfaces.md#mcp-tools) require an explicit request for work references. Saved queries that return message rows, including exact-id lookup, still expose the named origin fields when recorded. These projections expose only public fields, never `presence` or other extra internal objects on an ordinary message even if an old entry contains them. The projections do not rewrite stored entries or affect mailbox positions; [interfaces](interfaces.md#mcp-tools) owns the result contracts.
 
 In Fluree, each entry is a node `urn:agent-bus:message:<id>`, typed `bus:Message` or `bus:Presence` (`bus:` is `https://rawr.ai/ns/agent-bus#`). Its properties are:
 - `bus:id`, `bus:ts` (`xsd:dateTime`), `bus:from`, `bus:to` (one value per recipient), `bus:subject` and `bus:body`;
-- `bus:replyTo`, a link to the answered message's node;
+- `bus:replyTo`, a link to the answered message's node,
+- `bus:workKey`, one private JSON tuple of kind (`issue` or `pr`), namespace and ID per explicit reference, written with the message,
 - `bus:host`, `bus:cwd`, `bus:repo` and `bus:branch`;
 - for presence, `bus:runtime` and `bus:status`;
 - `bus:json`, the exact encoded entry, which is what the bus reads back. The rest of a presence (its owning session, topics, `takeover`, `rejoinOf`, `codexThreadId` and note) is only there.
+
+An exact work selector joins on each requested key on the same message before deduplication, ordering and paging. The reader compares the keys against the stored entry. A conflicting candidate counts as damage. An absent key can hide a valid entry, so a filtered page never claims complete coverage. When exhaustive proof matters, traverse unfiltered message history at that commit, require a complete result and compare the decoded references. Raw SPARQL cannot select `bus:workKey`.
 
 The ledger's config graph enables inline full-text scoring on `bus:body` and `bus:subject`. `bus_history` ranks stemmed matches (`deploy adapters` finds "Deploying the adapter"). A new ledger's text search finds nothing at first ([platforms: Fluree](../platforms/fluree.md#full-text-search)). Saved queries decode entries into rows of their own, so this stored representation is not their contract; raw `bus_query` reads its projected predicates but not `bus:json`, so stored session claims stay off every query surface ([interfaces](interfaces.md#bus_query)).
 
@@ -290,6 +301,7 @@ The machines share an ordered log with history and full-text search. An acknowle
 ## History
 
 Indexed in [frames](../frames/README.md).
+- [Linking work](../frames/work-references.md) covers lookup, acknowledgement compatibility and hosted reads.
 - [address-ownership](../frames/address-ownership.md): one session per address, the `session` argument, takeover by join id, and the misrouting that started it.
 - [simplification-pass](../frames/simplification-pass.md): Fluree as the only production store, owner-less presences ignored, origin repo and branch kept, and `bus_query` and two locks per address kept.
 - [nudge-hygiene](../frames/nudge-hygiene.md): runs of joins (`rejoinOf`), topics kept on a rejoin, and takeover as `bus_takeover`.

@@ -1,5 +1,51 @@
+import { MessageReferences } from "@agent-bus/history-contract/work";
 import { Schema } from "effect";
 import { Association, Runtime } from "./identity";
+
+export { MessageReferences, WorkReference } from "@agent-bus/history-contract/work";
+
+export const messageReferences = ({ issueRef, prRef }: MessageReferences) => ({
+  ...(issueRef === undefined ? {} : { issueRef }),
+  ...(prRef === undefined ? {} : { prRef }),
+});
+
+/** A send needs its supplied fields. An opt-in read needs the complete result contract. */
+export const supportsWorkReferences = (
+  schema: unknown,
+  request: Readonly<Record<string, unknown>> | "result"
+) => {
+  const object = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  const fields = object(schema) && schema.properties;
+  return (["issueRef", "prRef"] as const).every((key) => {
+    const ref = request === "result" ? undefined : request[key];
+    if (request !== "result" && ref === undefined) return true;
+    const members =
+      request === "result"
+        ? ["namespace", "id", "url"]
+        : object(ref)
+          ? Object.keys(ref)
+          : undefined;
+    const field = object(fields) && fields[key];
+    if (
+      !members ||
+      !object(field) ||
+      field.type !== "object" ||
+      !Array.isArray(field.required) ||
+      !field.required.includes("namespace") ||
+      !field.required.includes("id")
+    )
+      return false;
+    const props = field.properties;
+    return (
+      object(props) &&
+      members.every((name) => {
+        const member = props[name];
+        return object(member) && member.type === "string";
+      })
+    );
+  });
+};
 
 /** Where an entry was written from. `repo` and `branch` are optional metadata for queries. */
 export class Origin extends Schema.Class<Origin>("Origin")({
@@ -61,6 +107,7 @@ export class Message extends Schema.Class<Message>("Message")({
   replyTo: Schema.optionalKey(
     Schema.String.annotate({ description: "The id of the message it answers." })
   ),
+  ...MessageReferences.fields,
   origin: Schema.optionalKey(Origin),
   presence: Schema.optionalKey(Presence),
   /**

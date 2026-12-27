@@ -1,4 +1,5 @@
 import { canonicalHistoryCriteria, HistoryArgs } from "@agent-bus/history-contract";
+import { MessageReferences } from "@agent-bus/history-contract/work";
 import { Option, Schema } from "effect";
 import {
   INVESTIGATION_PAGE_SIZE,
@@ -46,6 +47,7 @@ const OriginSchema = Schema.Struct({
 });
 
 export const PublicMessageSchema = Schema.Struct({
+  ...MessageReferences.fields,
   id: Schema.String,
   ts: Schema.String,
   from: Schema.String,
@@ -176,12 +178,18 @@ export type ThreadObservation = typeof ThreadObservationSchema.Type;
  */
 const InvestigationCriteriaSchema = Schema.Struct({
   participants: HistoryArgs.fields.participants,
+  issueRef: HistoryArgs.fields.issueRef,
+  prRef: HistoryArgs.fields.prRef,
   fromTs: HistoryArgs.fields.fromTs,
   toTs: HistoryArgs.fields.toTs,
   kinds: Schema.Tuple([Schema.Literal("message")]),
   direction: Schema.Literal("forward"),
 });
 export type InvestigationCriteria = typeof InvestigationCriteriaSchema.Type;
+
+/** An exact work filter can exhaust the index without proving that every link was indexed. */
+export const hasWorkFilter = (criteria: InvestigationCriteria) =>
+  criteria.issueRef !== undefined || criteria.prRef !== undefined;
 
 /** One closed reference, taken from an agent's own `bus_run_query` result. */
 export const InvestigationReferenceSchema = Schema.Struct({

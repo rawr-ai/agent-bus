@@ -22,7 +22,8 @@ const browserRoot = "plugins/web/app/viewer/src/browser/";
 const dependency = (path: string) => path.split("/").includes("node_modules");
 const shared = (path: string) =>
   path.startsWith("packages/viewer-contract/src/") ||
-  path === "packages/history-contract/src/index.ts";
+  path === "packages/history-contract/src/index.ts" ||
+  path === "packages/history-contract/src/work.ts";
 for (const path of Object.keys(browser.metafile.inputs)) {
   const workbench = /(?:^|\/)(?:stories|\.storybook|test|tests)\/|@storybook|stagehand/.test(path);
   if (!workbench && (dependency(path) || path.startsWith(browserRoot) || shared(path))) continue;

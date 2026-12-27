@@ -26,7 +26,7 @@ import { READABLE_PREDICATES, runSparql } from "../services/bus/src/service/mode
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { boundary, chunked, padded, stallBeforeHeaders, stallMidBody } from "./fluree-boundary.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
-import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
+import { flureeBin, flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
 import { verifyServeHistory } from "./installation-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
@@ -382,6 +382,157 @@ describe("entries", () => {
       direction: "forward",
       limit: 50,
     });
+  });
+
+  test("work history selects explicit references before paging, at one indexed commit across reopen", async () => {
+    if (!flureeBin) throw new Error("Missing Fluree executable.");
+    const server = await startFileFlureeServer(flureeBin);
+    disposers.push(server.stop);
+    const config = server.freshLedger("work-history");
+    const bus = await startBus(flureeStore(config));
+    const sender = { address: "codex/work", session: "sender-work" };
+    const recipient = { address: "codex/b", session: "reader-work" };
+    await bus.ok("bus_join", { ...sender, runtime: "claude", cwd: "/tmp" });
+    await bus.ok("bus_join", { ...recipient, runtime: "claude", cwd: "/tmp" });
+    const issueRef = { namespace: "linear/tenant", id: "CASE-71" };
+    const prRef = { namespace: "github/github.com/org/repo", id: "286" };
+    const before = await indexCut(config);
+    expect((await bus.call("bus_history", { issueRef })).isError).toBe(true);
+    expect(
+      (
+        await bus.call("bus_publish", {
+          from: sender.address,
+          session: sender.session,
+          to: ["#review"],
+          body: "must not be sent without the requested fields",
+          issueRef: { ...issueRef, extra: "unsupported" },
+        })
+      ).isError
+    ).toBe(true);
+    expect(await indexCut(config)).toBe(before);
+    const publish = async (fields: Json) =>
+      (
+        await bus.ok("bus_publish", {
+          from: sender.address,
+          session: sender.session,
+          to: ["#review", "codex/b"],
+          body: "CASE-71 and #286 in prose",
+          ...fields,
+        })
+      ).id as string;
+    const unrelated = await publish({});
+    // An ignored selector can broaden a query or consume the very mail it meant to exclude.
+    const afterPlain = await indexCut(config);
+    for (const [name, input] of [
+      ["bus_run_query", { name: "history", prRef }],
+      ["bus_attention", { ...recipient, issueRef }],
+      ["bus_read", { ...recipient, issueRef }],
+      ["bus_wait", { ...recipient, prRef, timeoutSeconds: 0 }],
+    ] as const)
+      expect((await bus.call(name, input)).isError).toBe(true);
+    expect(await indexCut(config)).toBe(afterPlain);
+    expect(ids((await bus.ok("bus_read", { ...recipient, peek: true })).messages)).toEqual([
+      unrelated,
+    ]);
+    const issue = await publish({ issueRef });
+    const url = "https://example.org/CASE-71";
+    await publish({ issueRef: { ...issueRef, namespace: "linear/other" } });
+    const pr = await publish({ prRef });
+    await publish({ prRef: issueRef });
+    const both = await publish({ issueRef: { ...issueRef, url }, prRef, replyTo: issue });
+    await publish({ prRef: { ...prRef, namespace: "github/github.com/org/other" } });
+    const t = await indexCut(config);
+    const args = { issueRef, limit: 1 };
+    const first = await bus.run("history", args, { t });
+    expect(first.rows).toMatchObject([{ id: issue, issueRef }]);
+    expect(first.next).toBeString();
+    expect(first.args.issueRef).toEqual(issueRef);
+    expect(
+      await bus.refused("bus_run_query", {
+        name: "history",
+        args: { prRef: issueRef, limit: 1 },
+        cursor: first.next,
+      })
+    ).toContain("different args");
+    expect(
+      await bus.refused("bus_run_query", {
+        name: "history",
+        args: { issueRef: { ...issueRef, url } },
+      })
+    ).toContain("Invalid args");
+    const later = await publish({ issueRef });
+    expect(await indexCut(config)).toBeGreaterThan(t);
+    await server.restart(flureeBin);
+    const next = await bus.run("history", args, { cursor: first.next });
+    expect(next).toMatchObject({
+      t,
+      exhausted: true,
+      complete: false,
+      damagedTotal: 0,
+      rows: [{ id: both, issueRef: { ...issueRef, url }, prRef }],
+    });
+    expect(ids((await bus.run("history", { issueRef })).rows)).toEqual([issue, both, later]);
+    const baseline = await bus.run("history", {}, { t });
+    expect(baseline.complete).toBe(true);
+    for (const [criteria, expected] of [
+      [{ issueRef }, [issue, both]],
+      [{ prRef }, [pr, both]],
+      [{ issueRef, prRef }, [both]],
+      [{ issueRef: { ...issueRef, id: "case-71" } }, []],
+    ] as const) {
+      const decoded = (baseline.rows as Json[]).filter((row) =>
+        Object.entries(criteria).every(
+          ([key, ref]) => row[key]?.namespace === ref.namespace && row[key]?.id === ref.id
+        )
+      );
+      expect(ids(decoded)).toEqual([...expected]);
+      for (const direction of ["forward", "backward"]) {
+        const pages = await bus.all(
+          "history",
+          {
+            ...criteria,
+            participants: ["#review", "codex/b"],
+            direction,
+            limit: 1,
+          },
+          { t }
+        );
+        expect(pages).toHaveLength(Math.max(1, expected.length));
+        expect(rowsOf(pages)).toEqual(direction === "forward" ? decoded : [...decoded].reverse());
+        expect(pages.at(-1)).toMatchObject({
+          exhausted: true,
+          complete: false,
+          damagedTotal: 0,
+          t,
+        });
+      }
+    }
+    const linked = { id: both, issueRef: { ...issueRef, url }, prRef };
+    expect((await bus.run("messages", { ids: [both] })).rows).toMatchObject([linked]);
+    expect((await bus.run("thread", { id: issue })).rows).toMatchObject([{ id: issue }, linked]);
+    expect((await bus.ok("bus_history")).messages).toContainEqual(expect.objectContaining(linked));
+  }, 20_000);
+
+  test("work history checks each projected match and cannot certify an omitted key", async () => {
+    const config = await freshLedger("work-damage");
+    const bus = await startBus(flureeStore(config));
+    const issueRef = { namespace: "linear/team", id: "1" };
+    const base = () => message({ from: "codex/a", to: ["codex/b"], body: "text" });
+    const missing = base();
+    const conflict = base();
+    await insertRaw(config, toNode(missing, encodeJson(new Message({ ...missing, issueRef }))));
+    await insertRaw(config, toNode(new Message({ ...conflict, issueRef }), encodeJson(conflict)));
+    const page = await bus.run("history", { issueRef });
+    expect(page).toMatchObject({
+      rows: [],
+      damaged: 1,
+      damagedTotal: 1,
+      exhausted: true,
+      complete: false,
+      damage: "checked",
+    });
+    expect(page.note).toContain("missing graph key");
+    expect((await bus.run("messages", { ids: [missing.id] })).rows).toMatchObject([{ issueRef }]);
   });
 
   test("history and counts order window bounds as instants, however many fractional digits they spell", async () => {
@@ -1814,6 +1965,8 @@ describe("raw SPARQL", () => {
         subject: "s",
         body: "b",
         replyTo: "r",
+        issueRef: { namespace: "linear/workspace", id: "issue" },
+        prRef: { namespace: "github/github.com/org/repo", id: "12" },
         origin,
       }),
       new Message({
@@ -1840,7 +1993,7 @@ describe("raw SPARQL", () => {
         key === "@type" ? ["rdf:type"] : key.startsWith("bus:") ? [key] : []
       )
     );
-    const excluded = ["bus:json"];
+    const excluded = ["bus:json", "bus:workKey"];
     const unlisted = [...new Set(written)].filter(
       (predicate) => !READABLE_PREDICATES.includes(predicate) && !excluded.includes(predicate)
     );
