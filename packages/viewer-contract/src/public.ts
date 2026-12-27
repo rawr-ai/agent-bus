@@ -251,8 +251,7 @@ const decodeReference = Schema.decodeUnknownOption(InvestigationReferenceSchema)
 const decodeHistoryArgs = Schema.decodeUnknownOption(HistoryArgs);
 
 export type ReferenceCheck =
-  | { readonly reference: InvestigationReference }
-  | { readonly refused: "unsupported" | "invalid" };
+  { readonly reference: InvestigationReference } | { readonly refused: "unsupported" | "invalid" };
 
 /**
  * A pinned reference, accepted only in the bus's own echoed form: criteria the shared

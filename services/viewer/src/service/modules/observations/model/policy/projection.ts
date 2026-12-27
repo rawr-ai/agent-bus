@@ -428,8 +428,7 @@ export const projectThread = (
   });
 
 export type InvestigationPageCheck =
-  | { readonly page: InvestigationPage }
-  | { readonly mismatch: IdentityField };
+  { readonly page: InvestigationPage } | { readonly mismatch: IdentityField };
 
 /**
  * One raw `history` page read for `reference`, checked against it field by field. A field

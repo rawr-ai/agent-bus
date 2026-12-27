@@ -6,8 +6,7 @@ export const RELEASE_SECONDS = 5;
 
 /** Can Codex resume unattended without changing permissions or waiting for input? */
 export type ResumeCompatibility =
-  | { readonly compatible: true }
-  | { readonly compatible: false; readonly reason: string };
+  { readonly compatible: true } | { readonly compatible: false; readonly reason: string };
 
 /** The lookup runs with the queue open. Inspect after closing it and releasing the address lock. */
 export interface Rollout {

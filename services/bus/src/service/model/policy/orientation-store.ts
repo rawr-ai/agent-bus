@@ -7,8 +7,7 @@ import type { BulletinRecord, DirectoryRecord } from "./orientation-records";
 
 /** Server-selected namespaces: callers cannot name an arbitrary ledger subject. */
 export type DesignationScope =
-  | BulletinScope
-  | { readonly kind: "directory"; readonly directory: string };
+  BulletinScope | { readonly kind: "directory"; readonly directory: string };
 
 export const scopeIri = (scope: DesignationScope): string => {
   switch (scope.kind) {

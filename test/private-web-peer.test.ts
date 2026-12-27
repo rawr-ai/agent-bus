@@ -1317,6 +1317,20 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
         const [a, b] = [`chatgpt/catalogue-${profile}-a`, `chatgpt/catalogue-${profile}-b`];
         await ok("bus_join", { address: a, topics: [`catalogue-${profile}`] }, "a");
         await ok("bus_join", { address: b }, "b");
+        if (first.client) {
+          for (const name of ["bus_prepare_watch", "bus_observe_wake"]) {
+            await expect(
+              first.client.callTool({
+                name,
+                arguments:
+                  name === "bus_prepare_watch"
+                    ? { address: a }
+                    : { address: a, session: "catalogue-a" },
+                _meta: { "openai/session": `catalogue-${profile}-a` },
+              })
+            ).rejects.toMatchObject({ code: -32602, message: `Tool '${name}' not found` });
+          }
+        }
         const sent = await ok("bus_publish", { from: b, to: [a], body: "one" }, "b");
         await ok("bus_publish", { from: a, to: [`#catalogue-${profile}`], body: "two" }, "a");
         expect(await ok("bus_read", { address: a }, "a")).toMatchObject({

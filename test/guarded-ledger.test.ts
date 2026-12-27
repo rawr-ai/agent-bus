@@ -129,13 +129,7 @@ const history = (
   });
 
 type Fault =
-  | "lost"
-  | "regressed"
-  | "status"
-  | "malformed"
-  | "broken-body"
-  | "before-headers"
-  | "mid-body";
+  "lost" | "regressed" | "status" | "malformed" | "broken-body" | "before-headers" | "mid-body";
 
 /** A one-shot fault at the update boundary; all reads still use the real server. */
 const updateBoundary = (upstream: string) => {

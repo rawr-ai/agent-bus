@@ -374,9 +374,7 @@ const DirectorArgs = Schema.Struct({
 export type Key = readonly [t: number, id: string];
 
 export type Position =
-  | { readonly after: Key }
-  | { readonly before: Key }
-  | { readonly offset: number };
+  { readonly after: Key } | { readonly before: Key } | { readonly offset: number };
 
 type Item<Row> =
   | {

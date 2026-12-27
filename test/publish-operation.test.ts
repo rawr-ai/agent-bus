@@ -44,8 +44,7 @@ interface Failure {
   readonly message?: string;
 }
 type Outcome<A> =
-  | { readonly ok: true; readonly value: A }
-  | { readonly ok: false; readonly error: Failure };
+  { readonly ok: true; readonly value: A } | { readonly ok: false; readonly error: Failure };
 
 /** What a test changes about the next Ledger calls of one serve. */
 interface Seams {
