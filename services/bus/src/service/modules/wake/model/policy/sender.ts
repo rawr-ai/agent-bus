@@ -1,0 +1,407 @@
+import type { InstallationFiles } from "@agent-bus/installation-files/contract";
+import type {
+  CodexError,
+  HomeAdmission,
+  ReservedQueue,
+  SenderStorage,
+} from "@agent-bus/native/contract";
+import { Effect, Exit, Schema, Scope, Semaphore } from "effect";
+import { formatNudge, nudgeHead } from "./codex";
+import {
+  conflict,
+  inputDigest,
+  inventory,
+  matchesAdd,
+  restoreSubmissions,
+  type SenderFact,
+  type Submission,
+  seal,
+  validToken,
+} from "./inventory";
+import {
+  type Attempt,
+  type HomeObservation,
+  history,
+  homeId,
+  RecoveryRefused,
+  retireHome,
+  validAttempt,
+} from "./recovery";
+import { NUDGE_TIMEOUT } from "./timing";
+
+type Files = Pick<InstallationFiles, "identity" | "readHome" | "publishHome">;
+export type Enrollment = Omit<Attempt, "attemptId"> & {
+  readonly installation: string;
+  readonly ownerId: string;
+};
+
+export type SenderAuthority = Enrollment & {
+  /** Never reuse this revision after a change to the connection or its attached children. */
+  readonly revision: number;
+  readonly priorWorkSettled: boolean;
+} & ({ readonly intent: "serve" } | { readonly intent: "close"; readonly attemptId: string });
+
+/** Provided locally by the original owner. The control request cannot supply evidence. */
+export interface SenderPeer {
+  readonly admission: HomeAdmission;
+  readonly current: () => SenderAuthority | undefined;
+  readonly openQueue: Effect.Effect<ReservedQueue, CodexError, Scope.Scope>;
+  /** A separate read path remains available after closure. Inspect the requested submissions.
+   * Report all retained routes, including implicit children, even without recorded adds. */
+  readonly inspect: (
+    sent: ReadonlyArray<{
+      operationId: string;
+      threadId: string;
+      clientUserMessageId: string;
+    }>
+  ) => Effect.Effect<
+    {
+      readonly complete: boolean;
+      readonly unprovenRoutes: number | null;
+      readonly observations: ReadonlyArray<SenderFact>;
+    },
+    CodexError
+  >;
+}
+
+const refuse = () => new RecoveryRefused();
+const validHome = Schema.is(homeId);
+const enrollmentKey = (owner: Enrollment) =>
+  JSON.stringify([owner.installation, owner.instanceId, owner.oldGenerationId, owner.ownerId]);
+
+function validate(files: Files, owner: Enrollment) {
+  return Effect.gen(function* () {
+    if (
+      !validHome(owner.instanceId) ||
+      !validHome(owner.oldGenerationId) ||
+      typeof owner.ownerId !== "string" ||
+      !/^[a-f0-9]{64}$/.test(owner.ownerId) ||
+      !owner.installation ||
+      (yield* files.identity) !== owner.installation
+    )
+      return yield* refuse();
+    const receipts = yield* history(
+      files,
+      owner.installation,
+      owner.instanceId,
+      owner.oldGenerationId
+    );
+    if (receipts.length > 1) return yield* refuse();
+    return receipts[0]?.attemptId;
+  }).pipe(Effect.mapError(refuse));
+}
+
+/** Separate from startup. Only a trusted first enrollment may create the journal. */
+export function enrollSender(files: Files, storage: SenderStorage, owner: Enrollment) {
+  const original = { ...owner };
+  return Effect.gen(function* () {
+    if (yield* validate(files, original)) return yield* refuse();
+    yield* storage.provision(enrollmentKey(original));
+  }).pipe(Effect.mapError(refuse));
+}
+
+export type SendNudge = {
+  readonly operationId: string;
+  readonly threadId: string;
+  readonly address: string;
+};
+export type SenderRequest = Attempt & { readonly action: "close" | "status" };
+export type SenderReply = Attempt &
+  (
+    | { readonly phase: "closed"; readonly current?: true }
+    | {
+        readonly phase: "drained";
+        readonly current: true;
+        readonly inventory: NonNullable<HomeObservation["inventory"]>;
+      }
+  );
+
+/** One lease for the whole original generation. The installed single-home writer does
+ * not construct this sender. No operation here can open a replacement or retry an add. */
+export function openSender(
+  files: Files,
+  storage: SenderStorage,
+  enrollment: Enrollment,
+  connect: Effect.Effect<SenderPeer, CodexError, Scope.Scope>
+) {
+  const owner = { ...enrollment };
+  const key = enrollmentKey(owner);
+  const acquire = Effect.gen(function* () {
+    const journal = yield* storage.claim(key);
+    const receipt = yield* validate(files, owner);
+    const loaded = restoreSubmissions(yield* journal.read);
+    if (!loaded || (receipt && receipt !== loaded.closeId)) return yield* refuse();
+    let { rows, closeId, conflicted } = loaded;
+    // Finalizers run in reverse order. End the provider's own loads before
+    // awaiting all helpers, and release the exclusive journal last.
+    let drain: Effect.Effect<unknown> = Effect.void;
+    yield* Effect.addFinalizer(() => drain);
+    const peer = yield* connect;
+    const gate = peer.admission;
+    const serial = Semaphore.makeUnsafe(1);
+    let stopped = false;
+    yield* Effect.addFinalizer(() =>
+      Effect.gen(function* () {
+        stopped = true;
+        yield* gate.close;
+        // Do not release the journal while a command can still commit evidence.
+        yield* serial.withPermit(Effect.void);
+      })
+    );
+    drain = gate.drained;
+    if (closeId || conflicted) yield* gate.close;
+    const current = () => {
+      if (stopped || !journal.owned()) return;
+      const view = peer.current();
+      if (
+        !view ||
+        enrollmentKey(view) !== key ||
+        !Number.isSafeInteger(view.revision) ||
+        view.revision < 0
+      )
+        return;
+      return { ...view };
+    };
+    const still = (before: SenderAuthority) => {
+      const after = current();
+      return (
+        after &&
+        after.revision === before.revision &&
+        after.intent === before.intent &&
+        after.priorWorkSettled === before.priorWorkSettled &&
+        (after.intent === "serve" ||
+          (before.intent === "close" && after.attemptId === before.attemptId))
+      );
+    };
+    if (!current()) return yield* refuse();
+
+    const commit = (changes: ReadonlyMap<string, string>, update?: () => void) =>
+      Effect.uninterruptible(
+        journal.commit(changes).pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              stopped = true;
+            })
+          ),
+          Effect.mapError(refuse),
+          Effect.andThen(update ? Effect.sync(update) : Effect.void)
+        )
+      );
+
+    const contradict = commit(new Map([[conflict, "1"]]), () => {
+      conflicted = true;
+    }).pipe(Effect.andThen(gate.close), Effect.andThen(Effect.fail(refuse())));
+
+    const refresh = (view: SenderAuthority, target?: string) =>
+      Effect.gen(function* () {
+        // An observed conflict fences all sends but must not prevent closing the original.
+        if (conflicted) return null;
+        const snapshot = yield* peer
+          .inspect(
+            Array.from(rows, ([operationId, row]) => ({
+              operationId,
+              threadId: row.threadId,
+              clientUserMessageId: row.clientUserMessageId,
+            })).filter((item) => target === undefined || item.threadId === target)
+          )
+          .pipe(Effect.timeout(NUDGE_TIMEOUT), Effect.mapError(refuse));
+        if (!still(view) || snapshot.complete !== true) return yield* refuse();
+        const observed = inventory(rows, snapshot.observations, snapshot.unprovenRoutes);
+        if (observed === "retry") return yield* refuse();
+        if (observed === "conflict") return yield* contradict;
+        if (observed.changes.size)
+          yield* commit(observed.changes, () => {
+            rows = observed.rows;
+          });
+        if (!still(view)) return yield* refuse();
+        return observed.counts;
+      });
+
+    const send = ({ operationId, threadId, address }: SendNudge) =>
+      serial.withPermit(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const view = current();
+            if (
+              !view ||
+              view.intent !== "serve" ||
+              view.priorWorkSettled !== true ||
+              conflicted ||
+              closeId ||
+              gate.isClosed() ||
+              typeof address !== "string" ||
+              address.trim() === "" ||
+              !validToken(operationId) ||
+              !validToken(threadId)
+            )
+              return yield* refuse();
+            const text = formatNudge(address);
+            const input = inputDigest(text);
+            const old = rows.get(operationId);
+            if (old) {
+              if (old.threadId !== threadId || old.input !== input) return yield* refuse();
+              return old.queueId === null ? ("uncertain" as const) : ("accepted" as const);
+            }
+            const outstanding = () =>
+              [...rows.values()].some(
+                (row) =>
+                  row.threadId === threadId && (row.queueId === null || !row.execution?.completed)
+              );
+            if (outstanding()) {
+              yield* refresh(view, threadId);
+              if (outstanding()) return yield* refuse();
+            }
+            const queue = yield* peer.openQueue;
+            if (
+              (yield* queue.list(threadId)).some((item) => item.text.startsWith(nudgeHead(address)))
+            )
+              return yield* refuse();
+            if ((yield* validate(files, owner)) || !still(view) || closeId || gate.isClosed())
+              return yield* refuse();
+            const clientUserMessageId = Bun.randomUUIDv7();
+            const reserved: Submission = {
+              threadId,
+              clientUserMessageId,
+              input,
+              queueId: null,
+              execution: null,
+            };
+            const record = (row: Submission) =>
+              commit(new Map([[operationId, JSON.stringify(row)]]), () => {
+                rows.set(operationId, row);
+              });
+            yield* record(reserved);
+            let spent = false;
+            let active = true;
+            const added = yield* Effect.result(
+              queue
+                .addReserved(threadId, text, {
+                  clientUserMessageId,
+                  admit: () => {
+                    if (!active || spent || closeId || gate.isClosed() || !still(view))
+                      return false;
+                    spent = true;
+                    return true;
+                  },
+                })
+                .pipe(
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      active = false;
+                    })
+                  )
+                )
+            );
+            // Closing changes authority to make new writes. It does not invalidate an
+            // exact receipt from the original connection for a write already issued.
+            if (
+              added._tag === "Failure" ||
+              !spent ||
+              !current() ||
+              !matchesAdd(reserved, added.success)
+            )
+              return "uncertain" as const;
+            if ([...rows.values()].some((row) => row.queueId === added.success.id))
+              return yield* contradict;
+            yield* record({ ...reserved, queueId: added.success.id });
+            return "accepted" as const;
+          }).pipe(
+            Effect.timeoutOrElse({
+              duration: NUDGE_TIMEOUT,
+              orElse: () => {
+                const row = rows.get(operationId);
+                if (
+                  !row ||
+                  row.threadId !== threadId ||
+                  row.input !== inputDigest(formatNudge(address))
+                )
+                  return Effect.fail(refuse());
+                return Effect.succeed(
+                  row.queueId === null ? ("uncertain" as const) : ("accepted" as const)
+                );
+              },
+            }),
+            Effect.mapError(refuse)
+          )
+        )
+      );
+
+    const manage = (command: SenderRequest): Effect.Effect<SenderReply, RecoveryRefused> => {
+      const request = { ...command };
+      return Effect.gen(function* () {
+        const view = current();
+        if (
+          !view ||
+          view.intent !== "close" ||
+          !validAttempt(request) ||
+          request.instanceId !== owner.instanceId ||
+          request.oldGenerationId !== owner.oldGenerationId ||
+          request.attemptId !== view.attemptId ||
+          "replacementGenerationId" in request ||
+          (closeId !== undefined && closeId !== request.attemptId) ||
+          (request.action !== "close" && request.action !== "status")
+        )
+          return yield* refuse();
+        if (request.action === "close") {
+          // Persist the fence before waiting for a possibly interrupted send.
+          // Only this close can finish publishing its receipt after a crash.
+          yield* Effect.uninterruptible(
+            Effect.gen(function* () {
+              if (!still(view) || (closeId && closeId !== request.attemptId))
+                return yield* refuse();
+              if (!closeId) {
+                closeId = request.attemptId;
+                yield* commit(new Map([[seal, closeId]])).pipe(Effect.ensuring(gate.close));
+              } else {
+                yield* gate.close;
+              }
+            })
+          );
+        }
+        if (!gate.isClosed() || !closeId) return yield* refuse();
+        return yield* serial.withPermit(
+          Effect.gen(function* () {
+            if (
+              request.action === "status" &&
+              (yield* validate(files, owner)) !== request.attemptId
+            )
+              return yield* refuse();
+            if (!still(view)) return yield* refuse();
+            const decide = yield* retireHome(files, { ...owner, admission: gate }, (use) =>
+              Effect.gen(function* () {
+                const counts =
+                  request.action === "status" && gate.isDrained() && view.priorWorkSettled === true
+                    ? yield* refresh(view)
+                    : null;
+                if (!still(view)) return yield* refuse();
+                return yield* use({ ...view, inventory: counts });
+              })
+            );
+            const response = yield* decide(request);
+            if (!still(view)) return yield* refuse();
+            if (response.phase === "drained") return response;
+            if (response.phase !== "closed" || ("current" in response && !response.current))
+              return yield* refuse();
+            const { instanceId, oldGenerationId, attemptId } = request;
+            return {
+              instanceId,
+              oldGenerationId,
+              attemptId,
+              phase: "closed",
+              ...(request.action === "status" && { current: true as const }),
+            } as const;
+          })
+        );
+      });
+    };
+    return { send, manage };
+  }).pipe(Effect.mapError(refuse));
+
+  return Effect.gen(function* () {
+    const scope = yield* Scope.fork(yield* Scope.Scope, "sequential");
+    return yield* acquire.pipe(
+      Scope.provide(scope),
+      Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause)))
+    );
+  });
+}

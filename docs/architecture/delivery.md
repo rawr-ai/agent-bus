@@ -338,7 +338,13 @@ The optional private hosted [Events program](interfaces.md#hosted-events) consum
 
     The private recovery policy stores immutable close, bind and release receipts in installation files. Each names one installation, instance, retiring generation and attempt. Bind and release also name the replacement. An exact retry returns the original decision. Status checks the current hold and any successor before marking a receipt current. A local successor overrides stale release evidence. Missing authority or partial history keeps the home closed.
 
+    The internal managed sender supports only close and status. Its exclusive journal belongs to one installation, instance, generation and original owner. It saves the close ID before waiting for in-flight work. If the writer dies before publishing the close receipt, the same close can finish it. Restart never creates a missing journal or reopens a closed sender.
+
+    Before dispatch, the sender records the operation, thread, exact input digest and client ID. The native connection checks admission at the write. A repeated operation reports the recorded outcome. While an add or its execution remains uncertain, another operation cannot post to that thread. An exact receipt can arrive during close. A matching [queue row](../platforms/codex.md#the-shared-queue) can also recover a lost queue ID. A running or completed turn alone cannot.
+
     Drain requires fresh evidence after local cleanup. Pending inputs, uncertain adds, running work, uncertain execution and unverified routes are checked again before bind and release. Any unknown or nonzero count prevents the transition. The installed single-home writer has no managed control connection. These internal decisions cannot enable a route or authorize an account switch.
+
+    A managed status marked `drained` reports these five counts for the original sender. Even an idle sender needs current evidence about attached children. A change of connection or roster invalidates the observation. A conflict prevents further sends and leaves all five counts unknown, while the original owner can still close. The instance manager checks other holders and controls each placement separately.
 
 15. **One hook waits per Claude session.** A newer `bus_wake` call from the same session ends the older one, and a hook whose session has gone stops.
 16. **Compaction recovers knowledge, not ownership.** The compact ownership lookup/helper is read-only. It supplies fixed context only after one complete exact-session/runtime observation, without joining or reading mail. Session holdings do not assign every inbox to the current agent's role. Later ownership refusals remain authoritative; unavailable, malformed, timed-out or oversized recovery emits nothing.
@@ -417,6 +423,7 @@ A loaded listing describes one daemon at one instant. A thread can change state 
 
 | Limit | Status |
 | --- | --- |
+| **An unresolved managed add can block retirement indefinitely.** Once a queue row disappears, an empty queue and a completed turn cannot establish the missing receipt. Neither a timer nor a fresh placement ID authorizes a resend. | Internal managed sender only. No automatic recovery from conflicting evidence. |
 | **The empty-turn bound is per address, not per thread.** A thread that holds two addresses can have two nudges waiting, and so an empty turn if it reads both inboxes in the first one's turn | Known limit |
 | **Cleanup can race a writer taking the nudge.** If the nudge runs after a read inside another turn, it can still run empty. The cleanup response is not evidence of the turn | Known limit |
 | **Only a nudge this `serve` added in the current run of joins is removed.** One found waiting (an add whose answer timed out, one from an earlier run, or one from before a `serve` restart) covers the mail but runs once, empty, after a mid-turn read | Known limit |

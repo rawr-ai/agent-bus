@@ -55,6 +55,34 @@ export interface Queued {
   readonly text: string;
 }
 
+/** A managed sender reserves this identity before the first possible queue write. */
+export interface ReservedAdd {
+  readonly clientUserMessageId: string;
+  /** Check the original connection and spend the reservation at the synchronous write boundary. */
+  readonly admit: () => boolean;
+}
+
+/** Managed callers cannot accidentally use an ordinary, unguarded queue adapter. */
+export interface ReservedQueue extends Pick<Queue, "list"> {
+  readonly addReserved: (
+    threadId: string,
+    text: string,
+    reservation: ReservedAdd
+  ) => Effect.Effect<Queued, CodexError>;
+}
+
+/** One exclusive native writer. The wake service owns the meaning of the records. */
+export interface SenderJournal {
+  readonly owned: () => boolean;
+  readonly read: Effect.Effect<ReadonlyArray<{ key: string; value: string }>, CodexError>;
+  readonly commit: (changes: ReadonlyMap<string, string>) => Effect.Effect<void, CodexError>;
+}
+
+export interface SenderStorage {
+  readonly provision: (enrollment: string) => Effect.Effect<void, CodexError>;
+  readonly claim: (enrollment: string) => Effect.Effect<SenderJournal, CodexError, Scope.Scope>;
+}
+
 /** A thread's queue: whichever app-server has the thread loaded runs its items as turns, in order. */
 export interface Queue {
   /** Each item waiting in the thread's queue. */
