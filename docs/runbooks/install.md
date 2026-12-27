@@ -247,26 +247,53 @@ BUS_PLUGIN_ROOT="$MARKETPLACE_ROOT/plugin"
 
 The release marketplace root must be a real directory, not a symlink; only its `plugin` link moves. Inspect each client's marketplace list first. If `agent-bus` already names this root, leave it registered and use the steady-state update below. If it names a foreign or uncertain source, stop. *Unverified as this exact shell procedure; source and release registration/refresh mechanisms have been exercised in the disposable client rehearsal and paired activation.*
 
-For the **first owned source → release migration**, or its source rollback, preserve the existing client configuration and ownership record, then remove only this plugin/marketplace before adding the selected root using the client-specific sections below:
+### Switch an owned standalone marketplace
+
+Use this procedure only for the first switch from source to release or its source rollback. Keep the current client configuration and ownership record. Skip removal for first installs, routine updates and managed `rawr-hq` installations. On rollback use the recorded primary root directly. Keep the release link pointed at a versioned plugin.
+
+**Claude Code.** In the intended client home and project, inspect the old directory source and installed plugins, including disabled entries. *Rehearsed 2026-12-27* in disposable homes.
 
 ```sh
-claude plugin uninstall agent-bus@agent-bus --scope user --keep-data
-claude plugin marketplace remove agent-bus
-"$CODEX_BIN" plugin remove agent-bus@agent-bus --json
-"$CODEX_BIN" plugin marketplace remove agent-bus --json
+claude plugin marketplace list --json
+claude plugin list --json
 ```
 
-Set `CODEX_BIN` to the native executable checked in [the Codex section](#install-the-codex-skill-plugin) first; use the intended client homes consistently. Expected: only the owned `agent-bus` registration is removed, Claude persistent plugin data is retained, then both clients install from `MARKETPLACE_ROOT`. Do not run removal for a first install or routine release update. On source rollback select the recorded primary root itself; do not point the release link at the unversioned source plugin. *Unverified as this exact manual migration; native command flags checked read-only 2026-11-11. The rehearsal exercised native remove-and-add in disposable client homes.*
+Check `extraKnownMarketplaces` in the user settings and each relevant project's `.claude/settings.json` and `.claude/settings.local.json`. A single marketplace listing can represent several declarations. Stop if the old directory has another owner, any scope is uncertain or another plugin uses it.
+
+- If only the user declaration remains and no plugin uses it, skip the uninstall.
+- If the only install is `agent-bus@agent-bus` in user scope, preserve its data directory and verify removal as follows. [The data flag does not cover saved options or secrets](../platforms/claude-code.md#plugins).
+
+```sh
+claude plugin uninstall agent-bus@agent-bus --scope user --keep-data &&
+  claude plugin list --json
+```
+
+**Stop on any failure or remaining install from this source.** Remove only the user declaration. Verify the old marketplace is gone and the plugin data directory and unrelated plugins are unchanged.
+
+```sh
+claude plugin marketplace remove agent-bus --scope user &&
+  claude plugin marketplace list --json &&
+  claude plugin list --json
+```
+
+**Codex.** Set `CODEX_BIN` to the native executable checked in [the Codex section](#install-the-codex-skill-plugin). In the intended home remove only the verified standalone registration.
+
+```sh
+"$CODEX_BIN" plugin remove agent-bus@agent-bus --json &&
+  "$CODEX_BIN" plugin marketplace remove agent-bus --json
+```
+
+After successful removal, install from `MARKETPLACE_ROOT` and check the selected directory and plugin in each client as described below. *Unverified* as an end-to-end manual switch. Native remove and add were rehearsed in disposable clients.
 
 ## Install the Claude plugin
 
 Skip this section when `rawr-hq` owns plugin distribution (`agent-bus@rawr-hq`): Habitat already installs and enables `agent-bus@rawr-hq` ([above](#select-the-plugin-marketplace)), and adding `agent-bus@agent-bus` alongside it creates a duplicate registration that `release.js status` refuses.
 
-On standalone marketplace installations (`agent-bus@agent-bus`), Claude sessions are woken by the agent-bus plugin. Install it once per machine, after the server, from [the selected marketplace](#select-the-plugin-marketplace). Skip `marketplace add` when that exact root is already registered:
+On standalone marketplace installations (`agent-bus@agent-bus`), Claude sessions are woken by the agent-bus plugin. Install it once per machine, after the server, from [the selected marketplace](#select-the-plugin-marketplace). When that exact root is already registered in user scope, run only the install command.
 
 ```sh
-claude plugin marketplace add "$MARKETPLACE_ROOT"
-claude plugin install agent-bus@agent-bus --scope user
+claude plugin marketplace add "$MARKETPLACE_ROOT" --scope user &&
+  claude plugin install agent-bus@agent-bus --scope user
 ```
 
 Check:
@@ -444,6 +471,7 @@ The other machine's non-interactive SSH `PATH` may lack `bun`, so a command run 
 | What you see | What it means and what to do |
 | --- | --- |
 | `fluree is not on PATH; install the Fluree CLI (docs/runbooks/install.md), then rerun`, exit status 1 | `fluree` isn't on `PATH` (bus host). Check with `command -v fluree`, fix the `PATH`, rerun. *Rehearsed 2026-10-28* |
+| Claude uninstall fails or another scope still declares the marketplace | Stop before removing the marketplace. Check the [standalone owner](#switch-an-owned-standalone-marketplace) in that project. Dropping `--scope user` can remove a project's plugin and data. *Rehearsed 2026-12-27* in disposable homes. |
 | `Refusing foreign launcher …` | A foreign file, symlink or modified wrapper occupies the launcher path. Establish ownership before moving it aside; the installer will not overwrite it. Fixture-tested; live *Unverified*. |
 | `Selected runtime cannot run …` | The selected executable or source cannot run under a minimal environment. Check the exact pin and frozen dependency install before retrying. *Unverified* live. |
 | Established state has no matching config, installation identity or binding | Restore the original attributed files. Do not retry as a new installation or create a target. Fixture-tested; live *Unverified*. |
