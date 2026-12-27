@@ -2193,8 +2193,8 @@ export const operations: ReadonlyArray<Operation> = operationNames.map((name) =>
 
 export const byName = (name: string) => operations.find((operation) => operation.name === name);
 
-const jsonSchema = (schema: Schema.Top) => {
-  const document = Schema.toJsonSchemaDocument(schema);
+const jsonSchema = (schema: Schema.Top, onExcessProperty: "error" | "ignore") => {
+  const document = Schema.toJsonSchemaDocument(schema, { onExcessProperty });
   return Object.keys(document.definitions).length === 0
     ? document.schema
     : { ...document.schema, $defs: document.definitions };
@@ -2212,8 +2212,8 @@ export const listing = (pin: Pin) => ({
     paging: operation.paging,
     coverage: operation.coverage,
     note: operation.note,
-    args: jsonSchema(operation.Args),
-    row: jsonSchema(operation.Row),
+    args: jsonSchema(operation.Args, "error"),
+    row: jsonSchema(operation.Row, "ignore"),
     example: { name: operation.name, args: operation.example },
   })),
   raw: {

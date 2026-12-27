@@ -958,6 +958,38 @@ const published = (schema: Published) =>
     input: schema["~standard"].jsonSchema.input({ target }),
     output: schema["~standard"].jsonSchema.output({ target }),
   }));
+
+test("hosted discovery keeps Unicode validation on the server across both schema drafts", async () => {
+  const forwarded: Array<unknown> = [];
+  const tools = peerTools(async (_, args) => {
+    forwarded.push(args.issueRef);
+    return { content: [] };
+  }, "/bridge");
+  for (const tool of tools) {
+    // Python rejects Unicode property escapes and flagless JavaScript misreads them.
+    for (const schema of [tool.parameters, tool.outputSchema])
+      expect(JSON.stringify(published(schema))).not.toMatch(/\\\\[pP]\{/);
+  }
+  const send = tools.find((tool) => tool.name === "bus_publish");
+  if (!send) throw new Error("Missing publish.");
+  const ref = {
+    namespace: "linear/workspace",
+    id: "Case-123🎯",
+    url: "https://example.org/pull/42",
+  };
+  const publish = (issueRef: typeof ref) =>
+    send.execute(
+      { from: "chatgpt/test", to: ["codex/peer"], body: "review", issueRef },
+      { actor: { session: "fixture-session" }, signal }
+    );
+  await publish(ref);
+  for (const invalid of ["\u0080", "\ud800", " "]) {
+    expect((await publish({ ...ref, id: ref.id + invalid })).isError).toBe(true);
+    expect((await publish({ ...ref, url: ref.url + invalid })).isError).toBe(true);
+  }
+  expect(forwarded).toEqual([ref]);
+});
+
 /** The service's host configuration for a fixture listener; instructions come from here. */
 const fixtureHost = (hostPort: number) =>
   hostConfig(

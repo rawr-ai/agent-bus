@@ -1,5 +1,9 @@
 import { Schema } from "effect";
 
+// JSON Schema carries no JavaScript RegExp flags. Some clients reject Unicode property
+// escapes during discovery. Others read them as literal letters. Export portable bounds
+// and keep the complete Unicode and URL checks at every decoding boundary.
+
 /** A provider-scoped identity. Exact history selection never depends on a display URL. */
 export const WorkIdentity = Schema.Struct({
   namespace: Schema.String.check(
@@ -11,7 +15,9 @@ export const WorkIdentity = Schema.Struct({
   }),
   id: Schema.String.check(
     Schema.isMaxLength(256),
-    Schema.isPattern(/^[^\s\p{Cc}\p{Cs}]+$/u)
+    Schema.isPattern(/^[^\s\p{Cc}\p{Cs}]+$/u, {
+      toJsonSchema: () => [{ minLength: 1 }, true],
+    })
   ).annotate({
     description:
       "Exact ID without whitespace, e.g. issue UUID 22222222-2222-4222-8222-222222222222 or pull request number 42 as a string.",
@@ -25,8 +31,13 @@ export const WorkReference = Schema.Struct({
   url: Schema.optionalKey(
     Schema.String.check(
       Schema.isMaxLength(2048),
-      Schema.isPattern(/^https:\/\/[^/\s\p{Cc}\p{Cs}@?#\\]+(?:\/[^\s\p{Cc}\p{Cs}?#\\]*)?$/u),
-      Schema.makeFilter((value) => URL.canParse(value), { expected: "an absolute HTTPS URL" })
+      Schema.isPattern(/^https:\/\/[^/\s\p{Cc}\p{Cs}@?#\\]+(?:\/[^\s\p{Cc}\p{Cs}?#\\]*)?$/u, {
+        toJsonSchema: () => [{ pattern: "^https://" }, true],
+      }),
+      Schema.makeFilter((value) => URL.canParse(value), {
+        expected: "an absolute HTTPS URL",
+        toJsonSchema: () => [{}, true],
+      })
     ).annotate({
       description:
         "Optional HTTPS link without credentials, query or fragment. Never fetched by the Bus.",
