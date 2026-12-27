@@ -31,6 +31,7 @@ import {
   Logger,
   Option,
   Schema,
+  Scope,
 } from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
@@ -43,6 +44,7 @@ import {
   type Queue,
   type Queued,
 } from "../resources/native/contract.ts";
+import { makeAdmission, releaseHome } from "../resources/native/providers/codex/admission.ts";
 import {
   appServerQueue,
   daemonBorrower,
@@ -66,6 +68,7 @@ import {
   type Mark,
   type Moved,
   restoreMarks,
+  deliverOnce as sweepHomes,
 } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
 import {
   runtimeOf,
@@ -1039,7 +1042,7 @@ describe("codex delivery", () => {
         }
         return Effect.succeed(queued(threadId));
       },
-      add: (threadId, text) => {
+      add: (threadId, text, onUnanswered) => {
         if (queueState.queue === "fail") return fail("thread/queue/add");
         if (queueState.queue === "subagent") {
           return fail(
@@ -1050,9 +1053,11 @@ describe("codex delivery", () => {
         added += 1;
         const item = { id: `q${added}`, clientUserMessageId: `c${added}`, text };
         items.set(threadId, [...queued(threadId), item]);
-        return queueState.queue === "lands, then fails"
-          ? fail("thread/queue/add")
-          : Effect.succeed(item);
+        if (queueState.queue === "lands, then fails") {
+          onUnanswered?.(item.clientUserMessageId);
+          return fail("thread/queue/add");
+        }
+        return Effect.succeed(item);
       },
       remove: (threadId, id) => {
         if (queueState.queue === "fail" || queueState.remove === "fail") {
@@ -1783,6 +1788,109 @@ describe("codex delivery", () => {
         expect(logs).toContain(
           "Info: Codex wake attempt for codex/a: matching nudge listed; daemon accepted thread/resume"
         );
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
+      })
+    ));
+
+  test("an unanswered add taken before retry does not immediately post again", () =>
+    run(
+      Effect.gen(function* () {
+        const {
+          bus,
+          waiting,
+          runNext,
+          started,
+          queueState,
+          daemonState,
+          deliver,
+          send,
+          openQueue,
+          holds,
+        } = yield* setup;
+        queueState.queue = "lands, then fails";
+        // A slow queue open must not use up part of the reminder interval.
+        const opening = yield* Deferred.make<void>();
+        const slow = Deferred.succeed(opening, undefined).pipe(
+          Effect.andThen(Effect.sleep("1 second")),
+          Effect.andThen(openQueue)
+        );
+        const post = yield* Effect.forkChild(deliverOnce(slow, fakeDaemon().daemon, holds));
+        yield* Deferred.await(opening);
+        yield* TestClock.adjust("1 second");
+        yield* Fiber.join(post);
+        runNext("t-1");
+        expect(started).toHaveLength(1);
+        queueState.queue = "accept";
+        yield* TestClock.adjust("30 seconds");
+        yield* deliver;
+        expect(waiting("t-1")).toEqual([]);
+        expect(daemonState.borrows).toEqual([]);
+        yield* TestClock.adjust("269 seconds");
+        yield* deliver;
+        expect(waiting("t-1")).toEqual([]);
+        yield* TestClock.adjust("1 second");
+        yield* deliver;
+        expect(waiting("t-1")).toHaveLength(1);
+        runNext("t-1");
+        yield* send("new mail");
+        yield* deliver;
+        expect(waiting("t-1")).toHaveLength(1);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi", "new mail"]);
+      })
+    ));
+
+  test("closing one home leaves its mailbox readable and its sibling runnable during drain", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, holds } = yield* setup;
+        yield* bus.join({
+          address: "codex/b",
+          session: "t-2",
+          codexThreadId: "t-2",
+          runtime: "codex",
+          cwd: process.cwd(),
+        });
+        yield* bus.publish({
+          from: "claude/b",
+          session: sid("claude/b"),
+          to: ["codex/b"],
+          body: "sibling",
+        });
+        const gate = makeAdmission();
+        const first = { ...fakeQueue(), ...fakeDaemon(), admission: gate.admission };
+        const second = { ...fakeQueue(), ...fakeDaemon(), admission: makeAdmission().admission };
+        const sweep = sweepHomes(
+          bus,
+          (peer) => (peer.address === "codex/a" ? first : second),
+          holds
+        );
+        first.daemonState.answer = "times out";
+        yield* sweep;
+        expect(first.daemonState.borrows).toEqual(["t-1"]);
+        expect(second.daemonState.borrows).toEqual(["t-2"]);
+        second.runNext("t-2");
+        yield* bus.publish({
+          from: "claude/b",
+          session: sid("claude/b"),
+          to: ["codex/b"],
+          body: "second",
+        });
+        yield* TestClock.adjust("30 seconds");
+        const drain = yield* Effect.forkChild(first.admission.drained, { startImmediately: true });
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* gate.acquire;
+            yield* first.admission.close;
+            yield* sweep;
+            expect(first.queueState.opened).toBe(1);
+            expect(first.daemonState.borrows).toEqual(["t-1"]);
+            expect(second.waiting("t-2")).toHaveLength(1);
+            expect(second.daemonState.borrows).toEqual(["t-2", "t-2"]);
+            expect(bodies(yield* takeMail(bus, "codex/b", "t-2"))).toEqual(["sibling", "second"]);
+            expect(drain.pollUnsafe()).toBeUndefined();
+          })
+        );
+        yield* Fiber.join(drain);
         expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
       })
     ));
@@ -2648,6 +2756,72 @@ for await (const line of console) {
       )
     );
 
+  test("home close waits for queue cleanup and fences a write after listing", async () => {
+    const codex = fakeCodex("answers");
+    const { bin } = codex;
+    const gate = makeAdmission();
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const drain = yield* Effect.forkChild(gate.admission.drained);
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const queue = yield* appServerQueue(
+                bin,
+                realpathSync(dirname(bin)),
+                Duration.seconds(2),
+                gate
+              );
+              const { inspect } = yield* queue.rollout("t-1");
+              yield* gate.admission.close;
+              const check = yield* Effect.result(inspect);
+              expect(check._tag === "Failure" && check.failure.method).toBe("admission");
+              const result = yield* Effect.result(queue.add("t-1", "late"));
+              expect(result._tag === "Failure" && result.failure.method).toBe("admission");
+              yield* Effect.yieldNow;
+              expect(drain.pollUnsafe()).toBeUndefined();
+            })
+          );
+          expect(yield* Fiber.join(drain)).toEqual({ adds: 0, removals: 0, resumes: 0 });
+          expect(() => process.kill(codex.pid(), 0)).toThrow();
+          expect(codex.requests().some((r) => r.method === "thread/queue/add")).toBe(false);
+        })
+      )
+    );
+  });
+
+  test("a lost add reply retains its exact submission identity through provider drain", async () => {
+    const codex = fakeCodex("silent");
+    const gate = makeAdmission();
+    const lost: string[] = [];
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const queue = yield* appServerQueue(
+            codex.bin,
+            realpathSync(dirname(codex.bin)),
+            Duration.millis(500),
+            gate
+          );
+          const result = yield* Effect.result(queue.add("t-1", "nudge", (id) => lost.push(id)));
+          expect(result._tag).toBe("Failure");
+        })
+      )
+    );
+    const writes = codex.requests().filter((r) => r.method === "thread/queue/add");
+    expect(writes).toHaveLength(1);
+    const id = writes[0]?.params?.clientUserMessageId;
+    expect(typeof id).toBe("string");
+    expect(lost).toHaveLength(1);
+    expect(id).toBe(lost[0]);
+    await Effect.runPromise(gate.admission.close);
+    expect(await Effect.runPromise(gate.admission.drained)).toEqual({
+      adds: 1,
+      removals: 0,
+      resumes: 0,
+    });
+  });
+
   test("a helper without home evidence exits before any thread request", async () => {
     const codex = fakeCodex("missing-home");
     const result = await withQueue(codex.bin, (queue) => queue.list("t-1"));
@@ -3432,6 +3606,116 @@ describe("codex daemon borrow", () => {
           );
         })
     ));
+
+  test("home drain outlives an interrupted caller through late resume and unsubscribe", async () => {
+    const gate = makeAdmission();
+    const sent = Promise.withResolvers<void>();
+    const handback = Promise.withResolvers<void>();
+    const server = standIn((method) => {
+      if (method === "thread/resume") sent.resolve();
+      if (method === "thread/unsubscribe") handback.resolve();
+      return "silent";
+    });
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const daemon = daemonBorrower({
+              home,
+              socket: server.socket,
+              scope: yield* Effect.scope,
+              start: notStarted,
+              gate,
+            });
+            const caller = yield* Effect.forkChild(daemon.borrow("t-1"));
+            yield* Effect.promise(() => sent.promise);
+            yield* Fiber.interrupt(caller);
+            expect(Exit.hasInterrupts(yield* Fiber.await(caller))).toBe(true);
+            yield* gate.admission.close;
+            const drain = yield* Effect.forkChild(gate.admission.drained, {
+              startImmediately: true,
+            });
+            expect((yield* Effect.result(daemon.borrow("t-2")))._tag).toBe("Failure");
+            expect(drain.pollUnsafe()).toBeUndefined();
+            server.late[0]!();
+            yield* Effect.promise(() => handback.promise);
+            yield* Effect.yieldNow;
+            expect(drain.pollUnsafe()).toBeUndefined();
+            server.late[1]!();
+            expect(yield* Fiber.join(drain)).toEqual({ adds: 0, removals: 0, resumes: 0 });
+            yield* server.disconnected;
+            expect(server.requests.map((r) => r.method)).toEqual([
+              "initialize",
+              "initialized",
+              "thread/loaded/list",
+              "thread/resume",
+              "thread/unsubscribe",
+            ]);
+          }).pipe(Effect.timeout("4 seconds"))
+        )
+      );
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test("provider release with a sent resume records uncertainty through shutdown", async () => {
+    const gate = makeAdmission();
+    const sent = Promise.withResolvers<void>();
+    const server = standIn((method) => {
+      if (method === "thread/resume") sent.resolve();
+      return "silent";
+    });
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const scope = Scope.makeUnsafe();
+          const daemon = daemonBorrower({
+            home,
+            socket: server.socket,
+            scope,
+            start: notStarted,
+            gate,
+          });
+          const caller = yield* Effect.forkChild(daemon.borrow("t-1"));
+          yield* Effect.promise(() => sent.promise);
+          yield* releaseHome(scope, gate.admission);
+          yield* Fiber.await(caller);
+          yield* server.disconnected;
+          expect(yield* gate.admission.drained).toEqual({ adds: 0, removals: 0, resumes: 1 });
+        }).pipe(Effect.timeout("4 seconds"))
+      );
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test("a peer disconnect leaves an unknown resume even after the retry slot is free", async () => {
+    const gate = makeAdmission();
+    const server = standIn(() => "disconnect");
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const daemon = daemonBorrower({
+              home,
+              socket: server.socket,
+              scope: yield* Effect.scope,
+              start: notStarted,
+              gate,
+            });
+            expect((yield* Effect.result(daemon.borrow("t-1")))._tag).toBe("Failure");
+            yield* server.disconnected;
+            expect(daemon.blocked?.("t-1")).toBeUndefined();
+            yield* gate.admission.close;
+            expect(yield* gate.admission.drained).toEqual({ adds: 0, removals: 0, resumes: 1 });
+          })
+        )
+      );
+    } finally {
+      await server.stop();
+    }
+  });
 
   test("interrupting the caller after resume leaves the borrower to hand back a late load", () => {
     const sent = Promise.withResolvers<void>();

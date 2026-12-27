@@ -14,6 +14,7 @@ import {
   timedOut,
   timeLimit,
 } from "../../contract.ts";
+import { type Admission, makeAdmission } from "./admission.ts";
 import { defaultCodex } from "./helper.ts";
 import {
   APP_SERVER_EXIT_GRACE,
@@ -70,7 +71,7 @@ interface RequestProgress {
  * transport passes each incoming message to `receive`, and calls `closed` when
  * it ends, which fails every request still waiting.
  */
-const rpc = (write: (text: string) => void, timeout: Duration.Duration) => {
+const rpc = (write: (text: string) => void, timeout: Duration.Duration, gate: Admission) => {
   const pending = new Map<number, Resolve>();
   let nextId = 0;
   let ended = false;
@@ -89,6 +90,11 @@ const rpc = (write: (text: string) => void, timeout: Duration.Duration) => {
 
   const request = (method: string, params: unknown, limit = timeout, progress?: RequestProgress) =>
     Effect.callback<unknown, CodexError>((resume) => {
+      // An earlier list or residency check can race close. Handback must still run.
+      if (method !== "thread/unsubscribe" && gate.admission.isClosed()) {
+        resume(Effect.fail(gate.refused));
+        return;
+      }
       if (ended) {
         resume(Effect.fail(new CodexError({ method, message: "connection closed" })));
         return;
@@ -148,7 +154,12 @@ const rpc = (write: (text: string) => void, timeout: Duration.Duration) => {
  * scope ends it, waiting for it to exit, so nothing it was asked to do can
  * land after the scope closes.
  */
-const appServer = (codex: string | undefined, home: string, timeout: Duration.Duration) =>
+const appServer = (
+  codex: string | undefined,
+  home: string,
+  timeout: Duration.Duration,
+  gate: Admission
+) =>
   Effect.gen(function* () {
     const child = yield* Effect.acquireRelease(
       Effect.try({
@@ -178,12 +189,16 @@ const appServer = (codex: string | undefined, home: string, timeout: Duration.Du
           await child.exited;
         })
     );
-    const client = rpc((text) => {
-      child.stdin.write(`${text}\n`);
-      // A process that has gone can reject the flush later; its requests fail as closed.
-      const flushed = child.stdin.flush();
-      if (flushed instanceof Promise) flushed.catch(() => undefined);
-    }, timeout);
+    const client = rpc(
+      (text) => {
+        child.stdin.write(`${text}\n`);
+        // A process that has gone can reject the flush later; its requests fail as closed.
+        const flushed = child.stdin.flush();
+        if (flushed instanceof Promise) flushed.catch(() => undefined);
+      },
+      timeout,
+      gate
+    );
     // One message per line.
     void (async () => {
       const decoder = new TextDecoder();
@@ -248,7 +263,7 @@ const probeDaemon = (socket: string) =>
  * Unix socket, as the TUI connects. The scope closes it, which also drops
  * anything it subscribed to.
  */
-const connectDaemon = (socket: string, home: string, timeout: Duration.Duration) =>
+const connectDaemon = (socket: string, home: string, timeout: Duration.Duration, gate: Admission) =>
   Effect.gen(function* () {
     yield* probeDaemon(socket);
     // The scope owns the socket from the moment it exists, so a handshake that
@@ -272,7 +287,7 @@ const connectDaemon = (socket: string, home: string, timeout: Duration.Duration)
       ws.onerror = refused;
       ws.onclose = refused;
     }).pipe(timeLimit("connect", timeout));
-    const client = rpc((text) => ws.send(text), timeout);
+    const client = rpc((text) => ws.send(text), timeout, gate);
     ws.onmessage = (event) => client.receive(String(event.data));
     ws.onclose = client.closed;
     const initialized = yield* client.initialize(false, home);
@@ -365,7 +380,9 @@ export const daemonBorrower = (options: {
   readonly grace?: Duration.Duration;
   readonly startTimeout?: Duration.Duration;
   readonly scope: Scope.Scope;
+  readonly gate?: Admission;
 }): Daemon => {
+  const gate = options.gate ?? makeAdmission();
   const timeout = options.timeout ?? BORROW_TIMEOUT;
   const grace = options.grace ?? RESUME_GRACE;
   const deadline = Duration.sum(timeout, options.startTimeout ?? START_TIMEOUT);
@@ -387,7 +404,7 @@ export const daemonBorrower = (options: {
     let cutOff = false;
     const load = Effect.scoped(
       Effect.gen(function* () {
-        const daemon = yield* connectDaemon(options.socket, options.home, timeout);
+        const daemon = yield* connectDaemon(options.socket, options.home, timeout, gate);
         if (yield* resident(daemon, threadId)) return "resident" as const;
         // A reply can still arrive during unsubscribe. Observe it until the socket closes.
         const reply = yield* daemon
@@ -429,10 +446,14 @@ export const daemonBorrower = (options: {
     );
     const reason = blocked(threadId);
     if (reason !== undefined) return reason;
+    if (gate.admission.isClosed()) return yield* gate.refused;
     pending.add(threadId);
+    // The joining caller may be interrupted after send. Count the scoped load
+    // independently, through unsubscribe and connection cleanup.
     const fiber = yield* load.pipe(
       Effect.ensuring(
         Effect.suspend(() => {
+          if (progress.sent && !progress.answered) gate.unanswered.resumes++;
           // A peer disconnect still ends a borrow. Never turn our own deadline
           // into permission to retry an unanswered load.
           if (cutOff)
@@ -443,6 +464,7 @@ export const daemonBorrower = (options: {
           return Effect.void;
         })
       ),
+      gate.use,
       Effect.forkIn(options.scope, { startImmediately: true })
     );
     return yield* Fiber.join(fiber).pipe(
@@ -464,14 +486,15 @@ export const daemonBorrower = (options: {
           timeLimit("thread/resume", timeout)
         );
         return attempt.pipe(
-          Effect.catchIf(notListening, () => Effect.andThen(options.start, attempt)),
+          Effect.catchIf(notListening, () => Effect.andThen(gate.use(options.start), attempt)),
           timeLimit("borrow", deadline),
           // A slow unsubscribe cannot turn a confirmed load into a failed one.
           Effect.catchIf(
             (error) => loaded && timedOut(error),
             () => Effect.succeed("loaded" as const)
           ),
-          Effect.catchIf(activeWriter, () => Effect.succeed("held" as const))
+          Effect.catchIf(activeWriter, () => Effect.succeed("held" as const)),
+          gate.use
         );
       }),
   };
@@ -513,10 +536,11 @@ const queuedItem = (item: unknown): Queued => {
 export const appServerQueue = (
   codex: string | undefined,
   home: string,
-  timeout: Duration.Duration = QUEUE_TIMEOUT
+  timeout: Duration.Duration = QUEUE_TIMEOUT,
+  gate = makeAdmission()
 ) =>
   Effect.map(
-    appServer(codex, home, timeout),
+    Effect.andThen(gate.acquire, appServer(codex, home, timeout, gate)),
     (server) =>
       ({
         // Every page, so a waiting nudge further down is still found.
@@ -547,18 +571,51 @@ export const appServerQueue = (
               (cause) => new CodexError({ method: "thread/queue/list", message: cause.message })
             )
           ),
-        add: (threadId, text) =>
-          server
-            .request("thread/queue/add", {
-              threadId,
-              clientUserMessageId: Bun.randomUUIDv7(),
-              input: [{ type: "text", text, text_elements: [] }],
-            })
-            .pipe(Effect.map((added) => queuedItem(field(added, "queuedSubmission")))),
+        add: (threadId, text, onUnanswered?: (id: string) => void) =>
+          Effect.suspend(() => {
+            const clientUserMessageId = Bun.randomUUIDv7();
+            const progress = { sent: false, answered: false, accepts: () => true };
+            return server
+              .request(
+                "thread/queue/add",
+                {
+                  threadId,
+                  clientUserMessageId,
+                  input: [{ type: "text", text, text_elements: [] }],
+                },
+                timeout,
+                progress
+              )
+              .pipe(
+                Effect.map((added) => queuedItem(field(added, "queuedSubmission"))),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    if (!progress.sent || progress.answered) return;
+                    gate.unanswered.adds++;
+                    onUnanswered?.(clientUserMessageId);
+                  })
+                )
+              );
+          }),
         remove: (threadId, id) =>
-          server
-            .request("thread/queue/delete", { threadId, queuedSubmissionId: id })
-            .pipe(Effect.map((answer) => field(answer, "deleted") === true)),
+          Effect.suspend(() => {
+            const progress = { sent: false, answered: false, accepts: () => true };
+            return server
+              .request(
+                "thread/queue/delete",
+                { threadId, queuedSubmissionId: id },
+                timeout,
+                progress
+              )
+              .pipe(
+                Effect.map((answer) => field(answer, "deleted") === true),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    if (progress.sent && !progress.answered) gate.unanswered.removals++;
+                  })
+                )
+              );
+          }),
         rollout: (threadId) =>
           server.request("thread/read", { threadId }).pipe(
             Effect.map((read) => {
@@ -572,7 +629,7 @@ export const appServerQueue = (
               // deferred check bound to this thread and this queue lookup.
               return {
                 ...stored,
-                inspect: Effect.suspend(() => readCompatibility(threadId, stored)),
+                inspect: gate.use(Effect.suspend(() => readCompatibility(threadId, stored))),
               };
             })
           ),
@@ -594,8 +651,10 @@ export const codexConnections = (
     return { openQueue: failure, daemon: { borrow: () => failure } };
   }
   const socket = join(home, "app-server-control", "app-server-control.sock");
+  const gate = makeAdmission();
   return {
-    daemon: daemonBorrower({ home, socket, start: startDaemon(codex, home), scope }),
-    openQueue: appServerQueue(codex, home),
+    admission: gate.admission,
+    daemon: daemonBorrower({ home, socket, start: startDaemon(codex, home), scope, gate }),
+    openQueue: appServerQueue(codex, home, QUEUE_TIMEOUT, gate),
   };
 };

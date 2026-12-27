@@ -3,6 +3,7 @@ import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
 import { Effect, Exit, Scope } from "effect";
 import type { CodexConnections } from "../../contract.ts";
 import { nativeResource } from "../../runtime.ts";
+import { releaseHome } from "./admission.ts";
 import { codexConnections } from "./connections.ts";
 import { makeOriginFor } from "./origin";
 
@@ -21,7 +22,7 @@ export const codexProvider = (
         acquire: Effect.sync(() => ({ ...connect(codex, scope), originFor: makeOriginFor() })).pipe(
           Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause)))
         ),
-        release: () => Scope.close(scope, Exit.void),
+        release: ({ admission }) => releaseHome(scope, admission),
       });
     },
   });

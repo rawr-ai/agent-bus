@@ -16,7 +16,7 @@ export const deliverOnce = (
   recentRecipients?: Ledger["Service"]["recentRecipients"]
 ) =>
   Effect.flatMap(BusFixture, (fixture) =>
-    sweep(fixture, { openQueue, daemon }, holds, recentRecipients)
+    sweep(fixture, () => ({ openQueue, daemon }), holds, recentRecipients)
   );
 
 /** Long-running deliverer: wakes now, then whenever the ledger changes, and on its 15 s tick. */

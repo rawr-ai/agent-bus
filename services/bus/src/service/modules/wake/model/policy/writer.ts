@@ -21,6 +21,7 @@ export function makeWriterWake(
   const local = { localPeers: ownership.localPeers, deliverWake };
   return {
     ...wakeOperations(sessionWake, makeWakeObserver(wake)),
-    reconcile: () => deliverOnce(local, native, holds, writer.recentRecipients),
+    // Production still has exactly one installation-verified home.
+    reconcile: () => deliverOnce(local, () => native, holds, writer.recentRecipients),
   };
 }

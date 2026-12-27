@@ -66,6 +66,8 @@ const postedOf = ({ id, clientUserMessageId, text }: Queued): Posted | undefined
 
 /** What the deliverer has learned about a peer's thread. */
 interface Hold {
+  /** Queue evidence is local to this provider lifetime. */
+  readonly home: CodexConnections["admission"];
   /** The join this applies to. */
   readonly joinId: string;
   /**
@@ -86,7 +88,7 @@ interface Hold {
    * only on the reconcile schedule, until the owner reads or newer mail arrives.
    */
   readonly covered?: Covered | undefined;
-  /** A known queued hint awaiting a borrow check. Its disappearance does not warrant an early repost. */
+  /** A confirmed or unanswered post. Absence alone does not warrant an early repost. */
   readonly queued?:
     | (Covered & { readonly recheckAt: number | undefined; readonly deferred: boolean })
     | undefined;
@@ -111,7 +113,8 @@ interface Hold {
 }
 
 /** Whether a hold still applies to this subscriber: the same join, or an ordinary rejoin of it. */
-const carries = (hold: Hold, subscriber: Subscriber) => hold.run === runOf(subscriber);
+const carries = (hold: Hold, subscriber: Subscriber, home: CodexConnections["admission"]) =>
+  hold.home === home && hold.run === runOf(subscriber);
 
 /** What the deliverer knows about each peer, by address. */
 export type Holds = Map<string, Hold>;
@@ -126,7 +129,7 @@ const noDirectInput = (error: CodexError) =>
  * Then, if the rollout says the thread may be borrowed, it asks the daemon to
  * load the thread, so that whichever process has it runs the nudge as a turn.
  * The messages stay unread until the thread reads them. One waiting nudge also
- * covers newer mail. Once a borrow times out, defer later borrows
+ * covers newer mail. Once a borrow times out, defer later borrows on that daemon
  * to the next cycle without increasing their failure counts.
  *
  * Mail that stays unread is attempted again on the reconcile schedule, which
@@ -145,17 +148,21 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       localPeers,
       deliverWake,
     }: Pick<Ownership, "localPeers"> & Pick<NativeDelivery, "deliverWake">,
-    { openQueue, daemon }: CodexConnections,
+    nativeFor: (subscriber: Subscriber) => CodexConnections,
     holds: Holds,
     recentRecipients?: Ledger["Service"]["recentRecipients"]
   ) {
     let sampled = yield* Clock.monotonicTimeNanos;
-    let stalled: CodexError | undefined;
+    const stalled = new Set<CodexConnections["daemon"]>();
     const targets = (yield* localPeers).filter(hasCodexThread);
     // An ordinary rejoin keeps what was learned, but a subagent refusal and failures belong to the join.
     for (const peer of targets) {
       const hold = holds.get(peer.address);
-      if (hold !== undefined && hold.joinId !== peer.joinId && carries(hold, peer)) {
+      if (
+        hold !== undefined &&
+        hold.joinId !== peer.joinId &&
+        carries(hold, peer, nativeFor(peer).admission)
+      ) {
         holds.set(peer.address, {
           ...hold,
           joinId: peer.joinId,
@@ -200,9 +207,12 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       // refusal and back-off, allowing removal of an unchanged nudge during back-off.
       const accepts = (candidate: Subscriber) => {
         const prior = holds.get(candidate.address);
+        if (!hasCodexThread(candidate)) return false;
+        const home = nativeFor(candidate).admission;
         return (
-          hasCodexThread(candidate) &&
+          !home?.isClosed() &&
           (prior === undefined ||
+            prior.home !== home ||
             prior.joinId !== candidate.joinId ||
             (!prior.refused && (prior.until <= now || prior.posted !== undefined)))
         );
@@ -211,11 +221,12 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       // The bus hands over the subscriber as it is now, under the address's lock;
       // what happens belongs to that subscriber, which may have rejoined since `peer` was read.
       let attempted: Subscriber = peer;
+      let home = nativeFor(peer).admission;
       // Keep the queue observation even if the later rollout lookup or borrow fails.
       let queueObservation: string | undefined;
       const current = () => {
         const hold = holds.get(peer.address);
-        return hold !== undefined && carries(hold, attempted) ? hold : undefined;
+        return hold !== undefined && carries(hold, attempted, home) ? hold : undefined;
       };
       /** The hold, if it is for the attempted join itself: a subagent refusal and the back-off belong to the join. */
       const joined = () => {
@@ -226,6 +237,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       const update = (change: Partial<Hold>) => {
         const known = current();
         holds.set(peer.address, {
+          home,
           joinId: attempted.joinId,
           run: runOf(attempted),
           refused: joined()?.refused ?? false,
@@ -263,6 +275,12 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           attempted = subscriber;
           const threadId = subscriber.presence.codexThreadId;
           if (threadId === undefined) return undefined;
+          // Resolve again under the address lock. Keep this provider through the
+          // later borrow, even if the installation starts closing meanwhile.
+          const native = nativeFor(subscriber);
+          home = native.admission;
+          if (home?.isClosed()) return undefined;
+          const { openQueue, daemon } = native;
           yield* observeBacklog(found);
           if ((joined()?.until ?? 0) > now) return undefined;
           const retry = current()?.queued;
@@ -276,7 +294,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           // reconcile and cleanup after an owner read must still inspect the queue.
           if (early && retry !== undefined) {
             const blocked = daemon.blocked?.(threadId);
-            if (stalled !== undefined || blocked !== undefined) {
+            if (stalled.has(daemon) || blocked !== undefined) {
               update({ queued: { ...retry, deferred: blocked !== "pending" } });
               return undefined;
             }
@@ -298,7 +316,22 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
                 hold({ covered, queued: undefined });
                 return undefined;
               }
-              if (!waiting) update({ posted: postedOf(yield* queue.add(threadId, ours)) });
+              if (!waiting) {
+                // A sent add can have run before we list again. Keep the normal
+                // reminder deadline, without claiming ownership for deletion.
+                const submittedAt = yield* Clock.currentTimeMillis;
+                const unanswered = () =>
+                  update({
+                    queued: {
+                      coverage,
+                      at: submittedAt,
+                      recheckAt: undefined,
+                      deferred: false,
+                      reconciles,
+                    },
+                  });
+                update({ posted: postedOf(yield* queue.add(threadId, ours, unanswered)) });
+              }
               update({
                 queued: {
                   coverage,
@@ -315,13 +348,16 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
             })
           ).pipe(timeLimit("queue nudge", NUDGE_TIMEOUT));
           if (queued === undefined) return undefined;
-          return { threadId, coverage, reconciles, ...queued };
+          return { native, threadId, coverage, reconciles, ...queued };
         });
       // Reading the rollout and the borrow run outside the lock: the owner's read needn't wait on them.
       // With the mail read, our nudge would run as an empty turn: remove it if it still waits unchanged.
       const retract = (subscriber: Subscriber) =>
         Effect.gen(function* () {
           attempted = subscriber;
+          const { openQueue, admission } = nativeFor(subscriber);
+          home = admission;
+          if (home?.isClosed()) return;
           if (current()?.backlog !== undefined || current()?.queued !== undefined)
             update({ backlog: undefined, queued: undefined });
           const posted = current()?.posted;
@@ -356,18 +392,20 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           idle: retract,
         });
         if (posted === undefined) return undefined;
+        const { daemon, admission } = posted.native;
+        if (admission?.isClosed()) return undefined;
         const resume = yield* posted.inspect;
+        if (admission?.isClosed()) return undefined;
         if (!resume.compatible) return { ...posted, resume, borrowed: undefined };
-        const borrowed =
-          stalled !== undefined
-            ? "skipped"
-            : yield* daemon.borrow(posted.threadId).pipe(
-                Effect.tapError((error) =>
-                  Effect.sync(() => {
-                    if (timedOut(error)) stalled = error;
-                  })
-                )
-              );
+        const borrowed = stalled.has(daemon)
+          ? "skipped"
+          : yield* daemon.borrow(posted.threadId).pipe(
+              Effect.tapError((error) =>
+                Effect.sync(() => {
+                  if (timedOut(error)) stalled.add(daemon);
+                })
+              )
+            );
         if (borrowed === "skipped" || borrowed === "full" || borrowed === "pending") {
           const queued = current()?.queued;
           if (queued) update({ queued: { ...queued, deferred: borrowed !== "pending" } });
