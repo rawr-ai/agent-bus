@@ -313,6 +313,7 @@ Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). `serv
    | `Codex wake attempt …: …; daemon accepted thread/resume` | The daemon accepted the borrow; no turn was observed | Check the queue and owner history |
    | `…; daemon reported an active writer` | The daemon reported a writer conflict; the log doesn't identify the writer or its turn | Step 3 |
    | `Not borrowing …: <reason>` | The bus skipped the borrow; this doesn't say what another writer did | The [reasons](#why-a-thread-isnt-borrowed) |
+   | `Codex wake deferred …` | The selected listener check withheld a new add or borrow. A preceding queue observation still stands | [Check the selection and pending work](#when-the-listener-check-defers-a-wake) |
    | `Codex wake step failed …: <method>: <reason>. Next attempt in …` | A Codex step failed; a preceding queue observation still stands | The [failures](#why-a-wake-fails) |
    | `still has unread mail observed at least 80 minutes ago at the same read position` | The same eligible mail remains unread. This doesn't say whether a nudge ran or why the owner hasn't advanced | Step 2 for the queue, then step 3 or 4 for the owning thread |
    | `Not waking …: its Codex thread takes no direct input` | A subagent joined | [Launch agents](launch-agents.md#delegates-subagents-and-one-shot-runs) |
@@ -348,6 +349,15 @@ Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). `serv
    - For a credits, access or policy failure, [attribute the failure](#attribute-a-codex-turn-failure) before choosing a recovery.
 
 5. Verify that the original owner read the expected mail. For an independent wake check, let a disposable interactive owner go idle. Have another sender publish one fresh test message asking for a reply. Without prompting or rejoining the owner, confirm the new turn starts with the nudge, its consuming `bus_read` returns the exact message once, and the sender receives the reply linked by `replyTo`. **For the compaction case**, first confirm completed compaction in that owner's native history, before the send. Record the model route and whether compaction was manual or automatic. *Rehearsed 2026-11-27* on a disposable thread in the bundled Codex app-server after manual compaction on an alternate model. Automatic compaction on the originally rejected route remains *Unverified*.
+
+### When the listener check defers a wake
+
+Use this for an installation with [`codexOwnerInstance`](../architecture/interfaces.md#configuration-and-environment). *Rehearsed 2026-12-27* with a disposable writer, native clients and a stand-in for the manager's comparison. Repair of a signed-in installation remains *Unverified*.
+
+1. Keep manual access available. In the existing log, distinguish a refused add from a deferred borrow after a confirmed post. Check the [original queue, turn and receipt separately](#record-a-codex-wake-diagnosis-without-acting). A waiting nudge or saved recovery can run later. Do not repost it, clear the queue or change the login.
+2. Confirm the local manager is installed with `test -x "$HOME/.local/bin/codex-instance-manager"`. Compare the writer's startup selection privately with the runtime owner's assignment. An executable alone does not prove support. A listener mismatch concerns that listener. A different holder leaves that holder's login unknown. If the check could not confirm either, include the time and safe reason in the handoff.
+3. Have the runtime owner verify the original instance, current writer and pending recovery. Preserve an active writer. Correct a confirmed stale selection with that owner. Never remove the setting to bypass a deferral. When evidence is consistent again, let the next [eligible pass](../architecture/delivery.md#checking-the-codex-listener) reconcile existing input.
+4. Confirm the original owner can consume the expected mail and a retry with the same read ID returns the original batch. Use the existing receipt if available. An accepted add, a completed turn and a consuming read are three different observations.
 
 ### Record a Codex wake diagnosis without acting
 

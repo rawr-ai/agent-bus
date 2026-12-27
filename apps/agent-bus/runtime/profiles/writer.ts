@@ -7,9 +7,11 @@ import type { Effect } from "effect";
 
 export type WriterStore = Parameters<typeof flureeProvider>[0];
 
+export type WriterCodex = Parameters<typeof codexProvider>[0];
+
 export const writerProfile = (
   store: WriterStore,
-  codex: string | undefined,
+  codex: WriterCodex,
   draining: Effect.Effect<void>
 ) =>
   defineRuntimeProfile({

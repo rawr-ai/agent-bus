@@ -1,6 +1,7 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "bun:test";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -85,6 +86,7 @@ import { layerJsonl } from "./jsonl-ledger.ts";
 import { legacyTopicServer } from "./legacy-topic-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 import { takeMail } from "./mailbox-reader.ts";
+import { alive, childrenOf, type Identity, ownership } from "./processes.ts";
 import { unavailableQueries } from "./query-observations.ts";
 import * as Serve from "./serve.ts";
 import { spawnSupervised } from "./supervised.ts";
@@ -1850,15 +1852,28 @@ describe("codex delivery", () => {
           holds,
         } = yield* setup;
         queueState.queue = "lands, then fails";
-        // A slow queue open must not use up part of the reminder interval.
+        // Neither opening the helper nor checking the listener spends the reminder interval.
         const opening = yield* Deferred.make<void>();
         const slow = Deferred.succeed(opening, undefined).pipe(
           Effect.andThen(Effect.sleep("1 second")),
-          Effect.andThen(openQueue)
+          Effect.andThen(openQueue),
+          Effect.map(
+            (queue): Queue => ({
+              ...queue,
+              add: (id, text, lost, deadline) =>
+                Effect.gen(function* () {
+                  // The six-second budget began before opening, not at add.
+                  expect(deadline).toBe(6_000_000_000n);
+                  yield* Effect.sleep("1 second");
+                  const sent = yield* Clock.currentTimeMillis;
+                  return yield* queue.add(id, text, (client) => lost?.(client, sent));
+                }),
+            })
+          )
         );
         const post = yield* Effect.forkChild(deliverOnce(slow, fakeDaemon().daemon, holds));
         yield* Deferred.await(opening);
-        yield* TestClock.adjust("1 second");
+        yield* TestClock.adjust("2 seconds");
         yield* Fiber.join(post);
         runNext("t-1");
         expect(started).toHaveLength(1);
@@ -1878,6 +1893,62 @@ describe("codex delivery", () => {
         yield* deliver;
         expect(waiting("t-1")).toHaveLength(1);
         expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi", "new mail"]);
+      })
+    ));
+
+  test("a delayed owner comparison leaves the shared daemon available to the next peer", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, openQueue, holds, queued } = yield* setup;
+        yield* bus.join({
+          address: "codex/b",
+          runtime: "codex",
+          session: "t-2",
+          codexThreadId: "t-2",
+          cwd: process.cwd(),
+        });
+        yield* bus.publish({
+          from: "claude/b",
+          session: sid("claude/b"),
+          to: ["codex/b"],
+          body: "next",
+        });
+        const attempts: string[] = [];
+        const comparing = yield* Deferred.make<void>();
+        const sweep = deliverOnce(
+          openQueue,
+          {
+            borrow: (id) =>
+              Effect.gen(function* () {
+                attempts.push(id);
+                if (attempts.length === 1) {
+                  yield* Deferred.succeed(comparing, undefined);
+                  yield* Effect.sleep("2 seconds");
+                  return yield* new CodexError({
+                    method: "compare-owner",
+                    message: "no answer within 2s",
+                  });
+                }
+                return "loaded" as const;
+              }),
+          },
+          holds
+        );
+        const first = yield* Effect.forkChild(sweep);
+        yield* Deferred.await(comparing);
+        yield* TestClock.adjust("2 seconds");
+        yield* Fiber.join(first);
+        expect(attempts).toEqual(["t-1", "t-2"]);
+        const before = [...queued("t-1")];
+        expect(before).toHaveLength(1);
+        expect(holds.get("codex/a")?.failures).toBe(1);
+        yield* TestClock.adjust("14 seconds");
+        yield* sweep;
+        expect(attempts).toHaveLength(2);
+        yield* TestClock.adjust("1 second");
+        yield* sweep;
+        expect(attempts).toEqual(["t-1", "t-2", "t-1"]);
+        expect(queued("t-1")).toEqual(before);
       })
     ));
 
@@ -2902,39 +2973,38 @@ describe("codex delivery", () => {
     ));
 });
 
-describe("codex app-server queue", () => {
-  /**
-   * A stand-in `codex` whose `app-server` speaks JSON-RPC on stdio. It records
-   * each request it receives, and answers as `mode` says.
-   */
-  const fakeCodex = (
-    mode:
-      | "answers"
-      | "pages"
-      | "loops"
-      | "endless"
-      | "asks"
-      | "refuses"
-      | "silent"
-      | "stubborn"
-      | "missing-home"
-      | "receipt-ok"
-      | "receipt-foreign"
-      | "receipt-changed"
-      | "receipt-edited"
-      | "receipt-metadata"
-      | "receipt-incomplete"
-      | "receipt-corrected"
-  ) => {
-    const dir = tempDir();
-    const bin = join(dir, "codex");
-    const log = join(dir, "requests");
-    const pidFile = join(dir, "pid");
-    const argvFile = join(dir, "argv");
-    const rollout = join(dir, "rollout.jsonl");
-    writeFileSync(
-      bin,
-      `#!${process.execPath}
+/**
+ * A stand-in `codex` whose `app-server` speaks JSON-RPC on stdio. It records
+ * each request it receives, and answers as `mode` says.
+ */
+const fakeCodex = (
+  mode:
+    | "answers"
+    | "pages"
+    | "loops"
+    | "endless"
+    | "asks"
+    | "refuses"
+    | "silent"
+    | "stubborn"
+    | "missing-home"
+    | "receipt-ok"
+    | "receipt-foreign"
+    | "receipt-changed"
+    | "receipt-edited"
+    | "receipt-metadata"
+    | "receipt-incomplete"
+    | "receipt-corrected"
+) => {
+  const dir = tempDir();
+  const bin = join(dir, "codex");
+  const log = join(dir, "requests");
+  const pidFile = join(dir, "pid");
+  const argvFile = join(dir, "argv");
+  const rollout = join(dir, "rollout.jsonl");
+  writeFileSync(
+    bin,
+    `#!${process.execPath}
 import { appendFileSync } from "node:fs";
 const mode = ${JSON.stringify(mode)};
 await Bun.write(${JSON.stringify(pidFile)}, String(process.pid));
@@ -2978,25 +3048,26 @@ for await (const line of console) {
   else reply(message.id, { result: { queuedSubmission: { id: "q2", clientUserMessageId: message.params.clientUserMessageId, input: message.params.input } } });
 }
 `
-    );
-    chmodSync(bin, 0o755);
-    const requests = () =>
-      readFileSync(log, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line) as { method: string; params?: Record<string, unknown> });
-    const pid = () => Number(readFileSync(pidFile, "utf8"));
-    const argv = () => JSON.parse(readFileSync(argvFile, "utf8"));
-    return {
-      bin,
-      requests,
-      pid,
-      argv,
-      rollout,
-      cleanup: () => rmSync(dir, { recursive: true, force: true }),
-    };
+  );
+  chmodSync(bin, 0o755);
+  const requests = () =>
+    readFileSync(log, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { method: string; params?: Record<string, unknown> });
+  const pid = () => Number(readFileSync(pidFile, "utf8"));
+  const argv = () => JSON.parse(readFileSync(argvFile, "utf8"));
+  return {
+    bin,
+    requests,
+    pid,
+    argv,
+    rollout,
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
   };
+};
 
+describe("codex app-server queue", () => {
   const withQueue = <A>(
     bin: string,
     use: (queue: Queue) => Effect.Effect<A, CodexError>,
@@ -3743,6 +3814,375 @@ describe("codex daemon borrow", () => {
         })
       )
     );
+
+  const thread = "018ff9a0-ae34-73a0-8a5a-27f03dc0ab27";
+  const diagnostics = { result: { process: { id: 321 } } };
+  const empty = 'console.log(\'{"v":1,"listener":"matched","holder":"empty"}\');';
+  const same = 'console.log(\'{"v":1,"listener":"matched","holder":"same"}\');';
+  const comparison = () => {
+    const socket = socketPath();
+    const dir = tempDir();
+    const executable = join(dir, "codex-instance-manager");
+    const marker = join(dir, "started");
+    const answer = (script: string, setup = "") => {
+      writeFileSync(
+        executable,
+        `#!${process.execPath}
+import { renameSync, writeFileSync } from "node:fs";
+const marker = ${JSON.stringify(marker)};
+${setup}
+writeFileSync(marker + ".tmp", String(process.pid));
+renameSync(marker + ".tmp", marker);
+if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(["compare-owner", "example", "${thread}", "321"])) process.exit(2);
+${script}
+`,
+        { mode: 0o700 }
+      );
+    };
+    const owner = { socket, executable, instance: "example" };
+    const gate = makeAdmission();
+    const listen = (respond: Parameters<typeof standIn>[0]) => {
+      const server = standIn(respond, socket);
+      onTestFinished(async () => {
+        await server.stop();
+      });
+      return server;
+    };
+    const queue = (bin: string) => appServerQueue(bin, home, Duration.seconds(2), gate, owner);
+    const borrower = (scope: Scope.Scope, timeout = Duration.seconds(5)) =>
+      daemonBorrower({
+        home,
+        socket,
+        scope,
+        gate,
+        owner,
+        timeout,
+        start: Effect.die("unexpected daemon start"),
+      });
+    return { executable, marker, answer, gate, listen, queue, borrower };
+  };
+
+  test.each(["corrected", "read"] as const)(
+    "owner check defers a contradictory resume without losing the queued item (%s)",
+    async (next) => {
+      const codex = fakeCodex("receipt-ok");
+      const { executable, answer, gate, listen, queue, borrower } = comparison();
+      const { requests } = listen((method, n, id) => {
+        if (method === "server/diagnostics") return diagnostics;
+        if (method === "thread/resume") rmSync(executable);
+        return ok(method, n, id);
+      });
+      writeFileSync(
+        codex.rollout,
+        [{ type: "session_meta", payload: { id: thread } }, snapshot(thread, "never")]
+          .map((line) => JSON.stringify(line))
+          .join("\n") + "\n"
+      );
+      const writes = (method: string) => codex.requests().filter((r) => r.method === method);
+      const resumes = () => requests.filter((r) => r.method === "thread/resume");
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const bus = yield* BusFixture;
+          const address = "codex/a";
+          const cwd = process.cwd();
+          yield* bus.join({
+            address,
+            session: thread,
+            cwd,
+            runtime: "codex",
+            codexThreadId: thread,
+          });
+          yield* bus.join({ address: "claude/b", session: "sender", cwd, runtime: "claude" });
+          yield* bus.publish({ from: "claude/b", session: "sender", to: [address], body: "hi" });
+          const native = {
+            admission: gate.admission,
+            openQueue: queue(codex.bin),
+            daemon: borrower(yield* Effect.scope),
+          };
+          const sweep = sweepHomes(bus, () => native, new Map());
+          // Missing executable is a hold. A later positive comparison allows an add.
+          yield* sweep;
+          expect(writes("thread/queue/add")).toHaveLength(0);
+          // In the correction arm the add sees an empty thread. Once the helper
+          // persists that exact item, the next comparison contradicts loaded/list.
+          const posted = JSON.stringify(join(dirname(codex.bin), "posted"));
+          answer(
+            next === "corrected"
+              ? `if (await Bun.file(${posted}).exists()) { ${same} } else { ${empty} }`
+              : same
+          );
+          yield* TestClock.adjust("15 seconds");
+          yield* sweep;
+          expect(writes("thread/queue/add")).toHaveLength(1);
+          expect(resumes()).toHaveLength(0);
+          expect(writes("thread/queue/delete")).toHaveLength(0);
+          if (next === "corrected") {
+            answer(empty);
+            // A second consecutive deferral doubles the retry interval.
+            yield* TestClock.adjust("29 seconds");
+            yield* sweep;
+            expect(resumes()).toHaveLength(0);
+            yield* TestClock.adjust("1 second");
+            yield* sweep;
+            expect(resumes()).toHaveLength(1);
+            expect(requests.filter((r) => r.method === "thread/unsubscribe")).toHaveLength(1);
+          } else rmSync(executable);
+          expect(bodies(yield* takeMail(bus, address, thread))).toEqual(["hi"]);
+          yield* sweep;
+          expect(writes("thread/queue/add")).toHaveLength(1);
+          expect(writes("thread/queue/delete").map((r) => r.params)).toEqual([
+            { threadId: thread, queuedSubmissionId: "q1" },
+          ]);
+          expect(resumes()).toHaveLength(next === "corrected" ? 1 : 0);
+          yield* gate.admission.close;
+          expect(yield* gate.admission.drained).toEqual({ adds: 0, removals: 0, resumes: 0 });
+        }).pipe(Effect.scoped, Effect.provide(Layer.merge(jsonl().layer, TestClock.layer())))
+      );
+    }
+  );
+
+  test("owner check rejects malformed, oversized and unsuccessful comparisons and rechecks the listener", async () => {
+    const { answer, marker, listen, queue: open } = comparison();
+    let after: typeof diagnostics | "disconnect" = diagnostics;
+    listen((method) => {
+      if (method !== "server/diagnostics") return ok(method);
+      return existsSync(marker) ? after : diagnostics;
+    });
+    const codex = fakeCodex("answers");
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const queue = yield* open(codex.bin);
+          const blocked = Effect.gen(function* () {
+            const result = yield* Effect.result(queue.add(thread, "test"));
+            expect(result._tag === "Failure" && result.failure.method).toBe("compare-owner");
+            if (result._tag === "Failure") return result.failure.message;
+          });
+          answer(empty.replace("matched", "mismatched"));
+          expect(yield* blocked).toContain("does not match");
+          answer(empty.replace("empty", "other"));
+          expect(yield* blocked).toContain("Another writer");
+          for (const script of [
+            empty.replace("matched", "unknown"),
+            empty.replace("empty", "unknown"),
+            empty.replace('"v":1', '"v":2'),
+            empty.replace('"v":1', '"v":2,"v":1'),
+            empty.replace('"v":1', '"v":1,"secret":true'),
+            empty + empty,
+            empty.replace("{", " ".repeat(65536) + "{"),
+            empty + 'console.error("secret")',
+            empty + "process.exit(1)",
+          ]) {
+            answer(script);
+            expect(yield* blocked).not.toContain("secret");
+          }
+          // A positive command cannot survive either a changed PID or a lost connection.
+          answer(empty);
+          for (const reply of [{ result: { process: { id: 322 } } }, "disconnect"] as const) {
+            rmSync(marker);
+            after = reply;
+            yield* blocked;
+          }
+          after = diagnostics;
+          answer(empty.replace("matched", "mismatched"));
+          yield* blocked;
+          expect(codex.requests().filter((r) => r.method === "thread/queue/add")).toHaveLength(0);
+          answer(empty);
+          yield* queue.add(thread, "test");
+          expect(codex.requests().filter((r) => r.method === "thread/queue/add")).toHaveLength(1);
+        })
+      )
+    );
+  });
+
+  const manualClock = (clock: Clock.Clock, now: () => bigint): Clock.Clock => ({
+    sleep: (duration) => clock.sleep(duration),
+    currentTimeMillis: clock.currentTimeMillis,
+    currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+    currentTimeNanos: clock.currentTimeNanos,
+    currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+    monotonicTimeNanosUnsafe: now,
+    monotonicTimeNanos: Effect.sync(now),
+  });
+
+  test.each([
+    "timeout",
+    "short deadline",
+    "interrupt",
+    "disconnect",
+    "cooperative",
+    "expired",
+  ] as const)(
+    "owner check reaps a pending comparison before releasing its borrow (%s)",
+    async (mode) => {
+      const { answer, marker, listen, gate, borrower } = comparison();
+      const { requests, stop } = listen((method) =>
+        method === "server/diagnostics" ? diagnostics : ok(method)
+      );
+      const cooperative = mode === "cooperative" || mode === "expired";
+      const owned = ownership();
+      onTestFinished(() => owned.stop());
+      // The interrupt arm models CIM's reader in the invocation's process group.
+      // Parent-loss cleanup must not hide a reader left behind by escalation.
+      const processes = JSON.stringify(join(import.meta.dir, "processes.ts"));
+      const reader = `import { exitWithParent } from ${processes};
+import { writeFileSync } from "node:fs";
+exitWithParent();
+process.on("SIGTERM", () => {});
+process.on("exit", () => writeFileSync(${JSON.stringify(marker + ".fallback")}, ""));
+setTimeout(() => process.exit(0), 4000);
+writeFileSync(${JSON.stringify(marker + ".ready")}, "");`;
+      answer(
+        mode === "interrupt"
+          ? `Bun.spawn([process.execPath, "--no-env-file", "-e", ${JSON.stringify(reader)}]);`
+          : "",
+        `import { exitWithParent } from ${processes};
+exitWithParent();
+process.on("SIGTERM", () => {
+  if (${cooperative}) setTimeout(() => {
+    writeFileSync(marker + ".released", "done");
+    process.exit(0);
+  }, 70);
+});`
+      );
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const timeout = Duration.millis(mode === "short deadline" ? 750 : 5000);
+            const daemon = borrower(yield* Effect.scope, timeout);
+            // Freeze the comparison deadline so only peer loss can settle the disconnect arm.
+            let now = 0n;
+            const actual = Effect.result(daemon.borrow(thread));
+            const borrow =
+              mode === "expired"
+                ? Effect.provideService(
+                    actual,
+                    Clock.Clock,
+                    manualClock(yield* Clock.Clock, () => now)
+                  )
+                : actual;
+            const attempt = yield* Effect.forkChild(
+              mode === "disconnect" ? Effect.provide(borrow, TestClock.layer()) : borrow
+            );
+            while (!existsSync(marker)) yield* Effect.sleep("10 millis");
+            const pid = Number(readFileSync(marker, "utf8"));
+            const child = childrenOf(process.pid).find((c) => c.pid === pid);
+            if (!child) throw new Error("comparison did not run as a child");
+            owned.process(child);
+            let reader: Identity | undefined;
+            if (mode === "interrupt") {
+              while (!reader) {
+                [reader] = childrenOf(child.pid);
+                if (!reader) yield* Effect.sleep("10 millis");
+              }
+              owned.process(reader);
+              while (!existsSync(marker + ".ready")) yield* Effect.sleep("10 millis");
+            }
+            if (mode === "disconnect") yield* Effect.promise(stop);
+            if (mode === "expired") now = 2_000_000_000n;
+            if (mode === "interrupt" || cooperative) yield* Fiber.interrupt(attempt);
+            else {
+              const result = yield* Fiber.join(attempt);
+              expect(result._tag === "Failure" && result.failure.method).toBe("compare-owner");
+            }
+            expect(alive(child)).toBe(false);
+            if (reader) {
+              expect(alive(reader)).toBe(false);
+              expect(existsSync(marker + ".fallback")).toBe(false);
+            }
+            if (cooperative) expect(existsSync(marker + ".released")).toBe(mode === "cooperative");
+            expect(daemon.blocked?.(thread)).toBeUndefined();
+            expect(requests.some((r) => r.method === "thread/resume")).toBe(false);
+            yield* gate.admission.close;
+            expect(yield* gate.admission.drained).toEqual({ adds: 0, removals: 0, resumes: 0 });
+          }).pipe(Effect.timeout("3 seconds"))
+        )
+      );
+    }
+  );
+
+  test.each(["add", "closing retry"] as const)(
+    "owner check refuses late diagnostics before the original timeout callback runs (%s)",
+    async (action) => {
+      const { answer, marker, listen, queue, borrower, gate } = comparison();
+      const codex = fakeCodex("answers");
+      answer(empty);
+      // Deliver the last reply exactly at the outer deadline. Its own two-second
+      // comparison window would still be open. Leave the timer queue untouched.
+      let now = 0n;
+      const deadline = action === "add" ? 6_000_000_000n : 2_000_000_000n;
+      const { requests } = listen((method, n, id) => {
+        if (method === "server/diagnostics") {
+          if (now > 0n && existsSync(marker)) now = deadline;
+          return diagnostics;
+        }
+        if (method === "thread/resume" && n === 1) {
+          rmSync(marker);
+          now = 1_000_000_000n;
+          return refuse("thread is closing");
+        }
+        return ok(method, n, id);
+      });
+      const attempt = Effect.scoped(
+        Effect.gen(function* () {
+          const daemon = borrower(yield* Effect.scope, Duration.seconds(2));
+          if (action === "add") {
+            const helper = yield* queue(codex.bin);
+            yield* helper.list(thread);
+            now = 5_000_000_000n;
+            yield* helper.add(thread, "test", undefined, deadline);
+          } else yield* daemon.borrow(thread);
+        })
+      );
+      const result = await Effect.runPromise(
+        Effect.clockWith((clock) =>
+          Effect.result(attempt).pipe(
+            Effect.provideService(
+              Clock.Clock,
+              manualClock(clock, () => now)
+            )
+          )
+        )
+      );
+      expect(now).toBe(deadline);
+      expect(result._tag === "Failure" && result.failure.method).toBe("compare-owner");
+      if (action === "add")
+        expect(codex.requests().some((r) => r.method === "thread/queue/add")).toBe(false);
+      expect(requests.filter((r) => r.method === "thread/resume")).toHaveLength(
+        action === "add" ? 0 : 1
+      );
+      await Effect.runPromise(gate.admission.close);
+      expect(await Effect.runPromise(gate.admission.drained)).toEqual({
+        adds: 0,
+        removals: 0,
+        resumes: 0,
+      });
+    }
+  );
+
+  test("owner check never starts an absent listener or reuses approval on a closing retry", async () => {
+    const { answer, marker, listen, borrower } = comparison();
+    answer(empty);
+    const attempt = Effect.scoped(
+      Effect.gen(function* () {
+        const daemon = borrower(yield* Effect.scope);
+        const result = yield* Effect.result(daemon.borrow(thread));
+        expect(result._tag === "Failure" && result.failure.method).toBe("compare-owner");
+      })
+    );
+    await Effect.runPromise(attempt);
+    expect(existsSync(marker)).toBe(false);
+    const { requests } = listen((method) => {
+      if (method === "server/diagnostics") return diagnostics;
+      if (method !== "thread/resume") return ok(method);
+      rmSync(marker);
+      answer(empty.replace("matched", "mismatched"));
+      return refuse("thread is closing");
+    });
+    await Effect.runPromise(attempt);
+    expect(existsSync(marker)).toBe(true);
+    expect(requests.filter((r) => r.method === "thread/resume")).toHaveLength(1);
+  });
 
   test("a daemon from another home is disconnected before inspecting or borrowing a thread", async () => {
     const server = standIn(ok, socketPath(), undefined, dirname(home));

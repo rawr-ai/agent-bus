@@ -10,7 +10,7 @@ import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
 import { Deferred, Duration, Effect, Exit } from "effect";
 import { app } from "./agent-bus.app";
 import { processes } from "./runtime/processes";
-import { type WriterStore, writerProfile } from "./runtime/profiles/writer";
+import { type WriterCodex, type WriterStore, writerProfile } from "./runtime/profiles/writer";
 import { type WriterTrace, writerTelemetry } from "./runtime/telemetry";
 import { localHost } from "./src/local-host";
 
@@ -35,12 +35,7 @@ const supervise = (started: StartedProcess) =>
 
 // Habitat owns cancellation until activation. Keep the original promise
 // so a late handle still has an owner to stop it.
-const launch = (
-  port: number,
-  codex: string | undefined,
-  store: WriterStore,
-  trace?: WriterTrace
-) => {
+const launch = (port: number, codex: WriterCodex, store: WriterStore, trace?: WriterTrace) => {
   const drain = Deferred.makeUnsafe<void>();
   const entrypoint = defineEntrypoint({
     id: "server",
@@ -68,12 +63,7 @@ const launch = (
   return { pending, drain, owner };
 };
 
-export const run = (
-  port: number,
-  codex: string | undefined,
-  store: WriterStore,
-  trace?: WriterTrace
-) =>
+export const run = (port: number, codex: WriterCodex, store: WriterStore, trace?: WriterTrace) =>
   Effect.acquireUseRelease(
     Effect.sync(() => launch(port, codex, store, trace)),
     ({ pending }) => Effect.tryPromise(() => pending).pipe(Effect.flatMap(supervise)),

@@ -58,7 +58,7 @@ export const serve = (input: { readonly codex: Option.Option<string> }, port: nu
     );
     return yield* run(
       port,
-      Option.getOrUndefined(input.codex),
+      { executable: Option.getOrUndefined(input.codex), ownerInstance: serving.codexOwnerInstance },
       [
         serving.binding,
         existing,

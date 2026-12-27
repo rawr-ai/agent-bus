@@ -125,11 +125,13 @@ export interface SenderStorage {
 export interface Queue {
   /** Each item waiting in the thread's queue. */
   readonly list: (threadId: string) => Effect.Effect<ReadonlyArray<Queued>, CodexError>;
-  /** Notify the caller even on interruption when a sent add received no matching answer. */
+  /** Notify the caller even on interruption when a sent add received no matching answer.
+   * A guarded add shares the enclosing nudge's absolute monotonic deadline. */
   readonly add: (
     threadId: string,
     text: string,
-    onUnanswered?: (clientUserMessageId: string) => void
+    onUnanswered?: (clientUserMessageId: string, issuedAt?: number) => void,
+    deadlineNanos?: bigint
   ) => Effect.Effect<Queued, CodexError>;
   /**
    * Removes the item with this id, whatever it holds by then; whether one was

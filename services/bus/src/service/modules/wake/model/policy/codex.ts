@@ -101,7 +101,7 @@ interface Hold {
         readonly warned: boolean;
       }
     | undefined;
-  /** Why the log last said this thread can't be borrowed; a different reason is said again. */
+  /** Last deferral or incompatibility reported for this thread. Log again on a different reason. */
   readonly warned?: string | undefined;
   /**
    * The nudge this deliverer last added, as Codex answered the add, kept apart
@@ -397,6 +397,8 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
             }
           }
           const reconciles = again ? covered.reconciles + (early ? 0 : 1) : 0;
+          const deadline =
+            (yield* Clock.monotonicTimeNanos) + Duration.toNanosUnsafe(NUDGE_TIMEOUT);
           // The app-server is ended before the lock is released, so an add can't land later.
           const queued = yield* Effect.scoped(
             Effect.gen(function* () {
@@ -417,17 +419,19 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
                 // A sent add can have run before we list again. Keep the normal
                 // reminder deadline, without claiming ownership for deletion.
                 const submittedAt = yield* Clock.currentTimeMillis;
-                const unanswered = () =>
+                const unanswered = (_id: string, issuedAt = submittedAt) =>
                   update({
                     queued: {
                       coverage,
-                      at: submittedAt,
+                      at: issuedAt,
                       recheckAt: undefined,
                       deferred: false,
                       reconciles,
                     },
                   });
-                update({ posted: postedOf(yield* queue.add(threadId, ours, unanswered)) });
+                update({
+                  posted: postedOf(yield* queue.add(threadId, ours, unanswered, deadline)),
+                });
               }
               update({
                 queued: {
@@ -500,7 +504,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           : yield* daemon.borrow(posted.threadId).pipe(
               Effect.tapError((error) =>
                 Effect.sync(() => {
-                  if (timedOut(error)) stalled.add(daemon);
+                  if (error.method !== "compare-owner" && timedOut(error)) stalled.add(daemon);
                 })
               )
             );
@@ -586,12 +590,22 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         );
         continue;
       }
+      // A failed comparison is local to this peer. Try again after one poll,
+      // then back off repeated failures without losing cleanup or reminder state.
+      const deferred = error.method === "compare-owner";
       const failures = (joined()?.failures ?? 0) + 1;
-      const delay = Duration.min(Duration.times(FIRST_RETRY, 2 ** (failures - 1)), LAST_RETRY);
-      // The delay runs from the failure, which may have taken a request timeout to arrive.
-      const failedAt = yield* Clock.currentTimeMillis;
-      hold({ failures, until: failedAt + Duration.toMillis(delay) });
+      const first = deferred ? POLL_INTERVAL : FIRST_RETRY;
+      const delay = Duration.min(Duration.times(first, 2 ** (failures - 1)), LAST_RETRY);
+      const until = (yield* Clock.currentTimeMillis) + Duration.toMillis(delay);
       const queued = queueObservation === undefined ? "" : `${queueObservation}; `;
+      if (deferred) {
+        const warned = current()?.warned === reason;
+        update({ failures, until, warned: reason });
+        if (!warned)
+          yield* Effect.logWarning(`Codex wake deferred for ${peer.address}: ${queued}${reason}`);
+        continue;
+      }
+      update({ failures, until });
       yield* Effect.logWarning(
         `Codex wake step failed for ${peer.address}: ${queued}${error.method}: ${reason}. Next attempt in ${Duration.format(delay)}.`
       );
