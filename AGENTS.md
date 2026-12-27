@@ -2,6 +2,8 @@
 
 Contributor rules for agent-bus: where documentation goes, investigation judgment, the toolkit, Git and Graphite, the invariants, project memory and verification. Users of the bus start at the [README](README.md); agents using it load the `agent-bus` skill.
 
+On resumption, at handoff and before setting the next goal, use [Working with standing stewards](docs/runbooks/stewards.md#working-with-standing-stewards) to decide who owns the outcome.
+
 ## Documentation
 
 The docs have three layers, each with fixed homes:
