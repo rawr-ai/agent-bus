@@ -119,7 +119,7 @@ export const startFileFlureeServer = async (
           "--cors-enabled=false",
           ...auth,
         ],
-        { cwd: work, env, stdout: "ignore", stderr: "ignore" }
+        { cwd: work, env, privateTmpdir: true, stdout: "ignore", stderr: "ignore" }
       );
       await waitForFluree(child, port, token);
       ready = true;

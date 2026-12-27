@@ -3,9 +3,8 @@
 // Each backend runs as two Ledger instances on one store, a decider and an independent writer,
 // as two serves (or two Bus layers in one process, for JSONL) share one ledger. Bus-level
 // interleavings on Fluree are in lifecycle-takeover-race.test.ts.
-import { afterAll, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { afterEach, describe, expect, test } from "bun:test";
+import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
@@ -16,6 +15,7 @@ import { FetchHttpClient } from "effect/http";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
+import { testDirectory } from "./temporary.ts";
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 const address = "claude/guarded";
@@ -45,8 +45,8 @@ const note = (from: string) =>
 
 type LedgerLayer = Layer.Layer<Ledger, unknown, never>;
 const runtimes: Array<{ dispose: () => Promise<void> }> = [];
-afterAll(async () => {
-  for (const runtime of runtimes) await runtime.dispose();
+afterEach(async () => {
+  for (const runtime of runtimes.splice(0)) await runtime.dispose();
 });
 
 const handle = async (layer: LedgerLayer) => {
@@ -86,7 +86,7 @@ const backends = [
   {
     name: "jsonl",
     make: async () => {
-      const file = join(mkdtempSync(join(tmpdir(), "agent-bus-guard-")), "ledger.jsonl");
+      const file = join(testDirectory("agent-bus-guard-"), "ledger.jsonl");
       const layer = () => layerJsonl(file).pipe(Layer.provide(platform)) as LedgerLayer;
       return { decider: await handle(layer()), writer: await handle(layer()), file };
     },
@@ -359,7 +359,7 @@ describe("presence guard (jsonl): two Bus layers on one file", () => {
   test(
     "two free claims: the loser is refused naming the winner's join",
     async () => {
-      const file = join(mkdtempSync(join(tmpdir(), "agent-bus-guard-")), "ledger.jsonl");
+      const file = join(testDirectory("agent-bus-guard-"), "ledger.jsonl");
       const seam: { before?: (() => Promise<void>) | undefined } = {};
       const a = busOn(file, seam);
       const b = busOn(file, {});

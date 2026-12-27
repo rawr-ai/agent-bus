@@ -19,7 +19,9 @@
  * Limits: a supervisor killed alone with SIGKILL orphans its command, and the command's own
  * children are not tracked.
  */
-import { constants } from "node:os";
+import { mkdtempDisposableSync } from "node:fs";
+import { constants, tmpdir } from "node:os";
+import { join } from "node:path";
 
 /** How long a signalled command has to exit before it is killed. */
 export const KILL_AFTER_MS = 5_000;
@@ -29,7 +31,7 @@ const status = (child: Pick<ReturnType<typeof Bun.spawn>, "exitCode" | "signalCo
   child.exitCode ??
   128 + (constants.signals[child.signalCode as keyof typeof constants.signals] ?? 0);
 
-const supervise = async (command: ReadonlyArray<string>) => {
+const supervise = async (command: ReadonlyArray<string>, privateTmpdir: boolean) => {
   if (command.length === 0) {
     console.error("usage: supervised.ts <command> [args...]");
     process.exit(2);
@@ -51,7 +53,17 @@ const supervise = async (command: ReadonlyArray<string>) => {
   process.on("SIGTERM", () => end("SIGTERM"));
   process.on("SIGINT", () => end("SIGINT"));
   process.on("SIGHUP", () => end("SIGTERM"));
-  child = Bun.spawn([...command], { stdin: "ignore", stdout: "inherit", stderr: "inherit" });
+  // Only the supervisor can clean up after a killed test parent. Keep the directory until
+  // the command exits, including its entire grace period, then dispose it before process.exit.
+  using scratch = privateTmpdir
+    ? mkdtempDisposableSync(join(tmpdir(), "agent-bus-child-"))
+    : undefined;
+  child = Bun.spawn([...command], {
+    stdin: "ignore",
+    stdout: "inherit",
+    stderr: "inherit",
+    ...(scratch && { env: { ...process.env, TMPDIR: scratch.path } }),
+  });
   void (async () => {
     try {
       // Data is ignored: only end of file, the parent's write end closing, ends the command.
@@ -65,10 +77,13 @@ const supervise = async (command: ReadonlyArray<string>) => {
     }
   })();
   await child.exited;
-  process.exit(status(child));
+  return status(child);
 };
 
-if (import.meta.main) await supervise(Bun.argv.slice(2));
+if (import.meta.main) {
+  const privateTmpdir = Bun.argv[2] === "--private-tmpdir";
+  process.exit(await supervise(Bun.argv.slice(privateTmpdir ? 3 : 2), privateTmpdir));
+}
 
 /**
  * Starts `command` under a supervisor: the returned process is the supervisor's, and its exit
@@ -79,17 +94,29 @@ type Output = "ignore" | "inherit" | "pipe";
 
 export const spawnSupervised = <Out extends Output = "pipe", Err extends Output = "inherit">(
   command: ReadonlyArray<string>,
-  options: {
+  {
+    privateTmpdir,
+    ...options
+  }: {
     readonly cwd?: string;
-    /** The environment of the supervisor, which the command inherits unchanged. */
+    /** The command inherits the supervisor's environment unless privateTmpdir overrides TMPDIR. */
     readonly env?: Record<string, string>;
+    /** Give this command a disposable TMPDIR owned by its supervisor. */
+    readonly privateTmpdir?: boolean;
     readonly stdout?: Out;
     readonly stderr?: Err;
   } = {}
 ) =>
   // The child's working directory can supply a bunfig preload. Keep it out of the supervisor.
   Bun.spawn<"pipe", Out, Err>(
-    [process.execPath, "--no-env-file", "--config=/dev/null", import.meta.path, ...command],
+    [
+      process.execPath,
+      "--no-env-file",
+      "--config=/dev/null",
+      import.meta.path,
+      ...(privateTmpdir ? ["--private-tmpdir"] : []),
+      ...command,
+    ],
     { ...options, stdin: "pipe" }
   );
 

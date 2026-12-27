@@ -5,9 +5,8 @@
 //
 // The oracle is the file itself, parsed here: how many lines hold an entry with the id, and
 // whether the file changed at all. It never goes through the Ledger reads under test.
-import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { afterEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_ENTRY_CARRIER_BYTES } from "@agent-bus/protocol/limits";
 import { Message } from "@agent-bus/protocol/messages";
@@ -30,6 +29,7 @@ import {
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { takeMail } from "./mailbox-reader.ts";
+import { testDirectory } from "./temporary.ts";
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 const sender = "claude/sender";
@@ -55,8 +55,8 @@ interface Seams {
 }
 
 const runtimes: Array<{ dispose: () => Promise<void> }> = [];
-afterAll(async () => {
-  await Promise.all(runtimes.map((runtime) => runtime.dispose()));
+afterEach(async () => {
+  await Promise.all(runtimes.splice(0).map((runtime) => runtime.dispose()));
 });
 
 /** The host name a serve records in each origin; tests can lengthen it between attempts. */
@@ -74,7 +74,6 @@ const serve = (
   /** A lowered stored-entry budget, so its bound is reached without a 32 MiB entry. */
   storedEntryBytes?: number
 ) => {
-  const dir = mkdtempSync(join(tmpdir(), "agent-bus-publish-op-"));
   const ledger = Layer.effect(
     Ledger,
     Effect.map(Ledger, (inner) =>
@@ -165,7 +164,7 @@ const serve = (
 
 /** A fresh file with the sender and receiver joined on one serve. */
 const world = async (seams: Seams = {}, host?: Host, storedEntryBytes?: number) => {
-  const file = join(mkdtempSync(join(tmpdir(), "agent-bus-publish-op-")), "ledger.jsonl");
+  const file = join(testDirectory("agent-bus-publish-op-"), "ledger.jsonl");
   const bus = serve(file, seams, host, false, storedEntryBytes);
   for (const address of [sender, receiver]) {
     const joined = await bus.join(address, { topics: ["watch"] });
@@ -597,7 +596,7 @@ describe("publish with an operation (jsonl)", () => {
   test(
     "two identical attempts with one time and origin, both read as admitted: stored once, neither claims too much",
     async () => {
-      const file = join(mkdtempSync(join(tmpdir(), "agent-bus-publish-op-")), "ledger.jsonl");
+      const file = join(testDirectory("agent-bus-publish-op-"), "ledger.jsonl");
       const host: Host = { name: "fixture-host" };
       const seamsA: Seams = {};
       const seamsB: Seams = {};
