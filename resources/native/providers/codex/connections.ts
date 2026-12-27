@@ -622,7 +622,11 @@ export const appServerQueue = (
           }),
         remove: (threadId, id) =>
           Effect.suspend(() => {
-            const progress = { sent: false, answered: false, accepts: () => true };
+            const progress: RequestProgress = {
+              sent: false,
+              answered: false,
+              accepts: (result) => typeof field(result, "deleted") === "boolean",
+            };
             return server
               .request(
                 "thread/queue/delete",
