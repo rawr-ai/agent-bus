@@ -11,7 +11,7 @@ export type ResumeCompatibility =
 
 /** The lookup runs with the queue open. Inspect after closing it and releasing the address lock. */
 export interface Rollout {
-  readonly inspect: Effect.Effect<ResumeCompatibility>;
+  readonly inspect: Effect.Effect<ResumeCompatibility, CodexError>;
 }
 
 export class CodexError extends Schema.TaggedError<CodexError>()("CodexError", {
@@ -57,7 +57,12 @@ export interface Queued {
 export interface Queue {
   /** Each item waiting in the thread's queue. */
   readonly list: (threadId: string) => Effect.Effect<ReadonlyArray<Queued>, CodexError>;
-  readonly add: (threadId: string, text: string) => Effect.Effect<Queued, CodexError>;
+  /** Notify the caller even on interruption when a sent add received no answer. */
+  readonly add: (
+    threadId: string,
+    text: string,
+    onUnanswered?: (clientUserMessageId: string) => void
+  ) => Effect.Effect<Queued, CodexError>;
   /**
    * Removes the item with this id, whatever it holds by then; whether one was
    * there. Codex has no delete that checks the content.
@@ -67,7 +72,20 @@ export interface Queue {
   readonly rollout: (threadId: string) => Effect.Effect<Rollout, CodexError>;
 }
 
+/** Local quiescence only. Counts of unanswered writes are not an inventory of remote work. */
+export interface HomeAdmission {
+  readonly isClosed: () => boolean;
+  readonly close: Effect.Effect<void>;
+  readonly drained: Effect.Effect<{
+    readonly adds: number;
+    readonly removals: number;
+    readonly resumes: number;
+  }>;
+}
+
 export interface CodexConnections {
+  /** Absent for an unavailable home or a stand-in without a lifecycle. */
+  readonly admission?: HomeAdmission;
   readonly daemon: Daemon;
   readonly openQueue: Effect.Effect<Queue, CodexError, Scope.Scope>;
 }
