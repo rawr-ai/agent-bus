@@ -72,6 +72,8 @@ test("Bus callers see only refusals available to their procedure", () => {
   }
 });
 
+const inactiveCodex = { executable: "/usr/bin/false", ownerInstance: undefined };
+
 const inbox = "fixture/inbox";
 const neighbor = "fixture/neighbor";
 const sender = "fixture/sender";
@@ -132,7 +134,7 @@ async function fixture(scenario?: Scenario) {
   let blockQueue = false;
   let disagreeOnCommit = false;
   let presenceCheck: Effect.Effect<void, LedgerError> = Effect.void;
-  const native = codexProvider(undefined, () => ({
+  const native = codexProvider(inactiveCodex, () => ({
     daemon: codex.daemon,
     openQueue: codex.openQueue.pipe(
       Effect.map((queue) => ({
@@ -1140,7 +1142,7 @@ test("shutdown aborts the opening Fluree request and awaits the partial store's 
   );
   const existing = layerFluree(binding, { existingOnly: true }).pipe(Layer.provide(transport));
   const writer = Effect.runFork(
-    runWriter(0, "/usr/bin/false", [binding, existing, verifyServeHistory(binding)])
+    runWriter(0, inactiveCodex, [binding, existing, verifyServeHistory(binding)])
   );
   const observe = <A>(signal: Deferred.Deferred<A>) =>
     Effect.runPromise(Deferred.await(signal).pipe(Effect.timeout("3 seconds")));
@@ -1180,7 +1182,7 @@ test("writer shutdown waits for store release and distinguishes cleanup failure 
         )
       )
     );
-    const program = runWriter(0, "/usr/bin/false", [
+    const program = runWriter(0, inactiveCodex, [
       binding,
       Layer.merge(instrumented, cleanup),
       opening

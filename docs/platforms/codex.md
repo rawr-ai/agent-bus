@@ -151,6 +151,14 @@ Each thread has a queue of input in `queue_1.sqlite`, reached through the experi
 
 End to end from a send, add the ledger's change detection (Fluree's event stream, with a 15-second poll behind it) and any back-off. In qualification, threads read their mail 4.6–13 s after the send ([one-codex-route results](../frames/one-codex-route.md#qualification-2026-10-27)).
 
+### Who can run pending input
+
+**Verified live with isolated, signed-out Codex 0.174.0 app-servers and a loopback model, 2026-12-27.** Two processes used one disposable home. A resident writer ran a queued nudge before the sender attempted to borrow. With both lists initially empty, a second writer acquired the thread after the add and ran it. Taking the writer lock first excluded a rival only while the holder lived. After that writer exited, the same queued item and client ID survived. Its successor ran the item without another post. These observations distinguish processes. They do not establish the login behind either one.
+
+**A direct turn can change the user's work.** On the same build, after an idle observation, a second client began a user turn. A subsequent `turn/start` put the test nudge in that same turn. In a separate run the user stopped their turn first. The late nudge then began another turn. *Verified live with disposable clients.* The [request processor](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/app-server/src/request_processors/turn_processor.rs#L733-L813) can start or steer. The [idle-only operations in core](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/core/src/codex_thread.rs#L627-L710) do not give this client that condition on `turn/start`. *Read in code.*
+
+**Recovery can occur with an empty queue.** The [CIM team's isolated managed-daemon trials](https://github.com/rawr-ai/codex-instance-manager/blob/3d848557d8d7e46786c8df332794d1da52620c23/probes/WAKE.md#why-not-just-send-a-direct-turn) on Codex 0.177.1 and 0.180.0-alpha.5.1 observed a replacement process continuing unfinished work from a restart snapshot before another client connected. Completed, drained and no-snapshot controls did not continue in those trials. *Verified live by the runtime owner with synthetic providers.* Check pending recovery separately from queue depth.
+
 ## Across machines: SSH projects
 
 A desktop SSH project runs `codex app-server proxy` on the SSH host, which pipes stdio to that host's daemon control socket (read in `cli/src/main.rs`). The thread is stored in the SSH host's `~/.codex` and run by the SSH host's daemon. That holds for SSH to the same machine too.

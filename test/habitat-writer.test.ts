@@ -13,9 +13,10 @@ import { defineServerLocalPlugin } from "@habitat-ai/sdk/plugins/server/local";
 import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
 import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
-import { Cause, Effect, Exit, Layer, Queue, Schema } from "effect";
+import { Cause, Effect, Exit, FileSystem, Layer, Queue, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { writerTelemetry } from "../apps/agent-bus/runtime/telemetry.ts";
+import { serveInputs } from "../apps/agent-bus/src/installation.ts";
 import type { ServeBinding } from "../resources/installation/contract.ts";
 import { flureeProvider } from "../resources/store/providers/fluree/index.ts";
 import { storeResource } from "../resources/store/runtime.ts";
@@ -145,6 +146,30 @@ function checkHistoryTraces(batches: string[]) {
     ],
   ]);
 }
+
+test("only omission disables the Codex owner check at writer startup", async () => {
+  const installation = randomUUID();
+  const fluree = { url: "http://127.0.0.1:8095", ledger: "test:main" };
+  const inputs = (selection: unknown) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const config = JSON.stringify({ fluree, codexOwnerInstance: selection });
+      return yield* serveInputs.pipe(
+        Effect.provideService(
+          FileSystem.FileSystem,
+          FileSystem.makeNoop({
+            exists: (path) => Effect.succeed(path.endsWith("config.json")),
+            lstat: () => fs.lstat(import.meta.path),
+            readFileString: (path) =>
+              Effect.succeed(path.endsWith("installation-id") ? installation : config),
+          })
+        )
+      );
+    }).pipe(Effect.provide(BunFileSystem.layer), Effect.runPromise);
+  expect((await inputs(undefined)).codexOwnerInstance).toBeUndefined();
+  expect((await inputs("primary")).codexOwnerInstance).toBe("primary");
+  expect((await inputs(null)).codexOwnerInstance).toBe("");
+});
 
 test("only configured writer aliases can label telemetry, and only with a valid port", () => {
   for (const host of ["pro", undefined, "MINI", "private-device.local", 1]) {
