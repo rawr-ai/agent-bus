@@ -24,7 +24,9 @@ When a recheck changes a finding, edit the platform page that owns it (its claim
 
 ## After upgrading Bun
 
-Qualify the exact executable in a development checkout before activation. Recheck the [Bun findings](../platforms/bun.md), all five enhanced type projects, the generated adapter literal oracle, the full mandatory checks and the real launcher, hook and server paths. The selected source and executable must match their exact pins; changing a shell binary or `PATH` does not rebind an installed launcher. Record old and new source, runtime and dependency identities for both machines. For a packaged installation, build and verify a new sealed cohort carrying the new Bun; never replace its runtime in place. For source, retain the exact executable and locked dependencies together. Follow the appropriate [deploy](deploy.md) lane and complete rollback gate. *Rehearsed 2026-11-02* for the source runtime transition, including both crossing-hook directions and complete cohort rollback. *Observed live 2026-11-02:* the paired activation of the selected Bun on both machines; the Bun on `PATH` was deliberately unchanged ([Bun](../platforms/bun.md#runtime-and-toml)). A live rollback has not been run.
+Put the selected host Bun first on `PATH`. Check its revision and digest on each machine, then run `bun run qualify:toolchain` and `bun run check` in the development worktree. Recheck [Bun behavior](../platforms/bun.md), including adapter parity, child runtime selection and the previous Claude hook against the new writer. *Rehearsed 2026-12-26* with disposable hooks and a bundled writer.
+
+For packaged installs, [build and verify a new release](deploy-activate.md#deploy-a-packaged-release) with the selected host executable. The release pins Bun by identity. Keep the executable at its stable host path and verify the active launcher and process after deployment. A separately deployed private peer keeps its own runtime pin. For source installs keep the matching locked dependencies with the selected executable. *Checked read-only 2026-12-26* against the installed launcher and both available host runtimes.
 
 ## After upgrading Codex (CLI or desktop app)
 

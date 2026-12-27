@@ -1,6 +1,11 @@
 {
   "schemaVersion": 1,
-  "requiredTargets": [{ "project": "agent-bus", "target": "typecheck" }],
+  "requiredTargets": [
+    {
+      "project": "agent-bus",
+      "target": "typecheck"
+    }
+  ],
   "owners": [
     {
       "owner": "@agent-bus/app",
@@ -291,7 +296,7 @@
     {
       "owner": "agent-bus",
       "root": ".",
-      "overlay": "3b7f91f7027f1c00e8c8f4e52aa6b183c4d6dfd3d0b977ee8c9f87a7678b9a9f"
+      "overlay": "67c8ad82ba4d58e81b7d97da3062f0e820751d3e6a49d28219abd4d2daa84115"
     },
     {
       "owner": "provider-coordination-memory",

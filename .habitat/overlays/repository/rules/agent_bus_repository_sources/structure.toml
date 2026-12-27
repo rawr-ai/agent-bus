@@ -1,0 +1,289 @@
+schemaVersion = 3
+
+[[scopes]]
+name = "scripts"
+root = "scripts"
+kind = "directory"
+mode = "closed"
+sourceRole = "repository"
+required = [
+  "build-private-peer.ts",
+  "build-viewer.ts",
+  "check-docs.ts",
+  "check-storybook-plays.ts",
+  "inspect-codex-wake.ts",
+  "local-tool.ts",
+  "private-modern-http.ts",
+  "qualify-codex.ts",
+  "qualify-fluree.ts",
+  "qualify-mailbox-restart.ts",
+  "qualify-private-bundle.ts",
+  "qualify-private-events.ts",
+  "qualify-private-peer.ts",
+  "qualify-release.ts",
+  "qualify-toolchain.ts",
+  "qualify-viewer-cache.ts",
+  "rehearse-release.ts",
+  "release.ts",
+  "skill-wire.ts",
+  "storybook-play-verdict.ts",
+  "sync-stewards.ts",
+  "task-identity.ts",
+  "tool-environment.ts",
+  "typecheck.ts",
+]
+allowed = ["fixtures", "habitat", "bootstrap-private-artifact.sh", "install-launch-agents.sh", "prepare-effect.sh"]
+
+[[scopes]]
+name = "scripts-fixtures"
+root = "scripts/fixtures"
+kind = "directory"
+mode = "closed"
+sourceRole = "repository"
+required = [
+  "fluree-command-read-cost.ts",
+  "hosted-tools.ts",
+  "private-peer-relocated.ts",
+  "qualify-codex-handback.ts",
+  "qualify-codex-queue.ts",
+]
+
+[[scopes]]
+name = "test"
+root = "test"
+kind = "directory"
+mode = "closed"
+sourceRole = "repository"
+required = [
+  "activity-fluree.test.ts",
+  "activity-support.ts",
+  "activity.test.ts",
+  "bus-fixture.ts",
+  "bus-pages.ts",
+  "bus.test.ts",
+  "check-docs.test.ts",
+  "codex-wake-observation.test.ts",
+  "compact.test.ts",
+  "cursor-identity.test.ts",
+  "delivery.ts",
+  "docs-coverage.test.ts",
+  "fluree-boundary.test.ts",
+  "fluree-boundary.ts",
+  "fluree-complete-read.test.ts",
+  "fluree-file-server.ts",
+  "fluree-listener.test.ts",
+  "fluree-listener.ts",
+  "fluree-point-read.test.ts",
+  "fluree-preopen.test.ts",
+  "fluree-request-summary.test.ts",
+  "fluree-request-window.test.ts",
+  "fluree-server.test.ts",
+  "fluree-server.ts",
+  "fluree-transport.test.ts",
+  "guarded-ledger.test.ts",
+  "habitat-cli-support.ts",
+  "habitat-mailbox.test.ts",
+  "habitat-participant-support.ts",
+  "habitat-query-support.ts",
+  "habitat-writer.test.ts",
+  "history-windows.test.ts",
+  "hosted-identity.ts",
+  "hosted-oversized-mail.test.ts",
+  "hosted-peer-cancellation.test.ts",
+  "hosted-peer-compatibility.test.ts",
+  "hosted-watch.ts",
+  "indexed-history.test.ts",
+  "install-runtime.test.ts",
+  "installation-admission.test.ts",
+  "installation-fixture.ts",
+  "installation.test.ts",
+  "jsonl-ledger.ts",
+  "legacy-topic-server.ts",
+  "lifecycle-cancellation.test.ts",
+  "lifecycle-takeover-race.test.ts",
+  "mailbox-attention.test.ts",
+  "mailbox-bootstrap-cli.test.ts",
+  "mailbox-bootstrap.test.ts",
+  "mailbox-candidate-scan.test.ts",
+  "mailbox-history-batch.test.ts",
+  "mailbox-ledger.test.ts",
+  "mailbox-legacy-continuity.test.ts",
+  "mailbox-model.test.ts",
+  "mailbox-native-proof.test.ts",
+  "mailbox-position.ts",
+  "mailbox-reader.ts",
+  "mailbox-runtime.test.ts",
+  "mailbox-timeout.test.ts",
+  "mailbox-wait-replay.test.ts",
+  "mailbox-window.test.ts",
+  "mcp-official.test.ts",
+  "mcp-upgrade.test.ts",
+  "native-activity.test.ts",
+  "native-advance.test.ts",
+  "orientation-association-bound.test.ts",
+  "orientation-cli.test.ts",
+  "orientation-coherence.test.ts",
+  "orientation-directories.test.ts",
+  "orientation-intent.test.ts",
+  "orientation-members.test.ts",
+  "orientation-model.test.ts",
+  "orientation-ownership.test.ts",
+  "orientation-partial.test.ts",
+  "orientation-projection-bound.test.ts",
+  "orientation-public.test.ts",
+  "orientation.ts",
+  "origin.test.ts",
+  "peer-batch-capacity.test.ts",
+  "preload.ts",
+  "presence-guard.test.ts",
+  "presence-text-admission.test.ts",
+  "presence-tree.ts",
+  "private-peer-build.test.ts",
+  "private-peer-provenance.test.ts",
+  "private-web-events.test.ts",
+  "private-web-identity.test.ts",
+  "private-web-peer.test.ts",
+  "private-web-watch-authority.test.ts",
+  "processes.ts",
+  "public-errors.test.ts",
+  "publish-operation.test.ts",
+  "query-observations.ts",
+  "query.test.ts",
+  "quiet-attention-integration.test.ts",
+  "quiet-topic-mention.test.ts",
+  "read-byte-admission.test.ts",
+  "read-contract-fluree.test.ts",
+  "read-contract-support.ts",
+  "read-contract.test.ts",
+  "read-wire-fixture.ts",
+  "release-bundle.test.ts",
+  "release-fixture.ts",
+  "release-status.test.ts",
+  "release-verify.test.ts",
+  "release-viewer.test.ts",
+  "search-selection-fluree.test.ts",
+  "search-selection.test.ts",
+  "serve-binding-fixture.ts",
+  "serve-binding.test.ts",
+  "serve.ts",
+  "service-wire.test.ts",
+  "source-isolation.ts",
+  "stable-native-delivery.test.ts",
+  "steward-agents.test.ts",
+  "storybook-play-verdict.test.ts",
+  "supervised.test.ts",
+  "supervised.ts",
+  "tool-environment.test.ts",
+  "viewer-announcements.test.ts",
+  "viewer-bus-pages.test.ts",
+  "viewer-conversations.test.ts",
+  "viewer-investigation-bus.test.ts",
+  "viewer-investigation-contract.test.ts",
+  "viewer-investigation-page.test.ts",
+  "viewer-investigation.test.ts",
+  "viewer-markdown-policy.test.ts",
+  "viewer-observation-resource.test.ts",
+  "viewer-pages.ts",
+  "viewer-pinned-equivalence.test.ts",
+  "viewer-pinned-host.test.ts",
+  "viewer-pinned-labels.test.ts",
+  "viewer-pinned-reference.test.ts",
+  "viewer-pinned-traversal.test.ts",
+  "viewer-public.test.ts",
+  "viewer-reader-bus.test.ts",
+  "viewer-reader.ts",
+  "viewer-reading-fixture.ts",
+  "viewer-reading-unit.test.ts",
+  "viewer-server.test.ts",
+  "viewer-task-config.test.ts",
+  "wake-evidence.test.ts",
+  "wake-marks.test.ts",
+  "wake-observation.test.ts",
+  "wake-prerequisites.test.ts",
+]
+allowed = ["fixtures", "fluree-lifecycle", "supervised"]
+
+[[scopes]]
+name = "test-fixtures"
+root = "test/fixtures"
+kind = "directory"
+mode = "closed"
+sourceRole = "repository"
+required = [
+  "private-events-host.ts",
+  "private-events-preload.ts",
+  "watch-authority-owner.ts",
+]
+
+[[scopes]]
+name = "test-fluree-lifecycle"
+root = "test/fluree-lifecycle"
+kind = "directory"
+mode = "closed"
+sourceRole = "repository"
+required = [
+  "first-file.ts",
+  "killed-with-server.ts",
+  "second-file.ts",
+  "stop-awaits-exit.ts",
+  "uses-server.ts",
+]
+
+[[scopes]]
+name = "test-supervised"
+root = "test/supervised"
+kind = "directory"
+mode = "closed"
+sourceRole = "repository"
+required = [
+  "abandoned.ts",
+  "parent.ts",
+  "stand-in.ts",
+]
+
+[[scopes]]
+name = "tests-browser"
+root = "tests/browser"
+kind = "directory"
+mode = "closed"
+sourceRole = "repository"
+required = [
+  "investigation.browser.ts",
+  "live.browser.ts",
+  "native-page.ts",
+  "pinned.browser.ts",
+  "tool-process.ts",
+  "viewer.browser.ts",
+]
+allowed = ["AGENTS.md"]
+
+[[scopes]]
+name = "stories"
+root = "stories"
+kind = "directory"
+mode = "closed"
+sourceRole = "repository"
+required = [
+  "AutoRefresh.stories.tsx",
+  "ContextViewer.stories.tsx",
+  "HarnessOracles.stories.tsx",
+  "Investigation.stories.tsx",
+  "MessageBody.stories.tsx",
+  "ObservationStates.stories.tsx",
+  "PinnedInvestigation.stories.tsx",
+  "ViewerStopped.stories.tsx",
+  "enter-value.ts",
+  "story-bus.ts",
+]
+
+[[scopes]]
+name = "storybook"
+root = ".storybook"
+kind = "directory"
+mode = "closed"
+sourceRole = "repository"
+required = [
+  "main.ts",
+  "preview.tsx",
+  "vite.config.ts",
+]
