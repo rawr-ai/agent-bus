@@ -51,8 +51,7 @@ interface Failure {
   readonly message?: string;
 }
 type Outcome<A> =
-  | { readonly ok: true; readonly value: A }
-  | { readonly ok: false; readonly error: Failure };
+  { readonly ok: true; readonly value: A } | { readonly ok: false; readonly error: Failure };
 
 /** One serve: its own runtime, on `url` (direct, or the relay). */
 const machine = async (config: Config, url: string) => {

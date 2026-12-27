@@ -371,6 +371,15 @@ test("bundled and source serve present the same MCP surface", async () => {
   const [bundledTools, sourceTools] = await Promise.all([bundled.listTools(), source.listTools()]);
   expect(bundledTools.tools.length).toBeGreaterThan(10);
   expect(bundledTools).toEqual(sourceTools);
+  // A client can call a name directly without relying on discovery.
+  for (const client of [bundled, source]) {
+    await expect(
+      client.callTool({ name: "bus_prepare_watch", arguments: { address: "chatgpt/bundle-a" } })
+    ).rejects.toMatchObject({
+      code: -32602,
+      message: expect.stringContaining("Tool 'bus_prepare_watch' not found"),
+    });
+  }
 });
 
 test("source and relocated bundle serve the authored skill over modern MCP", async () => {

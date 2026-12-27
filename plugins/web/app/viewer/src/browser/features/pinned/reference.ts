@@ -33,8 +33,7 @@ export const investigationHash = (reference: InvestigationReference) =>
   `${PREFIX}${encodeURIComponent(JSON.stringify(reference))}`;
 
 export type Narrowing =
-  | { readonly reference: InvestigationReference }
-  | { readonly problem: "window" | "too-large" };
+  { readonly reference: InvestigationReference } | { readonly problem: "window" | "too-large" };
 
 /**
  * The same reading over another window at the same commit. Values are kept exactly as typed,

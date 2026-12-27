@@ -44,8 +44,7 @@ export interface Snapshot {
 
 /** A replacement is conclusive at genesis. An out-of-range t has a head but no snapshot. */
 export type Observation =
-  | { readonly replaced: true }
-  | { readonly pin: Pin; readonly snapshot?: Snapshot };
+  { readonly replaced: true } | { readonly pin: Pin; readonly snapshot?: Snapshot };
 
 /** Agent JSON's result for a single-ledger SELECT. */
 export interface SparqlResult {
@@ -335,8 +334,7 @@ export interface FlureeConfig {
 }
 
 export type FlureeCreation =
-  | { readonly status: "CREATED"; readonly cut: Pin }
-  | { readonly status: "CONFLICT" | "UNKNOWN" };
+  { readonly status: "CREATED"; readonly cut: Pin } | { readonly status: "CONFLICT" | "UNKNOWN" };
 
 /** Installation may probe, spend a first-use grant on one create, or open an
  * existing ledger. The existing-only path cannot initialize missing data. */

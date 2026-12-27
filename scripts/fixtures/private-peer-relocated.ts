@@ -9,6 +9,7 @@ import { Schema } from "effect";
 import type { InvocationIdentity, ToolInvocation } from "mcp-openapi";
 import { type ModernHttp, modernHttp } from "../private-modern-http.ts";
 import { verifySkillWire } from "../skill-wire.ts";
+import { hostedTools } from "./hosted-tools.ts";
 
 const [dir, configFile, oracleFile] = process.argv.slice(2);
 if (!dir || !configFile || !oracleFile) throw new Error("Missing isolated fixture inputs.");
@@ -200,6 +201,10 @@ try {
   const catalogue = await client.listTools().catch(() => {
     throw new Error("Hosted catalogue discovery failed.");
   });
+  assert.deepEqual(
+    catalogue.tools.map(({ name }) => name),
+    [...hostedTools, "bus_prepare_watch"]
+  );
   const joinDescription = catalogue.tools.find((tool) => tool.name === "bus_join")?.description;
   const activityDescription = catalogue.tools.find(
     (tool) => tool.name === "bus_activity"
@@ -261,6 +266,10 @@ try {
   };
   await success("bus_join", { address: "chatgpt/bundle-a", topics: ["bundle"] }, "first");
   await success("bus_join", { address: "chatgpt/bundle-b" }, "second");
+  await assert.rejects(
+    call("bus_observe_wake", { address: "chatgpt/bundle-a", session: "bundle-a" }, "first"),
+    { code: -32602, message: "Tool 'bus_observe_wake' not found" }
+  );
   const prepared = await call("bus_prepare_watch", { address: "chatgpt/bundle-a" }, "first");
   assert.notEqual(prepared.isError, true);
   const value = prepared.structuredContent;

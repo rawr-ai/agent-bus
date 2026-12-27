@@ -203,7 +203,7 @@ Use the smallest relevant lane during development, then the full uncached check 
    bun --no-env-file run check:fast
    ```
 
-   Expected: direct focused Bun tests run first; the second command runs locally cached types, lint and pure tests. A cache hit is reuse of a deterministic check, not a new browser or live observation. Direct tests remain useful when they cost less than Nx startup. *Rehearsed 2026-11-01; fresh execution and three unchanged local cache hits checked.*
+   Expected: direct focused Bun tests run first. Nx can reuse local typecheck and pure test results. Habitat runs workspace lint every time. Only a fresh browser run verifies a connected journey. *Rehearsed 2026-12-27.*
 
 2. Build the component workbench, then execute its authored plays:
 
