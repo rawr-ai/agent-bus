@@ -11,7 +11,7 @@ import { Deferred, Duration, Effect, Exit } from "effect";
 import { app } from "./agent-bus.app";
 import { processes } from "./runtime/processes";
 import { type WriterStore, writerProfile } from "./runtime/profiles/writer";
-import { writerTelemetry } from "./runtime/telemetry";
+import { type WriterTrace, writerTelemetry } from "./runtime/telemetry";
 import { localHost } from "./src/local-host";
 
 export const HEALTH_INTERVAL = Duration.seconds(15);
@@ -39,7 +39,7 @@ const launch = (
   port: number,
   codex: string | undefined,
   store: WriterStore,
-  tracePort?: unknown
+  trace?: WriterTrace
 ) => {
   const drain = Deferred.makeUnsafe<void>();
   const entrypoint = defineEntrypoint({
@@ -58,7 +58,7 @@ const launch = (
   const owner = new AbortController();
   const pending = startApp(entrypoint, {
     signal: owner.signal,
-    sources: { appRoot: import.meta.dir, memory: { telemetry: writerTelemetry(tracePort) } },
+    sources: { appRoot: import.meta.dir, memory: { telemetry: writerTelemetry(trace) } },
     integrations: [
       { surface: "server/mcp", harness: localHost(port, drain) },
       { surface: "server/local", harness: createLocalHarness({ id: "local" }) },
@@ -72,10 +72,10 @@ export const run = (
   port: number,
   codex: string | undefined,
   store: WriterStore,
-  tracePort?: unknown
+  trace?: WriterTrace
 ) =>
   Effect.acquireUseRelease(
-    Effect.sync(() => launch(port, codex, store, tracePort)),
+    Effect.sync(() => launch(port, codex, store, trace)),
     ({ pending }) => Effect.tryPromise(() => pending).pipe(Effect.flatMap(supervise)),
     ({ pending, drain, owner }, exit) =>
       Effect.promise(async () => {
