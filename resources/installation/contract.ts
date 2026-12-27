@@ -81,7 +81,15 @@ export const sameServeBinding = (actual: ServeBinding | undefined, expected: Ser
 
 export type Refusal = InstallationError | LedgerError | NoStore;
 type Operation<A> = Effect.Effect<A, Refusal>;
+/** One immutable slot per decision in a retired generation. The service owns its content. */
+export interface HomeSlot {
+  readonly instanceId: string;
+  readonly oldGenerationId: string;
+  readonly phase: "closed" | "bound" | "released";
+}
 export interface InstallationFiles {
+  readonly readHome: (slot: HomeSlot) => Operation<string | undefined>;
+  readonly publishHome: (slot: HomeSlot, bytes: string) => Operation<void>;
   readonly identity: Operation<string | undefined>;
   readonly checkIdentity: (
     installation: string,

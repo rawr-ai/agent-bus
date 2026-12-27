@@ -62,6 +62,8 @@ required = [
   "bus-pages.ts",
   "bus.test.ts",
   "check-docs.test.ts",
+  "codex-home-recovery.test.ts",
+  "codex-home-writer.ts",
   "codex-wake-observation.test.ts",
   "compact.test.ts",
   "cursor-identity.test.ts",

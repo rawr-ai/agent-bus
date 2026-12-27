@@ -15,12 +15,16 @@ import {
 } from "./bootstrap.ts";
 import { readIdentity } from "./identity.ts";
 
+import { publishHome, readHome } from "./records.ts";
+
 export { loadInstallation } from "./identity.ts";
 
 export function recordsAt(root: string, fs: FileSystem.FileSystem): InstallationFiles {
   const local = Effect.provideService(FileSystem.FileSystem, fs);
   return {
     identity: readIdentity(root).pipe(local),
+    readHome: (slot) => readHome(root, slot),
+    publishHome: (slot, bytes) => publishHome(root, slot, bytes),
     checkIdentity: (id, target) => checkExistingMailboxBootstrap(root, id, target),
     ensureDirectory: fs
       .makeDirectory(root, { recursive: true })

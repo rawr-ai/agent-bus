@@ -9,6 +9,7 @@
     "@agent-bus/protocol": "workspace:*",
     "@agent-bus/coordination": "workspace:*",
     "@agent-bus/history-contract": "workspace:*",
+    "@agent-bus/installation-files": "workspace:*",
     "@agent-bus/native": "workspace:*",
     "@agent-bus/store": "workspace:*",
     "@habitat-ai/sdk": "0.30.0",
