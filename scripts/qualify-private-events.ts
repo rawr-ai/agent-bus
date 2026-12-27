@@ -748,39 +748,10 @@ try {
   await call(second, "bus_join", { address: "chatgpt/events-second" }, "chat-second");
   if (tunnelClient) {
     // Only the MCP transport changes. OAuth and the resource audience stay on the fixture.
-    const connection = join(dir, "proxy-connection.json");
-    const proxy = owned.supervisor(
-      spawnSupervised(
-        [
-          tunnelClient,
-          "dev",
-          "proxy",
-          "--listen",
-          "127.0.0.1:0",
-          "--url-file",
-          connection,
-          "--mcp-server-url",
-          endpoint.href,
-        ],
-        { cwd: dir, env: { HOME: dir, PATH: "/usr/bin:/bin" }, stdout: "ignore", stderr: "ignore" }
-      )
-    );
-    try {
-      await until(() => proxy.exitCode !== null || existsSync(connection), "local MCP proxy");
-      assert.equal(proxy.exitCode, null, "Local MCP proxy exited before readiness.");
-      for (const child of childrenOf(proxy.pid)) owned.process(child);
-      const { mcp_url } = Schema.decodeUnknownSync(Schema.Struct({ mcp_url: Schema.String }))(
-        JSON.parse(readFileSync(connection, "utf8"))
-      );
-      const remote = new URL(mcp_url);
-      assert(
-        remote.protocol === "http:" &&
-          remote.hostname === "127.0.0.1" &&
-          remote.port &&
-          remote.port !== endpoint.port &&
-          !remote.username &&
-          !remote.password
-      );
+    const { withOpenAiMcpProxy } = await import("@habitat-ai/sdk/testing/mcp");
+    const compare = async (remote: URL, pid: number) => {
+      for (const child of childrenOf(pid)) owned.process(child);
+      assert.notEqual(remote.port, endpoint.port);
       for (const token of [undefined, wrongAudience]) {
         const response = await modernRequest(
           remote,
@@ -829,11 +800,15 @@ try {
         await check(await connect(secondAuth, remote), "chat-second", "chatgpt/events-second"),
         cut
       );
-    } finally {
-      proxy.kill();
-      await proxy.exited;
-    }
-    assert.equal(proxy.exitCode, 0, "Local MCP proxy did not stop cleanly.");
+    };
+    await withOpenAiMcpProxy(
+      {
+        executable: tunnelClient,
+        endpoint,
+        launch: (argv, options) => owned.supervisor(spawnSupervised(argv, options)),
+      },
+      compare
+    );
     await readRoot(first);
     console.log("Local MCP proxy passed discovery, admission, ownership and same-cut reads.");
   }
