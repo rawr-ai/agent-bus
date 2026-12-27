@@ -20,6 +20,23 @@ Record the reviewed commit and tree, runtime, affected components, previous bind
 
 A restart drops in-memory wake state and held rankings. Restart interrupted searches from the first page. An existing waiting hook keeps its loaded runtime until it rearms. When guidance or hooks change, follow the Native plugins row [below](#find-the-page-for-your-change) for the installed marketplace. Leave other owners' sessions running.
 
+### Refresh the retained primary
+
+For a source installation, use [source activation](deploy-activate.md#deploy-a-new-version). For a packaged installation, the release owner can refresh the checkout independently. First verify that launchers, jobs and installed clients use the package. Record the previous primary commit and the reviewed, merged target. Keep `main` free for Graphite.
+
+Run in the clean primary with `target` set to the full reviewed commit ID. Stop on any failure.
+
+```sh
+test -z "$(git branch --show-current)" &&
+test -z "$(git status --porcelain)" &&
+test "$(git rev-parse main)" = "$target" &&
+test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$target" &&
+git merge-base --is-ancestor HEAD "$target" &&
+git switch --detach --no-overwrite-ignore "$target"
+```
+
+If dependencies changed, follow the [developer install](qualify-private-peer.md) with the pinned Bun. Check `git rev-parse HEAD`, `git status --short --branch` and `bun run check:fast`. Expect the target commit, a clean detached checkout and a passing check. Confirm the package binding is unchanged. *Checked on a packaged installation 2026-12-27.*
+
 ### When versions cannot overlap
 
 If either version cannot safely read the other's writes, stop before the first replacement. For the first native routing change, follow the [stable delivery cutover](deploy-transitions.md#switch-to-stable-native-delivery). Use [held binding](#bind-a-release-while-serve-is-held) only when the transition requires writers to stay stopped. A missing binding calls for [recovery](recover.md#the-serving-binding-is-refused). Historical file writers cannot serve today's ledger.
