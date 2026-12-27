@@ -22,7 +22,8 @@ import {
 } from "./timing.ts";
 
 /** Keep this first sentence stable: an older nudge may still be waiting across a deploy. */
-const nudgeHead = (address: string) => `[agent-bus] New messages for ${JSON.stringify(address)}.`;
+export const nudgeHead = (address: string) =>
+  `[agent-bus] New messages for ${JSON.stringify(address)}.`;
 
 /**
  * The turn input that tells a Codex thread it has mail. It carries no text

@@ -2,9 +2,9 @@ import type { HomeSlot, InstallationFiles } from "@agent-bus/installation-files/
 import type { HomeAdmission } from "@agent-bus/native/contract";
 import { Effect, Schema, Semaphore } from "effect";
 
-const id = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9_-]{0,63}$/));
-const attempt = Schema.Struct({ instanceId: id, oldGenerationId: id, attemptId: id });
-type Attempt = typeof attempt.Type;
+export const homeId = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9_-]{0,63}$/));
+const attempt = Schema.Struct({ instanceId: homeId, oldGenerationId: homeId, attemptId: homeId });
+export type Attempt = typeof attempt.Type;
 type Replacement = Attempt & { readonly replacementGenerationId: string };
 type Request =
   | (Attempt & { readonly action: "status" | "close" })
@@ -31,8 +31,8 @@ export type HomeObservation = Attempt & {
 
 export class RecoveryRefused extends Schema.TaggedError<RecoveryRefused>()("RecoveryRefused", {}) {}
 const refuse = () => new RecoveryRefused();
-const validId = Schema.is(id);
-const validAttempt = Schema.is(attempt);
+const validId = Schema.is(homeId);
+export const validAttempt = Schema.is(attempt);
 const same = (a: Attempt, b: Attempt) =>
   a.instanceId === b.instanceId &&
   a.oldGenerationId === b.oldGenerationId &&
@@ -54,7 +54,7 @@ const decode = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({
       ...attempt.fields,
-      replacementGenerationId: Schema.optionalKey(id),
+      replacementGenerationId: Schema.optionalKey(homeId),
     })
   )
 );
@@ -62,7 +62,12 @@ const decode = Schema.decodeUnknownEffect(
 type Files = Pick<InstallationFiles, "identity" | "publishHome" | "readHome">;
 
 /** Read all three slots. Missing predecessors, foreign records and conflicting replacements refuse. */
-function history(files: Files, installation: string, instanceId: string, oldGenerationId: string) {
+export function history(
+  files: Files,
+  installation: string,
+  instanceId: string,
+  oldGenerationId: string
+) {
   return Effect.gen(function* () {
     const rows: Receipt[] = [];
     for (const phase of phases) {

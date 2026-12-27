@@ -64,6 +64,8 @@ required = [
   "check-docs.test.ts",
   "codex-home-recovery.test.ts",
   "codex-home-writer.ts",
+  "codex-sender-fixture.ts",
+  "codex-sender.test.ts",
   "codex-wake-observation.test.ts",
   "compact.test.ts",
   "cursor-identity.test.ts",

@@ -2845,6 +2845,47 @@ for await (const line of console) {
     }
   );
 
+  test("only an admitted reserved client ID reaches the native add", async () => {
+    const codex = fakeCodex("receipt-ok");
+    const gate = makeAdmission();
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const queue = yield* appServerQueue(
+              codex.bin,
+              realpathSync(dirname(codex.bin)),
+              Duration.seconds(2),
+              gate
+            );
+            const refused = yield* Effect.result(
+              queue.addReserved("thread", "nudge", {
+                clientUserMessageId: "refused",
+                admit: () => false,
+              })
+            );
+            expect(refused._tag === "Failure" && refused.failure.method).toBe("admission");
+            const added = yield* queue.addReserved("thread", "nudge", {
+              clientUserMessageId: "original",
+              admit: () => true,
+            });
+            expect(added).toEqual({
+              id: "q1",
+              clientUserMessageId: "original",
+              text: "nudge",
+              plainText: true,
+            });
+          })
+        )
+      );
+      const writes = codex.requests().filter((r) => r.method === "thread/queue/add");
+      expect(writes.map((r) => r.params?.clientUserMessageId)).toEqual(["original"]);
+      expect(gate.unanswered.adds).toBe(0);
+    } finally {
+      codex.cleanup();
+    }
+  });
+
   test("home close waits for queue cleanup and fences a write after listing", async () => {
     const codex = fakeCodex("answers");
     const { bin } = codex;

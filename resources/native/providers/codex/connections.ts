@@ -11,6 +11,8 @@ import {
   type Queue,
   type Queued,
   RELEASE_SECONDS,
+  type ReservedAdd,
+  type ReservedQueue,
   timedOut,
   timeLimit,
 } from "../../contract.ts";
@@ -64,6 +66,7 @@ interface RequestProgress {
   sent: boolean;
   answered: boolean;
   readonly accepts: (result: unknown) => boolean;
+  readonly reservation?: ReservedAdd;
 }
 
 /**
@@ -117,6 +120,11 @@ const rpc = (write: (text: string) => void, timeout: Duration.Duration, gate: Ad
         );
       });
       try {
+        if (progress?.reservation && !progress.reservation.admit()) {
+          pending.delete(id);
+          resume(Effect.fail(gate.refused));
+          return;
+        }
         write(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
         if (progress) progress.sent = true;
       } catch (cause) {
@@ -549,119 +557,121 @@ export const appServerQueue = (
   timeout: Duration.Duration = QUEUE_TIMEOUT,
   gate = makeAdmission()
 ) =>
-  Effect.map(
-    Effect.andThen(gate.acquire, appServer(codex, home, timeout, gate)),
-    (server) =>
-      ({
-        // Every page, so a waiting nudge further down is still found.
-        list: (threadId) =>
-          Effect.gen(function* () {
-            const items: Array<Queued> = [];
-            const seen = new Set<string>();
-            let cursor: string | null = null;
-            let pages = 0;
-            do {
-              if (pages >= MAX_PAGES || (cursor !== null && seen.has(cursor))) {
-                return yield* new CodexError({
-                  method: "thread/queue/list",
-                  message: `the listing didn't end after ${pages} pages`,
-                });
-              }
-              if (cursor !== null) seen.add(cursor);
-              const page: typeof QueuedItems.Type = yield* server
-                .request("thread/queue/list", { threadId, limit: QUEUE_PAGE_SIZE, cursor })
-                .pipe(Effect.flatMap(decodeQueued));
-              pages += 1;
-              items.push(...page.data.map(queuedItem));
-              cursor = page.nextCursor ?? null;
-            } while (cursor !== null);
-            return items;
-          }).pipe(
-            Effect.mapError(
-              (cause) => new CodexError({ method: "thread/queue/list", message: cause.message })
+  Effect.map(Effect.andThen(gate.acquire, appServer(codex, home, timeout, gate)), (server) => {
+    const add = (
+      threadId: string,
+      text: string,
+      onUnanswered?: (id: string) => void,
+      reservation?: ReservedAdd
+    ) =>
+      Effect.suspend(() => {
+        const clientUserMessageId = reservation?.clientUserMessageId ?? Bun.randomUUIDv7();
+        const progress: RequestProgress = {
+          sent: false,
+          answered: false,
+          ...(reservation && { reservation }),
+          accepts: (result) => {
+            const item = queuedItem(field(result, "queuedSubmission"));
+            return (
+              item.id !== undefined &&
+              item.id.trim() !== "" &&
+              item.clientUserMessageId === clientUserMessageId &&
+              item.plainText &&
+              item.text === text
+            );
+          },
+        };
+        return server
+          .request(
+            "thread/queue/add",
+            {
+              threadId,
+              clientUserMessageId,
+              input: [{ type: "text", text, text_elements: [] }],
+            },
+            timeout,
+            progress
+          )
+          .pipe(
+            Effect.map((added) => queuedItem(field(added, "queuedSubmission"))),
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (!progress.sent || progress.answered) return;
+                gate.unanswered.adds++;
+                onUnanswered?.(clientUserMessageId);
+              })
             )
-          ),
-        add: (threadId, text, onUnanswered?: (id: string) => void) =>
-          Effect.suspend(() => {
-            const clientUserMessageId = Bun.randomUUIDv7();
-            const progress: RequestProgress = {
-              sent: false,
-              answered: false,
-              accepts: (result) => {
-                const item = queuedItem(field(result, "queuedSubmission"));
-                return (
-                  item.id !== undefined &&
-                  item.id.trim() !== "" &&
-                  item.clientUserMessageId === clientUserMessageId &&
-                  item.plainText &&
-                  item.text === text
-                );
-              },
-            };
-            return server
-              .request(
-                "thread/queue/add",
-                {
-                  threadId,
-                  clientUserMessageId,
-                  input: [{ type: "text", text, text_elements: [] }],
-                },
-                timeout,
-                progress
+          );
+      });
+    return {
+      // Every page, so a waiting nudge further down is still found.
+      list: (threadId) =>
+        Effect.gen(function* () {
+          const items: Array<Queued> = [];
+          const seen = new Set<string>();
+          let cursor: string | null = null;
+          let pages = 0;
+          do {
+            if (pages >= MAX_PAGES || (cursor !== null && seen.has(cursor))) {
+              return yield* new CodexError({
+                method: "thread/queue/list",
+                message: `the listing didn't end after ${pages} pages`,
+              });
+            }
+            if (cursor !== null) seen.add(cursor);
+            const page: typeof QueuedItems.Type = yield* server
+              .request("thread/queue/list", { threadId, limit: QUEUE_PAGE_SIZE, cursor })
+              .pipe(Effect.flatMap(decodeQueued));
+            pages += 1;
+            items.push(...page.data.map(queuedItem));
+            cursor = page.nextCursor ?? null;
+          } while (cursor !== null);
+          return items;
+        }).pipe(
+          Effect.mapError(
+            (cause) => new CodexError({ method: "thread/queue/list", message: cause.message })
+          )
+        ),
+      add: (threadId, text, onUnanswered?: (id: string) => void) =>
+        add(threadId, text, onUnanswered),
+      addReserved: (threadId, text, reservation) => add(threadId, text, undefined, reservation),
+      remove: (threadId, id) =>
+        Effect.suspend(() => {
+          const progress: RequestProgress = {
+            sent: false,
+            answered: false,
+            accepts: (result) => typeof field(result, "deleted") === "boolean",
+          };
+          return server
+            .request("thread/queue/delete", { threadId, queuedSubmissionId: id }, timeout, progress)
+            .pipe(
+              Effect.map((answer) => field(answer, "deleted") === true),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (progress.sent && !progress.answered) gate.unanswered.removals++;
+                })
               )
-              .pipe(
-                Effect.map((added) => queuedItem(field(added, "queuedSubmission"))),
-                Effect.ensuring(
-                  Effect.sync(() => {
-                    if (!progress.sent || progress.answered) return;
-                    gate.unanswered.adds++;
-                    onUnanswered?.(clientUserMessageId);
-                  })
-                )
-              );
-          }),
-        remove: (threadId, id) =>
-          Effect.suspend(() => {
-            const progress: RequestProgress = {
-              sent: false,
-              answered: false,
-              accepts: (result) => typeof field(result, "deleted") === "boolean",
+            );
+        }),
+      rollout: (threadId) =>
+        server.request("thread/read", { threadId }).pipe(
+          Effect.map((read) => {
+            const thread = field(read, "thread");
+            const path = field(thread, "path");
+            const stored = {
+              path: typeof path === "string" ? path : undefined,
+              historyMode: field(thread, "historyMode"),
             };
-            return server
-              .request(
-                "thread/queue/delete",
-                { threadId, queuedSubmissionId: id },
-                timeout,
-                progress
-              )
-              .pipe(
-                Effect.map((answer) => field(answer, "deleted") === true),
-                Effect.ensuring(
-                  Effect.sync(() => {
-                    if (progress.sent && !progress.answered) gate.unanswered.removals++;
-                  })
-                )
-              );
-          }),
-        rollout: (threadId) =>
-          server.request("thread/read", { threadId }).pipe(
-            Effect.map((read) => {
-              const thread = field(read, "thread");
-              const path = field(thread, "path");
-              const stored = {
-                path: typeof path === "string" ? path : undefined,
-                historyMode: field(thread, "historyMode"),
-              };
-              // Helper qualification checks the locator. The service sees only the
-              // deferred check bound to this thread and this queue lookup.
-              return {
-                ...stored,
-                inspect: gate.use(Effect.suspend(() => readCompatibility(threadId, stored))),
-              };
-            })
-          ),
-      }) satisfies Queue
-  );
+            // Helper qualification checks the locator. The service sees only the
+            // deferred check bound to this thread and this queue lookup.
+            return {
+              ...stored,
+              inspect: gate.use(Effect.suspend(() => readCompatibility(threadId, stored))),
+            };
+          })
+        ),
+    } satisfies Queue & ReservedQueue;
+  });
 
 /** One borrower per writer. The queue effect opens a short-lived client on demand. */
 export const codexConnections = (
