@@ -330,6 +330,7 @@ export function makeMembership(
               position: input.replay === true ? 0 : read.cut.head,
             }
           : undefined;
+      ownership.invalidateHolding(input.address);
       const admission = yield* start === undefined
         ? ledger.admit(message, read.cut)
         : ledger.admitWithStart(message, start, read.cut);
@@ -379,6 +380,7 @@ export function makeMembership(
         ...optional("session", current.presence.session),
       });
       const message = yield* presenceMessage(address, presence, current.cwd);
+      ownership.invalidateHolding(address);
       const admission = yield* ledger.admit(message, read.cut);
       if (admission.status === "UNKNOWN") return yield* unconfirmed("leave", address);
       if (admission.status === "REFUSED") {

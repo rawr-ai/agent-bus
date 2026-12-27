@@ -40,6 +40,7 @@ import { claudeWake, formatWake } from "../apps/agent-bus/src/claude.ts";
 import {
   type Borrowed,
   CodexError,
+  CodexRouteCurrent,
   type Daemon,
   type Queue,
   type Queued,
@@ -62,6 +63,7 @@ import { BusCallError, type HookCalls } from "../resources/upstream/contract.ts"
 import * as Client from "../resources/upstream/providers/loopback/transport.ts";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import {
+  type CodexAssignment,
   commitMarks,
   formatNudge,
   type Holds,
@@ -1168,6 +1170,7 @@ describe("codex delivery", () => {
     return {
       bus,
       ...queued,
+      daemon,
       daemonState,
       holds,
       deliver: deliverer(holds),
@@ -1755,24 +1758,50 @@ describe("codex delivery", () => {
       })
     ));
 
-  test("a thread that rejoins while its borrow is in flight isn't nudged again", () =>
-    run(
-      Effect.gen(function* () {
-        const { waiting, runNext, daemonState, deliver, join: rejoin } = yield* setup;
-        daemonState.gate = yield* Deferred.make<void>();
-        const borrowing = yield* Effect.forkChild(deliver);
-        while (daemonState.borrows.length === 0) yield* Effect.promise(() => Bun.sleep(5));
-        // The borrowed turn runs the nudge and rejoins before the borrow answers.
-        runNext("t-1");
-        yield* rejoin;
-        yield* Deferred.succeed(daemonState.gate, undefined);
-        yield* Fiber.join(borrowing);
-        daemonState.gate = undefined;
-        yield* deliver;
-        expect(waiting("t-1")).toEqual([]);
-        expect(daemonState.borrows).toEqual(["t-1"]);
-      })
-    ));
+  test.each(["ordinary", "assigned"])(
+    "a thread that rejoins during an %s borrow isn't nudged again",
+    (mode) =>
+      run(
+        Effect.gen(function* () {
+          const {
+            bus,
+            holds,
+            send,
+            waiting,
+            runNext,
+            openQueue,
+            daemon,
+            daemonState: state,
+            deliver,
+            join: rejoin,
+          } = yield* setup;
+          const native = { openQueue, daemon };
+          const routes: CodexAssignment[] = [{ ...(yield* holding(bus)), kind: "default", native }];
+          const sweep =
+            mode === "assigned" ? sweepHomes(bus, { assignments: () => routes }, holds) : deliver;
+          state.gate = yield* Deferred.make<void>();
+          const borrowing = yield* Effect.forkChild(sweep);
+          while (state.borrows.length === 0) yield* Effect.promise(() => Bun.sleep(5));
+          // The borrowed turn runs the nudge and rejoins before the borrow answers.
+          runNext("t-1");
+          yield* rejoin;
+          yield* Deferred.succeed(state.gate, undefined);
+          yield* Fiber.join(borrowing);
+          state.gate = undefined;
+          if (mode === "assigned") {
+            yield* sweep; // Stale proof must not erase evidence of the completed post.
+            routes[0] = { ...(yield* holding(bus)), kind: "default", native };
+          }
+          yield* sweep;
+          expect(waiting("t-1")).toEqual([]);
+          expect(state.borrows).toEqual(["t-1"]);
+          yield* send("new mail");
+          yield* sweep;
+          expect(waiting("t-1")).toEqual([formatNudge("codex/a")]);
+          expect(state.borrows).toEqual(["t-1", "t-1"]);
+        })
+      )
+  );
 
   test("an add that lands but reports failure is retried without a second nudge", () =>
     run(
@@ -1844,6 +1873,158 @@ describe("codex delivery", () => {
         expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi", "new mail"]);
       })
     ));
+
+  const holding = (bus: BusFixture["Service"], address = "codex/a", session = "t-1") =>
+    Effect.gen(function* () {
+      const { binding } = yield* bus.observeWake({ address, session });
+      const peer = (yield* bus.localPeers).find((p) => p.address === address);
+      if (!peer) throw new Error("missing fixture holder");
+      return { binding, joinId: peer.joinId };
+    });
+
+  test("one assigned sweep excludes absent, conflicting and stale homes while a default sibling runs", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, join, holds } = yield* setup;
+        const native = { ...fakeQueue(), ...fakeDaemon() };
+        const calls: string[] = [];
+        const first = yield* holding(bus);
+        const managed: CodexAssignment = {
+          ...first,
+          kind: "managed",
+          owner: {
+            installation: first.binding.installation,
+            instanceId: "desk",
+            oldGenerationId: "g",
+            ownerId: "a".repeat(64),
+          },
+          sender: {
+            wake: (owner, binding, pending, current) =>
+              Effect.sync(() => {
+                expect(current()).toBe(true);
+                expect(pending.messages).toHaveLength(1);
+                calls.push(owner.instanceId + "/" + binding.address);
+              }),
+          },
+        };
+        const sibling = {
+          address: "codex/b",
+          session: "t-2",
+          runtime: "codex" as const,
+          cwd: process.cwd(),
+        };
+        yield* bus.join({ ...sibling, codexThreadId: sibling.session });
+        yield* bus.publish({
+          from: "claude/b",
+          session: sid("claude/b"),
+          to: [sibling.address],
+          body: "sibling",
+        });
+        const ordinary: CodexAssignment = {
+          ...(yield* holding(bus, sibling.address, sibling.session)),
+          kind: "default",
+          native,
+        };
+        const alias = "codex/alias";
+        yield* bus.join({ ...sibling, address: alias, session: "t-1", codexThreadId: "t-1" });
+        yield* bus.publish({
+          from: "claude/b",
+          session: sid("claude/b"),
+          to: [alias],
+          body: "same thread",
+        });
+        const shared: CodexAssignment = {
+          ...(yield* holding(bus, alias)),
+          kind: "default",
+          native,
+        };
+        let routes: CodexAssignment[] = [];
+        const sweep = sweepHomes(bus, { assignments: () => routes }, holds);
+        yield* sweep;
+        expect(native.queueState.opened).toBe(0);
+        routes = [managed, { ...first, kind: "default", native }, ordinary, shared];
+        yield* sweep;
+        expect(native.daemonState.borrows).toEqual(["t-2"]);
+        expect(native.waiting("t-2")).toEqual([formatNudge("codex/b")]);
+        // Make idle cleanup possible, then remove that assignment. Even our own
+        // still-pending entry is outside the next sweep's authority.
+        expect(bodies(yield* takeMail(bus, sibling.address, sibling.session))).toEqual(["sibling"]);
+        const replacement = { ...fakeQueue(), ...fakeDaemon() };
+        routes = [{ ...ordinary, native: replacement }];
+        yield* sweep;
+        expect(replacement.queueState.opened).toBe(0);
+        routes = [{ ...managed, binding: { ...first.binding, incarnation: "different" } }];
+        yield* sweep;
+        routes = [managed];
+        yield* join;
+        yield* sweep;
+        expect(calls).toEqual([]);
+        const renewed = yield* holding(bus);
+        expect(renewed.binding).toEqual(first.binding);
+        expect(renewed.joinId).not.toBe(first.joinId);
+        routes = [{ ...managed, ...renewed }];
+        yield* sweep;
+        expect(calls).toEqual(["desk/codex/a"]);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
+        yield* sweep;
+        expect(native.queueState.opened).toBe(1);
+        expect(native.queueState.removed).toEqual([]);
+        expect(native.waiting("t-2")).toEqual([formatNudge("codex/b")]);
+        expect(calls).toHaveLength(1);
+      })
+    ));
+
+  test.each(["assignment", "takeover", "ordinary takeover"])(
+    "revocation by %s during rollout inspection leaves mail readable and stops the borrow",
+    (change) =>
+      run(
+        Effect.gen(function* () {
+          const { bus, holds, openQueue, waiting, queueState } = yield* setup;
+          const inspecting = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          const { daemon, daemonState } = fakeDaemon();
+          const inspect = Effect.gen(function* () {
+            yield* Deferred.succeed(inspecting, undefined);
+            yield* Deferred.await(release);
+            return { compatible: true as const };
+          });
+          const native = {
+            daemon,
+            openQueue: Effect.map(openQueue, (queue) => ({
+              ...queue,
+              rollout: () => Effect.succeed({ inspect }),
+            })),
+          };
+          const first: CodexAssignment = { ...(yield* holding(bus)), kind: "default", native };
+          let routes: CodexAssignment[] = [first];
+          const sweep = sweepHomes(
+            bus,
+            change === "ordinary takeover" ? () => native : { assignments: () => routes },
+            holds
+          );
+          const fiber = yield* Effect.forkChild(sweep);
+          yield* Deferred.await(inspecting);
+          expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
+          if (change === "assignment") routes = [{ ...first }];
+          else
+            yield* bus.join({
+              address: "codex/a",
+              runtime: "codex",
+              session: "other",
+              codexThreadId: "other",
+              cwd: process.cwd(),
+              takeover: first.joinId,
+            });
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(fiber);
+          routes = [];
+          yield* sweep;
+          expect(daemonState.borrows).toEqual([]);
+          expect(queueState.opened).toBe(1);
+          expect(waiting("t-1")).toEqual([formatNudge("codex/a")]);
+        }).pipe(Effect.timeout("2 seconds"), TestClock.withLive)
+      )
+  );
 
   test("closing one home leaves its mailbox readable and its sibling runnable during drain", () =>
     run(
@@ -3562,6 +3743,50 @@ describe("codex daemon borrow", () => {
     for (let tries = 0; daemon.state.open > 0 && tries < 100; tries++) await Bun.sleep(10);
     expect(daemon.state.open).toBe(0);
     daemon.stop();
+  });
+
+  test("revocation before the resume write stops it, after the write still hands it back", async () => {
+    let allowed = true;
+    const server = standIn(
+      (method, count, threadId) => {
+        if (method === "thread/resume") allowed = false;
+        return ok(method, count, threadId);
+      },
+      socketPath(),
+      (count) => {
+        if (count === 1) allowed = false;
+        return { data: [], nextCursor: null };
+      }
+    );
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const daemon = daemonBorrower({
+              home,
+              socket: server.socket,
+              start: notStarted,
+              scope: yield* Effect.scope,
+            });
+            const attempt = daemon
+              .borrow("t-1")
+              .pipe(Effect.provideService(CodexRouteCurrent, () => allowed));
+            expect((yield* Effect.result(attempt))._tag).toBe("Failure");
+            expect(daemon.blocked?.("t-1")).toBeUndefined();
+            expect(server.requests.filter((r) => r.method === "thread/resume")).toHaveLength(0);
+            allowed = true;
+            expect(yield* attempt).toBe("loaded");
+            yield* server.disconnected;
+            expect(server.requests.filter((r) => r.method === "thread/resume")).toHaveLength(1);
+            expect(server.requests.filter((r) => r.method === "thread/unsubscribe")).toHaveLength(
+              1
+            );
+          })
+        )
+      );
+    } finally {
+      await server.stop();
+    }
   });
 
   test("a resident thread on a later page is left alone even if it may be unloading", async () => {

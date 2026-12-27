@@ -46,7 +46,12 @@ const cover = (
 
 /** The observer and both deliverers use the same rules. Only deliverers hold wake marks. */
 export function makeWakeAccess(
-  { ownedIn, local, noSession }: Pick<Ownership, "ownedIn" | "local" | "noSession">,
+  {
+    ownedIn,
+    local,
+    noSession,
+    watchHolding,
+  }: Pick<Ownership, "ownedIn" | "local" | "noSession" | "watchHolding">,
   standing: StandingPolicy,
   ledger: Pick<Ledger["Service"], "presenceAt" | "changes">,
   permits: Pick<AddressPermits, "exclusive">,
@@ -99,6 +104,7 @@ export function makeWakeAccess(
     ownedIn,
     local,
     noSession,
+    watchHolding,
     ledger,
     permits,
     mailboxBasis,

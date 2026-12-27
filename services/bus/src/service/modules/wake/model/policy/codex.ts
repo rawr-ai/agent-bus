@@ -1,16 +1,19 @@
 import {
   type CodexConnections,
   type CodexError,
+  CodexRouteCurrent,
   type Queued,
   timedOut,
   timeLimit,
 } from "@agent-bus/native/contract";
+import { sameWakeBinding, type WakeBinding } from "@agent-bus/protocol/wake";
 import { type Ledger, POLL_INTERVAL } from "@agent-bus/store/contract";
 import { Clock, Duration, Effect } from "effect";
 import type { Ownership } from "../../../../model/policy";
 import { NativePresenceRead } from "../../../../model/policy/native-activity.ts";
 import { runOf, type Subscriber } from "../../../../model/policy/subscriptions";
 import type { Coverage, CoverageSince, NativeDelivery, WakePending } from "./delivery";
+import type { Enrollment, openSender } from "./sender";
 import {
   FIRST_RETRY,
   LAST_RETRY,
@@ -68,15 +71,11 @@ const postedOf = ({ id, clientUserMessageId, text, plainText }: Queued): Posted 
 /** What the deliverer has learned about a peer's thread. */
 interface Hold {
   /** Queue evidence is local to this provider lifetime. */
-  readonly home: CodexConnections["admission"];
-  /** The join this applies to. */
+  readonly home: CodexConnections["admission"] | CodexConnections["daemon"];
+  /** An ordinary rejoin keeps this binding. A replay, leave or takeover starts a new run. */
+  readonly binding: WakeBinding;
+  /** Refusal and back-off apply to the individual join. */
   readonly joinId: string;
-  /**
-   * The first join of its run: an ordinary rejoin by the same session
-   * continues the run, and carries over what is known about the thread; a
-   * replay, a leave or a takeover starts a new one.
-   */
-  readonly run: string;
   /** The thread takes no direct input (a subagent): never nudge this join. */
   readonly refused: boolean;
   /** Consecutive failures, and when to try again. */
@@ -113,15 +112,50 @@ interface Hold {
   readonly posted?: Posted | undefined;
 }
 
-/** Whether a hold still applies to this subscriber: the same join, or an ordinary rejoin of it. */
-const carries = (hold: Hold, subscriber: Subscriber, home: CodexConnections["admission"]) =>
-  hold.home === home && hold.run === runOf(subscriber);
-
 /** What the deliverer knows about each peer, by address. */
 export type Holds = Map<string, Hold>;
 
 const noDirectInput = (error: CodexError) =>
   error.message.includes("direct app-server input is not allowed");
+
+/** Only a trusted local owner can supply this complete view. Replace an immutable
+ * assignment on any authority change, even when renewing the same holding. */
+export type CodexAssignment = { readonly binding: WakeBinding; readonly joinId: string } & (
+  | { readonly kind: "default"; readonly native: CodexConnections }
+  | {
+      readonly kind: "managed";
+      readonly owner: Enrollment;
+      readonly sender: Pick<Effect.Success<ReturnType<typeof openSender>>, "wake">;
+    }
+);
+export type CodexDestinations =
+  | ((subscriber: Subscriber) => CodexConnections)
+  | { readonly assignments: () => readonly CodexAssignment[] };
+
+const assignedTo = (
+  all: readonly CodexAssignment[],
+  subscriber: Subscriber,
+  binding: WakeBinding
+) => {
+  const matches = all.filter((a) => a.binding.address === subscriber.address);
+  const target = matches[0];
+  if (
+    !target ||
+    matches.length !== 1 ||
+    target.joinId !== subscriber.joinId ||
+    !binding.session ||
+    binding.session !== subscriber.presence.codexThreadId ||
+    !sameWakeBinding(binding, target.binding)
+  )
+    return;
+  // A second address must not silently lend the default daemon a managed thread.
+  if (
+    target.kind === "default" &&
+    all.some((a) => a.kind === "managed" && a.binding.session === binding.session)
+  )
+    return;
+  return target;
+};
 
 /**
  * Wake each of this machine's Codex peers that has unread messages, in two
@@ -149,20 +183,27 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       localPeers,
       deliverWake,
     }: Pick<Ownership, "localPeers"> & Pick<NativeDelivery, "deliverWake">,
-    nativeFor: (subscriber: Subscriber) => CodexConnections,
+    destinations: CodexDestinations,
     holds: Holds,
     recentRecipients?: Ledger["Service"]["recentRecipients"]
   ) {
     let sampled = yield* Clock.monotonicTimeNanos;
     const stalled = new Set<CodexConnections["daemon"]>();
     const targets = (yield* localPeers).filter(hasCodexThread);
+    const nativeFor = typeof destinations === "function" ? destinations : undefined;
+    // A stand-in can have no admission lifetime. One ordinary writer still has
+    // just one home, but a set of assignments must distinguish its providers.
+    const homeOf = (native: CodexConnections) =>
+      native.admission ?? (nativeFor ? undefined : native.daemon);
     // An ordinary rejoin keeps what was learned, but a subagent refusal and failures belong to the join.
     for (const peer of targets) {
       const hold = holds.get(peer.address);
       if (
+        nativeFor &&
         hold !== undefined &&
         hold.joinId !== peer.joinId &&
-        carries(hold, peer, nativeFor(peer).admission)
+        hold.home === homeOf(nativeFor(peer)) &&
+        hold.binding.run === runOf(peer)
       ) {
         holds.set(peer.address, {
           ...hold,
@@ -206,28 +247,57 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       const now = yield* Clock.currentTimeMillis;
       // A hint can revisit a stale discovery after a rejoin. Respect the actual holder's
       // refusal and back-off, allowing removal of an unchanged nudge during back-off.
-      const accepts = (candidate: Subscriber) => {
+      const available = (candidate: Subscriber, native: CodexConnections) => {
         const prior = holds.get(candidate.address);
-        if (!hasCodexThread(candidate)) return false;
-        const home = nativeFor(candidate).admission;
         return (
-          !home?.isClosed() &&
+          !native.admission?.isClosed() &&
           (prior === undefined ||
-            prior.home !== home ||
+            prior.home !== homeOf(native) ||
             prior.joinId !== candidate.joinId ||
             (!prior.refused && (prior.until <= now || prior.posted !== undefined)))
         );
       };
+      const accepts = (candidate: Subscriber) =>
+        hasCodexThread(candidate) && (!nativeFor || available(candidate, nativeFor(candidate)));
       if (!promoted && !accepts(peer)) continue;
       // The bus hands over the subscriber as it is now, under the address's lock;
       // what happens belongs to that subscriber, which may have rejoined since `peer` was read.
       let attempted: Subscriber = peer;
-      let home = nativeFor(peer).admission;
+      let selected: Pick<Hold, "home" | "binding"> | undefined;
+      let authorized = () => true;
+      const select = (subscriber: Subscriber, binding: WakeBinding, unchanged?: () => boolean) => {
+        attempted = subscriber;
+        const resolve =
+          typeof destinations === "function"
+            ? undefined
+            : () => assignedTo(destinations.assignments(), subscriber, binding);
+        const target = nativeFor
+          ? { kind: "default" as const, native: nativeFor(subscriber) }
+          : resolve?.();
+        if (!target) return;
+        authorized = () => unchanged?.() !== false && (!resolve || resolve() === target);
+        if (target.kind === "managed") {
+          holds.delete(subscriber.address);
+          return target;
+        }
+        const home = homeOf(target.native);
+        selected = { home, binding };
+        const prior = holds.get(subscriber.address);
+        if (prior && (prior.home !== home || !sameWakeBinding(prior.binding, binding)))
+          holds.delete(subscriber.address);
+        if (!available(subscriber, target.native)) return;
+        return target;
+      };
       // Keep the queue observation even if the later rollout lookup or borrow fails.
       let queueObservation: string | undefined;
       const current = () => {
         const hold = holds.get(peer.address);
-        return hold !== undefined && carries(hold, attempted, home) ? hold : undefined;
+        return selected &&
+          hold !== undefined &&
+          hold.home === selected.home &&
+          sameWakeBinding(hold.binding, selected.binding)
+          ? hold
+          : undefined;
       };
       /** The hold, if it is for the attempted join itself: a subagent refusal and the back-off belong to the join. */
       const joined = () => {
@@ -236,11 +306,11 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       };
       /** Changes what is known about the attempted subscriber's thread, keeping the rest. */
       const update = (change: Partial<Hold>) => {
+        if (!selected) return;
         const known = current();
         holds.set(peer.address, {
-          home,
+          ...selected,
           joinId: attempted.joinId,
-          run: runOf(attempted),
           refused: joined()?.refused ?? false,
           failures: joined()?.failures ?? 0,
           until: joined()?.until ?? 0,
@@ -270,17 +340,30 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
             );
           }
         });
-      const post = (found: WakePending, coverageSince: CoverageSince) =>
+      const post = (
+        found: WakePending,
+        coverageSince: CoverageSince,
+        binding: WakeBinding,
+        unchanged: () => boolean
+      ) =>
         Effect.gen(function* () {
           const { subscriber } = found;
-          attempted = subscriber;
           const threadId = subscriber.presence.codexThreadId;
           if (threadId === undefined) return undefined;
-          // Resolve again under the address lock. Keep this provider through the
-          // later borrow, even if the installation starts closing meanwhile.
-          const native = nativeFor(subscriber);
-          home = native.admission;
-          if (home?.isClosed()) return undefined;
+          const target = select(subscriber, binding, unchanged);
+          if (!target) return;
+          if (target.kind === "managed") {
+            const result = yield* Effect.result(
+              target.sender.wake(target.owner, binding, found, authorized)
+            );
+            if (result._tag === "Failure")
+              yield* Effect.logWarning(
+                `Could not confirm managed Codex wake for ${subscriber.address}.`
+              );
+            return;
+          }
+          const { native } = target;
+          if (native.admission?.isClosed()) return undefined;
           const { openQueue, daemon } = native;
           yield* observeBacklog(found);
           if ((joined()?.until ?? 0) > now) return undefined;
@@ -353,12 +436,12 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         });
       // Reading the rollout and the borrow run outside the lock: the owner's read needn't wait on them.
       // With the mail read, our nudge would run as an empty turn: remove it if it still waits unchanged.
-      const retract = (subscriber: Subscriber) =>
+      const retract = (subscriber: Subscriber, binding: WakeBinding) =>
         Effect.gen(function* () {
-          attempted = subscriber;
-          const { openQueue, admission } = nativeFor(subscriber);
-          home = admission;
-          if (home?.isClosed()) return;
+          const target = select(subscriber, binding);
+          if (target?.kind !== "default") return;
+          const { openQueue, admission } = target.native;
+          if (admission?.isClosed()) return;
           if (current()?.backlog !== undefined || current()?.queued !== undefined)
             update({ backlog: undefined, queued: undefined });
           const posted = current()?.posted;
@@ -395,9 +478,9 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         });
         if (posted === undefined) return undefined;
         const { daemon, admission } = posted.native;
-        if (admission?.isClosed()) return undefined;
+        if (!authorized() || admission?.isClosed()) return undefined;
         const resume = yield* posted.inspect;
-        if (admission?.isClosed()) return undefined;
+        if (!authorized() || admission?.isClosed()) return undefined;
         if (!resume.compatible) return { ...posted, resume, borrowed: undefined };
         const borrowed = stalled.has(daemon)
           ? "skipped"
@@ -424,7 +507,12 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         }
         return { ...posted, resume, borrowed };
       });
-      const outcome = yield* Effect.result(waking);
+      const outcome = yield* Effect.result(
+        Effect.provideService(waking, CodexRouteCurrent, () => authorized())
+      );
+      // Stop stale work, but keep a post already made. Only a fresh selection of the
+      // very same home and binding can use it, including after an ordinary renewal.
+      if (!authorized()) continue;
 
       if (outcome._tag === "Success") {
         const woken = outcome.success;

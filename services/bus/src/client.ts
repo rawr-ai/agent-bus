@@ -39,7 +39,8 @@ function writerScope({ store, coordination, native }: Context["deps"]): Context[
     ownership,
     standing,
     mailbox,
-    wake: makeWriterWake(ownership, wake, writer, delivery, native),
+    // The installed writer still uses its one verified home for all local joins.
+    wake: makeWriterWake(ownership, wake, writer, delivery, () => native),
     timedOrient: orientationReader(gateway, coordination.pool, records),
     queries: makeQueryExecution(gateway, coordination.pool, records),
   };

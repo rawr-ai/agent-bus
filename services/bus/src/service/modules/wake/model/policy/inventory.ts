@@ -5,12 +5,15 @@ import { homeId } from "./recovery";
 const opaque = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,255}$/));
 export const validToken = Schema.is(opaque);
 const validClose = Schema.is(homeId);
+const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 export const seal = "@close";
 export const conflict = "@conflict";
 const submission = Schema.Struct({
   threadId: opaque,
   clientUserMessageId: opaque,
-  input: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  input: digest,
+  /** Eligible message identities spent at one holding and read position by this reservation. */
+  wake: Schema.optionalKey(Schema.NonEmptyArray(digest)),
   queueId: Schema.NullOr(opaque),
   execution: Schema.NullOr(
     Schema.Struct({ turnId: opaque, itemId: opaque, completed: Schema.Boolean })
@@ -53,7 +56,12 @@ function consistent(rows: ReadonlyMap<string, Submission>) {
   const clients = new Set<string>();
   const queues = new Set<string>();
   const turns = new Set<string>();
+  const spent = new Set<string>();
   for (const row of rows.values()) {
+    for (const mark of row.wake ?? []) {
+      if (spent.has(mark)) return false;
+      spent.add(mark);
+    }
     if (clients.has(row.clientUserMessageId)) return false;
     clients.add(row.clientUserMessageId);
     if (row.queueId !== null) {

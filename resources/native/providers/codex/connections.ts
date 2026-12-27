@@ -7,6 +7,7 @@ import {
   type Borrowed,
   type CodexConnections,
   CodexError,
+  CodexRouteCurrent,
   type Daemon,
   type Queue,
   type Queued,
@@ -74,7 +75,12 @@ interface RequestProgress {
  * transport passes each incoming message to `receive`, and calls `closed` when
  * it ends, which fails every request still waiting.
  */
-const rpc = (write: (text: string) => void, timeout: Duration.Duration, gate: Admission) => {
+const rpc = (
+  write: (text: string) => void,
+  timeout: Duration.Duration,
+  gate: Admission,
+  current: () => boolean
+) => {
   const pending = new Map<number, Resolve>();
   let nextId = 0;
   let ended = false;
@@ -94,7 +100,7 @@ const rpc = (write: (text: string) => void, timeout: Duration.Duration, gate: Ad
   const request = (method: string, params: unknown, limit = timeout, progress?: RequestProgress) =>
     Effect.callback<unknown, CodexError>((resume) => {
       // An earlier list or residency check can race close. Handback must still run.
-      if (method !== "thread/unsubscribe" && gate.admission.isClosed()) {
+      if (method !== "thread/unsubscribe" && (gate.admission.isClosed() || !current())) {
         resume(Effect.fail(gate.refused));
         return;
       }
@@ -146,6 +152,7 @@ const rpc = (write: (text: string) => void, timeout: Duration.Duration, gate: Ad
           method: "initialize",
           message: "could not verify the Codex home",
         });
+      if (!current()) return yield* gate.refused;
       yield* Effect.try({
         try: () => write(JSON.stringify({ jsonrpc: "2.0", method: "initialized" })),
         catch: (cause) => new CodexError({ method: "initialized", message: String(cause) }),
@@ -169,6 +176,8 @@ const appServer = (
   gate: Admission
 ) =>
   Effect.gen(function* () {
+    const current = yield* CodexRouteCurrent;
+    if (!current()) return yield* gate.refused;
     const child = yield* Effect.acquireRelease(
       Effect.try({
         try: () =>
@@ -205,7 +214,8 @@ const appServer = (
         if (flushed instanceof Promise) flushed.catch(() => undefined);
       },
       timeout,
-      gate
+      gate,
+      current
     );
     // One message per line.
     void (async () => {
@@ -273,7 +283,10 @@ const probeDaemon = (socket: string) =>
  */
 const connectDaemon = (socket: string, home: string, timeout: Duration.Duration, gate: Admission) =>
   Effect.gen(function* () {
+    const current = yield* CodexRouteCurrent;
+    if (!current()) return yield* gate.refused;
     yield* probeDaemon(socket);
+    if (!current()) return yield* gate.refused;
     // The scope owns the socket from the moment it exists, so a handshake that
     // never completes can be abandoned at the deadline and still be closed.
     const ws = yield* Effect.acquireRelease(
@@ -295,7 +308,7 @@ const connectDaemon = (socket: string, home: string, timeout: Duration.Duration,
       ws.onerror = refused;
       ws.onclose = refused;
     }).pipe(timeLimit("connect", timeout));
-    const client = rpc((text) => ws.send(text), timeout, gate);
+    const client = rpc((text) => ws.send(text), timeout, gate, current);
     ws.onmessage = (event) => client.receive(String(event.data));
     ws.onclose = client.closed;
     const initialized = yield* client.initialize(false, home);
@@ -494,7 +507,13 @@ export const daemonBorrower = (options: {
           timeLimit("thread/resume", timeout)
         );
         return attempt.pipe(
-          Effect.catchIf(notListening, () => Effect.andThen(gate.use(options.start), attempt)),
+          Effect.catchIf(notListening, () =>
+            CodexRouteCurrent.use((current) =>
+              current()
+                ? Effect.andThen(gate.use(options.start), attempt)
+                : Effect.fail(gate.refused)
+            )
+          ),
           timeLimit("borrow", deadline),
           // A slow unsubscribe cannot turn a confirmed load into a failed one.
           Effect.catchIf(
@@ -671,7 +690,11 @@ export const appServerQueue = (
             // deferred check bound to this thread and this queue lookup.
             return {
               ...stored,
-              inspect: gate.use(Effect.suspend(() => readCompatibility(threadId, stored))),
+              inspect: gate.use(
+                CodexRouteCurrent.use((current) =>
+                  current() ? readCompatibility(threadId, stored) : Effect.fail(gate.refused)
+                )
+              ),
             };
           })
         ),

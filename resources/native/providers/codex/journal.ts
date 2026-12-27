@@ -2,7 +2,12 @@ import { Database } from "bun:sqlite";
 import { closeSync, constants, lstatSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { CodexError, type SenderJournal, type SenderStorage } from "../../contract.ts";
+import {
+  CodexError,
+  type SenderChange,
+  type SenderJournal,
+  type SenderStorage,
+} from "../../contract.ts";
 
 const unavailable = () =>
   new CodexError({ method: "sender journal", message: "Cannot establish exclusive sender state" });
@@ -93,17 +98,21 @@ function open(root: string, enrollment: string, create: boolean) {
     const read = db.query<{ key: string; value: string }, []>("SELECT key, value FROM records");
     const insert = db.query("INSERT INTO records VALUES (?,?)");
     const update = db.query("UPDATE records SET value=? WHERE key=?");
+    const remove = db.query("DELETE FROM records WHERE key=? AND value=?");
     const write = db.transaction(
-      (changes: ReadonlyMap<string, string>, current?: () => boolean) => {
+      (changes: ReadonlyMap<string, SenderChange>, current?: () => boolean) => {
         if (!owned()) throw unavailable();
-        let added = 0;
+        let delta = 0;
         for (const [name, value] of changes) {
-          if (update.run(value, name).changes === 0) {
+          if (typeof value !== "string") {
+            if (remove.run(name, value.removeIfEqual).changes !== 1) throw unavailable();
+            delta--;
+          } else if (update.run(value, name).changes === 0) {
             insert.run(name, value);
-            added++;
+            delta++;
           }
         }
-        if (added) db.query("UPDATE owner SET size=size+?").run(added);
+        if (delta) db.query("UPDATE owner SET size=size+?").run(delta);
         // A read may have outlived its owner revision. Roll back before COMMIT in that case.
         if (current && !current()) throw unavailable();
       }

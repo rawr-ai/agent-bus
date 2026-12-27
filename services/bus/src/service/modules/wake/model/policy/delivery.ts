@@ -1,5 +1,6 @@
 import { type LedgerError } from "@agent-bus/protocol/errors";
 import { type Message } from "@agent-bus/protocol/messages";
+import type { WakeBinding } from "@agent-bus/protocol/wake";
 import type { Ledger, Pin } from "@agent-bus/store/contract";
 import { Effect } from "effect";
 import type { makeMailboxAccess, WakeAccess } from "../../../../model/policy";
@@ -9,7 +10,7 @@ import {
   type MailboxReader,
 } from "../../../../model/policy/mailbox-read.ts";
 import { NativePresenceRead } from "../../../../model/policy/native-activity.ts";
-import { latestPresences, type Subscriber } from "../../../../model/policy/subscriptions";
+import { latestPresences, runOf, type Subscriber } from "../../../../model/policy/subscriptions";
 import { advancingWakeReader, encodeProof } from "./proof";
 
 /** Process-wide retained routing bytes and keys for native Codex wake. */
@@ -37,9 +38,19 @@ export type WakePending = Pending<WakeMessage>;
 export type Coverage = NonNullable<Parameters<WakeAccess["cover"]>[0]>;
 export type CoverageSince = (previous: Coverage | undefined) => ReturnType<WakeAccess["cover"]>;
 
+/** Use the same presence cut as the mailbox decision, including on an empty read. */
+export const wakeBinding = (subscriber: Subscriber, cut: Pin): WakeBinding => ({
+  address: subscriber.address,
+  session: subscriber.presence.session ?? "",
+  runtime: subscriber.presence.runtime,
+  installation: subscriber.presence.installation ?? "",
+  incarnation: cut.incarnation,
+  run: runOf(subscriber),
+});
+
 interface DeliveryOptions<E> {
   readonly accepts?: (subscriber: Subscriber) => boolean;
-  readonly idle?: (subscriber: Subscriber) => Effect.Effect<void, E>;
+  readonly idle?: (subscriber: Subscriber, binding: WakeBinding) => Effect.Effect<void, E>;
 }
 
 const optional = <K extends string, V>(key: K, value: V | undefined) =>
@@ -48,7 +59,16 @@ const optional = <K extends string, V>(key: K, value: V | undefined) =>
 /** Each pass rechecks the local holder and its mailbox under the shared address permit.
  * Only a complete, eligible slice reaches the callback. Suppression never counts as idle. */
 export function makeDelivery(
-  { local, permits, mailboxBasis, wholeRead, rememberEmpty, eligibleOf, cover }: WakeAccess,
+  {
+    local,
+    permits,
+    mailboxBasis,
+    wholeRead,
+    rememberEmpty,
+    eligibleOf,
+    cover,
+    watchHolding,
+  }: WakeAccess,
   ledger: MailboxReader & Pick<Ledger["Service"], "mailboxRouteSubjectsAt" | "presenceAt">,
   {
     pendingStart,
@@ -125,7 +145,12 @@ export function makeDelivery(
     ) =>
     <A, E, E2 = never>(
       address: string,
-      nudge: (pending: Pending<M>, coverageSince: CoverageSince) => Effect.Effect<A, E>,
+      nudge: (
+        pending: Pending<M>,
+        coverageSince: CoverageSince,
+        binding: WakeBinding,
+        unchanged: () => boolean
+      ) => Effect.Effect<A, E>,
       { accepts, idle }: DeliveryOptions<E2> = {}
     ) =>
       Effect.gen(function* () {
@@ -151,14 +176,19 @@ export function makeDelivery(
               unread: entries.map((entry) => entry.message.id),
               cursor: basis.position,
             };
-            return yield* nudge(pending, (previous) => cover(previous, pending));
+            return yield* nudge(
+              pending,
+              (previous) => cover(previous, pending),
+              wakeBinding(subscriber, cut),
+              watchHolding(address)
+            );
           }
           // Suppressed: nothing wakes it, and its unread mail stays unread and unacknowledged.
           return undefined;
         }
         yield* confirm(cut);
         if (shareEmpty) yield* rememberEmpty(basis);
-        if (idle !== undefined) yield* idle(subscriber);
+        if (idle !== undefined) yield* idle(subscriber, wakeBinding(subscriber, cut));
         return undefined;
       }).pipe(permits.exclusive(address), Effect.withSpan("Bus.deliver"));
   const deliver = deliverWith(wholeRead);

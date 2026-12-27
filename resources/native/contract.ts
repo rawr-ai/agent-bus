@@ -1,5 +1,11 @@
 import type { Origin } from "@agent-bus/protocol/messages";
-import { Duration, Effect, Schema, type Scope } from "effect";
+import { Context, Duration, Effect, Schema, type Scope } from "effect";
+
+/** Per-attempt revocation, independent of the shared home lifetime. Single-home
+ * callers have no second authority. A sent resume must still be handed back. */
+export const CodexRouteCurrent = Context.Reference<() => boolean>("agent-bus/CodexRouteCurrent", {
+  defaultValue: () => () => true,
+});
 
 /** How long the daemon keeps a borrowed thread loaded once it is idle and unsubscribed. */
 export const RELEASE_SECONDS = 5;
@@ -97,12 +103,15 @@ export interface RetainedCodex {
   >;
 }
 
+/** An exact preimage is required to remove an unspent reservation. */
+export type SenderChange = string | { readonly removeIfEqual: string };
+
 /** One exclusive native writer. The wake service owns the meaning of the records. */
 export interface SenderJournal {
   readonly owned: () => boolean;
   readonly read: Effect.Effect<ReadonlyArray<{ key: string; value: string }>, CodexError>;
   readonly commit: (
-    changes: ReadonlyMap<string, string>,
+    changes: ReadonlyMap<string, SenderChange>,
     current?: () => boolean
   ) => Effect.Effect<void, CodexError>;
 }
