@@ -2,7 +2,7 @@ import type { PublicMessage } from "@agent-bus/viewer-contract";
 import { ArrowUpRight } from "lucide-react";
 import { MessageBody } from "../../MessageBody";
 import { commitAttributes, commitLabel } from "../../snapshot-labels";
-import { Audience, formatTime, safeText, Text } from "../../Text";
+import { Audience, formatTime, safeText, Text, WorkFields } from "../../Text";
 
 export function ConversationMessage({
   message,
@@ -78,6 +78,7 @@ export function ConversationMessage({
       <details className="provenance">
         <summary>Recorded with this message</summary>
         <dl className="metadata provenance-fields">
+          <WorkFields {...message} />
           {message.origin &&
             Object.entries(message.origin).map(
               ([key, value]) =>

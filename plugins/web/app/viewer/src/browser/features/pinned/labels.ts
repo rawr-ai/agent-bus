@@ -1,4 +1,4 @@
-import type { IdentityField } from "@agent-bus/viewer-contract";
+import { hasWorkFilter, type IdentityField } from "@agent-bus/viewer-contract";
 import { MAX_INVESTIGATION_ENTRIES } from "../../defaults";
 import { commitLabel } from "../../snapshot-labels";
 import type { Fault, TraversalEnd, TraversalSnapshot } from "./traversal";
@@ -37,6 +37,8 @@ const endLabel = (end: TraversalEnd, snapshot: TraversalSnapshot): string => {
         ? `Complete: no messages match these criteria at ${commitLabel(reference.t)}.`
         : `Complete: all ${plural(kept, "message", "messages")} matching these criteria at ${commitLabel(reference.t)}.`;
     }
+    case "indexed":
+      return "Finished reading indexed matches. Messages with missing index entries may be absent.";
     case "bound":
       return `Stopped at the ${MAX_INVESTIGATION_ENTRIES}-entry bound.`;
     case "damaged":
@@ -89,6 +91,10 @@ export const statusLabel = (snapshot: TraversalSnapshot): string => {
 export const coverageLabel = (snapshot: TraversalSnapshot): string | undefined => {
   if (snapshot.phase.kind !== "ended" || snapshot.phase.end.kind === "complete") return undefined;
   const { entries, damaged, omitted } = snapshot.progress;
+  if (hasWorkFilter(snapshot.reference.criteria))
+    return entries.length === 0
+      ? "No indexed matches were kept. This does not rule out a linked message."
+      : `Partial: ${plural(entries.length, "indexed match", "indexed matches")} kept. Other linked messages may exist.`;
   if (entries.length === 0) return "No entries were kept before the stop.";
   const rest = "The rest were not kept, and nothing is claimed about them.";
   if (damaged === 0 && omitted === 0) {

@@ -8,9 +8,15 @@ import {
 } from "@agent-bus/protocol/errors";
 import { validSession } from "@agent-bus/protocol/identity";
 import { WAKE_LISTED_BYTES } from "@agent-bus/protocol/limits";
-import { Message, type Origin, type RecipientStanding } from "@agent-bus/protocol/messages";
+import {
+  Message,
+  MessageReferences,
+  messageReferences,
+  type Origin,
+  type RecipientStanding,
+} from "@agent-bus/protocol/messages";
 import type { Ledger } from "@agent-bus/store/contract";
-import { Effect, Option } from "effect";
+import { Effect, Option, Schema } from "effect";
 import type { Ownership, StandingPolicy } from "../../../../model/policy";
 import { canonicalJson } from "../../../../model/policy/canonical";
 import { admitEntry } from "../../../../model/policy/entry-admission";
@@ -19,7 +25,7 @@ import { isFor, latestPresences, type Subscriber } from "../../../../model/polic
 import { readableEntry } from "./stored-entry";
 import { lackingWake } from "./wake-notice";
 
-export interface PublishInput {
+export interface PublishInput extends MessageReferences {
   readonly from: string;
   /** The sending session, which must own `from`. */
   readonly session: string | undefined;
@@ -93,12 +99,16 @@ export interface NotSent {
 
 type PublishError = LedgerError | NotJoined | NotOwner | PresenceConflict | InvalidQuery;
 
+const decodeReferences = Schema.decodeUnknownOption(MessageReferences, {
+  onExcessProperty: "error",
+});
+
 /**
  * A send's retry identity: what the caller asked for, with the pierce set it resolved to, never
  * its id, time or origin. A NOT_SENT digest hashes exactly this.
  */
 const sendIntentOf = (
-  draft: Pick<Message, "from" | "to" | "subject" | "body" | "kind" | "replyTo">,
+  draft: Pick<Message, "from" | "to" | "subject" | "body" | "kind" | "replyTo"> & MessageReferences,
   bypass: ReadonlyArray<string>
 ) =>
   canonicalJson({
@@ -108,6 +118,7 @@ const sendIntentOf = (
     body: draft.body,
     kind: draft.kind,
     replyTo: draft.replyTo,
+    ...messageReferences(draft),
     bypass,
   });
 
@@ -168,6 +179,13 @@ export function makePublish(
       const read = yield* ledger.presenceAt();
       const all = latestPresences(read.entries);
       const sender = yield* owns(all);
+      const references = decodeReferences(messageReferences(input));
+      if (Option.isNone(references)) {
+        return yield* new InvalidQuery({
+          message:
+            "Invalid work reference. Supply a scoped namespace, an exact ID and an optional HTTPS link. Nothing was written.",
+        });
+      }
       yield* touch(input.from);
       const lacking = lackingWake(all, input.from, input.to);
       const { listed, unlisted } = listWithin(lacking, WAKE_LISTED_BYTES);
@@ -192,11 +210,12 @@ export function makePublish(
         body: input.body,
         ...(input.subject === undefined ? {} : { subject: input.subject }),
         ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }),
+        ...references.value,
       } as const;
       const mismatch = (id: string) =>
         new InvalidQuery({
           code: "IDENTITY_MISMATCH",
-          message: `operation ${id} already names another entry than this send: another sender, audience, subject, body, replyTo or pierce. Nothing was written; use a new operation for a new message.`,
+          message: `operation ${id} already names another entry than this send. The sender, audience, subject, body, replyTo, work reference or pierce differs. Nothing was written. Use a new operation for a new message.`,
         });
       const unconfirmed = (id: string) =>
         new LedgerError({
@@ -204,7 +223,7 @@ export function makePublish(
         });
       /**
        * Whether a stored entry is this send: the same sender, `to` exactly as given (order and
-       * duplicates included, as the digest hashes it), subject, body, replyTo and pierce set.
+       * duplicates included, as the digest hashes it), subject, body, replyTo, references and pierce set.
        * A named pierce compares as it is stored. A pierce of all is the stored set this call's
        * `confirm` names, so a retry is decided by what was sent, not by the set now; without
        * `confirm` it is not the confirmed send.

@@ -41,6 +41,8 @@ If dependencies changed, follow the [developer install](qualify-private-peer.md)
 
 If either version cannot safely read the other's writes, stop before the first replacement. For the first native routing change, follow the [stable delivery cutover](deploy-transitions.md#switch-to-stable-native-delivery). Use [held binding](#bind-a-release-while-serve-is-held) only when the transition requires writers to stay stopped. A missing binding calls for [recovery](recover.md#the-serving-binding-is-refused). Historical file writers cannot serve today's ledger.
 
+Before introducing [work references](../architecture/messaging.md#links-to-external-work), stop both old writers and the hosted peer, then [bind and verify the updated writers while held](#bind-a-release-while-serve-is-held). Older writers can discard references when settling retries. Once any new writer starts, use only targets that preserve the new intent and the original mailbox evidence. Check fresh `bus_publish` inputs and `bus_read` message outputs for `issueRef` and `prRef` on each writer and qualify the matching rebuilt peer before announcing the feature. *Rehearsed 2026-12-27* with isolated writer and peer clients. The paired production transition is a separate release check.
+
 ## Find the page for your change
 
 | Task | When | Where to go |

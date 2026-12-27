@@ -1,4 +1,5 @@
 import {
+  hasWorkFilter,
   IDENTITY_FIELDS,
   type IdentityField,
   type InvestigationEntry,
@@ -29,6 +30,7 @@ export type Fault =
  */
 export type TraversalEnd =
   | { readonly kind: "complete" }
+  | { readonly kind: "indexed" }
   | { readonly kind: "bound" }
   | { readonly kind: "damaged" }
   | { readonly kind: "omitted" }
@@ -92,8 +94,6 @@ const faultOf = (progress: Progress, page: InvestigationPage): Fault | undefined
   }
   // The bus carries its damage total forward through the cursor: this page's own plus the last.
   if (page.damagedTotal !== progress.damagedTotal + page.damaged) return "damage-count";
-  // The bus claims complete exactly when it has exhausted the window and met no damage.
-  if (page.exhausted && page.damagedTotal === 0 && !page.complete) return "unclaimed-end";
   return undefined;
 };
 
@@ -101,9 +101,16 @@ const faultOf = (progress: Progress, page: InvestigationPage): Fault | undefined
  * One validated page joined to a forward reading, or the reading's end. Pure: the caller
  * owns requests, and passes the returned cursor back unchanged.
  */
-export const acceptPage = (progress: Progress, page: InvestigationPage): Step => {
+export const acceptPage = (
+  progress: Progress,
+  page: InvestigationPage,
+  indexedOnly = false
+): Step => {
   const shape = faultOf(progress, page);
   if (shape !== undefined) return fault(progress, shape);
+  if (indexedOnly && page.complete) return { progress, end: { kind: "rejected" } };
+  if (!indexedOnly && page.exhausted && page.damagedTotal === 0 && !page.complete)
+    return fault(progress, "unclaimed-end");
   const room = MAX_INVESTIGATION_ENTRIES - progress.entries.length;
   const kept = page.entries.slice(0, room);
   const joined: Progress = {
@@ -133,6 +140,7 @@ export const acceptPage = (progress: Progress, page: InvestigationPage): Step =>
   }
   if (joined.omitted > 0) return { progress: joined, end: { kind: "omitted" } };
   if (page.exhausted && page.complete) return { progress: joined, end: { kind: "complete" } };
+  if (page.exhausted && indexedOnly) return { progress: joined, end: { kind: "indexed" } };
   if (joined.entries.length >= MAX_INVESTIGATION_ENTRIES) {
     return { progress: joined, end: { kind: "bound" } };
   }
@@ -270,7 +278,7 @@ export const createPinnedTraversal = (options: {
         (page) => {
           if (!settled()) return;
           snapshot = { ...snapshot, calls: snapshot.calls + 1 };
-          const step = acceptPage(snapshot.progress, page);
+          const step = acceptPage(snapshot.progress, page, hasWorkFilter(reference.criteria));
           if ("end" in step) return end(step.end, step.progress);
           update({ progress: step.progress });
           send(step.cursor);

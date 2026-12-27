@@ -18,7 +18,8 @@ import { WakeBinding } from "@agent-bus/protocol/wake";
 import { Ledger } from "@agent-bus/store/contract";
 import { initializeWatchAuthority } from "@agent-bus/watches/providers/sqlite";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
-import { Effect, Layer, ManagedRuntime, Schema, Scope } from "effect";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
+import { Effect, Layer, ManagedRuntime, Predicate, Schema, Scope } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { type DirectTool, type EventsProgram, type StaticSkill, serveTools } from "mcp-openapi";
 import {
@@ -130,6 +131,9 @@ test("hosted catalogue excludes hook and caller-controlled identity fields", () 
         ? schema.properties
         : undefined;
     expect(properties).not.toHaveProperty("session");
+    if (["bus_read", "bus_wait", "bus_attention", "bus_history"].includes(tool.name))
+      expect(properties).toHaveProperty("includeWorkRefs.type", "boolean");
+    else expect(properties).not.toHaveProperty("includeWorkRefs");
     if (["bus_join", "bus_takeover", "bus_owned_addresses"].includes(tool.name))
       expect(properties).not.toHaveProperty("runtime");
     if (["bus_join", "bus_takeover"].includes(tool.name))
@@ -201,7 +205,7 @@ test("hosted orientation forwards only an explicitly supplied lexical cwd and re
   await call("bus_orient", { cwd: "/project", candidateCursor: "continuation" });
   await call("bus_join", { address: "chatgpt/test" });
   await call("bus_read", { address: "chatgpt/test" });
-  await call("bus_attention", { address: "chatgpt/test", before: "prior" });
+  await call("bus_attention", { address: "chatgpt/test", before: "prior", includeWorkRefs: true });
   expect(calls[4]).toEqual({
     name: "bus_attention",
     args: { address: "chatgpt/test", before: "prior", session: actor.session },
@@ -227,6 +231,9 @@ test("hosted orientation forwards only an explicitly supplied lexical cwd and re
   expect(
     (await call("bus_read", { address: "chatgpt/test", maxResultBytes: 8 * 1024 * 1024 })).isError
   ).toBe(true);
+  expect(
+    (await call("bus_read", { address: "chatgpt/test", includeWorkRefs: "true" })).isError
+  ).toBe(true);
   const abort = new AbortController();
   abort.abort();
   const read = tools.find((tool) => tool.name === "bus_read");
@@ -250,7 +257,7 @@ test("hosted orientation forwards only an explicitly supplied lexical cwd and re
   }
   expect(calls).toHaveLength(5);
   await call("bus_takeover", takeover);
-  await call("bus_wait", wait);
+  await call("bus_wait", { ...wait, includeWorkRefs: false });
   expect(calls.slice(5)).toEqual([
     {
       name: "bus_takeover",
@@ -1148,6 +1155,36 @@ test("private shutdown joins host cleanup before releasing identity", async () =
   expect(order).toEqual(["stopped", "released"]);
 });
 
+// The pre-reference hosted client cached a closed message shape. Keep this independent of
+// the current output schema so adding more fields to that schema cannot weaken this check.
+const cachedRead = new AjvJsonSchemaValidator().getValidator({
+  type: "object",
+  additionalProperties: false,
+  required: ["messages", "nextReadId"],
+  properties: {
+    nextReadId: { type: "string" },
+    receipt: { type: "object" },
+    messages: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["id", "ts", "from", "to", "kind", "body"],
+        properties: {
+          id: { type: "string" },
+          ts: { type: "string" },
+          from: { type: "string" },
+          to: { type: "array", items: { type: "string" } },
+          kind: { enum: ["message", "presence"] },
+          body: { type: "string" },
+          subject: { type: "string" },
+          replyTo: { type: "string" },
+        },
+      },
+    },
+  },
+});
+
 test("each hosted profile's catalogue is identical across ordinary mail and a fresh rediscovery", async () => {
   const eventsPath = join(dir, "catalogue-events.sqlite");
   writeFileSync(eventsPath, "", { mode: 0o600, flag: "wx" });
@@ -1296,7 +1333,12 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
               _meta: { "openai/session": correlation },
             });
             expect(result.isError).not.toBe(true);
-            if (name === "bus_history" || name === "bus_run_query") {
+            if (
+              ["bus_read", "bus_wait", "bus_attention", "bus_history", "bus_run_query"].includes(
+                name
+              )
+            ) {
+              expect(result.content).toHaveLength(1);
               const block = result.content[0];
               if (block?.type !== "text") throw new Error(`Missing ${name} text result.`);
               expect(JSON.parse(block.text)).toEqual(result.structuredContent);
@@ -1331,11 +1373,35 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
             ).rejects.toMatchObject({ code: -32602, message: `Tool '${name}' not found` });
           }
         }
-        const sent = await ok("bus_publish", { from: b, to: [a], body: "one" }, "b");
+        const refs = {
+          issueRef: { namespace: "linear/fixture", id: "BUS-5" },
+          prRef: { namespace: "github/fixture/project", id: "9", url: "https://fixture.invalid/9" },
+        };
+        const sent = await ok("bus_publish", { from: b, to: [a], body: "one", ...refs }, "b");
         await ok("bus_publish", { from: a, to: [`#catalogue-${profile}`], body: "two" }, "a");
-        expect(await ok("bus_read", { address: a }, "a")).toMatchObject({
-          messages: [{ id: sent?.id }],
+        const row = { id: sent?.id, ts: sent?.ts, from: b, to: [a], kind: "message", body: "one" };
+        const enriched = { ...row, ...refs };
+        expect(await ok("bus_attention", { address: a }, "a")).toEqual({
+          items: [{ reason: "direct", message: row }],
         });
+        expect(await ok("bus_attention", { address: a, includeWorkRefs: true }, "a")).toEqual({
+          items: [{ reason: "direct", message: enriched }],
+        });
+        const read = { address: a, readId: Bun.randomUUIDv7() };
+        const served = await ok("bus_read", read, "a");
+        expect(served?.messages).toEqual([row]);
+        if (!Predicate.isObject(served?.receipt)) throw new Error("Missing read receipt.");
+        expect(served.receipt).toMatchObject({ readId: read.readId, replayed: false });
+        for (const name of ["bus_read", "bus_wait"]) {
+          const legacy =
+            name === "bus_read" ? served : await ok(name, { ...read, includeWorkRefs: false }, "a");
+          expect(cachedRead(legacy).valid).toBe(true);
+          expect(legacy?.messages).toEqual([row]);
+          const replay = await ok(name, { ...read, includeWorkRefs: true }, "a");
+          expect(cachedRead(replay).valid).toBe(false);
+          expect(replay?.messages).toEqual([enriched]);
+          expect(replay?.receipt).toEqual({ ...served.receipt, replayed: true });
+        }
         await ok("bus_wait", { address: b, timeoutSeconds: 0 }, "b");
         await ok(
           "bus_activity",
@@ -1359,12 +1425,17 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
           const t = await server.runPromise(
             Effect.gen(function* () {
               const ledger = yield* Ledger;
-              yield* ledger.append(new Message({ ...compact, origin: new Origin(origin) }));
+              yield* ledger.append(
+                new Message({ ...compact, ...refs, origin: new Origin(origin) })
+              );
               return yield* ledger.end;
             })
           );
           const window = { participant: a, limit: 1 };
           expect(await ok("bus_history", window, "a")).toEqual({ messages: [compact] });
+          expect(await ok("bus_history", { ...window, includeWorkRefs: true }, "a")).toEqual({
+            messages: [{ ...compact, ...refs }],
+          });
           const rankedArgs = { ...window, query };
           let ranked = await ok("bus_history", rankedArgs, "a");
           for (
@@ -1388,7 +1459,7 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
             t,
             currentHeadT: t + 1,
             notFound: [later.id],
-            rows: [expect.objectContaining({ ...compact, origin })],
+            rows: [expect.objectContaining({ ...compact, ...refs, origin })],
             damaged: 0,
             complete: true,
           });

@@ -1,5 +1,6 @@
 import { Joined } from "@agent-bus/protocol/commands";
 import { type Association, canonicalAssociations } from "@agent-bus/protocol/identity";
+import { supportsWorkReferences } from "@agent-bus/protocol/messages";
 import { VERSION } from "@agent-bus/protocol/version";
 import { Effect, type Schema } from "effect";
 import { McpClient, McpProtocol, type McpSchema } from "effect/ai";
@@ -22,6 +23,12 @@ export const call =
       const tool = (yield* client.listTools()).find((candidate) => candidate.name === name);
       if (tool === undefined) {
         return yield* new BusCallError({ message: `The bus has no ${name} tool.` });
+      }
+      if (name === "bus_publish" && !supportsWorkReferences(tool.inputSchema, args)) {
+        return yield* new BusCallError({
+          message:
+            "The server does not advertise the requested issue or pull request fields. No publish was sent. Reconnect to an upgraded server.",
+        });
       }
       return yield* client.callTool(
         { tool, schema, arguments: args },

@@ -9,6 +9,16 @@ Finding current peers and past messages, from quick lookups to complete answers 
 | An answer you must be able to call complete, a thread, counts, a past snapshot, or paging | `bus_run_query`, after `bus_queries` |
 | Something no saved query covers | `bus_query`, raw SPARQL |
 
+## Finding linked work
+
+Check current tool descriptions first. Older writers may silently drop extra fields. When publishing, use `issueRef`, `prRef` or both. For Linear, prefer `{"namespace":"linear/<organization-uuid>","id":"<issue-uuid>"}` with the actual UUIDs. For a GitHub pull request, use `{"namespace":"github/github.com/example/widgets","id":"42"}`. You may add a display link like `"url":"https://github.com/example/widgets/pull/42"`. Use HTTPS without credentials, a query or a fragment. Anyone who can read Bus history can see these fields. Leave out private tracker data.
+
+Call `bus_run_query` with `{"name":"history","args":{"prRef":{"namespace":"github/github.com/example/widgets","id":"42"}}}`. Use the exact case and omit the link URL from the filter. Add `issueRef` to require both links on one message. Follow `next` to exhaustion. A missing index entry can hide a match. For exhaustive evidence, page ordinary message history at the same snapshot to `complete: true` and compare the recorded references.
+
+When authorized to look up a tracker's linked PRs, query each separately at the same ledger and `t`. Deduplicate by entry `t` and `id`. Distinguish the sender's links from tracker associations and keep restricted associations private. A bare number or a mention is insufficient.
+
+Hosted `bus_read`, `bus_wait`, `bus_attention` and `bus_history` omit these fields by default. Request `includeWorkRefs: true` if advertised. For a message you already have, look it up by ID with the saved `messages` query. Native calls include recorded references directly.
+
 ## bus_peers and bus_history
 
 Both are presets over saved queries at the current head. They report no snapshot and no completeness, so a short answer never proves there is nothing more.

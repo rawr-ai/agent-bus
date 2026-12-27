@@ -41,15 +41,23 @@ import {
   type Probe,
   platform,
   position,
+  publisher,
   reached,
   read,
   receiptOf,
   release,
   replayedReceipt,
+  bus as runBus,
   send,
   sender,
 } from "./read-contract-support.ts";
-import { carrierWidth, compactRow, incumbentWidth, readFixtureId } from "./read-wire-fixture.ts";
+import {
+  carrierWidth,
+  compactRow,
+  incumbentRow,
+  incumbentWidth,
+  readFixtureId,
+} from "./read-wire-fixture.ts";
 import * as Serve from "./serve.ts";
 
 const TIMEOUT = 120_000;
@@ -470,15 +478,33 @@ test(
           Schema.Struct({ nextReadId: Schema.String, cursor: Schema.Number })
         )(joined.structuredContent);
         await joinSender(a);
-        const aMessage = await send(
-          a,
-          inbox,
-          'multi-byte € 🙂, quotes " \\ , a newline\n, U+2028 \u2028 and \u0001'
+        const refs = {
+          issueRef: {
+            namespace: "linear/workspace",
+            id: "BUS-5",
+            url: "https://example.org/é/BUS-5",
+          },
+          prRef: { namespace: "github/github.com/org/repo", id: "42" },
+        };
+        const { message: aMessage } = await runBus(a, (service) =>
+          service.publish({
+            from: sender,
+            session: publisher,
+            to: [inbox],
+            body: 'multi-byte € 🙂, quotes " \\ , a newline\n, U+2028 \u2028 and \u0001',
+            ...refs,
+          })
         );
         const bMessage = await send(a, inbox, "a second commit");
         const mail = [aMessage, bMessage];
+        // Independently reconstruct the three projections. Admission counts origin and
+        // references, the inbox omits origin, and the v1 ACK keeps its original fields.
+        const full = [{ ...incumbentRow(aMessage), ...refs }, incumbentRow(bMessage)];
+        const compact = [{ ...compactRow(aMessage), ...refs }, compactRow(bMessage)];
+        const allowance = (receipt: object | undefined, messages = full) =>
+          carrierWidth({ messages, receipt, nextReadId: readFixtureId });
 
-        // The compact peek is admitted using the larger predecessor allowance.
+        // The compact peek is admitted using the larger full allowance.
         const beforePeek = await head(a);
         const peek = await ok(first.client, "bus_read", {
           address: inbox,
@@ -488,9 +514,9 @@ test(
         const peekBytes = receivedBytes(peek);
         const peeked = decoded(peek);
         expect(peeked.receipt).toBeDefined();
-        const peekAllowance = incumbentWidth(mail, peeked.receipt);
+        const peekAllowance = allowance(peeked.receipt);
         expect(peekBytes).toBeLessThan(peekAllowance);
-        checkWire(peek, { ...peeked, messages: mail.map(compactRow) });
+        checkWire(peek, { ...peeked, messages: compact });
         expect(
           receivedBytes(
             await ok(first.client, "bus_read", {
@@ -516,12 +542,17 @@ test(
         const from = peeked.receipt?.from ?? -1;
         const through = peeked.receipt?.through ?? -1;
         const freshReceipt = { readId, from, through, replayed: false };
-        const exact = incumbentWidth(mail, freshReceipt);
+        const exact = allowance(freshReceipt);
+        const evidence = incumbentWidth(mail, freshReceipt);
+        expect(evidence).toBeLessThan(exact);
         // A lone first commit too large for the limit is refused, naming what it needs.
-        const lone = incumbentWidth([aMessage], {
-          ...freshReceipt,
-          through: shrunk.receipt?.through ?? -1,
-        });
+        const lone = allowance(
+          {
+            ...freshReceipt,
+            through: shrunk.receipt?.through ?? -1,
+          },
+          full.slice(0, 1)
+        );
         expect(await refused(first.client, { readId, maxResultBytes: lone - 1 })).toContain(
           `needs ${lone} result bytes of allowance (including origin) and a limit of at least 1`
         );
@@ -539,17 +570,26 @@ test(
         abort.abort();
         await expect(lost).rejects.toThrow();
         await release(held);
-        const stored = await receiptOf(a, readId);
-        expect(
-          stored.status === "FOUND" && stored.record.kind === "ack" && stored.record
-        ).toMatchObject({ from, through, carrierBytes: exact, servedCount: 2 });
+        expect(await receiptOf(a, readId)).toMatchObject({
+          status: "FOUND",
+          record: {
+            version: 1,
+            kind: "ack",
+            operation: readId,
+            from,
+            through,
+            carrierBytes: evidence,
+            servedCount: 2,
+            servedDigest: digest([aMessage.id, bMessage.id]),
+          },
+        });
 
         // A second serve, on its own process state, replays it from the ledger alone.
         second = await serving(store, root);
         const after = { head: await head(a), position: await position(a) };
         expect(after.position).toBe(through);
         const replayReceipt = { ...freshReceipt, replayed: true };
-        const replayAllowance = incumbentWidth(mail, replayReceipt);
+        const replayAllowance = allowance(replayReceipt);
         expect(replayAllowance).toBe(exact - 2);
         expect(
           await refused(second.client, { readId, maxResultBytes: replayAllowance - 1 })
@@ -562,7 +602,7 @@ test(
         });
         expect(receivedBytes(replay)).toBeLessThan(replayAllowance);
         checkWire(replay, {
-          messages: mail.map(compactRow),
+          messages: compact,
           receipt: replayReceipt,
           nextReadId: decoded(replay).nextReadId,
         });
@@ -581,7 +621,7 @@ test(
           })
         );
         expect(recovered.receipt).toEqual(replayReceipt);
-        expect(recovered.messages).toEqual(mail.map(compactRow));
+        expect(recovered.messages).toEqual(compact);
         expect(await position(a)).toBe(through);
         const current = decoded(
           await ok(second.client, "bus_read", {

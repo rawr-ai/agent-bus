@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { Message } from "./messages.ts";
+import { Message, MessageReferences } from "./messages.ts";
 
 export const Address = Schema.String.annotate({
   description:
@@ -24,6 +24,7 @@ export const ConversationMessage = Schema.Struct({
   subject: Message.fields.subject,
   body: Message.fields.body,
   replyTo: Message.fields.replyTo,
+  ...MessageReferences.fields,
 });
 export const Messages = Schema.Struct({ messages: Schema.Array(ConversationMessage) });
 

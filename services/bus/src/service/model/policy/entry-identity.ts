@@ -1,3 +1,17 @@
+import type { WorkIdentity } from "@agent-bus/history-contract/work";
+
+/** One literal per explicit link. Its URL is part of send intent, never lookup identity. */
+export const workKeys = (entry: {
+  readonly issueRef?: WorkIdentity;
+  readonly prRef?: WorkIdentity;
+}) => {
+  const keys: string[] = [];
+  if (entry.issueRef)
+    keys.push(JSON.stringify(["issue", entry.issueRef.namespace, entry.issueRef.id]));
+  if (entry.prRef) keys.push(JSON.stringify(["pr", entry.prRef.namespace, entry.prRef.id]));
+  return keys;
+};
+
 export const messageIri = (id: string) => `urn:agent-bus:message:${id}`;
 /** A guarded entry id or operation: a lowercase UUIDv7, as Fluree's guarded writes require. */
 export const validEntryId = (id: string) =>

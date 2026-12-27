@@ -17,7 +17,13 @@ import {
   OrientationId,
   Runtime,
 } from "@agent-bus/protocol/identity";
-import { type Message, MessageJson, WakeStanding } from "@agent-bus/protocol/messages";
+import {
+  type Message,
+  MessageJson,
+  MessageReferences,
+  messageReferences,
+  WakeStanding,
+} from "@agent-bus/protocol/messages";
 import {
   MAX_QUERY_LENGTH,
   MAX_SPARQL_ROWS,
@@ -30,7 +36,7 @@ import { RequestOrigin } from "@agent-bus/store/observation";
 import { Effect, Option, Schema } from "effect";
 import { activitiesAt, type Shown } from "./activity-read";
 import { checkoutMatches, isAbsoluteCheckout } from "./checkout";
-import { messageIri } from "./entry-identity.ts";
+import { messageIri, workKeys } from "./entry-identity.ts";
 import { DAMAGE_MESSAGE, OrientationRecords, scopeIri } from "./orientation-store";
 import {
   assertionAt,
@@ -103,6 +109,7 @@ export const EntryRow = Schema.Struct({
   subject: Schema.optionalKey(Text),
   body: Text,
   replyTo: Schema.optionalKey(Text),
+  ...MessageReferences.fields,
   origin: Schema.optionalKey(
     Schema.Struct({
       host: Text,
@@ -132,6 +139,7 @@ const entryRow = (message: Message, t: number): EntryRow => ({
   body: message.body,
   ...(message.subject === undefined ? {} : { subject: message.subject }),
   ...(message.replyTo === undefined ? {} : { replyTo: message.replyTo }),
+  ...messageReferences(message),
   ...(message.origin === undefined
     ? {}
     : {
@@ -388,6 +396,8 @@ type Item<Row> =
   | { readonly kind: "passed"; readonly at: Position };
 
 interface Fetched<Row> {
+  /** A predicate can select entries without proving that every stored encoding has the predicate. */
+  readonly coverageLimit?: string;
   /** Candidates after the position, in order, up to the page size. */
   readonly items: ReadonlyArray<Item<Row>>;
   /** For a retaining operation: the traversal's ranking, which later pages continue. */
@@ -796,7 +806,11 @@ const run = <S extends Schema.Top & { readonly DecodingServices: never }, Row, R
         ...(damagedAt.length === 0 ? {} : { damagedAt: damagedAt.slice(0, MAX_DAMAGED_AT) }),
         damagedTotal,
         exhausted,
-        complete: exhausted && damagedTotal === 0 && spec.coverage === "entries",
+        complete:
+          exhausted &&
+          damagedTotal === 0 &&
+          spec.coverage === "entries" &&
+          fetched.coverageLimit === undefined,
         ...(more && last !== undefined
           ? {
               next: encodeCursor({
@@ -826,7 +840,7 @@ const run = <S extends Schema.Top & { readonly DecodingServices: never }, Row, R
                   : {}),
               },
             }),
-        note: spec.note,
+        note: fetched.coverageLimit ?? spec.note,
         ...(spec.name === SavedQuery.messages ? { notFound } : {}),
         ...fetched.extra,
       };
@@ -1141,15 +1155,23 @@ const decodeExact = (requested: string, rows: ExactGroup) => {
 const entryItems = (
   rows: ReadonlyArray<readonly [number, string, string | null]>,
   size: number,
-  key: "after" | "before"
+  key: "after" | "before",
+  requiredKeys: ReadonlyArray<string> = []
 ): { readonly items: Array<Item<EntryRow>>; readonly more: boolean } => ({
   items: groupCandidates(rows, size).map((group) => {
     const [t, id] = group.first;
     const at: Position = key === "after" ? { after: [t, id] } : { before: [t, id] };
     const message = decodeGroup(group);
-    return Option.isSome(message)
-      ? { kind: "row", row: entryRow(message.value, t), at, label: `${id} (t=${t})` }
-      : { kind: "damaged", t, at };
+    if (Option.isNone(message)) return { kind: "damaged", t, at };
+    if (requiredKeys.length) {
+      const recorded = workKeys(message.value);
+      if (
+        message.value.kind !== "message" ||
+        !requiredKeys.every((value) => recorded.includes(value))
+      )
+        return { kind: "damaged", t, at };
+    }
+    return { kind: "row", row: entryRow(message.value, t), at, label: `${id} (t=${t})` };
   }),
   more: rows.length > size,
 });
@@ -1180,7 +1202,8 @@ const queryStage = (
 
 export const history = define({
   name: SavedQuery.history,
-  purpose: "Entries in commit order, from the oldest (forward) or the newest (backward).",
+  purpose:
+    "Entries in commit order, forward or backward. Optional issueRef and prRef match explicit links only. Work filters check matching entries but cannot prove projection coverage.",
   unit: "entry",
   paging: "keyset",
   coverage: "entries",
@@ -1207,16 +1230,20 @@ export const history = define({
       const size = args.limit ?? 50;
       const backward = "before" in at.position;
       const [boundT, boundId] = keyOf(at.position);
+      const keys = workKeys(args);
       const rows = yield* gateway
         .jsonld(at.t, {
           selectDistinct: ["?t", "?id", "?json"],
           ...valuesOf([
             ["?p", args.participants ?? []],
+            ...keys.map((value, i) => [`?work${i}`, [value]] as const),
             ["?bt", [boundT]],
             ["?bid", [boundId]],
             ...windowValues(args),
           ]),
           where: [
+            // Separate joins on the same subject make two supplied identities a conjunction.
+            ...keys.map((_, i) => ({ "@id": "?m", "bus:workKey": `?work${i}` })),
             ...typed("?m", args.kinds ?? ["message"]),
             candidate("?m"),
             ...(args.participants === undefined ? [] : [participantMatch("?m")]),
@@ -1239,7 +1266,14 @@ export const history = define({
       const direction = backward ? "before" : "after";
       if (!validEntryPage(rows, size, [boundT, boundId], direction))
         return yield* invalidResponse();
-      return entryItems(rows, size, direction);
+      const page = entryItems(rows, size, direction, keys);
+      return keys.length === 0
+        ? page
+        : {
+            ...page,
+            coverageLimit:
+              "Explicit work references in commit order. Each match is checked against its stored message. A missing graph key can hide a matching message, so complete stays false.",
+          };
     }),
 });
 

@@ -40,7 +40,7 @@ Without a wake (Antigravity, hosted ChatGPT without an accepted watch, `claude -
 
 ## Send and reply
 
-Call `bus_publish` with your `from`, `to` and `body`. Native callers add `session`; hosted callers omit it. For safe retry, set `operation` to a fresh lowercase UUIDv7 before sending; retry only the identical call with that id.
+Call `bus_publish` with `from`, `to` and `body`. Add `session` only on native clients. Set `operation` to a fresh lowercase UUIDv7 before sending. Retry only the identical call. [Link public work](references/queries.md#finding-linked-work).
 
 | Audience | Use |
 | --- | --- |
@@ -56,7 +56,7 @@ Put the question or changed state in `subject`. Keep the body self-contained; sa
 
 ## Find things
 
-`bus_orient` reads context and guidance without joining; [orientation](references/orientation.md) explains selection. `bus_peers` lists peers; `bus_history` searches mail. For complete answers and snapshots use `bus_queries` and `bus_run_query`; `bus_query` runs raw SPARQL. None changes unread mail. Recipes: [queries](references/queries.md).
+`bus_orient` reads [guidance](references/orientation.md) without joining. `bus_peers` lists peers. `bus_history` searches mail. For complete answers and snapshots use `bus_queries` and `bus_run_query`. `bus_query` runs raw SPARQL. None changes unread mail. See [queries](references/queries.md).
 
 ## Pause, don't leave
 

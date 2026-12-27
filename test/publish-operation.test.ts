@@ -279,6 +279,8 @@ describe("publish with an operation (jsonl)", () => {
     ["body", { body: "changed" }],
     ["subject", { subject: "another subject" }],
     ["replyTo", { replyTo: Bun.randomUUIDv7() }],
+    ["issue", { issueRef: { namespace: "linear/workspace", id: "BUS-5" } }],
+    ["pull request", { prRef: { namespace: "github/github.com/org/repo", id: "42" } }],
     ["audience", { to: [receiver] }],
     ["audience order", { to: ["#watch", receiver] }],
     ["named pierce", { to: ["#watch"], pierce: [receiver] }],
@@ -307,6 +309,86 @@ describe("publish with an operation (jsonl)", () => {
       );
       expect(error.message).not.toContain("original");
       expect(text()).toBe(before);
+    },
+    TIMEOUT
+  );
+
+  test(
+    "confirming a pierce and retrying its operation bind the complete work references",
+    async () => {
+      const { bus, text, stored } = await world();
+      expect((await bus.activity(receiver, "inactive")).ok).toBe(true);
+      const issueRef = {
+        namespace: "linear/workspace",
+        id: "BUS-5",
+        url: "https://example.org/BUS-5",
+      };
+      const prRef = { namespace: "github/github.com/org/repo", id: "42" };
+      const call = {
+        body: "review",
+        to: ["#watch"],
+        pierce: "all" as const,
+        operation: Bun.randomUUIDv7(),
+      };
+      const original = { ...call, issueRef, prRef };
+      const changes = [
+        { issueRef },
+        { prRef },
+        { issueRef: { ...issueRef, url: "https://example.org/another" }, prRef },
+        { issueRef: { ...issueRef, id: "BUS-50" }, prRef },
+        { issueRef, prRef: { ...prRef, namespace: "github/github.com/org/other" } },
+        { issueRef, prRef: { ...prRef, url: "https://example.org/42" } },
+      ];
+      const before = text();
+      const { digest: confirm } = preview(await bus.publish(original));
+      for (const refs of changes) {
+        const changed = preview(await bus.publish({ ...call, ...refs, confirm }));
+        expect(changed.bypass).toEqual([receiver]);
+        expect(changed.digest).not.toBe(confirm);
+      }
+      expect(text()).toBe(before);
+      const first = sent(await bus.publish({ ...original, confirm }));
+      expect(first.message).toMatchObject({ issueRef, prRef, pierce: [receiver] });
+      const committed = text();
+      const reordered = { url: issueRef.url, id: issueRef.id, namespace: issueRef.namespace };
+      const retry = sent(await bus.publish({ ...original, issueRef: reordered, confirm }));
+      expect(retry.replayed).toBe(true);
+      expect(retry.message).toEqual(first.message);
+      for (const refs of changes) mismatch(await bus.publish({ ...call, ...refs, confirm }));
+      expect(text()).toBe(committed);
+      expect(stored(call.operation)).toBe(1);
+    },
+    TIMEOUT
+  );
+
+  test(
+    "a malformed work reference neither writes nor refreshes the sender's last call",
+    async () => {
+      const { file, text } = await world();
+      // A fresh serve knows the ledger owner but has never seen a call from it.
+      const bus = serve(file);
+      const lastCall = async () => refused(await bus.join(sender, { session: "another" })).message;
+      const before = text();
+      const unseen = await lastCall();
+      expect(unseen).toContain("not seen by this machine");
+      for (const refs of [
+        { issueRef: { namespace: "linear", id: "BUS-5" } },
+        { prRef: { namespace: "github/github.com/org/repo", id: "" } },
+        {
+          issueRef: { namespace: "linear/workspace", id: "BUS-5", url: "https://example.org/?q=5" },
+        },
+      ]) {
+        const result = await bus.publish({
+          body: "invalid",
+          operation: Bun.randomUUIDv7(),
+          ...refs,
+        });
+        expect(refused(result)._tag).toBe("InvalidQuery");
+        expect(await lastCall()).toBe(unseen);
+      }
+      expect(text()).toBe(before);
+      sent(await bus.publish({ body: "valid" }));
+      expect(await lastCall()).not.toBe(unseen);
     },
     TIMEOUT
   );

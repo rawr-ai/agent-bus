@@ -243,6 +243,36 @@ export const CompleteWithEntries: Story = {
   },
 };
 
+const issueRef = { namespace: "linear/example", id: "issue-7" };
+const prRef = { namespace: "github/github.com/example/repo", id: "42" };
+const workReference = { ...REFERENCE, criteria: { ...REFERENCE.criteria, issueRef, prRef } };
+const issueUrl = "https://example.org/issues/7";
+
+export const IndexedWork: Story = {
+  args: { reference: workReference },
+  beforeEach: () =>
+    script(
+      page([entry(1, { issueRef: { ...issueRef, url: issueUrl }, prRef })], {}, workReference)
+    ),
+  play: async ({ canvasElement }) => {
+    await expectScreen(canvasElement, {
+      status:
+        "Finished reading indexed matches. Messages with missing index entries may be absent.",
+      coverage: "Partial: 1 indexed match kept. Other linked messages may exist.",
+      counts: "1 entry kept · 1 page read · 0 omitted by the viewer · 0 unreadable",
+      ids: ids(1, 1),
+    });
+    const identity = canvasElement.querySelector(".pinned-identity")?.textContent;
+    await expect(identity).toContain("linear/example · issue-7");
+    await expect(identity).toContain("github/github.com/example/repo · 42");
+    const canvas = within(canvasElement);
+    await userEvent.click(canvas.getByText("Recorded with this message"));
+    await expect(canvas.getByText(issueUrl)).toBeVisible();
+    await expect(canvas.getByText(issueUrl).closest("a")).toBeNull();
+    await expect(calls.map((call) => call.input)).toEqual([{ reference: workReference }]);
+  },
+};
+
 export const CompleteEmpty: Story = {
   beforeEach: () => script(page([])),
   play: async ({ canvasElement }) => {

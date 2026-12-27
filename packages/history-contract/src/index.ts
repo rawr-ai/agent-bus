@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { WorkIdentity } from "./work.ts";
 
 /** Browser-safe history arguments and the canonical criteria echoed on each
  * page. Only the Bus service selects defaults for an incoming request. */
@@ -35,6 +36,14 @@ export const Window = {
 
 export const HistoryArgs = Schema.Struct({
   participants: Participants,
+  issueRef: Schema.optionalKey(
+    WorkIdentity.annotate({ description: "Match this exact issue namespace and ID. Omit url." })
+  ),
+  prRef: Schema.optionalKey(
+    WorkIdentity.annotate({
+      description: "Match this exact pull request. If issueRef is set, both must match.",
+    })
+  ),
   ...Window,
   kinds: Schema.optionalKey(
     Schema.Array(Schema.Literals(["message", "presence"]))
@@ -98,6 +107,8 @@ export const canonicalHistoryCriteria = (args: HistoryArgs) => {
   return {
     criteria: {
       ...(args.participants === undefined ? {} : { participants: sorted(args.participants) }),
+      ...(args.issueRef === undefined ? {} : { issueRef: args.issueRef }),
+      ...(args.prRef === undefined ? {} : { prRef: args.prRef }),
       ...(args.fromTs === undefined ? {} : { fromTs: args.fromTs }),
       ...(args.toTs === undefined ? {} : { toTs: args.toTs }),
       kinds: sorted(args.kinds),

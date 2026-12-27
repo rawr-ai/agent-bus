@@ -219,6 +219,18 @@ const publish = Command.make(
     body: Flag.String("body"),
     subject: Flag.String("subject").pipe(Flag.optional),
     replyTo: Flag.String("reply-to").pipe(Flag.optional),
+    issueRef: Flag.String("issue-ref").pipe(
+      Flag.withDescription(
+        `Issue as JSON with optional HTTPS URL, e.g. '{"namespace":"linear/11111111-1111-4111-8111-111111111111","id":"22222222-2222-4222-8222-222222222222"}'`
+      ),
+      Flag.optional
+    ),
+    prRef: Flag.String("pr-ref").pipe(
+      Flag.withDescription(
+        `Pull request as JSON with optional HTTPS URL, e.g. '{"namespace":"github/github.com/org/repo","id":"5"}'`
+      ),
+      Flag.optional
+    ),
     operation: Flag.String("operation").pipe(
       Flag.withDescription(
         "A lowercase UUIDv7 naming this send and its retries; repeat it to retry an unconfirmed send"
@@ -236,6 +248,8 @@ const publish = Command.make(
         session: Option.getOrUndefined(input.session),
         subject: Option.getOrUndefined(input.subject),
         replyTo: Option.getOrUndefined(input.replyTo),
+        issueRef: Option.getOrUndefined(input.issueRef),
+        prRef: Option.getOrUndefined(input.prRef),
         operation: Option.getOrUndefined(input.operation),
       }),
     })

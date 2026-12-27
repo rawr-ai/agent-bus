@@ -1,10 +1,27 @@
 import { defined } from "@agent-bus/protocol/commands";
+import { WorkReference } from "@agent-bus/protocol/messages";
 import type { BusCallError } from "@agent-bus/upstream/contract";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { runtimeOf, sessionFor } from "../model/policy";
 import { module } from "../module";
 
+const decodeReference = Schema.decodeUnknownEffect(Schema.fromJsonString(WorkReference), {
+  onExcessProperty: "error",
+});
+
 export const publish = module.publish.effect(function* ({ input, context, errors }) {
+  const reference = (flag: string, value: string | undefined) =>
+    value === undefined
+      ? Effect.succeed(undefined)
+      : decodeReference(value).pipe(
+          Effect.mapError(() =>
+            errors.BUS_CALL({
+              message: `${flag} must be a JSON object with a scoped namespace, id and optional HTTPS url. No publish was sent.`,
+            })
+          )
+        );
+  const issueRef = yield* reference("--issue-ref", input.issueRef);
+  const prRef = yield* reference("--pr-ref", input.prRef);
   const refused = ({ message }: BusCallError) => errors.BUS_CALL({ message });
   // An explicit session never requires a lookup or another runtime's environment.
   const runtime =
@@ -25,6 +42,8 @@ export const publish = module.publish.effect(function* ({ input, context, errors
       ...defined({
         subject: input.subject,
         replyTo: input.replyTo,
+        issueRef,
+        prRef,
         operation: input.operation,
       }),
     })

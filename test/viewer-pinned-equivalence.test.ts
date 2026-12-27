@@ -112,7 +112,11 @@ beforeAll(async () => {
   await append(
     message("before-from", "2026-11-01T09:59:59.999Z"),
     message("at-from", FROM),
-    message("small-1", at(1)),
+    new Message({
+      ...message("small-1", at(1)),
+      issueRef: { namespace: "linear/team", id: "example" },
+      prRef: { namespace: "github/github.com/example/widgets", id: "12" },
+    }),
     message("elsewhere", at(2), "elsewhere", ["#other"]),
     bulky("bulky-1", at(3)),
     bulky("bulky-2", at(4))
@@ -162,7 +166,19 @@ const traverse = (reference: InvestigationReference) =>
     });
     traversal.start();
   });
-const PUBLIC = ["id", "ts", "from", "to", "kind", "body", "subject", "replyTo", "origin"];
+const PUBLIC = [
+  "id",
+  "ts",
+  "from",
+  "to",
+  "kind",
+  "body",
+  "subject",
+  "replyTo",
+  "origin",
+  "issueRef",
+  "prRef",
+];
 const material = (row: Row) => ({
   t: row.t,
   message: Object.fromEntries(PUBLIC.filter((key) => key in row).map((key) => [key, row[key]])),

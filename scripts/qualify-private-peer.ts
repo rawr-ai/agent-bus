@@ -271,6 +271,7 @@ try {
     assert.deepEqual(Object.keys(attention.inputSchema.properties ?? {}).sort(), [
       "address",
       "before",
+      "includeWorkRefs",
     ]);
     assert.deepEqual(attention.inputSchema.required, ["address"]);
     // The host's closed outputs name every field the serve's do, nested ones included. Inputs
@@ -290,6 +291,8 @@ try {
     for (const path of [
       "items[].message.id",
       "items[].message.body",
+      "items[].message.issueRef.id",
+      "items[].message.prRef.namespace",
       "items[].reason",
       "nextBefore",
     ])
@@ -521,23 +524,39 @@ try {
     assert.equal(drained.receipt, undefined);
     const readId = drained.nextReadId;
     assert.equal(typeof readId, "string");
+    const issueRef = { namespace: "linear/example", id: "issue-1" };
+    const prRef = { namespace: "github/github.com/example/repo", id: "1" };
     await success(
       "bus_publish",
-      { from: "chatgpt/http-b", to: ["chatgpt/http-a"], body: "keyed fixture body" },
+      {
+        from: "chatgpt/http-b",
+        to: ["chatgpt/http-a"],
+        body: "keyed fixture body",
+        issueRef,
+        prRef,
+      },
       "chat-b"
     );
     const keyed = object(
       await success("bus_read", { address: "chatgpt/http-a", readId }, "chat-a")
     );
     assert.deepEqual(bodies(keyed), ["keyed fixture body"]);
+    assert(Array.isArray(keyed.messages));
+    const original = object(keyed.messages[0]);
+    assert(!("issueRef" in original || "prRef" in original));
     assert.deepEqual(
       { readId: object(keyed.receipt).readId, replayed: object(keyed.receipt).replayed },
       { readId, replayed: false }
     );
     const replayed = object(
-      await success("bus_read", { address: "chatgpt/http-a", readId }, "chat-a")
+      await success(
+        "bus_read",
+        { address: "chatgpt/http-a", readId, includeWorkRefs: true },
+        "chat-a"
+      )
     );
     assert.deepEqual(bodies(replayed), ["keyed fixture body"]);
+    assert.deepEqual(replayed.messages, [{ ...original, issueRef, prRef }]);
     assert.equal(object(replayed.receipt).replayed, true);
     assert.notEqual(replayed.nextReadId, keyed.nextReadId);
     assert.deepEqual(

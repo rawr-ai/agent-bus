@@ -1,6 +1,10 @@
 import { carrierBytes } from "@agent-bus/protocol/carrier";
 import type { Message } from "@agent-bus/protocol/messages";
-import { conversationMessage, publicMessages } from "../../../../model/policy/message-projection";
+import {
+  conversationMessage,
+  publicMessages,
+  receiptMessageV1,
+} from "../../../../model/policy/message-projection";
 
 /** Stands in for any read id when a size is measured; every read id has its length. */
 const SIZING_ID = "00000000-0000-7000-8000-000000000000";
@@ -37,7 +41,7 @@ const readMetadata = (receipt: ReadReceipt | undefined, nextReadId: string) => (
   nextReadId,
 });
 
-/** Use the full v1 shape for durable evidence and for conservative, cross-version byte admission. */
+/** Budget the current result, conservatively including origin even for an inbox. */
 export const readResult = (
   messages: ReadonlyArray<Message>,
   receipt: ReadReceipt | undefined,
@@ -52,17 +56,16 @@ export const inboxResult = (
 ) => ({ messages: messages.map(conversationMessage), ...readMetadata(receipt, nextReadId) });
 
 /**
- * The bytes an acknowledgement records as its carrier: the read-shaped public result of exactly
- * that batch, with a receipt saying `replayed: false` and a 36-character `nextReadId`. A read
- * budgets that size and a replay two bytes less (`true`, in each copy), so a batch that fitted
- * fits again even with the old projection. A peek's receipt is larger, but `bus_ack` records
- * this same canonical size. It is compared on replay and never used to compute a position.
+ * Reproduce v1 evidence for both consuming reads and explicit acknowledgements. A replay
+ * checks this evidence, then measures the actual batch with its work references separately.
+ * A larger allowance may be needed even when the stored acknowledgement matches.
  */
 export const servedCarrierBytes = (
   messages: ReadonlyArray<Message>,
   from: number,
   through: number
 ) =>
-  carrierBytes(
-    readResult(messages, { readId: SIZING_ID, from, through, replayed: false }, SIZING_ID)
-  );
+  carrierBytes({
+    messages: messages.map(receiptMessageV1),
+    ...readMetadata({ readId: SIZING_ID, from, through, replayed: false }, SIZING_ID),
+  });

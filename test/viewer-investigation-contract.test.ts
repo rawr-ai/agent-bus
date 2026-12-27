@@ -221,6 +221,39 @@ describe("page input", () => {
 });
 
 describe("page identity", () => {
+  test("pinned work selectors keep only exact, readable links and cannot claim coverage", () => {
+    const issueRef = { namespace: "linear/example", id: "stable-id" };
+    const prRef = { namespace: "github/github.com/example/repo", id: "17" };
+    const filtered = { ...accepted().criteria, issueRef, prRef };
+    const link = { ...issueRef, url: "https://example.org/issues/17" };
+    const checked = checkReference({ ...reference, criteria: filtered });
+    if (!("reference" in checked)) throw new Error("work selectors refused");
+    expect(checked.reference.criteria).toEqual(filtered);
+    expect(refusal({ ...reference, criteria: { ...filtered, issueRef: link } })).toBe("invalid");
+    const args = { ...filtered, limit: INVESTIGATION_PAGE_SIZE };
+    const result = projectInvestigationPage(
+      page(
+        [
+          entry("ok", 1, { issueRef: link, prRef }),
+          entry("wrong", 2, { issueRef, prRef: { ...prRef, namespace: "github/elsewhere" } }),
+          entry("missing", 3, { issueRef }),
+          entry("bad", 4, { issueRef: { ...issueRef, extra: "private" }, prRef }),
+        ],
+        { args, complete: false }
+      ),
+      checked.reference
+    );
+    expect(result).toMatchObject({
+      page: {
+        entries: [{ t: 1, message: { id: "ok", issueRef: link, prRef } }],
+        omitted: 3,
+        complete: false,
+      },
+    });
+    expect(projectInvestigationPage(page([]), checked.reference)).toEqual({ mismatch: "criteria" });
+    expect(() => projectInvestigationPage(page([], { args }), checked.reference)).toThrow(FAILED);
+  });
+
   test("a page read for the reference is projected in source order with its commits", () => {
     const result = projected(page([entry("b", 12), entry("a", 12), entry("c", 40)]));
     expect(result.entries.map((kept) => [kept.t, kept.message.id])).toEqual([

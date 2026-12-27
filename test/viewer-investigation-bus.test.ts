@@ -37,6 +37,8 @@ const bus = ManagedRuntime.make(
 );
 const reader = ManagedRuntime.make(readerLayer({ busPort }));
 const marker = "private-session-never-observed";
+const issueRef = { namespace: "linear/workspace", id: "issue-17" };
+const prRef = { namespace: "github/github.com/example/repo", id: "71" };
 const sdk = new Client({ name: "viewer-investigation-test", version: "1" });
 
 type Envelope = {
@@ -96,6 +98,7 @@ beforeAll(async () => {
           session: index % 2 === 0 ? marker : `${marker}-2`,
           to: ["#review"],
           body,
+          ...(index === 1 ? { issueRef, prRef } : {}),
         });
       }
       yield* b.publish({ from: "claude/lead", session: marker, to: ["*"], body: "Unrelated" });
@@ -158,6 +161,16 @@ test("the SDK's echoed envelope is a reference, and its page reads the same rows
       new RPCLink({ origin: viewer.url.origin, url: "/rpc" })
     );
     expect(await client.investigationPage({ reference })).toEqual(investigation);
+    const work = await run({ name: "history", args: { issueRef, prRef } });
+    const filtered = await client.investigationPage({ reference: accepted(referenceOf(work)) });
+    expect(filtered).toMatchObject({ exhausted: true, complete: false, omitted: 0, damaged: 0 });
+    expect(filtered.entries).toHaveLength(1);
+    expect(filtered.entries[0]?.message).toMatchObject({
+      id: investigation.entries[1]!.message.id,
+      body: "Second",
+      issueRef,
+      prRef,
+    });
   } finally {
     await viewer.close();
   }

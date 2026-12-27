@@ -20,7 +20,8 @@ const RDF_TYPE = `${PREFIXES.rdf}type`;
 const F_T = `${PREFIXES.f}t`;
 /**
  * The predicates a raw query may name: what the bus writes for an entry, except
- * bus:json, which holds the whole stored entry with its session claims; and f:t,
+ * bus:json (the stored entry including session claims) and the internal bus:workKey
+ * lookup encoding. The allowlist also includes f:t,
  * a predicate's commit through RDF-star. Saved queries decode bus:json themselves
  * and project it, so session claims stay off every query surface.
  */
