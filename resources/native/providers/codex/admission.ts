@@ -13,6 +13,7 @@ export function makeAdmission() {
   };
   const admission: HomeAdmission = {
     isClosed: () => closed,
+    isDrained: () => closed && active === 0,
     close: Effect.sync(() => {
       closed = true;
       settle();

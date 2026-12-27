@@ -75,6 +75,7 @@ export interface Queue {
 /** Local quiescence only. Counts of unanswered writes are not an inventory of remote work. */
 export interface HomeAdmission {
   readonly isClosed: () => boolean;
+  readonly isDrained: () => boolean;
   readonly close: Effect.Effect<void>;
   readonly drained: Effect.Effect<{
     readonly adds: number;
