@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 2,
+  "id": "agent_bus_repository_sources",
+  "title": "Declare shared tests and development tools",
+  "placement": {
+    "niche": "repository",
+    "blueprint": "_self",
+    "category": "structure"
+  },
+  "operation": {
+    "kind": "check"
+  },
+  "ownerProject": "agent-bus",
+  "lane": "enforced",
+  "forbids": "undeclared source in repository test and tooling directories",
+  "why": "Only the listed tests, fixtures and development tools run outside production owners.",
+  "remediate": "Review the exact file in structure.toml for a repository tool or test. Place runtime code in the Habitat project that owns it.",
+  "message": "Check the shared test and tooling inventory against the repository.",
+  "pathCoverage": [
+    {
+      "kind": "exact-path",
+      "patterns": ["scripts/**", "test/**", "tests/browser/**", "stories/**", ".storybook/**"]
+    }
+  ],
+  "supportFiles": {
+    "baseline": ".habitat/overlays/repository/rules/agent_bus_repository_sources/baseline.json"
+  },
+  "runner": {
+    "name": "habitat",
+    "mode": "structure",
+    "files": {
+      "structure": ".habitat/overlays/repository/rules/agent_bus_repository_sources/structure.toml"
+    }
+  }
+}

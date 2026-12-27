@@ -11,7 +11,7 @@
         "...",
         "default",
         "^default",
-        "{workspaceRoot}/eslint.config.mjs",
+        { "fileset": "{workspaceRoot}/eslint.config.mjs", "always": true },
         "{workspaceRoot}/tools/eslint-rules/**/*",
         { "externalDependencies": ["eslint"] }
       ],
