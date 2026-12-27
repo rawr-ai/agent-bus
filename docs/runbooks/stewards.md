@@ -11,8 +11,7 @@ The focused roles cover [testing design](../../.codex/agents/agent_bus_testing_d
 ## Choose a standing peer
 
 Choose the peer who can resolve the decision that most affects the
-participant. Use the shared `habitat:steward-design` skill for commissioning
-and independent review where installed.
+participant.
 
 | Team | Give this peer the decision |
 | --- | --- |
@@ -39,33 +38,29 @@ from proposals.
 
 ### Working with standing stewards
 
-At each handoff, name the participant outcome, the decision that unlocks it
-and the peer who can carry it through. Check which work can proceed
-independently and whether a missing tool or permission is shifting work
-to the Director. Arrange bounded help and a handback when that makes the
-owner effective again.
+For commissioning and independent review, follow **Work with standing
+stewards** in the installed `habitat:steward-design` skill. It links to
+`references/working-with-stewards.md`. If the skill is unavailable, use
+the [team table](#choose-a-standing-peer) and the Bus boundaries below.
 
-The Director sets product priorities, architecture and sequence, resolves
-cross-domain tradeoffs and accepts the integrated result. Within the
-authorized scope, the standing peer owns investigation, design, delivery,
-verification, review and repairs. That peer can assign a bounded part to a
-temporary implementer and work directly with the affected teams. A role
-alone grants no permission to write, change an installation or release.
+The Director resolves cross-team decisions and accepts the release.
+Reliability & Operations handles both installations under that decision.
+The commission sets permission to write, change an installation or release.
 
-For example, give Sessions & Activation the following outcome.
+For example, give Sessions & Activation this outcome.
 
 > Prevent a stale listener from borrowing an original thread. Preserve
 > pending input and manual reads. Work with Coordination & Feed to show
 > that restoring the intended route delivers once without a second post.
-> Return the verified change and its limits, or identify the native
-> decision that prevents it. Use disposable threads and stop before rollout.
+> Use disposable threads and stop before rollout.
 
-For an independent challenge, give a fresh instance of the same steward
-the fixed candidate, evidence and question. Withhold the author's verdict.
-Ask the receiving team what it observed. In the example, Sessions can show
-which process ran the nudge. Coordination can show whether the owner read
-the mail. Each answers a different question. Scale review to risk and
-leave repairs with the delivery owner.
+Ask Sessions & Activation which listener accepted the input and which
+process ran it. Ask Coordination & Feed for the owner's read receipt
+and the result of replaying the same read. If the consumer changed
+between enqueue and execution, report that gap even if the read succeeded.
+For an approved rollout, ask Reliability & Operations to verify both
+writers, the viewer and the hosted peer. Verify the original client
+connections separately.
 
 ### Start or resume a standing peer
 

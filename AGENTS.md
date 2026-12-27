@@ -2,7 +2,7 @@
 
 Contributor rules for agent-bus: where documentation goes, investigation judgment, the toolkit, Git and Graphite, the invariants, project memory and verification. Users of the bus start at the [README](README.md); agents using it load the `agent-bus` skill.
 
-On resumption, at handoff and before setting the next goal, use [Working with standing stewards](docs/runbooks/stewards.md#working-with-standing-stewards) to decide who owns the outcome.
+On resumption, at handoff and before setting the next goal, read “Work with standing stewards” in `habitat:steward-design` where installed. Use the [Bus handoff guide](docs/runbooks/stewards.md#working-with-standing-stewards) to choose the owner and the evidence you need.
 
 ## Documentation
 
