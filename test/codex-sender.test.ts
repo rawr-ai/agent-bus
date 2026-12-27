@@ -4,7 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Deferred, Effect, Fiber } from "effect";
 import type { ReservedAdd } from "../resources/native/contract.ts";
-import { formatNudge } from "../services/bus/src/service/modules/wake/model/policy";
+import { senderStorage } from "../resources/native/providers/codex/journal.ts";
+import {
+  type OriginalConnection,
+  retainedCodex,
+} from "../resources/native/providers/codex/retained.ts";
+import {
+  formatNudge,
+  retainedPeer,
+  type SenderAuthority,
+} from "../services/bus/src/service/modules/wake/model/policy";
 import {
   close,
   closing,
@@ -142,7 +151,7 @@ test.each(["reserved", "accepted", "receipted"])(
             yield* refused(s.send({ ...nudge, operationId: "fresh-id" }));
             if (cut === "accepted" && sent[0]) {
               const { running, done } = evidence(sent[0]);
-              writer.state.observations = [running];
+              writer.state.observations = [{ ...running, itemId: "live" }];
               yield* refused(s.send({ ...nudge, operationId: "during-turn" }));
               writer.state.observations = [done];
               yield* refused(s.send({ ...nudge, operationId: "after-turn" }));
@@ -190,11 +199,14 @@ test.each(["reserved", "accepted", "receipted"])(
             if (cut === "accepted" && sent[0]) {
               restarted.state.observations = [{ ...evidence(sent[0]).done, turnId: "another" }];
               yield* refused(s.manage(status));
+            } else if (receipted && sent[0]) {
+              restarted.state.observations = [{ ...evidence(sent[0]).done, itemId: "another" }];
+              yield* refused(s.manage(status));
             }
           })
         )
       );
-      if (cut === "accepted") await stillConflicted(root);
+      if (cut === "accepted" || receipted) await stillConflicted(root);
       expect(dispatches(root)).toEqual(sent);
     }),
   15000
@@ -245,8 +257,8 @@ test("an idle sender reports the owner's current route uncertainty and rejects a
           const s = yield* writer.open(
             Effect.succeed({
               ...peer,
-              inspect: (ids) =>
-                peer.inspect(ids).pipe(
+              inspect: (ids, current) =>
+                peer.inspect(ids, current).pipe(
                   Effect.tap(() =>
                     Effect.sync(() => {
                       if (replace) state.authority = { ...closing, revision: 7 };
@@ -370,48 +382,242 @@ test("a contradictory receipt during service still allows the original owner to 
   }));
 
 test(
-  "a missing acknowledgement can be recovered by the original queue row",
+  "the original owner resolves a late add after sender death without dispatching a second time",
   () =>
     fixture(async (root) => {
-      await child(root, "accepted");
-      const id = dispatches(root)[0];
-      if (!id) throw new Error("no dispatch");
-      const { pending, done } = evidence(id);
-      const writer = senderFixture(root);
+      await child(root, "forwarded");
+      const clientId = dispatches(root)[0];
+      if (!clientId) throw new Error("no dispatch");
+      const input = [{ type: "text", text: formatNudge(nudge.address), text_elements: [] }];
+      const row = { id: "q1", clientUserMessageId: clientId, input };
+      const turn = {
+        id: "turn",
+        status: "completed",
+        completedAt: 1,
+        itemsView: "full",
+        items: [{ type: "userMessage", id: "item-0", clientId, content: input }],
+      };
+      const active = {
+        ...turn,
+        status: "inProgress",
+        completedAt: null,
+        items: [{ type: "userMessage", id: "live-id", clientId, content: input }],
+      };
+      const pending: { data: unknown[]; nextCursor: string | null } = {
+        data: [],
+        nextCursor: null,
+      };
+      const history: { data: unknown[]; nextCursor: string | null } = {
+        data: [],
+        nextCursor: null,
+      };
+      let authority: SenderAuthority = { ...closing, priorWorkSettled: false };
+      let calls = 0;
+      let newAdds = 0;
+      let changeOwner = false;
+      let changeAtCommit = false;
+      const storage = senderStorage(root);
+      const changing = {
+        ...storage,
+        claim: (key: string) =>
+          storage.claim(key).pipe(
+            Effect.map((journal) => ({
+              ...journal,
+              commit: (...args: Parameters<typeof journal.commit>) => {
+                if (changeAtCommit && args[0].has(nudge.operationId))
+                  authority = { ...closing, revision: 5 };
+                return journal.commit(...args);
+              },
+            }))
+          ),
+      };
+      const original: OriginalConnection = {
+        ownerId: owner.ownerId,
+        assigned: (thread) => thread === nudge.threadId,
+        async request(method, params, admit) {
+          calls++;
+          if (method === "thread/queue/add") newAdds++;
+          if (params.threadId !== nudge.threadId || params.cursor !== null || !admit())
+            throw new Error("unexpected request");
+          if (method === "thread/queue/list") return pending;
+          if (method !== "thread/turns/list" || params.itemsView !== "full")
+            throw new Error("expected original writer's full turns");
+          if (changeOwner) authority = { ...closing, revision: 4 };
+          return history;
+        },
+      };
+      const reopen = () =>
+        senderFixture(root, undefined, changing).open(
+          Effect.succeed(
+            retainedPeer(
+              retainedCodex(original),
+              () => authority,
+              () => 0
+            )
+          )
+        );
       await run(
         Effect.scoped(
           Effect.gen(function* () {
-            writer.state.authority = closing;
-            const s = yield* writer.open();
+            const s = yield* reopen();
+            yield* refused(s.send(nudge));
             yield* s.manage(close);
-            writer.state.observations = [pending];
-            expect(yield* s.manage(status)).toEqual(drained({ acceptedPending: 1 }));
-          })
-        )
-      );
-      const restarted = senderFixture(root);
-      restarted.state.authority = closing;
-      await run(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const s = yield* restarted.open();
-            expect(yield* s.manage(status)).toEqual(drained({ unknownExecution: 1 }));
-            restarted.state.observations = [done];
-            expect(yield* s.manage(status)).toEqual(drained());
-            // A mixed sample cannot hide a second queue ID after completion.
-            restarted.state.observations = [
-              done,
-              { ...pending, item: { ...pending.item, id: "foreign" } },
-            ];
+            expect(yield* s.manage(status)).toEqual({ ...closed, current: true });
+            expect(calls).toBe(0);
+            pending.data = [row];
+            authority = { ...closing, revision: 3 };
+            changeOwner = true;
             yield* refused(s.manage(status));
+            expect(calls).toBe(2);
+            changeOwner = false;
+            changeAtCommit = true;
+            yield* refused(s.manage(status));
+            expect(authority.revision).toBe(5);
           })
         )
       );
+      // Each new sample reopens the real journal with a new local admission gate.
+      const sample = Effect.suspend(reopen).pipe(
+        Effect.flatMap((sender) => sender.manage(status)),
+        Effect.scoped
+      );
+      changeAtCommit = false;
+      pending.data = [];
+      expect(await run(sample)).toEqual(drained({ unknownAdds: 1 }));
+      pending.data = [row];
+      pending.nextCursor = "another";
+      await run(refused(sample));
+      pending.nextCursor = null;
+      // This may be the only time the lost queue ID is visible.
+      history.data = [active];
+      await run(refused(sample));
+      await run(refused(sample));
+
+      pending.data = [];
+      history.data = [];
+      expect(await run(sample)).toEqual(drained({ unknownExecution: 1 }));
+      history.data = [{ ...turn, status: "interrupted", completedAt: null }];
+      await run(refused(sample));
+      history.data = [{ ...turn, itemsView: "summary" }];
+      await run(refused(sample));
+      // Live and reconstructed history can identify the same user item differently.
+      history.data = [active];
+      expect(await run(sample)).toEqual(drained({ activeExecution: 1 }));
+      history.data = [turn];
+      history.nextCursor = "earlier";
+      await run(refused(sample));
+      history.nextCursor = null;
+      expect(await run(sample)).toEqual(drained());
+
+      history.data = [{ ...active, items: [] }];
+      await run(refused(sample));
+      history.data = [{ ...turn, items: [{ ...active.items[0], clientId: "unrelated" }] }];
+      await run(refused(sample));
+      history.data = [turn];
+      expect(await run(sample)).toEqual(drained());
+      // A reused physical ID cannot hide behind a different client after completion.
+      pending.data = [{ ...row, clientUserMessageId: "other" }];
+      await run(refused(sample));
       await stillConflicted(root);
-      expect(dispatches(root)).toEqual([id]);
+      expect(dispatches(root)).toEqual([clientId]);
+      expect(newAdds).toBe(0);
     }),
   15000
 );
+
+test.each(["reassigned", "duplicated"])(
+  "a %s terminal user item stays in conflict after reopening",
+  (caseName) =>
+    fixture(async (root) => {
+      const f = senderFixture(root);
+      await run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const sender = yield* f.open();
+            expect(yield* sender.send(nudge)).toBe("accepted");
+            f.state.authority = closing;
+            yield* sender.manage(close);
+            const [clientId] = dispatches(root);
+            if (!clientId) throw new Error("missing dispatch");
+            f.state.observations = [evidence(clientId).done];
+            expect(yield* sender.manage(status)).toEqual(drained());
+          })
+        )
+      );
+      const clientId = dispatches(root)[0];
+      const item = {
+        type: "userMessage",
+        id: "item",
+        clientId,
+        content: [{ type: "text", text: formatNudge(nudge.address), text_elements: [] }],
+      };
+      const items =
+        caseName === "reassigned"
+          ? [{ ...item, clientId: "different" }]
+          : [item, { ...item, id: "other" }];
+      const turn = { id: "turn", itemsView: "full", status: "completed", completedAt: 1, items };
+      const native = retainedCodex({
+        ownerId: owner.ownerId,
+        assigned: (id) => id === nudge.threadId,
+        async request(method, _params, admit) {
+          if (!admit() || method === "thread/queue/add") throw new Error("unexpected request");
+          return { data: method === "thread/turns/list" ? [turn] : [], nextCursor: null };
+        },
+      });
+      const peer = retainedPeer(
+        native,
+        () => closing,
+        () => 0
+      );
+      await run(
+        Effect.scoped(
+          Effect.flatMap(senderFixture(root).open(Effect.succeed(peer)), (s) =>
+            refused(s.manage(status))
+          )
+        )
+      );
+      await stillConflicted(root);
+    })
+);
+
+test("two original writers can share a thread ID without sharing authority", () =>
+  fixture(async (root) => {
+    let authority: SenderAuthority = serving;
+    const other = "b".repeat(64);
+    const calls: string[] = [];
+    const connect = (ownerId: string) =>
+      retainedPeer(
+        retainedCodex({
+          ownerId,
+          assigned: (id) => id === nudge.threadId,
+          async request(method, params, admit) {
+            calls.push(`${ownerId} ${method}`);
+            if (!admit()) throw new Error("not admitted");
+            if (method === "thread/queue/list") return { data: [], nextCursor: null };
+            if (method === "thread/queue/add") return { queuedSubmission: { ...params, id: "q1" } };
+            throw new Error("unexpected request");
+          },
+        }),
+        () => authority,
+        () => 0
+      );
+    const f = senderFixture(root);
+    await run(Effect.scoped(refused(f.open(Effect.succeed(connect(other))))));
+    expect(calls).toEqual([]);
+    const peer = connect(owner.ownerId);
+    expect(peer.current()).toEqual(serving);
+    authority = { ...serving, revision: 2, ownerId: other };
+    expect(peer.current()).toBeUndefined();
+    authority = { ...serving, revision: 3 };
+    expect(peer.current()).toEqual(authority);
+    expect(
+      await run(Effect.scoped(Effect.flatMap(f.open(Effect.succeed(peer)), (s) => s.send(nudge))))
+    ).toBe("accepted");
+    expect(calls).toEqual([
+      `${owner.ownerId} thread/queue/list`,
+      `${owner.ownerId} thread/queue/add`,
+    ]);
+  }));
 
 test(
   "exclusive enrollment survives a competing process and refuses damaged or absent state",

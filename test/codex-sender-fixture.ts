@@ -2,16 +2,20 @@
  * No listener, real Codex profile, account, queue or placement action. */
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { BunFileSystem } from "@effect/platform-bun";
 import { Effect, FileSystem } from "effect";
 import { recordsAt } from "../resources/installation/providers/files/index.ts";
 import { CodexError, type ReservedQueue } from "../resources/native/contract.ts";
 import { makeAdmission } from "../resources/native/providers/codex/admission.ts";
 import { senderStorage } from "../resources/native/providers/codex/journal.ts";
+import { retainedCodex } from "../resources/native/providers/codex/retained.ts";
 import {
   type Enrollment,
   enrollSender,
+  formatNudge,
   openSender,
+  retainedPeer,
   type SenderAuthority,
   type SenderFact,
   type SenderPeer,
@@ -42,13 +46,12 @@ export const serving = {
 export const closing = { ...serving, ...key, revision: 2, intent: "close" } as const;
 
 /** Recreate after each writer death with the same private installation and original enrollment. */
-export function senderFixture(root: string, cut?: string) {
+export function senderFixture(root: string, cut?: string, storage = senderStorage(root)) {
   const stop = (point: string) => {
     if (cut !== point) return;
     writeFileSync(join(root, "boundary"), point, { mode: 0o600 });
     process.kill(process.pid, "SIGKILL");
   };
-  const storage = senderStorage(root);
   const files = Effect.map(FileSystem.FileSystem, (fs) => recordsAt(root, fs)).pipe(
     Effect.provide(BunFileSystem.layer)
   );
@@ -112,6 +115,37 @@ export function senderFixture(root: string, cut?: string) {
   return { enroll, open, gate, peer, state, queue };
 }
 
+// The receiver owns this trace even after sender death. It has the request but has
+// not yet accepted it into the native queue or returned a physical ID to the sender.
+function forward(root: string) {
+  const connection = retainedCodex({
+    ownerId: owner.ownerId,
+    assigned: (id) => id === nudge.threadId,
+    async request(method, params, admit) {
+      if (!admit() || admit()) throw new Error("expected one native dispatch");
+      if (method === "thread/queue/list") return { data: [], nextCursor: null };
+      const input = [{ type: "text", text: formatNudge(nudge.address), text_elements: [] }];
+      if (
+        method !== "thread/queue/add" ||
+        typeof params.clientUserMessageId !== "string" ||
+        !isDeepStrictEqual(params.input, input)
+      )
+        throw new Error("unexpected dispatch");
+      appendFileSync(join(root, "dispatches"), params.clientUserMessageId + "\n");
+      writeFileSync(join(root, "boundary"), "forwarded", { mode: 0o600 });
+      process.kill(process.pid, "SIGKILL");
+      throw new Error("expected sender death");
+    },
+  });
+  return Effect.succeed(
+    retainedPeer(
+      connection,
+      () => serving,
+      () => 0
+    )
+  );
+}
+
 if (import.meta.main) {
   exitWithParent();
   const [root, cut] = process.argv.slice(2);
@@ -121,7 +155,7 @@ if (import.meta.main) {
     Effect.result(
       Effect.scoped(
         Effect.gen(function* () {
-          const sender = yield* f.open();
+          const sender = yield* f.open(cut === "forwarded" ? forward(root) : undefined);
           if (cut === "contend") return;
           if (cut === "published" || cut === "sealed") {
             f.state.authority = closing;

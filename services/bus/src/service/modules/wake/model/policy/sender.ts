@@ -49,11 +49,8 @@ export interface SenderPeer {
   /** A separate read path remains available after closure. Inspect the requested submissions.
    * Report all retained routes, including implicit children, even without recorded adds. */
   readonly inspect: (
-    sent: ReadonlyArray<{
-      operationId: string;
-      threadId: string;
-      clientUserMessageId: string;
-    }>
+    sent: ReadonlyArray<Omit<Submission, "input"> & { readonly operationId: string }>,
+    current: () => boolean
   ) => Effect.Effect<
     {
       readonly complete: boolean;
@@ -175,9 +172,13 @@ export function openSender(
     };
     if (!current()) return yield* refuse();
 
-    const commit = (changes: ReadonlyMap<string, string>, update?: () => void) =>
+    const commit = (
+      changes: ReadonlyMap<string, string>,
+      update?: () => void,
+      current?: () => boolean
+    ) =>
       Effect.uninterruptible(
-        journal.commit(changes).pipe(
+        journal.commit(changes, current).pipe(
           Effect.tapError(() =>
             Effect.sync(() => {
               stopped = true;
@@ -188,32 +189,44 @@ export function openSender(
         )
       );
 
-    const contradict = commit(new Map([[conflict, "1"]]), () => {
-      conflicted = true;
-    }).pipe(Effect.andThen(gate.close), Effect.andThen(Effect.fail(refuse())));
+    const contradict = (current?: () => boolean) =>
+      commit(
+        new Map([[conflict, "1"]]),
+        () => {
+          conflicted = true;
+        },
+        current
+      ).pipe(Effect.andThen(gate.close), Effect.andThen(Effect.fail(refuse())));
 
     const refresh = (view: SenderAuthority, target?: string) =>
       Effect.gen(function* () {
         // An observed conflict fences all sends but must not prevent closing the original.
         if (conflicted) return null;
+        const unchanged = () => still(view) === true;
         const snapshot = yield* peer
           .inspect(
             Array.from(rows, ([operationId, row]) => ({
               operationId,
               threadId: row.threadId,
               clientUserMessageId: row.clientUserMessageId,
-            })).filter((item) => target === undefined || item.threadId === target)
+              queueId: row.queueId,
+              execution: row.execution && { ...row.execution },
+            })).filter((item) => target === undefined || item.threadId === target),
+            unchanged
           )
           .pipe(Effect.timeout(NUDGE_TIMEOUT), Effect.mapError(refuse));
         if (!still(view) || snapshot.complete !== true) return yield* refuse();
         const observed = inventory(rows, snapshot.observations, snapshot.unprovenRoutes);
-        if (observed === "retry") return yield* refuse();
-        if (observed === "conflict") return yield* contradict;
+        if (observed === "conflict") return yield* contradict(unchanged);
         if (observed.changes.size)
-          yield* commit(observed.changes, () => {
-            rows = observed.rows;
-          });
-        if (!still(view)) return yield* refuse();
+          yield* commit(
+            observed.changes,
+            () => {
+              rows = observed.rows;
+            },
+            unchanged
+          );
+        if (!still(view) || !observed.counts) return yield* refuse();
         return observed.counts;
       });
 
@@ -302,7 +315,7 @@ export function openSender(
             )
               return "uncertain" as const;
             if ([...rows.values()].some((row) => row.queueId === added.success.id))
-              return yield* contradict;
+              return yield* contradict();
             yield* record({ ...reserved, queueId: added.success.id });
             return "accepted" as const;
           }).pipe(
