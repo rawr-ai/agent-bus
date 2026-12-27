@@ -1,25 +1,18 @@
-import type { HistoryInput } from "@agent-bus/viewer-contract";
 import { MAX_PARTICIPANT_LENGTH, MAX_QUERY_LENGTH } from "@agent-bus/viewer-contract/limits";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useState } from "react";
+import { type ComponentProps, useState } from "react";
 import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 import { DEFAULT_HISTORY_LIMIT } from "../plugins/web/app/viewer/src/browser/defaults";
 import { InvestigationControls } from "../plugins/web/app/viewer/src/browser/features/investigation/InvestigationControls";
 import { enterValue } from "./enter-value";
 
-function Controlled({
-  criteria: initial,
-  onApply,
-}: {
-  criteria: HistoryInput;
-  onApply: (input: HistoryInput) => void;
-}) {
+function Controlled({ criteria: initial, onApply }: ComponentProps<typeof InvestigationControls>) {
   const [criteria, setCriteria] = useState(initial);
   return (
     <InvestigationControls
       criteria={criteria}
-      onApply={(input) => {
-        onApply(input);
+      onApply={(input, action) => {
+        onApply(input, action);
         setCriteria(input);
       }}
     />
@@ -57,16 +50,41 @@ export const ExactSearchAndClear: Story = {
     enterValue(participant, " #Case Sensitive ");
     await expect(participant).toHaveValue(" #Case Sensitive ");
     await userEvent.keyboard("{Enter}");
-    await expect(args.onApply).toHaveBeenCalledWith({
-      limit: DEFAULT_HISTORY_LIMIT,
-      query: "Deploy Adapter",
-      participant: " #Case Sensitive ",
-    });
-    await userEvent.click(canvas.getByRole("button", { name: "Clear search" }));
-    await expect(args.onApply).toHaveBeenLastCalledWith({ limit: DEFAULT_HISTORY_LIMIT });
+    await expect(args.onApply).toHaveBeenCalledWith(
+      { limit: DEFAULT_HISTORY_LIMIT, query: "Deploy Adapter", participant: " #Case Sensitive " },
+      "apply"
+    );
+    await userEvent.tab();
+    await expect(canvas.getByRole("button", { name: "Apply search" })).toHaveFocus();
+    await userEvent.tab();
+    const clear = canvas.getByRole("button", { name: "Clear search" });
+    await expect(clear).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect(args.onApply).toHaveBeenCalledTimes(2);
+    await expect(args.onApply).toHaveBeenLastCalledWith({ limit: DEFAULT_HISTORY_LIMIT }, "clear");
     await expect(query).toHaveValue("");
     await expect(participant).toHaveValue("");
-    await expect(canvas.getByRole("button", { name: "Clear search" })).toBeDisabled();
+    await expect(clear).toBeDisabled();
+    await expect(query).toHaveFocus();
+  },
+};
+export const ClearAppliedParticipant: Story = {
+  args: { criteria: { limit: 50, participant: "#Ops" } },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement);
+    const participant = canvas.getByRole("textbox", { name: "Exact participant/address" });
+    await userEvent.click(participant);
+    enterValue(participant, "");
+    // Empty drafts still have an applied filter to clear.
+    await userEvent.tab();
+    await userEvent.tab();
+    const clear = canvas.getByRole("button", { name: "Clear search" });
+    await expect(clear).toHaveFocus();
+    await userEvent.keyboard(" ");
+    await expect(args.onApply).toHaveBeenCalledTimes(1);
+    await expect(args.onApply).toHaveBeenCalledWith({ limit: DEFAULT_HISTORY_LIMIT }, "clear");
+    await expect(clear).toBeDisabled();
+    await expect(canvas.getByRole("textbox", { name: "Search messages" })).toHaveFocus();
   },
 };
 export const DarkNarrow: Story = {

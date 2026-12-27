@@ -236,6 +236,7 @@ async function main() {
       // window moves on, the tree is read again at the new commit and keeps the reader's place.
       stage = "clear and follow";
       await configure({ historyError: false });
+      const beforeClear = (await control()).counters.history;
       await page.locator('[aria-label="Clear search"]').click({ timeout: 5_000 });
       await page.waitForFunction(
         () =>
@@ -246,7 +247,28 @@ async function main() {
         { timeout: 5_000 }
       );
       state = await control();
+      assert.equal(state.counters.history, beforeClear + 1, "Clear reads history once");
       assert.deepEqual(asked(state), ["history", { direction: "backward", limit: 200 }]);
+      // Let any navigation focus change run before checking where the next character goes.
+      await page.evaluate(
+        () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      );
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.matches('input[maxlength="256"]')),
+        true,
+        "Clear leaves focus on Search messages"
+      );
+      await page.setViewportSize(390, 844);
+      await page.type("z");
+      assert.equal(
+        await page.evaluate(() => {
+          const field = document.querySelector<HTMLInputElement>('input[maxlength="256"]');
+          return innerWidth === 390 && field?.value === "z" && field.matches(":focus-visible");
+        }),
+        true,
+        "the search field remains visible and accepts typing on a narrow screen"
+      );
+      await page.setViewportSize(1280, 650);
       await clickText(page, ".context-item", "#alpha");
       const row = await page.evaluate(() =>
         Array.from(document.querySelectorAll(".conversation-row")).findIndex((node) =>

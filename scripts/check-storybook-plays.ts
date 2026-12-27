@@ -198,6 +198,7 @@ async function main() {
         "viewer-context-journey--cross-audience",
         "viewer-context-journey--mobile-context",
         "viewer-investigation--exact-search-and-clear",
+        "viewer-investigation--clear-applied-participant",
         "viewer-investigation--dark-narrow",
         "viewer-automatic-refresh--pause-and-resume",
         "viewer-observation-states--empty-and-all-omitted",
