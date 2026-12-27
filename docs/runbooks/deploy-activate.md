@@ -83,6 +83,16 @@ Use this procedure for an established installation with a valid delivery identit
    agent-bus --version
    ```
 
+   For a **status-only fix**, copy just `app/release.js` and `app/bunfig.toml` from a package verified in step 1 into a private directory outside `releases/`. Set `inspector` to that directory. Check both are regular files without symlinks. Compare their hashes and the host Bun hash against the same approved manifest before running the second command.
+
+   ```sh
+   shasum -a 256 "$approved_bun" "$inspector/release.js" "$inspector/bunfig.toml"
+   "$approved_bun" --no-env-file --config="$inspector/bunfig.toml" \
+     "$inspector/release.js" status --claude "$CLAUDE_BIN" --codex "$CODEX_BIN"
+   ```
+
+   Expect the report to identify the installed launcher's release. Keep the original client homes, labels and marketplace scope. Use this copy only for `status` and remove it once the installed tool supersedes it. *Checked read-only 2026-12-27* for launcher and running server identity with both client listings excluded.
+
    Expected: JSON `agree: true`, launcher, `serve` and any configured viewer name R with no pending viewer start, CLI reports R's embedded identity, and Claude/Codex plugins agree under one coherent topology: either `marketplace: "absent"` (or `"excluded"` with `--marketplace none`) with one enabled `agent-bus@rawr-hq` registration per non-excluded client at one shared version, or `marketplace: "release"` naming R with one enabled `agent-bus@agent-bus` registration per non-excluded client at R's id. **Status exit 0 alone is not success, and `status` checks Claude/Codex registration topology only** — it does not verify projected file bytes, the approved `rawr-hq` immutable tag, or Antigravity plugins; compare installed plugin/skill contents or tag selection separately when the native selection, skill or hooks changed ([When the plugin changed](#when-the-plugin-changed)). Missing inspection is unknown, not absence; use `none` only to exclude an intentionally unused client (or `--marketplace none` alongside excluded clients). Repeat health/query/delivery checks, real owned native wake/read and fresh skill discovery, and an existing viewer's pinned real-data check. Installed agreement alone proves none of those. Record results individually, including missing proof. *Checked read-only 2026-11-11* for paired standalone release agreement; `rawr-hq` status agreement is unit-tested in `test/release-status.test.ts` and *Unverified* live until cutover completes.
 
 6. **Retire superseded builds on each installation.** After verifying the return, list the packages and their sizes. Repeat for any staging and qualification directories used for this release.
@@ -348,6 +358,7 @@ Stop if the primary is dirty, attached, divergent or its deployed identity is un
 | --- | --- |
 | Dirty, attached or divergent primary, or unexpected source identity | Stop and [recover the checkout](#recover-a-diverged-primary-checkout); preserve the work. |
 | Foreign or modified launcher refused | Stop before replacing it. Establish ownership and resolve it explicitly; do not bypass the installer check. |
+| A client plugin reports `unknown` | Keep the other surfaces' results. Check the selected executable and client home. The optional `reason` distinguishes a deadline (`timeout`), termination by signal (`signal`), oversized output (`output-limit`) or a launch or exit failure (`failed`). A missing client or unreadable listing can also yield `unknown`. Resolve the client issue and repeat status with the same scope. Only use `none` for a deliberate exclusion. |
 | Release verification fails, `agree` is false/unknown, or a viewer start is pending | Do not advance guidance or delete markers. Follow [release rollback and partial failure](#release-rollback-and-partial-failure); status exit 0 is not agreement. |
 | Native vendor ref, lock or package does not match the approved release | Stop before selection or sync. Recheck the ref observation and the four bound records. A native refusal is not a reason to use the hosted branch. |
 | Launcher or plist rename or launchd bootstrap fails | The two file replacements are atomic individually, not together. Inspect both files and the job, then rerun the qualified narrow installer for the intended source and runtime or complete the approved rollback; do not assume either pair is active. *Unverified* on launchd. |
