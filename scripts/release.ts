@@ -1176,6 +1176,8 @@ function inspectMarketplace(
     : { state: "release", target, release };
 }
 
+type ClientInspectionFailure = "timeout" | "signal" | "output-limit" | "failed";
+
 /**
  * One client's agent-bus plugin registrations, from the client's own
  * `plugin list --json`: installed with its marketplace owners, versions and
@@ -1192,10 +1194,13 @@ export type ClientPlugin =
       readonly versions: ReadonlyArray<string>;
       readonly enabled: boolean;
     }
-  | { readonly state: "absent" | "excluded" | "unknown" };
+  | { readonly state: "absent" | "excluded" }
+  | { readonly state: "unknown"; readonly reason?: ClientInspectionFailure };
 
 /** A client's listing, or null for a client excluded from the report. */
-export type ClientList = (client: "claude" | "codex") => { status: number; stdout: string } | null;
+export type ClientList = (
+  client: "claude" | "codex"
+) => { status: number; stdout: string } | { failure: ClientInspectionFailure } | null;
 
 const agentBusMarketplace = (pluginId: string): string | null => {
   if (pluginId === "agent-bus") return "";
@@ -1205,6 +1210,7 @@ const agentBusMarketplace = (pluginId: string): string | null => {
 export function clientPlugin(list: ClientList, client: "claude" | "codex"): ClientPlugin {
   const listed = list(client);
   if (listed === null) return { state: "excluded" };
+  if ("failure" in listed) return { state: "unknown", reason: listed.failure };
   if (listed.status !== 0) return { state: "unknown" };
   let parsed: unknown;
   try {
@@ -1312,7 +1318,10 @@ export const marketplaceDir = (named: string | undefined, defaultDir: string): s
 
 /** Runs a client's own plugin listing, in the client homes this process names. */
 export const nativeClientList =
-  (bins: { claude: ClientBin; codex: ClientBin }): ClientList =>
+  (
+    bins: { claude: ClientBin; codex: ClientBin },
+    { timeout = 10_000, maxBuffer = 64 * 1024 * 1024 } = {}
+  ): ClientList =>
   (client) => {
     const bin = bins[client];
     if (bin === null) return null;
@@ -1324,7 +1333,26 @@ export const nativeClientList =
     };
     for (const name of ["CLAUDE_CONFIG_DIR", "CODEX_HOME"])
       if (process.env[name] !== undefined) env[name] = process.env[name]!;
-    return run([bin, "plugin", "list", "--json"], { env });
+    try {
+      const result = Bun.spawnSync([bin, "plugin", "list", "--json"], {
+        cwd: "/",
+        env,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "ignore",
+        timeout,
+        killSignal: "SIGKILL",
+        maxBuffer,
+      });
+      if (result.exitedDueToTimeout) return { failure: "timeout" };
+      // Bun can report success and exit code zero when the output limit was hit.
+      if (result.exitedDueToMaxBuffer) return { failure: "output-limit" };
+      if (result.signalCode) return { failure: "signal" };
+      if (!result.success) return { failure: "failed" };
+      return { status: 0, stdout: result.stdout.toString() };
+    } catch {
+      return { failure: "failed" };
+    }
   };
 
 /**

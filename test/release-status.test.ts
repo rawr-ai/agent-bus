@@ -1,12 +1,21 @@
 /**
  * `release status` agrees only on exact live bindings of the launcher's release
  * (docs/frames/release-packaging.md): one agreeing baseline, then one change per
- * row. Launchd, processes and the clients' own listings are injected; their real
- * output is exercised by `rehearse:release`.
+ * row. Launchd and running services are simulated. Disposable client executables
+ * exercise the native listing path. `rehearse:release` uses the real clients.
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -24,6 +33,7 @@ import {
   sha256,
   status,
 } from "../scripts/release.ts";
+import { identify } from "./processes.ts";
 
 const SERVE = "test.agent-bus-status";
 const VIEWER = `${SERVE}.viewer`;
@@ -124,8 +134,8 @@ const processOf = (pid: string) =>
   pid === "100" ? world.serveCommand : pid === "200" ? world.viewerCommand : null;
 const clients: ClientList = (client) => world[client];
 
-const report = () =>
-  status({ ...paths(), label: SERVE, viewerLabel: VIEWER, clients, launchd, processOf });
+const report = (inspect: ClientList = clients) =>
+  status({ ...paths(), label: SERVE, viewerLabel: VIEWER, clients: inspect, launchd, processOf });
 
 test("every surface exactly on the launcher's release agrees", () => {
   expect(report()).toMatchObject({
@@ -239,6 +249,76 @@ test("unknown is reported as unknown, never as absent or empty", () => {
   const result = report();
   expect(result.serve).toBe("unknown");
   expect(result.codexPlugin).toEqual({ state: "unknown" });
+});
+
+// Even a valid inventory on stdout cannot establish success before the client exits.
+function pluginClient(name: "claude" | "codex", output: string, afterWrite = "") {
+  const path = join(root, "bin", name);
+  writeFileSync(
+    path,
+    `#!/usr/bin/env bun
+import { writeFileSync, writeSync } from "node:fs";
+import { exitWithParent } from ${JSON.stringify(join(import.meta.dir, "processes.ts"))};
+if (process.argv.slice(2).join(" ") !== "plugin list --json") process.exit(1);
+writeSync(1, ${JSON.stringify(output)});
+${afterWrite}
+`,
+    { mode: 0o755 }
+  );
+  return path;
+}
+
+test("native status needs successful exits from both clients even with matching output", () => {
+  const claude = pluginClient("claude", claudeList(ID).stdout);
+  const codex = pluginClient("codex", codexList(ID).stdout);
+  const inspect = nativeClientList({ claude, codex });
+  expect(report(inspect).agree).toBe(true);
+  pluginClient("codex", codexList(ID).stdout, "process.exit(7);");
+  expect(report(inspect)).toMatchObject({
+    codexPlugin: { state: "unknown", reason: "failed" },
+    agree: false,
+  });
+});
+
+test("native status reaps a stalled client and still inspects its peer", () => {
+  const pid = join(root, "client.pid");
+  const fallback = join(root, "exited-naturally");
+  const claude = pluginClient(
+    "claude",
+    claudeList(ID).stdout,
+    `exitWithParent();
+process.on("SIGTERM", () => {});
+writeFileSync(${JSON.stringify(pid)}, String(process.pid));
+setTimeout(() => {
+  writeFileSync(${JSON.stringify(fallback)}, "");
+  process.exit(0);
+}, 4000);`
+  );
+  const codex = pluginClient("codex", codexList(ID).stdout);
+  const result = report(nativeClientList({ claude, codex }, { timeout: 750 }));
+  expect(identify(Number(readFileSync(pid, "utf8")))).toBeUndefined();
+  expect(existsSync(fallback)).toBe(false);
+  expect(result).toMatchObject({
+    launcherRelease: ID,
+    serveRelease: ID,
+    claudePlugin: { state: "unknown", reason: "timeout" },
+    codexPlugin: { state: "installed", versions: [ID] },
+    agree: false,
+  });
+});
+
+test("native status rejects a signalled client and an oversized listing despite valid JSON", () => {
+  const claude = pluginClient("claude", claudeList(ID).stdout + " ".repeat(2048));
+  const codex = pluginClient(
+    "codex",
+    codexList(ID).stdout,
+    'process.kill(process.pid, "SIGKILL");'
+  );
+  expect(report(nativeClientList({ claude, codex }, { maxBuffer: 1024 }))).toMatchObject({
+    claudePlugin: { state: "unknown", reason: "output-limit" },
+    codexPlugin: { state: "unknown", reason: "signal" },
+    agree: false,
+  });
 });
 
 test("a client excluded on purpose is reported and does not block agreement", () => {
