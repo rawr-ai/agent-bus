@@ -70,11 +70,41 @@ export interface ReservedQueue extends Pick<Queue, "list"> {
   ) => Effect.Effect<Queued, CodexError>;
 }
 
+/** Keep visible turns even without a user item. The item ID is distinct from a queue receipt. */
+export interface CodexTurn {
+  readonly turnId: string;
+  readonly status: "inProgress" | "completed" | "interrupted" | "failed";
+  readonly completedAt: number | null;
+  readonly users: ReadonlyArray<{
+    readonly itemId: string;
+    readonly clientId: string | undefined;
+    readonly text: string;
+    readonly plainText: boolean;
+  }>;
+}
+
+/** Bound to an existing native connection. Inspection remains available after local close. */
+export interface RetainedCodex {
+  readonly ownerId: string;
+  readonly admission: HomeAdmission;
+  readonly openQueue: Effect.Effect<ReservedQueue, CodexError, Scope.Scope>;
+  readonly inspect: (
+    threadId: string,
+    current: () => boolean
+  ) => Effect.Effect<
+    { readonly pending: ReadonlyArray<Queued>; readonly turns: ReadonlyArray<CodexTurn> },
+    CodexError
+  >;
+}
+
 /** One exclusive native writer. The wake service owns the meaning of the records. */
 export interface SenderJournal {
   readonly owned: () => boolean;
   readonly read: Effect.Effect<ReadonlyArray<{ key: string; value: string }>, CodexError>;
-  readonly commit: (changes: ReadonlyMap<string, string>) => Effect.Effect<void, CodexError>;
+  readonly commit: (
+    changes: ReadonlyMap<string, string>,
+    current?: () => boolean
+  ) => Effect.Effect<void, CodexError>;
 }
 
 export interface SenderStorage {

@@ -5,6 +5,7 @@ export { makeWakeObserver } from "./observation";
 export { wakeOperations } from "./operations";
 export { advancingWakeReader } from "./proof";
 export { type HomeObservation, RecoveryRefused, retireHome } from "./recovery";
+export { retainedPeer } from "./retained";
 export {
   type Enrollment,
   enrollSender,

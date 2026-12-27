@@ -93,26 +93,30 @@ function open(root: string, enrollment: string, create: boolean) {
     const read = db.query<{ key: string; value: string }, []>("SELECT key, value FROM records");
     const insert = db.query("INSERT INTO records VALUES (?,?)");
     const update = db.query("UPDATE records SET value=? WHERE key=?");
-    const write = db.transaction((changes: ReadonlyMap<string, string>) => {
-      if (!owned()) throw unavailable();
-      let added = 0;
-      for (const [name, value] of changes) {
-        if (update.run(value, name).changes === 0) {
-          insert.run(name, value);
-          added++;
+    const write = db.transaction(
+      (changes: ReadonlyMap<string, string>, current?: () => boolean) => {
+        if (!owned()) throw unavailable();
+        let added = 0;
+        for (const [name, value] of changes) {
+          if (update.run(value, name).changes === 0) {
+            insert.run(name, value);
+            added++;
+          }
         }
+        if (added) db.query("UPDATE owner SET size=size+?").run(added);
+        // A read may have outlived its owner revision. Roll back before COMMIT in that case.
+        if (current && !current()) throw unavailable();
       }
-      if (added) db.query("UPDATE owner SET size=size+?").run(added);
-    });
+    );
     const journal: SenderJournal = {
       owned,
       read: attempt(() => {
         if (!owned()) throw unavailable();
         return read.all();
       }),
-      commit: (changes) =>
+      commit: (changes, current) =>
         attempt(() => {
-          write.immediate(changes);
+          write.immediate(changes, current);
           if (!owned()) throw unavailable();
         }),
     };

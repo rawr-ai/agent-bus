@@ -101,6 +101,7 @@ export function inventory(
   const rows = new Map(previous);
   const seen = new Map<string, SenderFact["kind"] | "overlap">();
   const changes = new Map<string, string>();
+  let changedLiveItem = false;
   const counts = {
     acceptedPending: 0,
     unknownAdds: 0,
@@ -118,7 +119,7 @@ export function inventory(
     const merged = rows.get(op) ?? row;
     let updated: Submission;
     if (fact.kind === "pending") {
-      if (row.execution || !matchesAdd(row, fact.item)) return "conflict";
+      if (row.execution?.completed || !matchesAdd(row, fact.item)) return "conflict";
       updated = { ...merged, queueId: fact.item.id };
       counts.acceptedPending++;
     } else {
@@ -136,10 +137,14 @@ export function inventory(
           : fact.status !== "inProgress" || fact.completedAt !== undefined) ||
         (row.execution &&
           (row.execution.turnId !== fact.turnId ||
-            row.execution.itemId !== fact.itemId ||
-            (row.execution.completed && !completed)))
+            (row.execution.completed && (!completed || row.execution.itemId !== fact.itemId))))
       )
         return "conflict";
+      // Codex can reconstruct a new item ID when the live turn becomes history.
+      // Pin the turn from first sight and the terminal item at completion. Two
+      // different live projections need a fresh sample before drawing a conclusion.
+      if (row.execution && !completed && row.execution.itemId !== fact.itemId)
+        changedLiveItem = true;
       // Keep the first turn identity even if the add reply was lost. A turn
       // alone cannot prove a queue ID, and a different turn must never clear it.
       updated = { ...merged, execution: { turnId: fact.turnId, itemId: fact.itemId, completed } };
@@ -154,13 +159,23 @@ export function inventory(
     }
   }
   if (!consistent(rows)) return "conflict";
-  // Codex can start a turn before deleting the row. Retry a sample spanning
-  // that handoff only after checking both facts against the durable identities.
-  for (const kind of seen.values()) if (kind === "overlap") return "retry";
+  let retry = changedLiveItem;
   for (const [op, row] of rows) {
+    const kind = seen.get(op);
+    if (kind === "pending" && row.execution) return "conflict";
+    // Dispatch can start before the row disappears. Keep the first physical
+    // receipt and turn identity, but never establish completion from that sample.
+    if (kind === "overlap") {
+      retry = true;
+      if (row.execution?.completed) {
+        const held = { ...row, execution: { ...row.execution, completed: false } };
+        rows.set(op, held);
+        changes.set(op, JSON.stringify(held));
+      }
+    }
     if (row.queueId === null) counts.unknownAdds++;
-    if (!seen.has(op) && !row.execution?.completed && (row.queueId !== null || row.execution))
+    if (!kind && !row.execution?.completed && (row.queueId !== null || row.execution))
       counts.unknownExecution++;
   }
-  return { counts, rows, changes };
+  return { counts: retry ? null : counts, rows, changes };
 }

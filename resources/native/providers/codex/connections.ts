@@ -514,15 +514,11 @@ const QueuedItems = Schema.Struct({
 });
 const decodeQueued = Schema.decodeUnknownEffect(QueuedItems);
 
-/** A queued item. Items of shapes this doesn't know read as no text, not as an error. */
-const queuedItem = (item: unknown): Queued => {
-  const id = field(item, "id");
-  const clientUserMessageId = field(item, "clientUserMessageId");
-  const input = field(item, "input");
+/** The same input shape appears on queued submissions and user messages. */
+export const codexInput = (input: unknown, metadata?: unknown) => {
   // Prefix matching uses visible text. Cleanup also needs the original input shape.
   const part: unknown = Array.isArray(input) && input.length === 1 ? input[0] : undefined;
   const elements = field(part, "text_elements");
-  const metadata = field(item, "responsesapiClientMetadata");
   return {
     plainText:
       field(part, "type") === "text" &&
@@ -530,8 +526,6 @@ const queuedItem = (item: unknown): Queued => {
       Array.isArray(elements) &&
       elements.length === 0 &&
       (metadata === undefined || metadata === null),
-    id: typeof id === "string" ? id : undefined,
-    clientUserMessageId: typeof clientUserMessageId === "string" ? clientUserMessageId : undefined,
     text: Array.isArray(input)
       ? input
           .map((part: unknown) => {
@@ -540,6 +534,17 @@ const queuedItem = (item: unknown): Queued => {
           })
           .join("\n")
       : "",
+  };
+};
+
+/** A queued item. Items of shapes this doesn't know read as no text, not as an error. */
+export const queuedItem = (item: unknown): Queued => {
+  const id = field(item, "id");
+  const clientUserMessageId = field(item, "clientUserMessageId");
+  return {
+    id: typeof id === "string" ? id : undefined,
+    clientUserMessageId: typeof clientUserMessageId === "string" ? clientUserMessageId : undefined,
+    ...codexInput(field(item, "input"), field(item, "responsesapiClientMetadata")),
   };
 };
 
