@@ -2751,7 +2751,7 @@ for await (const line of console) {
   }
   else if (message.method === "thread/queue/list") reply(message.id, { result: { data: [{ id: "q1", clientUserMessageId: "c1", input: [{ type: "text", text: "waiting", text_elements: [] }] }, { id: "q2", input: [{ type: "image", url: 7 }] }, { id: "q3" }], nextCursor: null } });
   else if (message.method === "thread/read") reply(message.id, { result: { thread: { id: message.params.threadId, historyMode: "legacy", path: message.params.threadId === "t-ephemeral" ? null : ${JSON.stringify(rollout)} } } });
-  else if (message.method === "thread/queue/delete") reply(message.id, { result: { deleted: message.params.queuedSubmissionId === "q1" } });
+  else if (message.method === "thread/queue/delete") reply(message.id, { result: mode === "receipt-incomplete" ? {} : { deleted: message.params.queuedSubmissionId === "q1" } });
   else reply(message.id, { result: { queuedSubmission: { id: "q2", clientUserMessageId: message.params.clientUserMessageId, input: message.params.input } } });
 }
 `
@@ -2774,11 +2774,18 @@ for await (const line of console) {
     };
   };
 
-  const withQueue = <A>(bin: string, use: (queue: Queue) => Effect.Effect<A, CodexError>) =>
+  const withQueue = <A>(
+    bin: string,
+    use: (queue: Queue) => Effect.Effect<A, CodexError>,
+    gate = makeAdmission()
+  ) =>
     Effect.runPromise(
       Effect.result(
         Effect.scoped(
-          Effect.flatMap(appServerQueue(bin, realpathSync(dirname(bin)), Duration.seconds(1)), use)
+          Effect.flatMap(
+            appServerQueue(bin, realpathSync(dirname(bin)), Duration.seconds(1), gate),
+            use
+          )
         )
       )
     );
@@ -2905,6 +2912,32 @@ for await (const line of console) {
           removals: 0,
           resumes: 0,
         });
+      } finally {
+        codex.cleanup();
+      }
+    }
+  );
+
+  test.each([
+    ["answers", "q1", true, 0],
+    ["answers", "q2", false, 0],
+    ["refuses", "q2", undefined, 0],
+    ["receipt-incomplete", "q2", undefined, 1],
+  ] as const)(
+    "queue removal distinguishes a missing answer from a refusal or boolean (%s, %s)",
+    async (mode, id, deleted, unanswered) => {
+      const codex = fakeCodex(mode);
+      const gate = makeAdmission();
+      try {
+        const result = await withQueue(codex.bin, (queue) => queue.remove("t-1", id), gate);
+        await Effect.runPromise(gate.admission.close);
+        expect((await Effect.runPromise(gate.admission.drained)).removals).toBe(unanswered);
+        if (deleted === undefined) {
+          expect(result._tag === "Failure" && result.failure.method).toBe("thread/queue/delete");
+        } else {
+          expect(result._tag === "Success" ? result.success : undefined).toBe(deleted);
+        }
+        expect(codex.requests().filter((r) => r.method === "thread/queue/delete")).toHaveLength(1);
       } finally {
         codex.cleanup();
       }
