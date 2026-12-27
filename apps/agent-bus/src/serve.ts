@@ -68,7 +68,7 @@ export const serve = (input: { readonly codex: Option.Option<string> }, port: nu
           root: join(busDir, "wake-evidence"),
         },
       ],
-      serving.writerTracePort
+      serving.writerTrace
     ).pipe(
       Effect.catchTag("UnknownError", ({ cause: error }) => {
         if (

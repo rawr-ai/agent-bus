@@ -2,9 +2,14 @@ import { BUILD } from "@agent-bus/protocol/version";
 import { deadlineStages } from "@agent-bus/store/observation";
 import type { OpenTelemetryNodeConfig } from "@habitat-ai/sdk/telemetry";
 
-// Only the local writer can select an OTLP port. The service never receives
-// the destination, authorization headers or an operator-provided label.
-export function writerTelemetry(port: unknown): OpenTelemetryNodeConfig {
+export interface WriterTrace {
+  readonly port?: unknown;
+  readonly host?: unknown;
+}
+
+// Only the local writer selects an OTLP port and placement. Never infer a
+// label from the OS hostname or accept one from a caller.
+export function writerTelemetry({ port, host }: WriterTrace = {}): OpenTelemetryNodeConfig {
   const processIdentity = {
     serviceName: "agent-bus",
     serviceVersion: BUILD,
@@ -15,14 +20,16 @@ export function writerTelemetry(port: unknown): OpenTelemetryNodeConfig {
     if (port !== undefined) console.warn("Invalid writerTracePort. Writer tracing is disabled.");
     return { enabled: false, processIdentity };
   }
+  const placed = host === "mini" || host === "pro";
   return {
     enabled: true,
     processIdentity,
     traces: { url: `http://127.0.0.1:${port}/v1/traces`, headers: {}, timeoutMilliseconds: 500 },
     logs: { url: `http://127.0.0.1:${port}/v1/logs`, headers: {}, timeoutMilliseconds: 500 },
     constructionCleanupTimeoutMilliseconds: 500,
-    defaultAttributes: {},
+    defaultAttributes: placed ? { "host.name": host } : {},
     exportedAttributePaths: [
+      ...(placed ? ["host.name"] : []),
       "rpc.method",
       "origin.git",
       "query.stage",

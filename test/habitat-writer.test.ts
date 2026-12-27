@@ -15,6 +15,7 @@ import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
 import { Cause, Effect, Exit, Layer, Queue, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { writerTelemetry } from "../apps/agent-bus/runtime/telemetry.ts";
 import type { ServeBinding } from "../resources/installation/contract.ts";
 import { flureeProvider } from "../resources/store/providers/fluree/index.ts";
 import { storeResource } from "../resources/store/runtime.ts";
@@ -145,6 +146,16 @@ function checkHistoryTraces(batches: string[]) {
   ]);
 }
 
+test("only configured writer aliases can label telemetry, and only with a valid port", () => {
+  for (const host of ["pro", undefined, "MINI", "private-device.local", 1]) {
+    const config = writerTelemetry({ port: 14318, host });
+    if (!config.enabled) throw new Error("A host label must not disable a valid collector");
+    expect(config.defaultAttributes).toEqual(host === "pro" ? { "host.name": "pro" } : {});
+    expect(config.exportedAttributePaths.includes("host.name")).toBe(host === "pro");
+  }
+  expect(writerTelemetry({ host: "mini" }).enabled).toBe(false);
+});
+
 function checkTraces(batches: string[], expected: string[]) {
   const instances = new Set<string>();
   const admissions = new Set<string>();
@@ -160,6 +171,7 @@ function checkTraces(batches: string[], expected: string[]) {
         "service.version": BUILD,
         "service.instance.id": expect.any(String),
         "habitat.process.role": "writer",
+        "host.name": "mini",
       });
       instances.add(attributes["service.instance.id"]!);
       for (const { spans } of scopeSpans) {
@@ -216,7 +228,11 @@ test("serve ends a subscribed wait with an empty batch and preserves unrelated m
     const { url, ledger: name, token } = ledger;
     await writeFile(
       join(bus, "config.json"),
-      JSON.stringify({ writerTracePort: collector.port, fluree: { url, ledger: name } })
+      JSON.stringify({
+        writerTracePort: collector.port,
+        writerTraceHost: "mini",
+        fluree: { url, ledger: name },
+      })
     );
     await writeFile(join(bus, "fluree-token"), token, { mode: 0o600 });
     expect(run(fixtureAttach(id, pin))).toBe(0);
