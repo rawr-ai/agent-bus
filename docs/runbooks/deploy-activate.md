@@ -85,6 +85,27 @@ Use this procedure for an established installation with a valid delivery identit
 
    Expected: JSON `agree: true`, launcher, `serve` and any configured viewer name R with no pending viewer start, CLI reports R's embedded identity, and Claude/Codex plugins agree under one coherent topology: either `marketplace: "absent"` (or `"excluded"` with `--marketplace none`) with one enabled `agent-bus@rawr-hq` registration per non-excluded client at one shared version, or `marketplace: "release"` naming R with one enabled `agent-bus@agent-bus` registration per non-excluded client at R's id. **Status exit 0 alone is not success, and `status` checks Claude/Codex registration topology only** — it does not verify projected file bytes, the approved `rawr-hq` immutable tag, or Antigravity plugins; compare installed plugin/skill contents or tag selection separately when the native selection, skill or hooks changed ([When the plugin changed](#when-the-plugin-changed)). Missing inspection is unknown, not absence; use `none` only to exclude an intentionally unused client (or `--marketplace none` alongside excluded clients). Repeat health/query/delivery checks, real owned native wake/read and fresh skill discovery, and an existing viewer's pinned real-data check. Installed agreement alone proves none of those. Record results individually, including missing proof. *Checked read-only 2026-11-11* for paired standalone release agreement; `rawr-hq` status agreement is unit-tested in `test/release-status.test.ts` and *Unverified* live until cutover completes.
 
+6. **Retire superseded builds on each installation.** After verifying the return, list the packages and their sizes. Repeat for any staging and qualification directories used for this release.
+
+   ```sh
+   du -sh "$releases"/*
+   df -h "$releases"
+   ```
+
+   Record why each retained build is needed. Check the launcher, running processes, open files, jobs, client registrations, marketplace links and any unfinished activation. Keep the exact [recovery target](#release-rollback-and-partial-failure) and its controls while they are required. A historical receipt alone does not require keeping a binary.
+
+   Before removing an unused package, compare its files with its manifest and confirm the source is retained. A squash can change the commit ID while preserving the tree. For a candidate directory in `old`, check for that tree on main and look for open files.
+
+   ```sh
+   tree=$(plutil -extract tree raw -o - "$old/manifest.json")
+   git log main --format='%T' | grep -Fx "$tree"
+   lsof -nP +D "$old"
+   ```
+
+   An empty open-file list covers only that instant. Recheck the references above and remove only the confirmed obsolete directory, including any redundant staging copy. Keep the digest and disposition with the release record. Preserve state, source, unique evidence and any unresolved directory. Repeat the affected checks in step 5 and measure free space again. Snapshot retention can delay physical recovery.
+
+   Expected: every remaining build has a named use, the running bindings are unchanged and the same checks pass. *Observed live 2026-12-27* on both installations for the writers, paired wake sockets, served Viewer assets and private origin challenge.
+
 ### Release rollback and partial failure
 
 The guarded routine rollback is only to a previously verified target that
