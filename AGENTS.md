@@ -69,7 +69,7 @@ Git remains available for inspection, staging, worktree mechanics and plumbing t
 
 1. Compare the reviewed change with remote `main`, especially after squash or restack. Account for descendants first. Record who owns each unfinished stack and its next action.
 2. Check `git worktree list --porcelain` and `git -C <path> status --short --ignored`. Check for active users and nested repositories. For an orphaned checkout, document what landed or superseded it. Git can remove ignored files. Preserve unique state and verify you can restore it before cleanup.
-3. From outside a clean, unused worktree, run `git worktree remove <path>`. If sync left the merged local branch, run `gt delete <branch>`.
+3. Check that generated package directories in the unused worktree are writable. If necessary, restore owner write access only on verified disposable directories. From outside the clean worktree, run `git worktree remove <path>` and verify that both the directory and its registration are gone. Git can drop the registration even if read-only output prevents removal. If sync left the merged local branch, run `gt delete <branch>`.
 4. Verify `git worktree list`, `gt ls` and primary status. The release owner handles [primary checkout updates](docs/runbooks/deploy.md#refresh-the-retained-primary).
 
 ## Invariants
@@ -92,7 +92,15 @@ When a decision, constraint or trap changes, `update` its memory instead of addi
 
 ## Verification
 
-For full contributor checks, stage the [pinned private archive](docs/runbooks/qualify-private-peer.md#before-you-start) in each new worktree, then run `bun --no-env-file install --frozen-lockfile` with the pinned Bun. The trusted `@getgrit/cli` postinstall supplies the executable for Habitat policy checks. The fixture and packaged runtime instructions use `--ignore-scripts` for their narrower tasks. A scripts-disabled install can pass `check:fast` and still fail the full check with `SetupFailed`. If Grit is missing, repeat the full install with fresh dependencies in the development worktree.
+For full contributor checks, stage the [pinned private archive](docs/runbooks/qualify-private-peer.md#before-you-start) in each new worktree, then run `bun --no-env-file install --frozen-lockfile` with the pinned Bun. The trusted `@getgrit/cli` postinstall supplies the executable for Habitat policy checks. The fixture and packaged runtime instructions use `--ignore-scripts` for their narrower tasks. A scripts-disabled install can pass `check:fast` and still fail the full check with `SetupFailed`.
+
+If Habitat reports a missing Grit executable, check for `ignoreScripts = true` under `[install]` in your Bun configuration. Reinstalling with `--force` still honors it. If you allow this repository’s setup scripts, run just the root preparation and trusted dependency’s installer from the worktree root, then verify the policy checks. These commands use the repository’s isolated linker and leave your global settings and dependency trust list unchanged.
+
+```sh
+bun --no-env-file run prepare
+bun --no-env-file run --cwd node_modules/.bun/node_modules/@getgrit/cli postinstall
+bun --no-env-file run check:workspace --skip-nx-cache
+```
 
 `bun test` cannot detect type errors or discarded Effects. After each coherent edit batch, run `bun run check:fast` with the Bun pinned in `package.json`, resolve introduced failures, then continue. Put that Bun first on `PATH` in the command's shell: an absolute `bun run` invocation alone does not select it for nested package scripts.
 
