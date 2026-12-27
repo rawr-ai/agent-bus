@@ -1014,7 +1014,12 @@ describe("codex delivery", () => {
     /** An item the owner queued, with ids of its own. */
     const put = (threadId: string, text: string) => {
       added += 1;
-      const item = { id: `owner-${added}`, clientUserMessageId: `owner-c${added}`, text };
+      const item = {
+        id: `owner-${added}`,
+        clientUserMessageId: `owner-c${added}`,
+        plainText: true,
+        text,
+      };
       items.set(threadId, [...queued(threadId), item]);
       return item;
     };
@@ -1051,7 +1056,7 @@ describe("codex delivery", () => {
           );
         }
         added += 1;
-        const item = { id: `q${added}`, clientUserMessageId: `c${added}`, text };
+        const item = { id: `q${added}`, clientUserMessageId: `c${added}`, plainText: true, text };
         items.set(threadId, [...queued(threadId), item]);
         if (queueState.queue === "lands, then fails") {
           onUnanswered?.(item.clientUserMessageId);
@@ -1572,6 +1577,7 @@ describe("codex delivery", () => {
         replace("t-1", ours?.id, {
           id: ours?.id,
           clientUserMessageId: "other",
+          plainText: true,
           text: ours?.text ?? "",
         });
         yield* takeMail(bus, "codex/a", "t-1");
@@ -2689,6 +2695,13 @@ describe("codex app-server queue", () => {
       | "silent"
       | "stubborn"
       | "missing-home"
+      | "receipt-ok"
+      | "receipt-foreign"
+      | "receipt-changed"
+      | "receipt-edited"
+      | "receipt-metadata"
+      | "receipt-incomplete"
+      | "receipt-corrected"
   ) => {
     const dir = tempDir();
     const bin = join(dir, "codex");
@@ -2721,6 +2734,20 @@ for await (const line of console) {
     // A request of the server's own that happens to reuse the pending id is not the reply.
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, method: "item/requestApproval", params: {} }) + "\\n");
     reply(message.id, { result: { data: [], nextCursor: null } });
+  }
+  else if (mode.startsWith("receipt-") && message.method === "thread/queue/add") {
+    const item = { id: "q1", clientUserMessageId: message.params.clientUserMessageId, input: message.params.input };
+    if (mode === "receipt-foreign") item.clientUserMessageId = "owner-input";
+    if (mode === "receipt-changed") item.input[0].text = "different input";
+    if (mode === "receipt-corrected") reply(message.id, { result: {} });
+    reply(message.id, { result: mode === "receipt-incomplete" ? {} : { queuedSubmission: item } });
+    if (mode === "receipt-edited") item.input[0].text_elements = [{ byteRange: { start: 0, end: 1 } }];
+    if (mode === "receipt-metadata") item.responsesapiClientMetadata = { attribution: "owner" };
+    await Bun.write(${JSON.stringify(join(dir, "posted"))}, JSON.stringify(item));
+  }
+  else if (mode.startsWith("receipt-") && message.method === "thread/queue/list") {
+    const posted = Bun.file(${JSON.stringify(join(dir, "posted"))});
+    reply(message.id, { result: { data: await posted.exists() ? [await posted.json()] : [] } });
   }
   else if (message.method === "thread/queue/list") reply(message.id, { result: { data: [{ id: "q1", clientUserMessageId: "c1", input: [{ type: "text", text: "waiting", text_elements: [] }] }, { id: "q2", input: [{ type: "image", url: 7 }] }, { id: "q3" }], nextCursor: null } });
   else if (message.method === "thread/read") reply(message.id, { result: { thread: { id: message.params.threadId, historyMode: "legacy", path: message.params.threadId === "t-ephemeral" ? null : ${JSON.stringify(rollout)} } } });
@@ -2756,6 +2783,61 @@ for await (const line of console) {
       )
     );
 
+  test.each([
+    "receipt-ok",
+    "receipt-foreign",
+    "receipt-changed",
+    "receipt-edited",
+    "receipt-metadata",
+    "receipt-corrected",
+  ] as const)(
+    "only an unchanged confirmed add permits deletion after a read (%s)",
+    async (mode) => {
+      const codex = fakeCodex(mode);
+      const ledger = jsonl();
+      const gate = makeAdmission();
+      try {
+        await Effect.runPromise(
+          Effect.gen(function* () {
+            const bus = yield* BusFixture;
+            const address = "codex/a";
+            const session = "t-1";
+            const cwd = process.cwd();
+            yield* bus.join({ address, session, cwd, runtime: "codex", codexThreadId: session });
+            yield* bus.join({ address: "claude/b", session: "sender", cwd, runtime: "claude" });
+            yield* bus.publish({ from: "claude/b", session: "sender", to: [address], body: "hi" });
+            const queue = appServerQueue(
+              codex.bin,
+              realpathSync(dirname(codex.bin)),
+              Duration.seconds(1),
+              gate
+            );
+            const sweep = deliverOnce(queue, { borrow: () => Effect.succeed("held") }, new Map());
+            yield* sweep;
+            expect(yield* takeMail(bus, address, session)).toHaveLength(1);
+            yield* sweep;
+            yield* gate.admission.close;
+            const drained = yield* gate.admission.drained;
+            const requests = codex.requests();
+            expect(requests.filter((r) => r.method === "thread/queue/add")).toHaveLength(1);
+            const deletions = requests.filter((r) => r.method === "thread/queue/delete");
+            expect(deletions.map((r) => r.params)).toEqual(
+              mode === "receipt-ok" || mode === "receipt-corrected"
+                ? [{ threadId: session, queuedSubmissionId: "q1" }]
+                : []
+            );
+            expect(drained.adds).toBe(
+              mode === "receipt-foreign" || mode === "receipt-changed" ? 1 : 0
+            );
+          }).pipe(Effect.provide(ledger.layer))
+        );
+      } finally {
+        codex.cleanup();
+        rmSync(dirname(ledger.file), { recursive: true, force: true });
+      }
+    }
+  );
+
   test("home close waits for queue cleanup and fences a write after listing", async () => {
     const codex = fakeCodex("answers");
     const { bin } = codex;
@@ -2790,37 +2872,44 @@ for await (const line of console) {
     );
   });
 
-  test("a lost add reply retains its exact submission identity through provider drain", async () => {
-    const codex = fakeCodex("silent");
-    const gate = makeAdmission();
-    const lost: string[] = [];
-    await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const queue = yield* appServerQueue(
-            codex.bin,
-            realpathSync(dirname(codex.bin)),
-            Duration.millis(500),
-            gate
-          );
-          const result = yield* Effect.result(queue.add("t-1", "nudge", (id) => lost.push(id)));
-          expect(result._tag).toBe("Failure");
-        })
-      )
-    );
-    const writes = codex.requests().filter((r) => r.method === "thread/queue/add");
-    expect(writes).toHaveLength(1);
-    const id = writes[0]?.params?.clientUserMessageId;
-    expect(typeof id).toBe("string");
-    expect(lost).toHaveLength(1);
-    expect(id).toBe(lost[0]);
-    await Effect.runPromise(gate.admission.close);
-    expect(await Effect.runPromise(gate.admission.drained)).toEqual({
-      adds: 1,
-      removals: 0,
-      resumes: 0,
-    });
-  });
+  test.each(["silent", "receipt-incomplete"] as const)(
+    "an unanswered add retains its exact submission identity through provider drain (%s)",
+    async (mode) => {
+      const codex = fakeCodex(mode);
+      try {
+        const gate = makeAdmission();
+        const lost: string[] = [];
+        await Effect.runPromise(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const queue = yield* appServerQueue(
+                codex.bin,
+                realpathSync(dirname(codex.bin)),
+                Duration.millis(500),
+                gate
+              );
+              const result = yield* Effect.result(queue.add("t-1", "nudge", (id) => lost.push(id)));
+              expect(result._tag).toBe("Failure");
+            })
+          )
+        );
+        const writes = codex.requests().filter((r) => r.method === "thread/queue/add");
+        expect(writes).toHaveLength(1);
+        const id = writes[0]?.params?.clientUserMessageId;
+        expect(typeof id).toBe("string");
+        expect(lost).toHaveLength(1);
+        expect(id).toBe(lost[0]);
+        await Effect.runPromise(gate.admission.close);
+        expect(await Effect.runPromise(gate.admission.drained)).toEqual({
+          adds: 1,
+          removals: 0,
+          resumes: 0,
+        });
+      } finally {
+        codex.cleanup();
+      }
+    }
+  );
 
   test("a helper without home evidence exits before any thread request", async () => {
     const codex = fakeCodex("missing-home");
@@ -2841,9 +2930,9 @@ for await (const line of console) {
     );
     // Items of shapes it doesn't know read as no text rather than failing the list.
     expect(result._tag === "Success" && result.success).toEqual([
-      { id: "q1", clientUserMessageId: "c1", text: "waiting" },
-      { id: "q2", clientUserMessageId: undefined, text: "" },
-      { id: "q3", clientUserMessageId: undefined, text: "" },
+      { id: "q1", clientUserMessageId: "c1", plainText: true, text: "waiting" },
+      { id: "q2", clientUserMessageId: undefined, plainText: false, text: "" },
+      { id: "q3", clientUserMessageId: undefined, plainText: false, text: "" },
     ]);
     const [initialize, initialized, list, add] = codex.requests();
     expect(codex.argv()).toEqual(["app-server", "--disable", "plugins"]);
@@ -2926,8 +3015,17 @@ for await (const line of console) {
   });
 
   test("a refusal is a failure that carries the app-server's message", async () => {
-    const result = await withQueue(fakeCodex("refuses").bin, (queue) => queue.list("t-1"));
-    expect(result._tag === "Failure" && result.failure.message).toContain("no rollout found");
+    const codex = fakeCodex("refuses");
+    const unanswered: string[] = [];
+    try {
+      const result = await withQueue(codex.bin, (queue) =>
+        queue.add("t-1", "nudge", (id) => unanswered.push(id))
+      );
+      expect(result._tag === "Failure" && result.failure.message).toContain("no rollout found");
+      expect(unanswered).toEqual([]);
+    } finally {
+      codex.cleanup();
+    }
   });
 
   test("an app-server that never answers is stopped at the deadline and ended", async () => {

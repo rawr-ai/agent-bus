@@ -103,7 +103,12 @@ const observeQueue = () => {
   const queue: Queue = {
     list: (thread) => record("list", thread, []),
     add: (thread, text) =>
-      record("add", thread, { id: "queue-id", clientUserMessageId: "client-id", text }),
+      record("add", thread, {
+        id: "queue-id",
+        clientUserMessageId: "client-id",
+        plainText: true,
+        text,
+      }),
     remove: (thread) => record("remove", thread, false),
     rollout: (thread) =>
       record("rollout", thread, {
