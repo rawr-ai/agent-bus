@@ -268,12 +268,38 @@ ${afterWrite}
   return path;
 }
 
+const partialListing =
+  'writeSync(2, "Warning: failed to list remote marketplace plugins: private-detail\\n");';
+
+test("native status rejects partial Codex listings even with valid local results", () => {
+  const claude = pluginClient("claude", claudeList(ID).stdout);
+  for (const listing of [codexList(), codexList(ID)]) {
+    const codex = pluginClient(
+      "codex",
+      listing.stdout,
+      `writeSync(2, "note\\n"); ${partialListing}`
+    );
+    const result = report(nativeClientList({ claude, codex }));
+    expect(result).toMatchObject({
+      launcherRelease: ID,
+      claudePlugin: { state: "installed", versions: [ID] },
+      codexPlugin: { state: "unknown", reason: "incomplete" },
+      agree: false,
+    });
+    expect(JSON.stringify(result)).not.toContain("private-detail");
+  }
+});
+
 test("native status needs successful exits from both clients even with matching output", () => {
   const claude = pluginClient("claude", claudeList(ID).stdout);
-  const codex = pluginClient("codex", codexList(ID).stdout);
+  const codex = pluginClient(
+    "codex",
+    codexList(ID).stdout,
+    'writeSync(2, "Warning: unrelated\\n");'
+  );
   const inspect = nativeClientList({ claude, codex });
   expect(report(inspect).agree).toBe(true);
-  pluginClient("codex", codexList(ID).stdout, "process.exit(7);");
+  pluginClient("codex", codexList(ID).stdout, `${partialListing} process.exit(7);`);
   expect(report(inspect)).toMatchObject({
     codexPlugin: { state: "unknown", reason: "failed" },
     agree: false,

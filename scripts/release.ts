@@ -1176,7 +1176,7 @@ function inspectMarketplace(
     : { state: "release", target, release };
 }
 
-type ClientInspectionFailure = "timeout" | "signal" | "output-limit" | "failed";
+type ClientInspectionFailure = "timeout" | "signal" | "output-limit" | "failed" | "incomplete";
 
 /**
  * One client's agent-bus plugin registrations, from the client's own
@@ -1339,7 +1339,7 @@ export const nativeClientList =
         env,
         stdin: "ignore",
         stdout: "pipe",
-        stderr: "ignore",
+        stderr: client === "codex" ? "pipe" : "ignore",
         timeout,
         killSignal: "SIGKILL",
         maxBuffer,
@@ -1349,6 +1349,13 @@ export const nativeClientList =
       if (result.exitedDueToMaxBuffer) return { failure: "output-limit" };
       if (result.signalCode) return { failure: "signal" };
       if (!result.success) return { failure: "failed" };
+      // Codex can substitute an empty remote listing and still exit zero with valid local JSON.
+      if (
+        client === "codex" &&
+        (!result.stderr ||
+          /^Warning: failed to list remote marketplace plugins:/m.test(result.stderr.toString()))
+      )
+        return { failure: "incomplete" };
       return { status: 0, stdout: result.stdout.toString() };
     } catch {
       return { failure: "failed" };
