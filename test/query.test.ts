@@ -255,6 +255,14 @@ describe("catalogue", () => {
     for (const operation of listing.operations as Array<Json>) {
       expect(operation.args.type).toBe("object");
       expect(operation.row.type).toBe("object");
+      if (operation.name === "history") {
+        const advertised = new AjvJsonSchemaValidator().getValidator(operation.args);
+        const issueRef = { namespace: "linear/workspace", id: "Case-123" };
+        expect(advertised({ issueRef }).valid).toBe(true);
+        expect(
+          advertised({ issueRef: { ...issueRef, url: "https://example.org/123" } }).valid
+        ).toBe(false);
+      }
       expect(operation.note.length).toBeGreaterThan(0);
       // Placeholders name a real message where the operation needs one.
       const args = JSON.parse(
