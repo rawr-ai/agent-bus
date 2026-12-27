@@ -6,7 +6,70 @@ Use this procedure to invoke repository-local domain agents and maintain their d
 
 Work from the code-owning checkout, including its dedicated development worktree. The enduring roles live in this repository's `.codex/agents/`, with matching native `.claude/agents/` counterparts, not an external prompt store. A steward is a resident domain expert and partner to the owners who commission it: its purpose, protected outcome and relationships guide its judgment. The commission assigns action scope and authority.
 
-The roles cover [testing design](../../.codex/agents/agent_bus_testing_design_steward.toml), [Effect](../../.codex/agents/agent_bus_effect_steward.toml), [oRPC](../../.codex/agents/agent_bus_orpc_steward.toml), [SPARQL](../../.codex/agents/agent_bus_sparql_steward.toml), [Fluree query](../../.codex/agents/agent_bus_fluree_query_steward.toml), [Fluree performance](../../.codex/agents/agent_bus_fluree_performance_steward.toml), [MCP](../../.codex/agents/agent_bus_mcp_steward.toml), [state machines](../../.codex/agents/agent_bus_state_machine_steward.toml), [release operations](../../.codex/agents/agent_bus_release_operations_steward.toml), [simplicity](../../.codex/agents/agent_bus_simplicity_steward.toml), and [steward design and maintenance](../../.codex/agents/agent_bus_steward_designer.toml). A definition's `name` is its native agent identity. Do not parse and transplant its instructions into a general-purpose agent as the ordinary invocation path. Fresh native CLI invocations of testing, Fluree query, MCP and the designer were *Rehearsed 2026-11-02* on bounded source commissions; release operations has its bounded qualification below. The remaining roles and refresh in an already-loaded session remain *Unverified*; file existence is not invocation.
+The focused roles cover [testing design](../../.codex/agents/agent_bus_testing_design_steward.toml), [Effect](../../.codex/agents/agent_bus_effect_steward.toml), [oRPC](../../.codex/agents/agent_bus_orpc_steward.toml), [SPARQL](../../.codex/agents/agent_bus_sparql_steward.toml), [Fluree query](../../.codex/agents/agent_bus_fluree_query_steward.toml), [Fluree performance](../../.codex/agents/agent_bus_fluree_performance_steward.toml), [MCP](../../.codex/agents/agent_bus_mcp_steward.toml), [state machines](../../.codex/agents/agent_bus_state_machine_steward.toml), [release operations](../../.codex/agents/agent_bus_release_operations_steward.toml), [simplicity](../../.codex/agents/agent_bus_simplicity_steward.toml), and [steward design and maintenance](../../.codex/agents/agent_bus_steward_designer.toml). A definition's `name` is its native agent identity. Do not parse and transplant its instructions into a general-purpose agent as the ordinary invocation path. Fresh native CLI invocations of testing, Fluree query, MCP and the designer were *Rehearsed 2026-11-02* on bounded source commissions; release operations has its bounded qualification below. The remaining roles and refresh in an already-loaded session remain *Unverified*; file existence is not invocation.
+
+## Choose a standing peer
+
+The Agent Bus Director can give one peer a question, a design problem or a
+whole outcome. Choose whoever can resolve the decision that most affects
+the participant. The peer can work directly with other owners and remains
+accountable for the result. The Director integrates across domains and owns
+product and release decisions.
+
+| Team | Give this peer the decision |
+| --- | --- |
+| [Coordination & Feed](../../.codex/agents/agent_bus_coordination_lead.toml) | Who should receive this message or verified event? What can the sender rely on after a retry? |
+| [Sessions & Activation](../../.codex/agents/agent_bus_sessions_lead.toml) | Which native session can act? How can we reach, launch or resume it without creating a second owner? |
+| [History & Search](../../.codex/agents/agent_bus_history_lead.toml) | What can this reader recover across conversations and execution records? What would prove the answer complete? |
+| [Agent Experience](../../.codex/agents/agent_bus_experience_lead.toml) | Can a participant discover the right tools, use them here and tell what to do next? |
+| [Reliability & Operations](../../.codex/agents/agent_bus_reliability_lead.toml) | Will the service keep working under load or during a change? What can we recover safely? |
+
+**A review arrives twice.** Coordination & Feed checks the origin and retry
+identity before changing routing. If one event led to two native openings,
+Sessions & Activation follows the dispatches. History & Search establishes
+what a reader can reconstruct without exposing a private session. If the
+confusion comes from a status label, Agent Experience owns the correction.
+If retries overwhelm unrelated readers, Reliability & Operations leads
+containment with the authorized operator. Bring in the peers whose answers
+could change the outcome.
+
+These responsibilities guide future Agent Hub work. A proposal to connect
+an external source, equip an agent or link session history still needs the
+native system owner's contract. Test the journey with a team that has no
+issue tracker. Keep the [current Bus contracts](../overview.md) distinct
+from proposals.
+
+### Start or resume a standing peer
+
+1. Find the current holder in the Agent Bus project and on `#bus-stewards`.
+   Reuse a healthy session whose domain fits. For a new holder, use a
+   standalone `Team: Agent Bus <domain>` thread in the permanent project.
+   Keep the retained checkout untouched. Read the role and this guide from
+   the accepted revision, for example with
+   `git show main:.codex/agents/agent_bus_sessions_lead.toml` after verifying
+   local `main`. Use a dedicated worktree for development.
+2. Give the peer the full role before optional history. Set the requested
+   model and effort in the client and check the resulting thread. Use the
+   [Agent Bus skill](../../plugin/skills/agent-bus/SKILL.md) to join under
+   its own address and subscribe to `#bus-stewards`. Send a real question,
+   then change a consequential fact. Verify an answer from that address
+   after the session goes idle. A standing appointment and a native named
+   invocation are separate checks.
+3. Name the outcome, decision owner and scope for each assignment. A lead
+   can assemble a local team, including Opus or Neon where available, and
+   call the specialists below. Use fresh context for independent review.
+   Keep one owner for live operations. A standing peer stays reachable
+   between assignments without polling or starting work on its own.
+4. At succession, ask the outgoing peer what changed its judgment that a
+   new reader would miss in Git or project memory. Keep the short answer
+   private and useful across roles. Check open work, queued requests and
+   custody separately. Confirm the receiving owner understands any remaining
+   obligation before the old holder leaves its address and the thread is
+   archived. An unanswered wake alone cannot transfer a role.
+
+Expected result: the Director can reach each peer and distinguish their
+decisions on the same case. *Unverified* for a new installation until
+the actual holders answer there.
 
 ## Invoke a domain agent
 
