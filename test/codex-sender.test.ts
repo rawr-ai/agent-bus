@@ -207,14 +207,14 @@ test("a managed wake follows eligible mail across sender reopen, renewal, partia
             const { binding } = yield* bus.observeWake({ address, session });
             const peer = (yield* bus.localPeers).find((p) => p.address === address);
             if (!peer) throw new Error("missing holder");
-            const route: CodexAssignment = {
-              kind: "managed",
-              owner,
-              sender,
-              binding,
-              joinId: peer.joinId,
-            };
-            yield* deliverOnce(bus, { assignments: () => [route] }, new Map());
+            const home = { kind: "managed" as const, owner, sender };
+            const route: CodexAssignment = { home, binding, joinId: peer.joinId };
+            const homes = new Map([[session, home]]);
+            yield* deliverOnce(
+              bus,
+              { inventory: () => ({ homes, assignments: [route] }) },
+              new Map()
+            );
           })
         );
         yield* pass;

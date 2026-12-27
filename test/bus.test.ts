@@ -64,6 +64,8 @@ import * as Client from "../resources/upstream/providers/loopback/transport.ts";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import {
   type CodexAssignment,
+  type CodexHome,
+  type CodexInventory,
   commitMarks,
   formatNudge,
   type Holds,
@@ -1777,9 +1779,13 @@ describe("codex delivery", () => {
             join: rejoin,
           } = yield* setup;
           const native = { openQueue, daemon };
-          const routes: CodexAssignment[] = [{ ...(yield* holding(bus)), kind: "default", native }];
+          const home: CodexHome = { kind: "default", native };
+          const routes: CodexAssignment[] = [{ ...(yield* holding(bus)), home }];
+          const homes = new Map([["t-1", home]]);
           const sweep =
-            mode === "assigned" ? sweepHomes(bus, { assignments: () => routes }, holds) : deliver;
+            mode === "assigned"
+              ? sweepHomes(bus, { inventory: () => ({ homes, assignments: routes }) }, holds)
+              : deliver;
           state.gate = yield* Deferred.make<void>();
           const borrowing = yield* Effect.forkChild(sweep);
           while (state.borrows.length === 0) yield* Effect.promise(() => Bun.sleep(5));
@@ -1791,7 +1797,7 @@ describe("codex delivery", () => {
           state.gate = undefined;
           if (mode === "assigned") {
             yield* sweep; // Stale proof must not erase evidence of the completed post.
-            routes[0] = { ...(yield* holding(bus)), kind: "default", native };
+            routes[0] = { ...(yield* holding(bus)), home };
           }
           yield* sweep;
           expect(waiting("t-1")).toEqual([]);
@@ -1890,8 +1896,7 @@ describe("codex delivery", () => {
         const native = { ...fakeQueue(), ...fakeDaemon() };
         const calls: string[] = [];
         const first = yield* holding(bus);
-        const managed: CodexAssignment = {
-          ...first,
+        const managedHome: CodexHome = {
           kind: "managed",
           owner: {
             installation: first.binding.installation,
@@ -1908,6 +1913,7 @@ describe("codex delivery", () => {
               }),
           },
         };
+        const managed: CodexAssignment = { ...first, home: managedHome };
         const sibling = {
           address: "codex/b",
           session: "t-2",
@@ -1923,8 +1929,7 @@ describe("codex delivery", () => {
         });
         const ordinary: CodexAssignment = {
           ...(yield* holding(bus, sibling.address, sibling.session)),
-          kind: "default",
-          native,
+          home: { kind: "default", native },
         };
         const alias = "codex/alias";
         yield* bus.join({ ...sibling, address: alias, session: "t-1", codexThreadId: "t-1" });
@@ -1934,26 +1939,44 @@ describe("codex delivery", () => {
           to: [alias],
           body: "same thread",
         });
-        const shared: CodexAssignment = {
-          ...(yield* holding(bus, alias)),
-          kind: "default",
-          native,
-        };
-        let routes: CodexAssignment[] = [];
-        const sweep = sweepHomes(bus, { assignments: () => routes }, holds);
+        const defaultHome: CodexHome = { kind: "default", native };
+        const shared: CodexAssignment = { ...(yield* holding(bus, alias)), home: defaultHome };
+        const homes = new Map<string, CodexHome | "held">([
+          ["t-1", defaultHome],
+          ["t-2", ordinary.home],
+        ]);
+        let routes = [ordinary, shared];
+        let known = false;
+        const inventory = (): CodexInventory | undefined =>
+          known ? { homes, assignments: routes } : undefined;
+        const sweep = sweepHomes(bus, { inventory }, holds);
         yield* sweep;
         expect(native.queueState.opened).toBe(0);
-        routes = [managed, { ...first, kind: "default", native }, ordinary, shared];
+        known = true;
+        routes = [managed, { ...first, home: defaultHome }, shared];
         yield* sweep;
-        expect(native.daemonState.borrows).toEqual(["t-2"]);
+        expect(native.queueState.opened).toBe(0);
+        // Withdrawal must not silently route this session's other address to the default home.
+        routes = [shared, ordinary];
+        homes.set("t-1", "held");
+        yield* sweep;
         expect(native.waiting("t-2")).toEqual([formatNudge("codex/b")]);
+        routes = [shared];
+        yield* sweepHomes(bus, { inventory }, new Map());
+        homes.delete("t-1");
+        yield* sweep;
+        expect(native.waiting("t-1")).toEqual([]);
+        expect(native.daemonState.borrows).toEqual(["t-2"]);
         // Make idle cleanup possible, then remove that assignment. Even our own
         // still-pending entry is outside the next sweep's authority.
         expect(bodies(yield* takeMail(bus, sibling.address, sibling.session))).toEqual(["sibling"]);
         const replacement = { ...fakeQueue(), ...fakeDaemon() };
-        routes = [{ ...ordinary, native: replacement }];
+        const replaced: CodexHome = { kind: "default", native: replacement };
+        homes.set("t-2", replaced);
+        routes = [{ ...ordinary, home: replaced }];
         yield* sweep;
         expect(replacement.queueState.opened).toBe(0);
+        homes.set("t-1", managedHome);
         routes = [{ ...managed, binding: { ...first.binding, incarnation: "different" } }];
         yield* sweep;
         routes = [managed];
@@ -1972,10 +1995,21 @@ describe("codex delivery", () => {
         expect(native.queueState.removed).toEqual([]);
         expect(native.waiting("t-2")).toEqual([formatNudge("codex/b")]);
         expect(calls).toHaveLength(1);
+        // Explicitly release to this provider again. Only a new grant can use it.
+        const released = { ...defaultHome };
+        homes.set("t-1", released);
+        routes = [shared];
+        yield* sweep;
+        expect(native.queueState.opened).toBe(1);
+        routes = [{ ...shared, home: released }];
+        yield* sweep;
+        expect(native.waiting("t-1")).toEqual([formatNudge(alias)]);
+        expect(native.daemonState.borrows).toEqual(["t-2", "t-1"]);
+        expect(bodies(yield* takeMail(bus, alias, "t-1"))).toEqual(["same thread"]);
       })
     ));
 
-  test.each(["assignment", "takeover", "ordinary takeover"])(
+  test.each(["assignment", "session hold", "session release", "takeover", "ordinary takeover"])(
     "revocation by %s during rollout inspection leaves mail readable and stops the borrow",
     (change) =>
       run(
@@ -1996,18 +2030,25 @@ describe("codex delivery", () => {
               rollout: () => Effect.succeed({ inspect }),
             })),
           };
-          const first: CodexAssignment = { ...(yield* holding(bus)), kind: "default", native };
+          const home: CodexHome = { kind: "default", native };
+          const first: CodexAssignment = { ...(yield* holding(bus)), home };
+          const homes = new Map<string, CodexHome | "held">([["t-1", home]]);
           let routes: CodexAssignment[] = [first];
           const sweep = sweepHomes(
             bus,
-            change === "ordinary takeover" ? () => native : { assignments: () => routes },
+            change === "ordinary takeover"
+              ? () => native
+              : { inventory: () => ({ homes, assignments: routes }) },
             holds
           );
           const fiber = yield* Effect.forkChild(sweep);
           yield* Deferred.await(inspecting);
           expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
           if (change === "assignment") routes = [{ ...first }];
-          else
+          else if (change === "session hold" || change === "session release") {
+            homes.set("t-1", "held");
+            if (change === "session release") homes.set("t-1", { ...home });
+          } else
             yield* bus.join({
               address: "codex/a",
               runtime: "codex",

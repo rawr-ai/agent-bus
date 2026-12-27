@@ -118,26 +118,37 @@ export type Holds = Map<string, Hold>;
 const noDirectInput = (error: CodexError) =>
   error.message.includes("direct app-server input is not allowed");
 
-/** Only a trusted local owner can supply this complete view. Replace an immutable
- * assignment on any authority change, even when renewing the same holding. */
-export type CodexAssignment = { readonly binding: WakeBinding; readonly joinId: string } & (
+/** One period of authority for a thread. Reapproving the same provider needs a new object. */
+export type CodexHome =
   | { readonly kind: "default"; readonly native: CodexConnections }
   | {
       readonly kind: "managed";
       readonly owner: Enrollment;
       readonly sender: Pick<Effect.Success<ReturnType<typeof openSender>>, "wake">;
-    }
-);
+    };
+export type CodexAssignment = {
+  readonly binding: WakeBinding;
+  readonly joinId: string;
+  readonly home: CodexHome;
+};
+/** The owner supplies one complete view or undefined. Session decisions outlive address
+ * grants. Keep a revoked managed session held until its owner explicitly releases it. */
+export type CodexInventory = {
+  readonly homes: ReadonlyMap<string, CodexHome | "held">;
+  readonly assignments: readonly CodexAssignment[];
+};
 export type CodexDestinations =
   | ((subscriber: Subscriber) => CodexConnections)
-  | { readonly assignments: () => readonly CodexAssignment[] };
+  | { readonly inventory: () => CodexInventory | undefined };
 
 const assignedTo = (
-  all: readonly CodexAssignment[],
+  inventory: CodexInventory | undefined,
   subscriber: Subscriber,
   binding: WakeBinding
 ) => {
-  const matches = all.filter((a) => a.binding.address === subscriber.address);
+  if (!inventory) return;
+  const { homes, assignments } = inventory;
+  const matches = assignments.filter((a) => a.binding.address === subscriber.address);
   const target = matches[0];
   if (
     !target ||
@@ -145,13 +156,14 @@ const assignedTo = (
     target.joinId !== subscriber.joinId ||
     !binding.session ||
     binding.session !== subscriber.presence.codexThreadId ||
+    homes.get(binding.session) !== target.home ||
     !sameWakeBinding(binding, target.binding)
   )
     return;
   // A second address must not silently lend the default daemon a managed thread.
   if (
-    target.kind === "default" &&
-    all.some((a) => a.kind === "managed" && a.binding.session === binding.session)
+    target.home.kind === "default" &&
+    assignments.some((a) => a.home.kind === "managed" && a.binding.session === binding.session)
   )
     return;
   return target;
@@ -270,12 +282,13 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         const resolve =
           typeof destinations === "function"
             ? undefined
-            : () => assignedTo(destinations.assignments(), subscriber, binding);
+            : () => assignedTo(destinations.inventory(), subscriber, binding);
+        const assignment = resolve?.();
         const target = nativeFor
           ? { kind: "default" as const, native: nativeFor(subscriber) }
-          : resolve?.();
+          : assignment?.home;
         if (!target) return;
-        authorized = () => unchanged?.() !== false && (!resolve || resolve() === target);
+        authorized = () => unchanged?.() !== false && (!resolve || resolve() === assignment);
         if (target.kind === "managed") {
           holds.delete(subscriber.address);
           return target;
