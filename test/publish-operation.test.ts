@@ -479,19 +479,20 @@ describe("publish with an operation (jsonl)", () => {
   );
 
   test(
-    "ownership comes first: a retry after a takeover or a leave is refused and writes nothing",
+    "after takeover only the current holder can replay the address's original send",
     async () => {
       const { bus, text, stored } = await world();
       const operation = Bun.randomUUIDv7();
-      sent(await bus.publish({ body: "mine", operation }));
+      const original = sent(await bus.publish({ body: "mine", operation }));
       const holding = await bus.peer(sender);
 
       // A renewal by the same session keeps the address: the retry replays.
       expect((await bus.join(sender)).ok).toBe(true);
       expect(sent(await bus.publish({ body: "mine", operation })).replayed).toBe(true);
 
+      const session = "session:successor";
       const taken = await bus.join(sender, {
-        session: "session:successor",
+        session,
         takeover: (await bus.peer(sender))?.joinId ?? holding?.joinId,
       });
       expect(taken.ok).toBe(true);
@@ -506,6 +507,10 @@ describe("publish with an operation (jsonl)", () => {
       );
       expect(retry.message).toContain("may have committed");
       expect(retry.message).not.toMatch(/nothing was (sent|changed|written)/i);
+      const recovered = sent(await bus.publish({ session, body: "mine", operation }));
+      expect(recovered.replayed).toBe(true);
+      expect(recovered.message).toEqual(original.message);
+      mismatch(await bus.publish({ session, body: "different", operation }));
       expect(text()).toBe(before);
       expect(stored(operation)).toBe(1);
     },
