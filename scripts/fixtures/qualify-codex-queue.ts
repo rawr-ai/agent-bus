@@ -229,6 +229,7 @@ for (const [index, binary] of binaries.entries()) {
         if (
           listed?.id !== posted.id ||
           listed.clientUserMessageId !== posted.clientUserMessageId ||
+          !listed.plainText ||
           listed.text !== text
         )
           throw new Error("queue item did not round trip");

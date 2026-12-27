@@ -50,6 +50,8 @@ export interface Daemon {
 export interface Queued {
   readonly id: string | undefined;
   readonly clientUserMessageId: string | undefined;
+  /** True only for a single plain text input without spans or submission metadata. */
+  readonly plainText: boolean;
   readonly text: string;
 }
 
@@ -57,7 +59,7 @@ export interface Queued {
 export interface Queue {
   /** Each item waiting in the thread's queue. */
   readonly list: (threadId: string) => Effect.Effect<ReadonlyArray<Queued>, CodexError>;
-  /** Notify the caller even on interruption when a sent add received no answer. */
+  /** Notify the caller even on interruption when a sent add received no matching answer. */
   readonly add: (
     threadId: string,
     text: string,

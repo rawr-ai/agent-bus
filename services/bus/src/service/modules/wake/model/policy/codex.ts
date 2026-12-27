@@ -59,8 +59,8 @@ interface Posted {
   readonly text: string;
 }
 
-const postedOf = ({ id, clientUserMessageId, text }: Queued): Posted | undefined =>
-  id === undefined || clientUserMessageId === undefined
+const postedOf = ({ id, clientUserMessageId, text, plainText }: Queued): Posted | undefined =>
+  !plainText || id === undefined || clientUserMessageId === undefined
     ? undefined
     : { id, clientUserMessageId, text };
 
@@ -370,6 +370,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
               const item = (yield* queue.list(threadId)).find(({ id }) => id === posted.id);
               if (item === undefined) return "recorded nudge not listed";
               if (
+                !item.plainText ||
                 item.clientUserMessageId !== posted.clientUserMessageId ||
                 item.text !== posted.text
               ) {

@@ -211,7 +211,7 @@ export const fakeCodex = () => {
         );
       }
       added += 1;
-      const item = { id: `q${added}`, clientUserMessageId: `c${added}`, text };
+      const item = { id: `q${added}`, clientUserMessageId: `c${added}`, plainText: true, text };
       items.set(thread, [...(items.get(thread) ?? []), item]);
       return Effect.succeed(item);
     },
