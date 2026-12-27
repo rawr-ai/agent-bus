@@ -229,7 +229,7 @@ MCP registration exposes tools and the skill resources to supporting clients; it
 
 - **Curated `rawr-hq` marketplace.** Habitat applies `agent-bus@rawr-hq` for Claude Code and Codex and `~/.gemini/config/plugins/agent-bus` for Antigravity through `habitat agent plugins sync --channel current-main`. Skip the standalone setup below. Hooks use the managed `~/.local/bin/agent-bus` launcher. [Publish the native skill](deploy-activate.md#publish-the-native-skill) when its source, skill or hook manifests change.
 
-  Set `CODEX_BIN` to the native executable for the selected Codex client. Check the applicable homes with `claude plugin list`, `"$CODEX_BIN" plugin list --marketplace rawr-hq --json` and `agy plugin list`. Release status covers Claude and Codex registration topology only. If an old standalone source remains, have the configuration owner reconcile declared sources, installed plugins, hook approvals and links before removal. Preserve referenced files and recovery material. An empty install list alone cannot establish that the directory is unused. *Checked read-only 2026-12-22* for on-disk selections. Live retirement remains *Unverified*.
+  Set `CODEX_BIN` to the native executable for the selected Codex client. Check the applicable homes with `claude plugin list`, `"$CODEX_BIN" plugin list --marketplace rawr-hq --json` and `agy plugin list`. Release status covers Claude and Codex registration topology only. If an old standalone source remains, have the configuration owner reconcile declared sources, installed plugins, hook approvals and links before removal. Preserve referenced files and recovery material. An empty install list alone cannot establish that the directory is unused. *Checked read-only 2026-12-27* after the configuration owner removed the old registrations. The managed hooks and endpoints still matched. Deleting the old source is a separate decision.
 
 - **Standalone source or release marketplace (when `rawr-hq` is not used):** choose the marketplace for the installed binding. For a source bootstrap, from the approved checkout:
 
@@ -268,13 +268,21 @@ claude plugin uninstall agent-bus@agent-bus --scope user --keep-data &&
   claude plugin list --json
 ```
 
-**Stop on any failure or remaining install from this source.** Remove only the user declaration. Verify the old marketplace is gone and the plugin data directory and unrelated plugins are unchanged.
+**Stop on any failure or remaining install from this source.** Record the original absolute directory and its resolved plugin target before removing the user declaration. Run the removal from a new empty directory outside the home and every project. [A successful command can leave the old marketplace listed](../platforms/claude-code.md#plugins).
 
 ```sh
-claude plugin marketplace remove agent-bus --scope user &&
-  claude plugin marketplace list --json &&
+(
+  set -eu
+  neutral=$(mktemp -d /tmp/agent-bus-marketplace.XXXXXXXX)
+  trap 'rmdir "$neutral"' EXIT
+  cd "$neutral"
+  claude plugin marketplace remove agent-bus --scope user --json
+  claude plugin marketplace list --json
   claude plugin list --json
+)
 ```
+
+Before adding a replacement, verify that `agent-bus` is absent from both `extraKnownMarketplaces` in the user settings and `plugins/known_marketplaces.json` under `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`. Repeat both list commands from the intended project. The old source and its installs must be absent, with saved data and unrelated selections unchanged. If the results differ, [reconcile the two records](#if-it-fails). *Rehearsed 2026-12-27* with disposable homes.
 
 **Codex.** Set `CODEX_BIN` to the native executable checked in [the Codex section](#install-the-codex-skill-plugin). In the intended home remove only the verified standalone registration.
 
@@ -472,6 +480,7 @@ The other machine's non-interactive SSH `PATH` may lack `bun`, so a command run 
 | --- | --- |
 | `fluree is not on PATH; install the Fluree CLI (docs/runbooks/install.md), then rerun`, exit status 1 | `fluree` isn't on `PATH` (bus host). Check with `command -v fluree`, fix the `PATH`, rerun. *Rehearsed 2026-10-28* |
 | Claude uninstall fails or another scope still declares the marketplace | Stop before removing the marketplace. Check the [standalone owner](#switch-an-owned-standalone-marketplace) in that project. Dropping `--scope user` can remove a project's plugin and data. *Rehearsed 2026-12-27* in disposable homes. |
+| The user declaration is gone but the old directory still appears in Claude’s known inventory or listing | Recheck the [standalone scope and installs](#switch-an-owned-standalone-marketplace). Only for the same verified directory and plugin target with no installs or other declarations, set `OLD_ROOT` to the recorded original directory. In a fresh neutral directory run `claude plugin marketplace add "$OLD_ROOT" --scope user --json`. Verify that only the original user declaration returned, then repeat the scoped removal and both inventory checks there. If the source or ownership changed, leave it for the configuration owner. Never edit the inventory by hand. *Rehearsed 2026-12-27* in disposable homes. |
 | `Refusing foreign launcher …` | A foreign file, symlink or modified wrapper occupies the launcher path. Establish ownership before moving it aside; the installer will not overwrite it. Fixture-tested; live *Unverified*. |
 | `Selected runtime cannot run …` | The selected executable or source cannot run under a minimal environment. Check the exact pin and frozen dependency install before retrying. *Unverified* live. |
 | Established state has no matching config, installation identity or binding | Restore the original attributed files. Do not retry as a new installation or create a target. Fixture-tested; live *Unverified*. |
