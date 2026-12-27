@@ -420,10 +420,12 @@ export function App({ client }: { client: ViewerClient }) {
     window.history.pushState(null, "", toHash(next));
     setNav(next);
   };
-  const investigate = (input: HistoryInput) => {
+  const investigate = (input: HistoryInput, action: "apply" | "clear" = "apply") => {
     applyCriteria(input);
-    navigate({ ...nav, context: { kind: "all" }, page: "conversations", chronology: false });
-    requestAnimationFrame(() => listHeading.current?.focus());
+    // On narrow screens only the contexts page shows the search field.
+    const page = action === "clear" ? "contexts" : "conversations";
+    navigate({ ...nav, context: { kind: "all" }, page, chronology: false });
+    if (action === "apply") requestAnimationFrame(() => listHeading.current?.focus());
   };
   const selectContext = (context: ConversationContext) => {
     setReadingSnapshot(EMPTY_READING_SNAPSHOT);

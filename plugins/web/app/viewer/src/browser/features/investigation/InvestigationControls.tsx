@@ -1,7 +1,7 @@
 import type { HistoryInput } from "@agent-bus/viewer-contract";
 import { MAX_PARTICIPANT_LENGTH, MAX_QUERY_LENGTH } from "@agent-bus/viewer-contract/limits";
 import { Search, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DEFAULT_HISTORY_LIMIT } from "../../defaults";
 import "./investigation.css";
 
@@ -10,8 +10,9 @@ export function InvestigationControls({
   onApply,
 }: {
   criteria: HistoryInput;
-  onApply: (input: HistoryInput) => void;
+  onApply: (input: HistoryInput, action: "apply" | "clear") => void;
 }) {
+  const queryRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState(criteria.query ?? "");
   const [participant, setParticipant] = useState(criteria.participant ?? "");
   useEffect(() => {
@@ -28,16 +29,20 @@ export function InvestigationControls({
       className="investigation"
       onSubmit={(event) => {
         event.preventDefault();
-        onApply({
-          limit: criteria.limit,
-          ...(query === "" ? {} : { query }),
-          ...(participant === "" ? {} : { participant }),
-        });
+        onApply(
+          {
+            limit: criteria.limit,
+            ...(query === "" ? {} : { query }),
+            ...(participant === "" ? {} : { participant }),
+          },
+          "apply"
+        );
       }}
     >
       <label className="investigation-field">
         <span>Search messages</span>
         <input
+          ref={queryRef}
           type="text"
           value={query}
           maxLength={MAX_QUERY_LENGTH}
@@ -71,7 +76,8 @@ export function InvestigationControls({
           onClick={() => {
             setQuery("");
             setParticipant("");
-            onApply({ limit: DEFAULT_HISTORY_LIMIT });
+            onApply({ limit: DEFAULT_HISTORY_LIMIT }, "clear");
+            queryRef.current?.focus();
           }}
         >
           <X size={16} aria-hidden="true" />
