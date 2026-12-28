@@ -6,7 +6,6 @@ import { request as httpRequest, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { identityEvidence, peerSession } from "@agent-bus/identity/providers/clerk";
 import type { PeerInvocation } from "@agent-bus/private-peer/server";
 import { decodeServiceConfig, hostConfig, servePeer } from "@agent-bus/private-peer/server";
@@ -16,6 +15,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { layerBus } from "../test/bus-fixture.ts";
+import { layerFluree } from "../test/fluree-fixture.ts";
 import { freshLedger, stopFlureeServer } from "../test/fluree-server.ts";
 import * as Serve from "../test/serve.ts";
 import { hostedTools } from "./fixtures/hosted-tools.ts";

@@ -1,5 +1,4 @@
 import { afterAll, expect, test } from "bun:test";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, Origin } from "@agent-bus/protocol/messages";
 import { Ledger } from "@agent-bus/store/contract";
 import { Cause, Effect, Exit, Fiber, Layer, ManagedRuntime } from "effect";
@@ -13,6 +12,7 @@ import {
 } from "../services/bus/src/service/model/policy/orientation-store.ts";
 import { boundary } from "./fluree-boundary.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 
 interface Config {
   readonly url: string;

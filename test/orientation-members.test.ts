@@ -2,7 +2,6 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, Presence } from "@agent-bus/protocol/messages";
 import { Ledger, QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
@@ -27,6 +26,7 @@ import {
 } from "../services/bus/src/service/model/policy/orientation-store.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { insertRaw } from "./fluree-server.ts";
 import { recordLayer, updateBulletin } from "./orientation.ts";
 import { ledgerReads } from "./query-observations.ts";

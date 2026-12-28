@@ -116,7 +116,7 @@ const fixture = async (diagnostics?: AuthorizationDiagnosticObserver) => {
   initializeWatchAuthority({ eventsPath, resource });
   const authority = openWatch({ eventsPath, resource });
   owned.authority = authority;
-  const prepare = prepareWatchTool({ identity, wake, authority });
+  const prepare = prepareWatchTool({ identity, wake, watches: authority.store });
   const prepared = await prepare.execute({ address }, { ...invocation("first", "chat"), actor });
   if (prepared.isError || !object(prepared.structuredContent))
     throw new Error("Watch preparation failed.");
@@ -127,8 +127,7 @@ const fixture = async (diagnostics?: AuthorizationDiagnosticObserver) => {
   const program = eventsProgram({
     identity,
     wake,
-    authority,
-    resource,
+    watches: authority.store,
     diagnostics,
     storage: {
       path: "/private/events.db",
@@ -611,8 +610,7 @@ test("account exceptions and observer exceptions preserve the exact original dec
         },
       },
       wake: f.wake,
-      authority: f.authority,
-      resource,
+      watches: f.authority.store,
       storage,
       diagnostics,
     });
@@ -643,18 +641,20 @@ test("account exceptions and observer exceptions preserve the exact original dec
 
 test("overlapping authorizations report completion order without attribution", async () => {
   const f = await fixture();
-  const first = Promise.withResolvers<typeof f.actor>();
-  const second = Promise.withResolvers<typeof f.actor>();
+  const first = Promise.withResolvers<string>();
+  const second = Promise.withResolvers<string>();
   const lines: string[] = [];
   const program = eventsProgram({
-    identity: {
-      ...f.identity,
-      resolveAuthorized: (request) =>
-        request.auth?.accessToken === "first" ? first.promise : second.promise,
-    },
+    identity: accessFor({
+      issuer,
+      resource,
+      key: new Uint8Array(32).fill(42),
+      principals: [{ subject: "first", grantFile: "/first" }],
+      identify: (token) => (token === "first" ? first.promise : second.promise),
+      readGrant: async (path) => f.grants.get(path),
+    }),
     wake: f.wake,
-    authority: f.authority,
-    resource,
+    watches: f.authority.store,
     diagnostics: authorizationDiagnostics(true, (line) => lines.push(line)),
     storage: { path: "/private/events.db", maxBytes: 1_048_576, encryptionKey: "fixture" },
   });
@@ -668,7 +668,7 @@ test("overlapping authorizations report completion order without attribution", a
     });
   const a = authorize("first");
   const b = authorize("second");
-  second.resolve(f.actor);
+  second.resolve("first");
   expect(await b).toBeDefined();
   first.reject(new Error("PRIVATE_FAILURE_CANARY"));
   expect(await a).toBeUndefined();
@@ -872,6 +872,34 @@ test("delivery checks only the original binding and current principal grant", as
   expect(await f.program.authorizeDelivery(scope, context)).toEqual({ allowed: false });
 });
 
+test("revoking a grant preserves account lookup but blocks refresh, delivery and sampling before native work", async () => {
+  const f = await fixture();
+  const filter = { address, ticket: f.ticket };
+  const context = { event: "mail.wake", arguments: filter, signal };
+  const refresh = () =>
+    f.program.authorizeSubscription({ ...context, account: f.account, invocation: invocation() });
+  const principal = await refresh();
+  if (!principal) throw new Error("Missing initial scope.");
+  f.grants.delete("/first");
+  f.calls.length = 0;
+  expect(await f.program.resolvePrincipal(invocation())).toEqual(f.account);
+  expect(await refresh()).toBeUndefined();
+  expect(await f.program.authorizeDelivery(principal, context)).toEqual({ allowed: false });
+  await expect(
+    f.definition.source.sample({
+      principal,
+      filter,
+      checkpoint: undefined,
+      reason: "activation",
+      revision: 1,
+      generation: 1,
+      waitMs: 0,
+      signal,
+    })
+  ).rejects.toThrow("Wake observation denied.");
+  expect(f.calls).toEqual([]);
+});
+
 test("an accepted scope continues through map removal until its next refresh", async () => {
   const f = await fixture();
   const input = { address, ticket: f.ticket };
@@ -1036,8 +1064,10 @@ test("samples preserve complete coverage and pass fresh observation revision, ge
   delete f.state.observation.extra;
   f.state.observation = { ...f.state.observation, binding: { ...f.binding, run: "stale" } };
   await expect(sample("activation")).rejects.toThrow();
+  f.state.observation = { ...f.state.observation, binding: f.binding };
   const abort = new AbortController();
   abort.abort();
+  const calls = f.calls.length;
   await expect(
     f.definition.source.sample({
       principal,
@@ -1050,4 +1080,20 @@ test("samples preserve complete coverage and pass fresh observation revision, ge
       signal: abort.signal,
     })
   ).rejects.toThrow();
+  expect(f.calls).toHaveLength(calls);
+  const during = new AbortController();
+  f.state.beforeReturn = () => during.abort();
+  await expect(
+    f.definition.source.sample({
+      principal,
+      filter: { address, ticket: f.ticket },
+      checkpoint: undefined,
+      reason: "activation",
+      revision: 7,
+      generation: 11,
+      waitMs: 0,
+      signal: during.signal,
+    })
+  ).rejects.toThrow();
+  expect(f.calls).toHaveLength(calls + 1);
 });

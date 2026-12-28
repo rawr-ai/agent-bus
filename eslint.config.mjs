@@ -40,7 +40,7 @@ export default [
   boundaries(["resources/store/providers/fluree/*.ts"], parent, /\.\.\/\.\.\/observation\.ts/),
   boundaries(
     ["apps/agent-bus/{agent-bus.app,runtime/processes,src/local-host}.ts"],
-    /(?:\.\.\/){2,3}plugins\/server\/(?:local\/reconcile|mcp\/bus)\/src\/index\.ts/
+    /(?:\.\.\/){2,3}plugins\/server\/(?:local\/reconcile|mcp\/bus|api\/paired)\/src\/index\.ts/
   ),
   boundaries(
     ["apps/viewer/{viewer.app,web}.ts"],
@@ -55,19 +55,14 @@ export default [
   boundaries(
     ["test/*.ts"],
     /\.\.\/(?:apps|plugins|resources|services)\/[\w/-]+(?:\.ts)?/,
-    /@agent-bus\/(?:app\/(?:ledger|server)|private-peer\/server)/
+    /@agent-bus\/(?:app\/server|private-peer\/server)/
   ),
   boundaries(
     ["scripts/qualify-*.ts", "scripts/fixtures/*.ts"],
-    /@agent-bus\/app\/ledger/,
     /(?:\.\.\/){1,2}services\/bus\/src\/service\/[\w/-]+\.ts/,
     /(?:\.\.\/){2}resources\/native\/providers\/codex\/connections\.ts/
   ),
-  boundaries(
-    ["scripts/qualify-private-peer.ts"],
-    /@agent-bus\/app\/ledger/,
-    /@agent-bus\/private-peer\/server/
-  ),
+  boundaries(["scripts/qualify-private-peer.ts"], /@agent-bus\/private-peer\/server/),
   boundaries(
     ["scripts/fixtures/private-peer-relocated.ts", "test/fixtures/private-events-host.ts"],
     /@agent-bus\/private-peer\/server/

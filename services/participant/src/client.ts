@@ -6,7 +6,6 @@ import { type Context, definition } from "./service/base";
 import { type Contract, contract } from "./service/contract";
 import { router } from "./service/router";
 
-export { type Contract, contract };
 export type Client = RouterContractClient<Contract>;
 type CreateClientOptions = Pick<Context, "deps">;
 
@@ -32,5 +31,3 @@ export const participantService = sealService(definition, {
       }),
   }),
 });
-
-export { inputs } from "./service/modules/commands/model/dto";

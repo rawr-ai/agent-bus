@@ -4,6 +4,8 @@
   "type": "module",
   "exports": {
     "./contract": "./contract.ts",
+    "./format": "./format.ts",
+    "./binding": "./binding.ts",
     "./mailbox": "./mailbox.ts",
     "./observation": "./observation.ts",
     "./providers/fluree/request-summary": "./providers/fluree/request-summary.ts",
@@ -12,7 +14,7 @@
   },
   "dependencies": {
     "@agent-bus/protocol": "workspace:*",
-    "@habitat-ai/sdk": "0.37.0",
+    "@habitat-ai/sdk": "0.38.0",
     "effect": "4.2.2",
     "@agent-bus/installation-files": "workspace:*"
   }

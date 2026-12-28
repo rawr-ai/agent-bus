@@ -1,5 +1,6 @@
 import { service } from "../../impl";
 import { withDeadlineLog } from "../../model/errors";
+import { bindWakeEvidence } from "../../model/policy/paired-scan";
 
 export const module = service.wake.use(({ context, next }) =>
   next({
@@ -7,6 +8,7 @@ export const module = service.wake.use(({ context, next }) =>
       withDeadlineLog: withDeadlineLog(context.deps.telemetry),
       actor: context.invocation.actor,
       wake: context.scope.wake,
+      scan: bindWakeEvidence(context.scope.ledger),
     },
   })
 );

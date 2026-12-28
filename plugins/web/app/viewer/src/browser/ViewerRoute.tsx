@@ -1,5 +1,5 @@
-import type { ViewerClient } from "@agent-bus/viewer/client";
 import type { InvestigationReference } from "@agent-bus/viewer-contract";
+import type { ViewerClient } from "@agent-bus/viewer-contract/rpc";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { App } from "./App";
 import {

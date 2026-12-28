@@ -1,16 +1,21 @@
 import {
   cid,
   decodeBinding,
+  existingServeBinding,
   type InstallationFiles,
+  noServingBinding,
   bindingRefused as refused,
   type ServeBinding,
   sameServeBinding,
 } from "@agent-bus/installation-files/contract";
 import { LedgerError } from "@agent-bus/protocol/errors";
-import { InstallationReader, type SelectedHistory } from "@agent-bus/store/contract";
 import { Effect, Schema } from "effect";
+import { InstallationReader, type SelectedHistory } from "./contract.ts";
 
 type Selection = Pick<SelectedHistory, "installation" | "target" | "unchanged">;
+
+// Attest an expected binding against this opening. This reader has no
+// authority to choose an installation, attach a ledger or create one.
 export const verifyServeHistory = (binding: ServeBinding, recovery?: ServeBinding["anchor"]) =>
   Effect.gen(function* () {
     // A read-only preflight must reject every value that exclusive publication would reject.
@@ -46,42 +51,10 @@ export const verifyServeHistory = (binding: ServeBinding, recovery?: ServeBindin
     if (after.incarnation !== before.incarnation || after.head < before.head)
       return yield* refused();
   });
-export const noServingBinding = () =>
-  new LedgerError({
-    message:
-      "No serving binding. Restore the original installation's binding or use the explicit operator attachment procedure.",
-  });
-
-export const makeServeBinding = (
-  { target, installation }: Selection,
-  incarnation: string,
-  era: number,
-  anchor: ServeBinding["anchor"]
-): ServeBinding => ({
-  version: 1,
-  installation,
-  url: target.url,
-  ledger: target.ledger,
-  incarnation,
-  era,
-  anchor,
-});
-
-export const nativeServeBinding = (input: Selection, incarnation: string) =>
-  makeServeBinding(input, incarnation, 1, { head: 1, commit: incarnation });
-
-export const existingServeBinding = (files: InstallationFiles, input: Selection) =>
-  Effect.gen(function* () {
-    const { target, installation } = input;
-    const binding = yield* files.readBinding(installation, target);
-    if (binding !== undefined) return binding;
-    const state = yield* files.inspect(installation, target);
-    return state.kind === "complete" ? nativeServeBinding(input, state.incarnation) : undefined;
-  });
 
 /** Reopen existing-only, then check again before constructing Bus or its listener. */
 export const verifyServingLedger = (
-  files: InstallationFiles,
+  files: Pick<InstallationFiles, "inspect" | "readBinding">,
   input: Selection,
   binding: ServeBinding,
   recovery?: ServeBinding["anchor"]

@@ -51,11 +51,13 @@ const launch = (port: number, codex: WriterCodex, store: WriterStore, trace?: Wr
     },
   });
   const owner = new AbortController();
+  const host = localHost(port, drain);
   const pending = startApp(entrypoint, {
     signal: owner.signal,
     sources: { appRoot: import.meta.dir, memory: { telemetry: writerTelemetry(trace) } },
     integrations: [
-      { surface: "server/mcp", harness: localHost(port, drain) },
+      { surface: "server/mcp", harness: host },
+      { surface: "server/api", harness: host },
       { surface: "server/local", harness: createLocalHarness({ id: "local" }) },
     ],
     finalization: { policy: "waitForNativeStop", deadlineMs: 25000 },

@@ -2,13 +2,13 @@
 // upstream that echoes the arguments it was sent: admission, cancellation, typed failures and
 // the request-size boundary. The real bus is covered in viewer-investigation-bus.test.ts.
 import { expect, test } from "bun:test";
-import type { ViewerClient } from "@agent-bus/viewer/client";
 import {
   type InvestigationPageInput,
   type InvestigationReference,
   MAX_CONTINUATION_LENGTH,
 } from "@agent-bus/viewer-contract";
 import { MAX_REQUEST_BYTES } from "@agent-bus/viewer-contract/limits";
+import type { ViewerClient } from "@agent-bus/viewer-contract/rpc";
 import { createORPCClient, isDefinedError, ORPCError, ResponseError } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import { Deferred, Effect, Schema, Semaphore } from "effect";

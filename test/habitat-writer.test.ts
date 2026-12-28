@@ -4,7 +4,6 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, MessageJson } from "@agent-bus/protocol/messages";
 import { BUILD } from "@agent-bus/protocol/version";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
@@ -18,10 +17,12 @@ import { FetchHttpClient } from "effect/http";
 import { writerTelemetry } from "../apps/agent-bus/runtime/telemetry.ts";
 import { serveInputs } from "../apps/agent-bus/src/installation.ts";
 import type { ServeBinding } from "../resources/installation/contract.ts";
+import { openFluree } from "../resources/store/providers/fluree/adapter.ts";
 import { flureeProvider } from "../resources/store/providers/fluree/index.ts";
 import { storeResource } from "../resources/store/runtime.ts";
 import { modernHttp } from "../scripts/private-modern-http.ts";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
+import { makeLedger } from "../services/bus/src/service/middleware/stores.ts";
 import { scanWake } from "../services/bus/src/service/model/policy/wake-scan.ts";
 import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
 import { verifyServeHistory } from "./installation-fixture.ts";
@@ -78,7 +79,7 @@ async function start(
       if (result.isError || !result.structuredContent) throw new Error(`${name} failed`);
       return result.structuredContent;
     };
-    return { server, call, ok };
+    return { server, call, ok, port };
   }
   throw new Error("The supervised writer did not start listening.");
 }
@@ -462,9 +463,25 @@ test("the optional writer socket agrees with a direct scan and a path conflict l
     );
     await writeFile(join(bus, "fluree-token"), token, { mode: 0o600 });
     expect(run(fixtureAttach(id, pin))).toBe(0);
-    const { server, ok } = await start(env, owned);
+    const { server, ok, port } = await start(env, owned);
     const sender = { address: "fixture/sender", session: "synthetic" };
     const address = "fixture/unread";
+    // A complete private envelope must never reach an API route over TCP.
+    const publicResponse = await fetch(`http://127.0.0.1:${port}/wake-scan`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        from: 0,
+        cut: { head: pin.head, incarnation: pin.incarnation },
+        address,
+        topics: [],
+        commit: pin.commit,
+        basis: "test",
+        nonce: crypto.randomUUID(),
+      }),
+    });
+    expect(publicResponse.status).toBe(404);
+    await publicResponse.body?.cancel();
     await ok("bus_join", { ...sender, runtime: "other", cwd: home });
     const operation = Bun.randomUUIDv7();
     await ok("bus_publish", {
@@ -497,7 +514,7 @@ test("the optional writer socket agrees with a direct scan and a path conflict l
       era: 1,
       anchor: { head: pin.head, commit: pin.commit },
     };
-    const existing = layerFluree(config, { existingOnly: true, unfilteredHistory: true }).pipe(
+    const existing = openFluree(config, { existingOnly: true, unfilteredHistory: true }).pipe(
       Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer))
     );
     const store = requireResource({ resource: storeResource, reason: "Compare wake evidence" });
@@ -512,7 +529,7 @@ test("the optional writer socket agrees with a direct scan and a path conflict l
           const bound = resources.get(store);
           expect(bound).not.toHaveProperty("context");
           expect(bound.listen).toBeUndefined();
-          const { ledger } = bound;
+          const ledger = makeLedger(bound.opening);
           const { cut } = yield* ledger.presenceAt();
           const commit = yield* ledger.sourceCommitAt(cut);
           const input = { cut, from: pin.head, address, topics: [] };
@@ -526,6 +543,11 @@ test("the optional writer socket agrees with a direct scan and a path conflict l
           );
           if (!ledger.remoteWakeScan) throw new Error("The requester has no wake evidence client.");
           expect(yield* ledger.remoteWakeScan(input, commit, "fixture")).toEqual(direct);
+          // Even the paired signer cannot add caller identity to the wire shape.
+          const injected = { ...input, actor: "peer" };
+          expect(
+            (yield* Effect.flip(ledger.remoteWakeScan(injected, commit, "fixture")))._tag
+          ).toBe("LedgerError");
           // Retracting one route invalidates the group and withholds even the earlier valid mail.
           const node = nodes[0]!;
           yield* Effect.promise(async () => {

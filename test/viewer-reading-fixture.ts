@@ -3,9 +3,9 @@
 // import-safe: nothing starts unless this file is the entry point. All content is inert test
 // data. No URL inside it is ever fetched, and no real bus, ledger, store or credential is used.
 
-import type { ViewerClient } from "@agent-bus/viewer/client";
 import type { PublicMessage, PublicPeer } from "@agent-bus/viewer-contract";
 import { INVESTIGATION_PAGE_SIZE } from "@agent-bus/viewer-contract/limits";
+import type { ViewerClient } from "@agent-bus/viewer-contract/rpc";
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import { assertPortFree } from "../apps/viewer/src/port.ts";

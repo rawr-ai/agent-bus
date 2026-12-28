@@ -5,8 +5,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { type FlureeConfig, Ledger } from "@agent-bus/store/contract";
+import { ownershipEra } from "@agent-bus/store/format";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -17,7 +17,7 @@ import {
   MAILBOX_BOOTSTRAP_SPENT_FILE,
   reserveMailboxBootstrap,
 } from "../resources/installation/providers/files/bootstrap.ts";
-import { ownershipEra } from "../services/bus/src/service/db/stores/ownership.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { initializeInstallation } from "./installation-fixture.ts";
 import { ownership } from "./processes.ts";

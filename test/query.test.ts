@@ -4,7 +4,6 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
 import { operationNames } from "@agent-bus/protocol/query";
@@ -26,6 +25,7 @@ import { READABLE_PREDICATES, runSparql } from "../services/bus/src/service/mode
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { boundary, chunked, padded, stallBeforeHeaders, stallMidBody } from "./fluree-boundary.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { flureeBin, flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
 import { verifyServeHistory } from "./installation-fixture.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
@@ -165,7 +165,7 @@ const startBus = async (
   };
 };
 
-const flureeStore = (config: Config): Store => layerFluree(config).pipe(Layer.provide(platform));
+const flureeStore = (config: Config) => layerFluree(config).pipe(Layer.provide(platform));
 
 let clock = Date.parse("2026-11-01T09:00:00.000Z");
 const nextTs = () => {

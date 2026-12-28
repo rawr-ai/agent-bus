@@ -24,9 +24,9 @@
       "instance": {
         "id": "@agent-bus/bus",
         "blueprint": "service",
-        "version": 7,
+        "version": 8,
         "source": "@habitat-ai/sdk",
-        "sha256": "55fa6583bc0b3625bef6064944605a966b1be3b6f88bbf3ad735ca2d7715cc33"
+        "sha256": "e3e935adab9b04de1ec9b024327574d9b938ec690591cc9e81c6e9ecbcef3032"
       }
     },
     {
@@ -68,9 +68,9 @@
       "instance": {
         "id": "@agent-bus/hosted",
         "blueprint": "service",
-        "version": 7,
+        "version": 8,
         "source": "@habitat-ai/sdk",
-        "sha256": "bdf278327934b9886253a5eeccb19d8427606f8062ded34081c53697ba6c12e0"
+        "sha256": "2cb4477f75e1af090b13df7cd5ea90a4aed03e7103d784a8b9bf669d0e11ddcb"
       }
     },
     {
@@ -90,9 +90,9 @@
       "instance": {
         "id": "@agent-bus/installation",
         "blueprint": "service",
-        "version": 7,
+        "version": 8,
         "source": "@habitat-ai/sdk",
-        "sha256": "308f5392e544e3c61a6eb176bcc0b12970dddc28125559c7387e3ce0b7e752fc"
+        "sha256": "b06fbaa0e98327026895f0c17997015f0787acc7a2f2df7a814a374ddfd95597"
       }
     },
     {
@@ -134,9 +134,9 @@
       "instance": {
         "id": "@agent-bus/participant",
         "blueprint": "service",
-        "version": 6,
+        "version": 8,
         "source": "@habitat-ai/sdk",
-        "sha256": "e28deccc42cb7a4a5340115ff3d110daf47b0be217361dd1d5c15f03c5393f21"
+        "sha256": "7f7575723a7527580d6bfb95f659953cf03ffc65efd50f515197ac586f388d0d"
       }
     },
     {
@@ -159,6 +159,17 @@
         "version": 2,
         "source": "@habitat-ai/sdk",
         "sha256": "a362edcb6042be9615c8db8608ca0a16921679a631e0d86fb494f9085bf162b4"
+      }
+    },
+    {
+      "owner": "@agent-bus/plugin-paired",
+      "root": "plugins/server/api/paired",
+      "instance": {
+        "id": "server.api.paired",
+        "blueprint": "plugin",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "647bf71f79c4c181e4976025e98f8b1aedbda378ae6edaa3546b5afaee9bdeca"
       }
     },
     {
@@ -255,9 +266,9 @@
       "instance": {
         "id": "@agent-bus/viewer",
         "blueprint": "service",
-        "version": 6,
+        "version": 8,
         "source": "@habitat-ai/sdk",
-        "sha256": "5ea3794df3fbf84d7239ed9a19d7f025e6dd89668b2bb3c4c19a2fb5477ed815"
+        "sha256": "eb47d49bf42b93e96e49e129d1d75ea2bf230d3625b80cc1a08b290fa0c31c14"
       }
     },
     {
@@ -296,7 +307,7 @@
     {
       "owner": "agent-bus",
       "root": ".",
-      "overlay": "cbfa106c31f8c8c6d79b0b9c69b7b263f8cfa069b6de9e32ef38297a64c5483a"
+      "overlay": "0626c87fc3cdd86c18ce77b3a8fea79685344272e734288b9452501dfd885953"
     },
     {
       "owner": "provider-coordination-memory",

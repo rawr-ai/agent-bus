@@ -6,7 +6,6 @@ import { type Context, definition } from "./service/base";
 import { type Contract, contract } from "./service/contract";
 import { router } from "./service/router";
 
-export { type Contract, contract };
 export type Client = RouterContractClient<Contract>;
 type CreateClientOptions = Pick<Context, "deps">;
 
@@ -32,13 +31,3 @@ export const installationService = sealService(definition, {
       }),
   }),
 });
-
-import { inputs as binding } from "./service/modules/binding/model/dto";
-import { inputs as rex } from "./service/modules/rex/model/dto";
-export const inputs = { ...binding, ...rex };
-
-export {
-  nativeServeBinding,
-  noServingBinding,
-  verifyServingLedger,
-} from "./service/model/policy";

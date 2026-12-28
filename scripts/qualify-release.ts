@@ -37,7 +37,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import type { ViewerClient } from "@agent-bus/viewer/client";
+import type { ViewerClient } from "@agent-bus/viewer-contract/rpc";
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import { freshLedger, stopFlureeServer } from "../test/fluree-server.ts";

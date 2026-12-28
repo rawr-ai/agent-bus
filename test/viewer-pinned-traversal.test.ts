@@ -2,13 +2,13 @@
 // page faults, transport stops, busy retries, deadlines and cancellation. The server keeps no
 // traversal state, so these rules are only here. Expected ends are written from the frame.
 import { expect, test } from "bun:test";
-import type { ViewerClient } from "@agent-bus/viewer/client";
 import type {
   InvestigationPage,
   InvestigationPageInput,
   InvestigationReference,
 } from "@agent-bus/viewer-contract";
 import { MAX_CONTINUATION_LENGTH } from "@agent-bus/viewer-contract/limits";
+import type { ViewerClient } from "@agent-bus/viewer-contract/rpc";
 import {
   createORPCClient,
   createORPCErrorFromJson,

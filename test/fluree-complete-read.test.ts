@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { Ledger } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Exit, Fiber, Layer, Logger } from "effect";
@@ -8,6 +7,7 @@ import { PRESENCE_NODES } from "../services/bus/src/service/model/policy/activit
 import { messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
 import { mailboxFactOf } from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { takeMail } from "./mailbox-reader.ts";
 
 const valid = (id: string, to = ["codex/a"]) =>

@@ -1,4 +1,18 @@
 #!/usr/bin/env bun
+import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
+import { type FlureeConfig, Ledger, type QueryGateway } from "@agent-bus/store/contract";
+import { BunFileSystem, BunPath } from "@effect/platform-bun";
+import { Effect, Fiber, Layer, Schema } from "effect";
+import { FetchHttpClient } from "effect/http";
+import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
+import * as Catalogue from "../services/bus/src/service/model/policy/catalogue.ts";
+import { storable } from "../services/bus/src/service/model/policy/entry-admission.ts";
+import { incompleteMailbox } from "../services/bus/src/service/model/policy/mailbox-read.ts";
+import * as Selections from "../services/bus/src/service/model/policy/ranked-selections.ts";
+import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
+import { BusFixture, layerBus } from "../test/bus-fixture.ts";
+import { type Boundary, boundary, type Forwarded } from "../test/fluree-boundary.ts";
+import { startFileFlureeServer } from "../test/fluree-file-server.ts";
 /**
  * Qualifies the installed Fluree CLI as the bus store, on a durable
  * (file-backed) server in a temporary directory. Rerun after upgrading Fluree.
@@ -34,21 +48,7 @@
  * The server requires a token, as the installed one does. It runs under a supervisor, so a
  * run killed before its cleanup still stops it ([supervised](../test/supervised.ts)).
  */
-import { layerFluree } from "@agent-bus/app/ledger";
-import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
-import { type FlureeConfig, Ledger, type QueryGateway } from "@agent-bus/store/contract";
-import { BunFileSystem, BunPath } from "@effect/platform-bun";
-import { Effect, Fiber, Layer, Schema } from "effect";
-import { FetchHttpClient } from "effect/http";
-import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
-import * as Catalogue from "../services/bus/src/service/model/policy/catalogue.ts";
-import { storable } from "../services/bus/src/service/model/policy/entry-admission.ts";
-import { incompleteMailbox } from "../services/bus/src/service/model/policy/mailbox-read.ts";
-import * as Selections from "../services/bus/src/service/model/policy/ranked-selections.ts";
-import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import { BusFixture, layerBus } from "../test/bus-fixture.ts";
-import { type Boundary, boundary, type Forwarded } from "../test/fluree-boundary.ts";
-import { startFileFlureeServer } from "../test/fluree-file-server.ts";
+import { layerFluree } from "../test/fluree-fixture.ts";
 import { takeMail } from "../test/mailbox-reader.ts";
 
 const fluree = Bun.which("fluree");

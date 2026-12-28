@@ -1,23 +1,21 @@
 import { join } from "node:path";
 import {
-  nativeServeBinding,
-  noServingBinding,
-  verifyServingLedger,
-} from "@agent-bus/installation/client";
-import {
   InstallationError,
   NoStore,
+  nativeServeBinding,
+  noServingBinding,
   sameServeBinding,
 } from "@agent-bus/installation-files/contract";
 import { recordsAt } from "@agent-bus/installation-files/providers/files";
 import { LedgerError } from "@agent-bus/protocol/errors";
-import { installationReader } from "@agent-bus/store/providers/fluree";
+import { verifyServingLedger } from "@agent-bus/store/binding";
+import { fluree, installationReader } from "@agent-bus/store/providers/fluree";
+import { observeRequests } from "@agent-bus/store/providers/fluree/request-summary";
 import { Effect, FileSystem, Layer, Option } from "effect";
 import { HttpClient } from "effect/http";
 import { admit } from "../cli";
 import { run } from "../server";
 import { busDir, selectedSource, serveInputs } from "./installation";
-import { fluree, observeRequests } from "./ledger";
 
 // Complete first use and stop its CLI process before the existing-only writer opens.
 // Keep the exact authorized binding here. Neither config nor credentials cross the command wire.

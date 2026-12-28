@@ -1,9 +1,9 @@
 import type { WakePort } from "@agent-bus/forwarding/contract";
 import { forwardingResource } from "@agent-bus/forwarding/runtime";
-import { bindWatchAuthority, type WatchAuthority } from "@agent-bus/hosted/client";
 import type { OpenIdentity } from "@agent-bus/identity/providers/clerk";
 import { identityResource } from "@agent-bus/identity/runtime";
 import { busSkill } from "@agent-bus/protocol/guidance";
+import type { WatchStore } from "@agent-bus/watches/contract";
 import { watchesResource } from "@agent-bus/watches/runtime";
 import type { NativeIntegrationHarness } from "@habitat-ai/sdk/runtime/harnesses";
 import type { DirectTool, EventsProgram, StaticSkill } from "mcp-openapi";
@@ -16,7 +16,7 @@ export interface PeerEvents {
   readonly resource: string;
   readonly configure: (deps: {
     readonly identity: PeerAccess;
-    readonly authority: WatchAuthority;
+    readonly watches: WatchStore;
     readonly wake: WakePort;
   }) => { readonly prepareWatch: DirectTool<PeerActor>; readonly events: EventsProgram };
 }
@@ -60,10 +60,7 @@ export function privateHost(options: PeerOptions) {
       const watch = options.events?.configure({
         identity,
         wake,
-        authority: bindWatchAuthority(
-          processAccess.resource(watchesResource),
-          options.events.resource
-        ),
+        watches: processAccess.resource(watchesResource),
       });
       if (watch) tools.push(watch.prepareWatch);
       const ready = Promise.withResolvers<void>();

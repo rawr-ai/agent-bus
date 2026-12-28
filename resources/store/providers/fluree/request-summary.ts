@@ -298,3 +298,11 @@ export function makeRequestSummary(requested: unknown, now = Date.now) {
     return undefined;
   }
 }
+
+/** One optional reporter runs for the writer scope, including startup and drain. */
+export const observeRequests = (setting: unknown) =>
+  Effect.gen(function* () {
+    const summary = makeRequestSummary(setting);
+    if (summary) yield* Effect.forkScoped(summary.report);
+    return summary;
+  });

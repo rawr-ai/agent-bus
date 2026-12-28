@@ -1,5 +1,14 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
-import type { Pin } from "@agent-bus/store/contract";
+import type { GuardedSource, Pin } from "@agent-bus/store/contract";
+import {
+  columns,
+  invalidFence as invalid,
+  literal,
+  metadata,
+  ownershipEra,
+  pattern,
+  readTerm,
+} from "@agent-bus/store/format";
 import { Effect, Schema } from "effect";
 import { messageIri } from "../../model/policy/entry-identity.ts";
 
@@ -11,14 +20,7 @@ export interface Transition {
 
 type Query = Readonly<Record<string, unknown>>;
 type IO<A> = Effect.Effect<A, LedgerError>;
-const invalid = () =>
-  new LedgerError({
-    message:
-      "The ledger ownership fence is missing or inconsistent; no new write can be authorized.",
-  });
-const eraSubject = "urn:agent-bus:ownership-era";
 const string = (value: string) => ({ "@value": value, "@type": "xsd:string" });
-export const ownershipEra = { "@id": eraSubject, "bus:presenceEra": string("successor-1") };
 const hash = (value: string) => new Bun.CryptoHasher("sha256").update(value).digest("hex");
 const slotPrefix = (address: string) =>
   `urn:agent-bus:presence-slot:${hash(JSON.stringify(address))}:`;
@@ -35,7 +37,6 @@ export const successor = (subject: string, operation: string) => ({
 });
 export const predecessor = (subject: string) => ({ "bus:presencePredecessor": string(subject) });
 export interface Ownership {
-  readonly eraAt: (cut: Pin) => IO<number>;
   readonly prepare: (address: string, basis: Pin) => IO<string>;
   readonly proves: (
     address: string,
@@ -45,23 +46,7 @@ export interface Ownership {
     expected?: string
   ) => IO<boolean>;
 }
-const literal = [
-  Schema.String,
-  Schema.Int,
-  Schema.Literal(true),
-  Schema.Literals(["xsd:string", "http://www.w3.org/2001/XMLSchema#string"]),
-] as const;
-const Rows = Schema.Array(Schema.Tuple(literal));
 const EdgeRows = Schema.Array(Schema.Tuple([Schema.Int, ...literal]));
-const columns = ["?value", "?t", "?literal", "?datatype"];
-const pattern = (subject: string, property: string) => ({
-  "@id": subject,
-  [property]: { "@value": "?value", "@t": "?t" },
-});
-const metadata = [
-  ["bind", "?literal", "(isLiteral ?value)"],
-  ["bind", "?datatype", "(datatype ?value)"],
-];
 const branch = (subject: string, property: string, part: number) => [
   pattern(subject, property),
   // Ask the indexed scan for the assertion time before UNION. Pass missing times
@@ -73,52 +58,10 @@ const branch = (subject: string, property: string, part: number) => [
 
 export const makeOwnership = (
   at: (head: number, query: Query) => IO<unknown>,
-  history: (from: number, through: number, query: Query) => IO<unknown>,
+  eraAt: GuardedSource["eraAt"],
   transition: (address: string, basis: Pin) => IO<Transition | undefined>
 ): Ownership => {
-  const term = (subject: string, property: string, cut: Pin) =>
-    Effect.gen(function* () {
-      const rows = yield* at(cut.head, {
-        select: columns,
-        where: [pattern(subject, property), ...metadata],
-        limit: 2,
-      }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Rows)), Effect.mapError(invalid));
-      const row = rows[0];
-      if (rows.length !== 1 || !row || row[1] < 1 || row[1] > cut.head) return yield* invalid();
-      return { value: row[0], t: row[1] };
-    });
-  let proved: { readonly era: number; readonly through: number } | undefined;
-  const eraAt = (cut: Pin) =>
-    Effect.gen(function* () {
-      // History alone is not evidence of an active fact. Conversely a valid snapshot alone
-      // cannot rule out a conflicting value that was added and removed between two reads.
-      const prior = proved;
-      const current = yield* term(eraSubject, "bus:presenceEra", cut);
-      if (current.value !== "successor-1" || (prior && current.t !== prior.era))
-        return yield* invalid();
-      if (prior && cut.head <= prior.through) return current.t;
-      const rows = yield* history(prior ? prior.through + 1 : 1, cut.head, {
-        select: ["?value", "?t", "?asserted", "?datatype"],
-        where: [
-          {
-            "@id": eraSubject,
-            "bus:presenceEra": { "@value": "?value", "@t": "?t", "@op": "?asserted" },
-          },
-          ["bind", "?datatype", "(datatype ?value)"],
-        ],
-        limit: 2,
-      }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Rows)), Effect.mapError(invalid));
-      const row = rows[0];
-      if (
-        prior
-          ? rows.length !== 0
-          : rows.length !== 1 || !row || row[0] !== "successor-1" || row[1] !== current.t
-      )
-        return yield* invalid();
-      // Concurrent calls may finish in reverse pin order.
-      if (!proved || proved.through < cut.head) proved = { era: current.t, through: cut.head };
-      return current.t;
-    });
+  const term = readTerm(at);
   // Preparation knows both subjects from the validated transition. Read them in
   // one snapshot. A third row or two rows from one side disprove the pair.
   const checkEdge = (address: string, last: Transition, cut: Pin) =>
@@ -162,7 +105,6 @@ export const makeOwnership = (
       return edge.value === hash(JSON.stringify(id)) && edge.t === t;
     });
   return {
-    eraAt,
     proves: (address, id, t, cut, expected) =>
       Effect.gen(function* () {
         if (t <= (yield* eraAt(cut))) return false;

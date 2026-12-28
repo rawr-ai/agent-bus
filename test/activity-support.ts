@@ -18,7 +18,6 @@
  * Ledger method names, so they hold whatever the adapter's methods are called.
  */
 import { join } from "node:path";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { Ledger, type QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime } from "effect";
@@ -27,6 +26,7 @@ import { CodexError, type Daemon, type Queue, type Queued } from "../resources/n
 import type { OrientationRecords } from "../services/bus/src/service/model/policy/orientation-store";
 import { BUS } from "../services/bus/src/service/model/policy/sparql.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { flureeServer, ledgerOn } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { takeMail } from "./mailbox-reader.ts";

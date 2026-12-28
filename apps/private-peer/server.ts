@@ -66,13 +66,12 @@ export const runPrivatePeer = async (options: {
         ? undefined
         : {
             ...watchOptions(config, options.configFile),
-            configure: ({ identity, wake, authority }) => ({
-              prepareWatch: prepareWatchTool({ identity, wake, authority }),
+            configure: ({ identity, wake, watches }) => ({
+              prepareWatch: prepareWatchTool({ identity, wake, watches }),
               events: eventsProgram({
                 identity,
                 wake,
-                authority,
-                resource: config.resource,
+                watches,
                 diagnostics: authorizationDiagnostics(config.requestDiagnostics),
                 storage: {
                   path: events.storagePath,

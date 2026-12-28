@@ -8,7 +8,6 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { busPeer } from "@agent-bus/forwarding/providers/loopback";
 import {
   MAX_ENTRY_CARRIER_BYTES,
@@ -30,6 +29,7 @@ import { makePublicationStore } from "../services/bus/src/service/db/stores/publ
 import { messageCarrierBytes } from "../services/bus/src/service/model/policy/message-projection.ts";
 import { servedCarrierBytes } from "../services/bus/src/service/modules/mailbox/model/policy/read-result.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { flureeFetch, freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { mailboxPosition } from "./mailbox-position.ts";

@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { createFlureeLedgerOnce, flureeLedgerExists, layerFluree } from "@agent-bus/app/ledger";
 import { Ledger } from "@agent-bus/store/contract";
+import { fluree } from "@agent-bus/store/providers/fluree";
 import { Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { boundary } from "./fluree-boundary.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 
 test("pre-open probe requires an explicit boolean from the authenticated exists route", async () => {
@@ -19,7 +20,7 @@ test("pre-open probe requires an explicit boolean from the authenticated exists 
   });
   const config = { url: server.url.origin, ledger: "pre-open:main" };
   const probe = () =>
-    Effect.runPromise(flureeLedgerExists(config).pipe(Effect.provide(FetchHttpClient.layer)));
+    Effect.runPromise(fluree.exists(config).pipe(Effect.provide(FetchHttpClient.layer)));
   try {
     for (const invalid of [
       Response.json({}),
@@ -64,9 +65,7 @@ test.each(["created", "conflict", "lost-create", "lost-config", "wrong-reopen"] 
           ? relay.nextPin(() => Response.json({ id: "different-first-commit" }))
           : undefined;
       const result = await Effect.runPromise(
-        createFlureeLedgerOnce({ ...config, url: relay.url }).pipe(
-          Effect.provide(FetchHttpClient.layer)
-        )
+        fluree.createOnce({ ...config, url: relay.url }).pipe(Effect.provide(FetchHttpClient.layer))
       );
       if (wrong) await wrong;
       if (lost) expect(await lost).toEqual({ status: mode === "lost-create" ? 201 : 200 });

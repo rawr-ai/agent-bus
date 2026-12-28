@@ -11,7 +11,7 @@ One Fluree ledger holds the shared history. Each Bus machine runs one local `ser
 - **The bus host** runs the Fluree transaction server that holds the ledger, and its own `serve`.
 - **Every other Bus machine** runs its own `serve` and forwards the Fluree port through SSH to the bus host.
 
-Sessions and the CLI never touch the store; they are MCP clients of their own machine's `serve` (rule 1).
+Sessions and participant commands use their machine’s `serve` through MCP (rule 1). [Installation commands](interfaces.md#the-cli) can separately verify the selected history.
 
 ```mermaid
 flowchart TB
@@ -41,6 +41,10 @@ flowchart TB
 A message sent on one machine is one ledger commit. Fluree's event stream, through the tunnel for the other machine, tells every `serve` that something changed. Each `serve` selects its own joins for wake as described in [delivery](delivery.md#rules).
 
 ### Inside one machine
+
+The [installation service](../../services/installation/src/client.ts) owns binding, attachment and first use. The writer opens the existing ledger once. Its [Fluree provider](../../resources/store/providers/fluree/index.ts) checks the expected binding on that opening before any listener starts. The [Bus service](../../services/bus/src/client.ts) builds its mailbox and activity stores once on the verified opening. Its first guarded operation can reuse the [immutable ownership history](../../resources/store/providers/fluree/era.ts) while checking the current snapshot again.
+
+Local MCP, background reconciliation and the optional [paired scan](../../plugins/server/api/paired/src/index.ts) share the writer. The [local host](../../apps/agent-bus/src/local-host.ts) binds HTTP before attempting the private Unix socket. A socket conflict leaves HTTP available. On shutdown the socket stops accepting work and waits for the active scan to finish cleanup before the provider releases the store.
 
 Each machine runs the clients its users need. A desktop SSH project opens a Codex thread on the SSH host through Codex's own proxy. The thread then reaches the remote machine's local Bus.
 

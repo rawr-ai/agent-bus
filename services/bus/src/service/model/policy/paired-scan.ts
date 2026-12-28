@@ -1,5 +1,5 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
-import type { Ledger, Pin, WakeScanHandler } from "@agent-bus/store/contract";
+import type { Ledger, Pin, WakeScanInput, WakeScanResult } from "@agent-bus/store/contract";
 import { Effect } from "effect";
 import { scanWake } from "./wake-scan";
 
@@ -17,10 +17,8 @@ export const pairedScan = (
 /** An authenticated peer can ask for routing evidence only. The same commit
  * must still identify the cut after every history window has been read. */
 export const bindWakeEvidence =
-  (
-    ledger: Pick<Ledger["Service"], "instance" | "sourceCommitAt" | "mailboxEvidenceAt">
-  ): WakeScanHandler =>
-  (range, commit) =>
+  (ledger: Pick<Ledger["Service"], "instance" | "sourceCommitAt" | "mailboxEvidenceAt">) =>
+  (range: WakeScanInput, commit: string): Effect.Effect<WakeScanResult, LedgerError> =>
     Effect.gen(function* () {
       const { cut, from } = range;
       const refused = new LedgerError({

@@ -5,11 +5,10 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, MessageJson, Origin } from "@agent-bus/protocol/messages";
 import { Ledger } from "@agent-bus/store/contract";
-import type { ViewerClient } from "@agent-bus/viewer/client";
 import { checkReference, type InvestigationReference } from "@agent-bus/viewer-contract";
+import type { ViewerClient } from "@agent-bus/viewer-contract/rpc";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -25,6 +24,7 @@ import {
 } from "../plugins/web/app/viewer/src/browser/features/pinned/traversal.ts";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { layerBus } from "./bus-fixture.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import * as Serve from "./serve.ts";
 

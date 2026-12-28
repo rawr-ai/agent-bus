@@ -2,11 +2,11 @@
 // Fluree's endpoints (no child process), so an early refusal can carry a slow body and the test
 // can see whether the read closes the connection or keeps draining it after it has answered.
 import { afterAll, expect, test } from "bun:test";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { Ledger } from "@agent-bus/store/contract";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { makePublicationStore } from "../services/bus/src/service/db/stores/publication.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 
 const CHUNKS = 40;
 const CHUNK_INTERVAL_MS = 50;

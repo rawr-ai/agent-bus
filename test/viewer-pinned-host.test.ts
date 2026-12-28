@@ -3,9 +3,9 @@
 // on the path the traversal sends.
 import { expect, test } from "bun:test";
 import type { Pages } from "@agent-bus/pages/contract";
-import type { ViewerClient } from "@agent-bus/viewer/client";
 import type { InvestigationReference } from "@agent-bus/viewer-contract";
 import { MAX_CONTINUATION_LENGTH, MAX_REQUEST_BYTES } from "@agent-bus/viewer-contract/limits";
+import type { ViewerClient } from "@agent-bus/viewer-contract/rpc";
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import { Deferred, Effect, Semaphore } from "effect";

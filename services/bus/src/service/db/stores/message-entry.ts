@@ -1,13 +1,10 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { type Message, MessageJson } from "@agent-bus/protocol/messages";
+import { entryContext } from "@agent-bus/store/format";
 import { Effect, Schema } from "effect";
 import { storable } from "../../model/policy/entry-admission";
 import { messageIri, workKeys } from "../../model/policy/entry-identity.ts";
 
-export const entryContext = {
-  bus: "https://rawr.ai/ns/agent-bus#",
-  xsd: "http://www.w3.org/2001/XMLSchema#",
-};
 const encode = Schema.encodeEffect(MessageJson);
 export const encodeStorable = (entry: Message) =>
   Effect.gen(function* () {

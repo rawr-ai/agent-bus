@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { createFlureeLedgerOnce, layerFluree } from "@agent-bus/app/ledger";
 import { Ledger, QueryGateway } from "@agent-bus/store/contract";
+import { fluree } from "@agent-bus/store/providers/fluree";
 import { Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { layerFluree } from "./fluree-fixture.ts";
 
 const ledger = "transport:main";
 const path = `/v1/fluree/show/${encodeURIComponent(ledger)}`;
@@ -138,10 +139,12 @@ test.each(["create", "update"] as const)(
     });
     try {
       const result = await Effect.runPromise(
-        createFlureeLedgerOnce({ url: source.url.origin, ledger }).pipe(
-          Effect.provide(FetchHttpClient.layer),
-          Effect.provideService(FetchHttpClient.RequestInit, callerInit)
-        )
+        fluree
+          .createOnce({ url: source.url.origin, ledger })
+          .pipe(
+            Effect.provide(FetchHttpClient.layer),
+            Effect.provideService(FetchHttpClient.RequestInit, callerInit)
+          )
       );
       expect(result).toEqual({ status: "UNKNOWN" });
       expect(requests).toEqual(
@@ -186,10 +189,12 @@ test("one-shot creation stays unknown when its existing-only reopen redirects", 
   });
   try {
     const result = await Effect.runPromise(
-      createFlureeLedgerOnce({ url: source.url.origin, ledger }).pipe(
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.RequestInit, callerInit)
-      )
+      fluree
+        .createOnce({ url: source.url.origin, ledger })
+        .pipe(
+          Effect.provide(FetchHttpClient.layer),
+          Effect.provideService(FetchHttpClient.RequestInit, callerInit)
+        )
     );
     expect(result).toEqual({ status: "UNKNOWN" });
     expect(requests).toEqual(["POST /v1/fluree/create", "POST /v1/fluree/update", `GET ${path}`]);

@@ -2,7 +2,6 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { busPeer } from "@agent-bus/forwarding/providers/loopback";
 import { identityEvidence, peerSession } from "@agent-bus/identity/providers/clerk";
 import {
@@ -31,6 +30,7 @@ import { type PeerActor, peerTools } from "../apps/private-peer/src/tools.ts";
 import { hostedTools } from "../scripts/fixtures/hosted-tools.ts";
 import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { accessFor, PEER_PERMISSION, resolveFor } from "./hosted-identity.ts";
 import { type OpenWatch, openWatch } from "./hosted-watch";
@@ -725,7 +725,11 @@ test("real Fluree wake capture and continuing authority survive reads but fence 
     writeFileSync(eventsPath, "", { mode: 0o600, flag: "wx" });
     initializeWatchAuthority({ eventsPath, resource });
     authority = openWatch({ eventsPath, resource });
-    const prepare = prepareWatchTool({ identity: identityService, wake: peer.wake, authority });
+    const prepare = prepareWatchTool({
+      identity: identityService,
+      wake: peer.wake,
+      watches: authority.store,
+    });
     const prepared = await prepare.execute({ address: name }, { ...invocation, actor });
     expect(prepared.isError).not.toBe(true);
     const preparedArgs = prepared.structuredContent?.arguments;
@@ -753,8 +757,7 @@ test("real Fluree wake capture and continuing authority survive reads but fence 
     const program = eventsProgram({
       identity: identityService,
       wake: peer.wake,
-      authority,
-      resource,
+      watches: authority.store,
       diagnostics,
       storage: {
         path: eventsPath,
@@ -929,8 +932,7 @@ test("real Fluree wake capture and continuing authority survive reads but fence 
     const restarted = eventsProgram({
       identity: identityService,
       wake: peer.wake,
-      authority,
-      resource,
+      watches: authority.store,
       diagnostics,
       storage: {
         path: eventsPath,
@@ -1228,13 +1230,12 @@ test("each hosted profile's catalogue is identical across ordinary mail and a fr
   const events: PeerEvents = {
     eventsPath,
     resource,
-    configure: ({ wake, identity, authority }) => ({
-      prepareWatch: prepareWatchTool({ identity, wake, authority }),
+    configure: ({ wake, identity, watches }) => ({
+      prepareWatch: prepareWatchTool({ identity, wake, watches }),
       events: eventsProgram({
         identity,
         wake,
-        authority,
-        resource,
+        watches,
         storage: {
           path: eventsPath,
           maxBytes: 1_048_576,

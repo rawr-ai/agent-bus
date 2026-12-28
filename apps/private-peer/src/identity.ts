@@ -1,5 +1,7 @@
+import type { WakePort } from "@agent-bus/forwarding/contract";
 import { createClient } from "@agent-bus/hosted/client";
 import type { Identity } from "@agent-bus/identity/contract";
+import type { WatchStore } from "@agent-bus/watches/contract";
 
 export interface PeerInvocation {
   readonly auth?: { readonly authType: string; readonly accessToken?: string } | undefined;
@@ -9,13 +11,31 @@ export interface PeerInvocation {
 
 /** Bind a fresh client to the protected invocation. The bearer stays in this closure. */
 export function bindIdentity(identity: Identity) {
-  const client = ({ auth, requestMeta, signal }: PeerInvocation) => {
+  const client = (
+    { auth, requestMeta, signal }: PeerInvocation,
+    events?: {
+      readonly wake: WakePort;
+      readonly watches?: WatchStore;
+      readonly subscription?: { readonly principal: string; readonly ticket: string };
+      readonly watch?: {
+        readonly principal: string;
+        readonly resource: string;
+        readonly binding: unknown;
+      };
+    }
+  ) => {
     const token = auth?.authType === "oauth" ? auth.accessToken : undefined;
     return createClient({
-      deps: { identity },
+      deps: {
+        identity,
+        ...(events ? { wake: events.wake } : {}),
+        ...(events?.watches ? { watches: events.watches } : {}),
+      },
       invocation: {
         signal,
-        identify: token ? () => identity.identify(token, signal) : undefined,
+        ...(events?.subscription ? { subscription: events.subscription } : {}),
+        ...(events?.watch ? { watch: events.watch } : {}),
+        identify: token ? (active) => identity.identify(token, active) : undefined,
         conversation: requestMeta?.["openai/session"],
       },
     }).access;
@@ -35,6 +55,7 @@ export function bindIdentity(identity: Identity) {
     }
   };
   return {
+    client,
     resolveAccount,
     resolveAuthorized,
     resolvePeer: async (call: PeerInvocation) => {
