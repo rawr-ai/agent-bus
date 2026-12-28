@@ -32,6 +32,8 @@ The selected host speaks the modern wire contract only. The qualification-only h
 
    Expected: provider and independent per-principal grant checks pass; distinct synthetic principals with the same conversation correlation and one principal with distinct correlations join and exchange mail. Reciprocal foreign inbox refusals preserve each pending message for its rightful reader, and reconnect recovers the same holding. The cross-principal takeover is an intentionally authorized transfer, not an isolation proof; takeover and ambiguous-result checks pass. Prepared watch authority is private, durable and stable for an unchanged full holding; unknown/foreign tickets and usable contradictory metadata refuse. Preparation and Events capture consume no mail, while ordinary read/publish still require their normal correlation. Continuing authority survives a later read, mute or inactivity but refuses a stale holding or revoked grant. Complete checkpoints, deterministic timestamps and occurrence identity are checked independently of callback delivery. *Rehearsed 2026-11-14 with the released dependency and disposable fixtures.*
 
+   The compatibility test switches writers after discovery and after listing. Check the captured request paths and both writers’ tool counters. Neither writer should execute a call during a swap. An older endpoint and a redirect must also leave both counters at zero. An approved target must execute once. *Rehearsed 2026-12-28 with disposable loopback writers advertising distinct versions.*
+
 2. Build one private review bundle in an existing private directory, then supply
    that exact output to the HTTP fixture:
 

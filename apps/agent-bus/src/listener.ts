@@ -1,5 +1,6 @@
 import { busSkill, mailGuidance } from "@agent-bus/protocol/guidance";
 import { MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
+import { writerMcpPath } from "@agent-bus/protocol/version";
 import { BunHttpServer } from "@effect/platform-bun";
 import { Effect, Layer } from "effect";
 import { McpProtocol, McpServer } from "effect/ai";
@@ -13,23 +14,34 @@ export const IDLE_TIMEOUT_SECONDS = MAX_WAIT_SECONDS + 15;
  * rebinds a domain to 127.0.0.1 cannot reach the bus. Refuse browser MCP
  * requests here so the transport cannot echo the supplied Origin in its error.
  */
-const localOnly = HttpRouter.middleware(
-  Effect.gen(function* () {
-    const { address } = yield* HttpServer.HttpServer;
-    const port = address._tag === "UnixPathAddress" ? undefined : address.port;
-    const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
-    return (httpEffect) =>
-      Effect.gen(function* () {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const browserMcp =
-          request.headers.origin !== undefined && request.url.split("?", 1)[0] === "/mcp";
-        return !browserMcp && hosts.has(request.headers.host ?? "")
-          ? yield* httpEffect
-          : HttpServerResponse.empty({ status: 403 });
-      });
-  }),
-  { global: true }
-);
+const localOnly = (version: string) =>
+  HttpRouter.middleware(
+    Effect.gen(function* () {
+      const approvedPath = writerMcpPath(version);
+      const { address } = yield* HttpServer.HttpServer;
+      const port = address._tag === "UnixPathAddress" ? undefined : address.port;
+      const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+      return (httpEffect) =>
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const approved = request.url === approvedPath;
+          const browserMcp =
+            request.headers.origin !== undefined &&
+            (approved || request.url.split("?", 1)[0] === "/mcp");
+          if (browserMcp || !hosts.has(request.headers.host ?? ""))
+            return HttpServerResponse.empty({ status: 403 });
+          // Only this release's exact path reaches the same MCP endpoint. Other paths stay unrouted.
+          return approved
+            ? yield* Effect.provideService(
+                httpEffect,
+                HttpServerRequest.HttpServerRequest,
+                request.modify({ url: "/mcp" })
+              )
+            : yield* httpEffect;
+        });
+    }),
+    { global: true }
+  );
 
 const health = HttpRouter.add("GET", "/health", HttpServerResponse.text("ok"));
 
@@ -52,7 +64,7 @@ export const listener = <R, E>(
     allowSubscriptions: false,
     registrations: Layer.mergeAll(registrations, McpServer.skill(busSkill)),
   });
-  return HttpRouter.serve(Layer.mergeAll(endpoint, health, localOnly), {
+  return HttpRouter.serve(Layer.mergeAll(endpoint, health, localOnly(options.version)), {
     disableLogger: true,
   }).pipe(
     Layer.provide(
