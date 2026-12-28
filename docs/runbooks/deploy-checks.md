@@ -66,6 +66,18 @@ ps -o lstart= -p "$(launchctl print gui/$(id -u)/ai.rawr.agent-bus | awk '/pid =
 
 Expected: `ok`; a recent `Listening on http://127.0.0.1:8096` line, `state = running`, a pid and a recent process start time. Inspect the launcher's exact runtime and source binding and the running process separately; this check alone does not prove their identity. The revised launcher and process identity were *Rehearsed 2026-11-02* on a disposable launchd installation.
 
+## Check the paired wake path
+
+Use this after an update or recovery of writers configured with [`wakeEvidence`](../architecture/interfaces.md#configuration-and-environment). The [private scan](../architecture/delivery.md#reusing-a-native-mailbox-scan) authenticates the build as well as the pair. A listening socket and a short mailbox read can both pass while the builds disagree.
+
+1. Check both running processes against the selected release and confirm the original `request` and `serve` roles. Record when both became current. For source installations also compare the actual revisions because distinct checkouts can report the same `+source` version.
+2. In [writer traces](operate.md#trace-the-local-writer), select the current requester's `service.instance.id` and `service.version` after that time. Find a successful `Ledger.remoteWakeScan` and check for continuing failures. The requester needs a known native commit and more than 4,000 transactions left to scan. The fresh addresses in the next check usually cannot.
+3. For wake delivery, follow the same trace through `Bus.wakeEntries` and `Bus.deliver`. A successful scan proves the authenticated exchange. Report any later delivery failure separately. A completed sweep can contain failed visits, and none of these spans proves a user read the mail.
+
+Expect a successful exchange on the common build with no recurring scan errors. *Checked read-only 2026-12-28* on a running pair after a rolling update.
+
+If no eligible scan is visible, resume verified functions and state that paired scans remain unverified. Check the next ordinary qualifying pass. Do not generate a backlog or replay work. For persistent failures, check [pairing](operate.md#pair-the-writers-for-long-wake-scans) and [partial activation](deploy-activate.md#release-rollback-and-partial-failure). Wake reconciliation can retry on a later pass. A caller whose `bus_attention` failed can request it again.
+
 ## Check the bus end to end
 
 Run before a deploy, after it and after a rollback. It is self-contained: every run uses its own test addresses and a fresh stand-in for a Claude hook. Every call ends after 5 seconds, every wait after 30, and the whole check after 90 seconds (it can run about 10 seconds past that, finishing a call and its cleanup). It reports after it has cleaned up: `PASS` and exit 0, or `FAIL:` with the reason and exit 1. If the bus can't be reached to leave the test addresses, it says which are still joined, keeps its temporary directory, and prints the command that leaves them later: run the same block with `LEAVE_RUN=<number> ` in front of `sh`.

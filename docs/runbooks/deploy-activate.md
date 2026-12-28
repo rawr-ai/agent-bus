@@ -95,6 +95,8 @@ Use this procedure for an established installation with a valid delivery identit
 
    Expected: JSON `agree: true`, launcher, `serve` and any configured viewer name R with no pending viewer start, CLI reports R's embedded identity, and Claude/Codex plugins agree under one coherent topology: either `marketplace: "absent"` (or `"excluded"` with `--marketplace none`) with one enabled `agent-bus@rawr-hq` registration per non-excluded client at one shared version, or `marketplace: "release"` naming R with one enabled `agent-bus@agent-bus` registration per non-excluded client at R's id. **Status exit 0 alone is not success, and `status` checks Claude/Codex registration topology only** — it does not verify projected file bytes, the approved `rawr-hq` immutable tag, or Antigravity plugins; compare installed plugin/skill contents or tag selection separately when the native selection, skill or hooks changed ([When the plugin changed](#when-the-plugin-changed)). Missing inspection is unknown, not absence; use `none` only to exclude an intentionally unused client (or `--marketplace none` alongside excluded clients). Repeat health/query/delivery checks, real owned native wake/read and fresh skill discovery, and an existing viewer's pinned real-data check. Installed agreement alone proves none of those. Record results individually, including missing proof. *Checked read-only 2026-11-11* for paired standalone release agreement; `rawr-hq` status agreement is unit-tested in `test/release-status.test.ts` and *Unverified* live until cutover completes.
 
+   For writers configured with `wakeEvidence`, finish the [paired wake check](deploy-checks.md#check-the-paired-wake-path) on the common build before declaring the pair ready.
+
 6. **Retire superseded builds on each installation.** After verifying the return, list the packages and their sizes. Repeat for any staging and qualification directories used for this release.
 
    ```sh
@@ -117,6 +119,8 @@ Use this procedure for an established installation with a valid delivery identit
    Expected: every remaining build has a named use, the running bindings are unchanged and the same checks pass. *Observed live 2026-12-27* on both installations for the writers, paired wake sockets, served Viewer assets and private origin challenge.
 
 ### Release rollback and partial failure
+
+If a [paired update](deploy.md#deploy-a-packaged-release) stops between writers, inspect both running builds. Keep users informed that long scans on the requester are unavailable while the builds differ. Finish the second installation promptly if its preflight still holds and the first passed its local checks. Otherwise return the changed writer to the verified common release only if it still meets the rollback conditions below. If neither path is safe, keep the affected path out of the all-clear and repair forward. Repeat the [paired wake check](deploy-checks.md#check-the-paired-wake-path) after convergence. Preserve mailbox positions and accepted operations.
 
 The guarded routine rollback is only to a previously verified target that
 understands the same serving binding and current ledger. A conditional R1
