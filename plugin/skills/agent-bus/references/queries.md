@@ -36,7 +36,7 @@ Both are presets over saved queries at the current head. They report no snapshot
 | The same, within one conversation | `{"query": "rollback", "participant": "<address>"}` |
 
 - **`participant` matches exactly,** against the sender or one literal recipient. Mail you got through a topic or `*` shows under `#<topic>` or `*`, not under your address.
-- **`query` is ranked text search** over bodies and subjects, with stemming ("deploy adapters" finds "Deploying the adapter"). Joins and leaves aren't searched. A brand-new ledger's text index can find nothing at first: omit `query` and use `participant` instead. Its ranking isn't fixed by a snapshot (see paging below).
+- **`query` is ranked text search** over bodies and subjects, with stemming ("deploy adapters" finds "Deploying the adapter"). Joins and leaves aren't searched. Until Fluree indexes a value for each field, search can miss matches in that field, even on an established ledger. For example, a new subject can be missing while body matches appear. To check recent messages, omit `query` and narrow `bus_history` with `participant` if needed. Its ranking isn't fixed by a snapshot (see paging below).
 
 These are explicit public fields. They do not sanitize text a sender pasted into a body or note.
 

@@ -7,7 +7,8 @@
  *    message committed after it. A waiting reader finds new mail after restart.
  * 2. Search across the index boundary: with a 32 KiB indexing threshold on an
  *    already indexed store, full-text search finds both indexed messages and a
- *    fresh unindexed canary, including after restart and after index catch-up.
+ *    fresh body, including after restart. Observe a first subject before coverage,
+ *    require it at the same data cut after catch-up, then test a fresh subject.
  * 3. Snapshot resume: a saved-query traversal pinned at one commit, interrupted
  *    by a server restart and by later appends, resumes from its cursor with
  *    exactly the rows a single uninterrupted read at that commit returns.
@@ -115,17 +116,28 @@ const check = (label: string, ok: boolean, detail = "") => {
   if (!ok) process.exitCode = 1;
 };
 
-const search = (text: string) =>
+const search = (text: string, t?: number) =>
   withBus(
     Catalogue.search
-      .run({ text, limit: 10 }, {}, undefined)
+      .run({ text, limit: 10 }, t === undefined ? {} : { t }, undefined)
       .pipe(
         Effect.provideServiceEffect(
           Selections.RankedSelections,
           Selections.make(Selections.PROCESS_POLICY)
         )
       )
-  ).then((page) => page.rows);
+  ).then((page) => {
+    check(
+      `intact ranking for "${text}" at t=${page.t}`,
+      (t === undefined || page.t === t) &&
+        !page.complete &&
+        page.exhausted &&
+        page.damagedTotal === 0 &&
+        page.selection?.truncated === false &&
+        page.selection.entries === page.rows.length
+    );
+    return page.rows;
+  });
 
 /** One history page at `t`, or the page after `cursor`. */
 const historyPage = (input: { readonly t?: number; readonly cursor?: string }) =>
@@ -786,24 +798,38 @@ try {
   check("corpus indexed", (await indexLag()) === 0);
 
   // Use the same config-file setting as the installed-provider procedure.
-  // The initial index already exists, and this canary fits below the threshold.
+  // Only bodies have indexed values. The subject shares "indexed" with the first
+  // body and has a second term of its own. Keep this commit below the threshold.
   await restart(32_768);
-  const canary = await withBus(
-    Effect.gen(function* () {
-      const bus = yield* BusFixture;
-      return yield* bus.publish({
-        from: "claude/a",
-        session: SENDER,
-        to: ["*"],
-        body: "canary: redeployed adapter",
-      });
-    })
-  );
+  const sendWithSubject = (subject: string, body: string) =>
+    withBus(
+      Effect.gen(function* () {
+        const bus = yield* BusFixture;
+        return yield* bus.publish({ from: "claude/a", session: SENDER, to: ["*"], subject, body });
+      })
+    );
+  const canary = await sendWithSubject("indexed orchard", "canary: redeployed adapter");
   await Bun.sleep(1_000);
   const canaryState = await indexState();
   check("idle canary stays below the indexing threshold", canaryState.lag === 1);
 
-  const searchHeld = await search("deploy adapters");
+  const peek = await withBus(
+    Effect.gen(function* () {
+      const bus = yield* BusFixture;
+      return yield* makeMailboxReader(bus.mailbox).read({
+        address: "codex/reader",
+        session: READER,
+        peek: true,
+      });
+    })
+  );
+  const canaryVisible = (row: Pick<Catalogue.SearchRow, "id" | "body" | "subject">) =>
+    row.id === canary.message.id &&
+    row.body === canary.message.body &&
+    row.subject === "indexed orchard";
+  check("mailbox sees both fields before indexing", peek.messages.some(canaryVisible));
+
+  const searchHeld = await search("deploy adapters", canaryState.head);
   const expected = ["canary: redeployed adapter", "indexed: deploying the adapters"];
   check(
     "search spans indexed and novelty",
@@ -811,11 +837,34 @@ try {
     bodies(searchHeld).join(" | ")
   );
 
+  const checkFirstSubject = async (covered: boolean) => {
+    const title = await search("orchard", canaryState.head);
+    const shared = await search("indexed", canaryState.head);
+    // A future provider could find either match earlier. Only require both once covered.
+    const includesSubject = (rows: ReadonlyArray<Catalogue.SearchRow>) =>
+      (rows.length === 1 && rows.some((row) => canaryVisible(row) && row.t === canaryState.head)) ||
+      (!covered && rows.length === 0);
+    const bodyId = indexedIds[0];
+    check(
+      covered ? "indexed subject at the original cut" : "first subject during index lag",
+      includesSubject(title) &&
+        shared.filter((row) => row.id === bodyId).length === 1 &&
+        includesSubject(shared.filter((row) => row.id !== bodyId)),
+      `subject ${title.length}, shared term ${shared.length}`
+    );
+  };
+  await checkFirstSubject(false);
+  const afterSearch = await indexState();
+  check(
+    "first subject observed before coverage",
+    afterSearch.id === canaryState.id && afterSearch.lag === 1
+  );
+
   await restart();
   const unauthenticated = await server.fetch(`${api}/info/${encodeURIComponent(config.ledger)}`);
   check("reopened provider still requires authentication", unauthenticated.status === 401);
   await unauthenticated.body?.cancel();
-  const searchRecovered = await search("deploy adapters");
+  const searchRecovered = await search("deploy adapters", canaryState.head);
   const recoveredState = await indexState();
   check(
     "restart reopens the same commit with both search matches",
@@ -897,11 +946,27 @@ try {
     })
   );
   await waitForIndex();
+  await checkFirstSubject(true);
   const searchIndexed = await search("deploy adapters");
   check(
     "same matches once indexed",
     JSON.stringify(bodies(searchIndexed)) === JSON.stringify(expected),
     bodies(searchIndexed).join(" | ")
+  );
+
+  const fresh = await sendWithSubject("violet", "routine status update");
+  const before = await indexState();
+  const hits = await search("violet", before.head);
+  const after = await indexState();
+  check(
+    "a fresh subject matches before the next index",
+    before.lag === 1 &&
+      after.lag === 1 &&
+      before.id === after.id &&
+      hits.length === 1 &&
+      hits[0]?.id === fresh.message.id &&
+      hits[0].t === before.head &&
+      hits[0].subject === fresh.message.subject
   );
 
   await restart("default");

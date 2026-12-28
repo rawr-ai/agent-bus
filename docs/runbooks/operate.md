@@ -196,7 +196,7 @@ A job stopped with `bootout` should load again at your next login, since its pli
 
 ## Batch background indexing on an established Fluree store
 
-1. Confirm the Fluree job's active executable, config file and storage path from its launchd arguments. Use authenticated ledger metadata to confirm the provider serves only the Agent Bus ledger and that the ledger has an index (`ledger.index-t > 0`). Measure index publication cadence and write volume over active use before changing the threshold. Keep fresh stores at the default through their first index. [Fluree full-text search](../platforms/fluree.md#full-text-search)
+1. Confirm the Fluree job's active executable, config file and storage path from its launchd arguments. Use authenticated ledger metadata to confirm the provider serves only the Agent Bus ledger and that the ledger has an index (`ledger.index-t > 0`). Measure index publication cadence and write volume over active use before changing the threshold. Keep fresh stores at the default through their first index. A positive index height alone cannot confirm search coverage. Compare existing messages with distinctive words in each populated field against separate body and subject terms in `bus_history`. If a term is missing, check history without `query` and whether the index covers the message before raising the threshold. [Fluree full-text search](../platforms/fluree.md#full-text-search)
 
 2. Record the original config and retain a private copy for rollback. In the exact TOML file passed to the job's `--config`, set the threshold below under the existing heading, or add the heading if it is absent. Check the job's arguments, environment and selected profile for overrides. The setting is measured in bytes.
 
@@ -205,7 +205,7 @@ A job stopped with `bootout` should load again at your next login, since its pli
    reindex_min_bytes = 32768
    ```
 
-   To check the resolved settings, replace `server run` with `server start --dry-run` in the job's command and point `--config` at the staged file. Expect `min_bytes: 32768` with the same listener and cache budget. The dry run starts no server. A quiet store can retain a searchable unindexed tail. *Configuration and indexing rehearsed 2026-12-06.* [Fluree indexing evidence](../platforms/fluree.md#background-indexing)
+   To check the resolved settings, replace `server run` with `server start --dry-run` in the job's command and point `--config` at the staged file. Expect `min_bytes: 32768` with the same listener and cache budget. The dry run starts no server. A quiet store can retain unindexed commits. Fresh text in a previously indexed field can still match. The first value of a different field may need to wait for indexing. *Configuration and indexing rehearsed 2026-12-06.* [Fluree indexing evidence](../platforms/fluree.md#background-indexing)
 
 3. In the reviewed maintenance window, restart the named Fluree job using its current LaunchAgent. Check the new PID, the two loopback health endpoints and the [protected-route authentication check](recover.md#fluree-wont-start-or-the-token-isnt-enforced). Use a scoped Bus delivery and history check to confirm the service recovered. Compare CPU time, physical footprint, RSS and bytes written under similar traffic. *Normal provider restart, delivery and search rehearsed on a disposable store, 2026-12-06. Installed launchd transition requires its own verification.*
 
