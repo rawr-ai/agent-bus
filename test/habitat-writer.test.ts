@@ -101,6 +101,8 @@ const packet = Schema.decodeUnknownSync(
                 Schema.Struct({
                   name: Schema.String,
                   traceId: Schema.String,
+                  spanId: Schema.String,
+                  parentSpanId: Schema.optionalKey(Schema.String),
                   kind: Schema.Number,
                   attributes: labels,
                   startTimeUnixNano: Schema.String,
@@ -181,12 +183,13 @@ test("only configured writer aliases can label telemetry, and only with a valid 
   expect(writerTelemetry({ host: "mini" }).enabled).toBe(false);
 });
 
-function checkTraces(batches: string[], expected: string[]) {
+function checkTraces(batches: string[], expected: string[], read: "peek" | "consume") {
   const instances = new Set<string>();
   const admissions = new Set<string>();
   const publications = new Set<string>();
   const reads = new Set<string>();
   const scans = new Set<string>();
+  const exported = [];
   const outcomes = new Set<string>();
   for (const body of batches) {
     for (const { resource, scopeSpans } of packet(body).resourceSpans) {
@@ -204,6 +207,7 @@ function checkTraces(batches: string[], expected: string[]) {
       for (const { spans } of scopeSpans) {
         // The writer traces ledger work without a client span for each HTTP request.
         expect(spans.some((span) => span.kind === 3)).toBe(false);
+        exported.push(...spans);
         for (const span of spans) {
           const method = span.attributes.find(({ key }) => key === "rpc.method")?.value.stringValue;
           if (BigInt(span.endTimeUnixNano) <= BigInt(span.startTimeUnixNano)) continue;
@@ -224,8 +228,32 @@ function checkTraces(batches: string[], expected: string[]) {
     }
   }
   expect([...outcomes]).toEqual(expect.arrayContaining(expected));
-  if (expected.includes("mailbox.read 0"))
-    expect([...reads].some((id) => scans.has(id))).toBe(true);
+  expect(reads.size).toBe(1);
+  const root = exported.find((s) => s.name === "Bus.read" && reads.has(s.traceId));
+  if (!root) throw new Error("Missing owner read");
+  expect(scans.has(root.traceId)).toBe(true);
+  const direct = exported.filter(
+    (s) => s.traceId === root.traceId && s.parentSpanId === root.spanId
+  );
+  expect(direct.some((s) => s.name === "Ledger.presenceAt")).toBe(true);
+  const pending = direct.find((s) => s.name === "Bus.pending");
+  if (!pending) throw new Error("Missing pending scan");
+  // Join, wait and peek must not be mistaken for an acknowledgement.
+  const stages = exported
+    .filter((s) => s.name.startsWith("Ledger.ack."))
+    .sort((a, b) => Number(BigInt(a.startTimeUnixNano) - BigInt(b.startTimeUnixNano)));
+  expect(stages.map((s) => s.name)).toEqual(
+    read === "peek" ? [] : ["Ledger.ack.inspect", "Ledger.ack.update", "Ledger.ack.settle"]
+  );
+  let previous = BigInt(pending.endTimeUnixNano);
+  for (const stage of stages) {
+    expect(direct).toContain(stage);
+    expect(stage.attributes).toEqual([]);
+    expect(BigInt(stage.startTimeUnixNano)).toBeGreaterThanOrEqual(previous);
+    previous = BigInt(stage.endTimeUnixNano);
+    expect(previous).toBeGreaterThan(BigInt(stage.startTimeUnixNano));
+  }
+  expect(previous).toBeLessThanOrEqual(BigInt(root.endTimeUnixNano));
   if (expected.includes("messaging.publish 0"))
     expect([...publications].some((id) => admissions.has(id))).toBe(true);
   expect(instances.size).toBe(1);
@@ -337,6 +365,9 @@ test("serve ends a subscribed wait with an empty batch and preserves unrelated m
       }
     }
     await ok("bus_attention", neighbor);
+    expect(await ok("bus_read", { ...neighbor, peek: true })).toMatchObject({
+      messages: [{ id: operation, body: "private-pending-message" }],
+    });
     await observe(first);
     expect(settled).toBe(false);
 
@@ -350,14 +381,19 @@ test("serve ends a subscribed wait with an empty batch and preserves unrelated m
       value: { messages: [], nextReadId: expect.any(String) },
     });
     checkHistoryTraces(batches);
-    const firstInstance = checkTraces(batches, [
-      "mailbox.attention 0",
-      "membership.join 0",
-      "membership.join 2",
-      "messaging.publish 0",
-      "queries.history 0",
-      "wake.reconcile 0",
-    ]);
+    const firstInstance = checkTraces(
+      batches,
+      [
+        "mailbox.attention 0",
+        "mailbox.read 0",
+        "membership.join 0",
+        "membership.join 2",
+        "messaging.publish 0",
+        "queries.history 0",
+        "wake.reconcile 0",
+      ],
+      "peek"
+    );
     const flushed = batches.length;
     stall = true;
     const reopened = await start(env, owned);
@@ -368,7 +404,9 @@ test("serve ends a subscribed wait with an empty batch and preserves unrelated m
     reopened.server.kill("SIGTERM");
     expect([0, 130]).toContain(await reopened.server.exited);
     expect(performance.now() - closeAt).toBeLessThan(KILL_AFTER_MS);
-    expect(checkTraces(batches.slice(flushed), ["mailbox.read 0"])).not.toBe(firstInstance);
+    expect(checkTraces(batches.slice(flushed), ["mailbox.read 0"], "consume")).not.toBe(
+      firstInstance
+    );
     // Scan the whole wire, including errors and events, without printing it on failure.
     const wire = [...headers, ...batches].join("\n");
     for (const marker of [
