@@ -467,6 +467,22 @@ try {
       challenged = response.status === 401;
       if (!challenged || discoveryRequests <= discoveryBefore)
         throw new Error("Relocated production startup did not require OAuth.");
+      // A repeated field is refused before any grant lookup or provider request.
+      const refusal = await fetch(`http://127.0.0.1:${servicePort}/oauth/token`, {
+        method: "POST",
+        signal: AbortSignal.timeout(1_000),
+        headers: { host: "fixture.invalid" },
+        body: new URLSearchParams([
+          ["grant_type", "authorization_code"],
+          ["code", "synthetic-first-code"],
+          ["code", "synthetic-second-code"],
+        ]),
+      });
+      assert.equal(refusal.status, 400);
+      assert.deepEqual(await refusal.json(), {
+        error: "invalid_request",
+        error_description: "code must appear at most once",
+      });
     } catch {
       failed = true;
     } finally {
@@ -507,22 +523,39 @@ try {
     }
     if (failed || captured === undefined || captured.failed || captured.overflow)
       throw new Error("Relocated production startup or diagnostic capture failed.");
-    const hasAdmission = captured.text.split("\n").some((line) => {
-      if (!line.startsWith(diagnosticPrefix)) return false;
-      try {
-        const record: unknown = JSON.parse(line.slice(diagnosticPrefix.length));
-        return (
-          typeof record === "object" &&
-          record !== null &&
-          "type" in record &&
-          record.type === "admission" &&
-          "method" in record &&
-          record.method === "POST"
-        );
-      } catch {
-        return false;
-      }
-    });
+    const observations: unknown[] = captured.text
+      .split("\n")
+      .filter((line) => line.startsWith(diagnosticPrefix))
+      .map((line) => JSON.parse(line.slice(diagnosticPrefix.length)));
+    const hasAdmission = observations.some(
+      (record) =>
+        typeof record === "object" &&
+        record !== null &&
+        "type" in record &&
+        record.type === "admission" &&
+        "method" in record &&
+        record.method === "POST"
+    );
+    const refusals = observations.filter(
+      (record) =>
+        typeof record === "object" &&
+        record !== null &&
+        "type" in record &&
+        record.type === "token_refusal"
+    );
+    assert.equal(refusals.length, expected.host ? 1 : 0);
+    for (const record of refusals) {
+      assert(typeof record === "object" && record !== null && "timestamp" in record);
+      assert(typeof record.timestamp === "string");
+      assert.deepEqual(record, {
+        timestamp: new Date(record.timestamp).toISOString(),
+        type: "token_refusal",
+        grant: "authorization_code",
+        reason: "invalid_request",
+      });
+    }
+    assert(!captured.text.includes("synthetic-first-code"));
+    assert(!captured.text.includes("synthetic-second-code"));
     const hasAuthorization = captured.text.split("\n").some((line) => {
       if (!line.startsWith(authorizationPrefix)) return false;
       try {

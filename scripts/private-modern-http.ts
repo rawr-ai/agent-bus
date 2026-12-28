@@ -6,13 +6,13 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Schema } from "effect";
 
-export const archiveHash = "90ac182ec316eaff54b787573ca076aea5bd98e346d2f6290945f05a4c244cce";
-export const entryHash = "e8b43e25a64d0bf5e70cc4efc358c0d3e4bc7e901706933fe1d026db6d38f8d5";
+export const archiveHash = "7189ef4278eb0cfd12d44d4562d382170449cdd3e1a1fda127b8cf0848744e70";
+export const entryHash = "84d6a6a61c33f0ecf52eeaea4c8d4e1cb9f7423bf5c8999ce6c703e1e541c7cb";
 export const digest = (file: string) =>
   createHash("sha256").update(readFileSync(file)).digest("hex");
 const hostFields = {
-  sourceCommit: Schema.Literal("a1ca3083913b9d9cc0794c1acdf6c682678de1d1"),
-  sourceTree: Schema.Literal("074ff06aeea433776af79040f368c9cf2b3377f4"),
+  sourceCommit: Schema.Literal("9245e0837cd930dfd8cf63f12543af240755551c"),
+  sourceTree: Schema.Literal("d64de09c33b73b258af3851d7459f215ce3be4b4"),
   archiveSha256: Schema.Literal(archiveHash),
   entrySha256: Schema.Literal(entryHash),
   bundleSha256: Schema.String,
