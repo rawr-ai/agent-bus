@@ -27,6 +27,7 @@ import { SqliteWatchStore, watchAuthorityPath } from "@agent-bus/watches/provide
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
+import { writerVersion } from "../apps/private-peer/src/config.ts";
 import { PEER_PERMISSION, resolveFor } from "./hosted-identity.ts";
 
 const provider = {
@@ -580,6 +581,44 @@ test("service config accepts only nonempty, distinct explicitly mapped v2 princi
     { ...config, principals: [{ ...second, extra: true }] },
   ])
     expect(() => decodeServiceConfig(bad)).toThrow();
+});
+
+test("a running peer accepts only the selected version from a still-protected configuration", () => {
+  const dir = mkdtempSync(join(tmpdir(), "bus-private-binding-"));
+  try {
+    const file = join(dir, "service.json");
+    const read = writerVersion(file, decodeServiceConfig(config));
+    const replace = (value: unknown) => writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
+    const sources = {
+      ...config.sources,
+      fixture: { ...config.sources.fixture, expectedBusVersion: "fixture-next" },
+    };
+    const next = { ...config, sources };
+    expect(read).toThrow();
+    replace(next);
+    expect(read()).toBe("fixture-next");
+    for (const change of [
+      { binding: "live" },
+      { sources: { ...sources, fixture: { ...sources.fixture, port: 6060 } } },
+      { sources: { ...sources, live: { ...sources.live, expectedBusVersion: "live-next" } } },
+      { principals: [{ subject: "other", grantFile: "/private/other.json" }] },
+      { oauth: { ...config.oauth, clientSecret: "changed" } },
+      { sessionKeyFile: "/other" },
+      { requestDiagnostics: true },
+    ]) {
+      replace({ ...next, ...change });
+      expect(read).toThrow();
+    }
+    writeFileSync(file, "{");
+    expect(read).toThrow();
+    replace(config);
+    chmodSync(file, 0o644);
+    expect(read).toThrow();
+    chmodSync(file, 0o600);
+    expect(read()).toBe("fixture-release");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("private config and app-grant files refuse symlinks and permissive access", () => {

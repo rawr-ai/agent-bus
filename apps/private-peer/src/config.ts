@@ -110,6 +110,23 @@ export const decodeServiceConfig = (input: unknown) => {
   return config;
 };
 
+const sameConfig = Schema.toEquivalence(ServiceConfig);
+
+/** Only the selected writer version can change without restarting the private host. */
+export const writerVersion = (file: string, startup: typeof ServiceConfig.Type) => {
+  const { binding, sources } = startup;
+  return () => {
+    const current = decodeServiceConfig(readPrivateJson(file));
+    const expectedBusVersion = current.sources[binding].expectedBusVersion;
+    const approved = {
+      ...startup,
+      sources: { ...sources, [binding]: { ...sources[binding], expectedBusVersion } },
+    };
+    if (!sameConfig(current, approved)) throw invalid();
+    return expectedBusVersion;
+  };
+};
+
 export const watchOptions = (config: typeof ServiceConfig.Type, configFile: string) => {
   const events = config.events;
   if (events === undefined) throw invalid();
