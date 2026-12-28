@@ -1,5 +1,5 @@
 import { BUILD } from "@agent-bus/protocol/version";
-import { deadlineStages } from "@agent-bus/store/observation";
+import { deadlineStages, tracedMailboxRequests } from "@agent-bus/store/observation";
 import type { OpenTelemetryNodeConfig } from "@habitat-ai/sdk/telemetry";
 
 export interface WriterTrace {
@@ -38,6 +38,8 @@ export function writerTelemetry({ port, host }: WriterTrace = {}): OpenTelemetry
       "mailbox.origin",
       "mailbox.interrupted",
       "mailbox.phase",
+      "mailbox.range",
+      "mailbox.request_age",
     ],
     exportedAttributeValues: {
       "origin.git": ["deadline", "cooldown", "busy"],
@@ -53,16 +55,9 @@ export function writerTelemetry({ port, host }: WriterTrace = {}): OpenTelemetry
         "codex_delivery",
       ],
       "mailbox.phase": ["headers", "body"],
-      "mailbox.interrupted": [
-        "carriers",
-        "candidate_routes",
-        "targeted_routes",
-        "candidate_types",
-        "candidate_events",
-        "route_changes",
-        "presence",
-        "presence_witness",
-      ],
+      "mailbox.interrupted": [...tracedMailboxRequests],
+      "mailbox.range": ["0", "1-500", "501-4000", "4001-32000", "32001+"],
+      "mailbox.request_age": ["under_1s", "1_to_5s", "5_to_9s", "9s_or_more"],
       "rpc.method": [
         "membership.join",
         "membership.leave",

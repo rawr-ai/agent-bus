@@ -1,5 +1,5 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
-import { Context, Duration, Effect, Layer, Option, Schedule, Schema, Stream } from "effect";
+import { Clock, Context, Duration, Effect, Layer, Option, Schedule, Schema, Stream } from "effect";
 import { Sse } from "effect/encoding";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import {
@@ -15,7 +15,12 @@ import {
   POLL_INTERVAL,
   QueryGateway,
 } from "../../contract.ts";
-import { type DeadlineStage, expired, withRequestOrigin } from "../../observation.ts";
+import {
+  type DeadlineStage,
+  expired,
+  tracedMailboxRequests,
+  withRequestOrigin,
+} from "../../observation.ts";
 import { type HistoryKind, type RequestKind, type RequestSummary } from "./request-summary.ts";
 
 /** The pause before reconnecting Fluree's event stream. */
@@ -36,6 +41,13 @@ const JSONLD_RESPONSE_BYTES = 32 * 1024 * 1024;
  * bypasses the Agent JSON budget. See docs/platforms/fluree.md#query-limits.
  */
 const QUERY_TIMEOUT = HISTORY_DEADLINE;
+
+const requestAge = (elapsed: bigint) => {
+  if (elapsed < 1_000_000_000n) return "under_1s";
+  if (elapsed < 5_000_000_000n) return "1_to_5s";
+  if (elapsed < 9_000_000_000n) return "5_to_9s";
+  return "9s_or_more";
+};
 
 const invalidResponse = () => new LedgerError({ message: "Fluree returned an invalid response." });
 const httpFailure = (status: number) =>
@@ -315,10 +327,18 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
         inspectBody?: (bytes: Uint8Array) => void
       ) =>
         Effect.gen(function* () {
+          // A scan may have already spent most of its budget on earlier requests.
+          const started = tracedMailboxRequests.has(operation)
+            ? yield* Clock.monotonicTimeNanos
+            : undefined;
           const interrupted = (phase: "headers" | "body") =>
-            Effect.annotateCurrentSpan({
-              "mailbox.interrupted": operation,
-              "mailbox.phase": phase,
+            Effect.gen(function* () {
+              const attributes = { "mailbox.interrupted": operation, "mailbox.phase": phase };
+              if (started === undefined) return yield* Effect.annotateCurrentSpan(attributes);
+              yield* Effect.annotateCurrentSpan({
+                ...attributes,
+                "mailbox.request_age": requestAge((yield* Clock.monotonicTimeNanos) - started),
+              });
             });
           const response = yield* execute(operation, request, cut).pipe(
             Effect.onInterrupt(() => interrupted("headers"))
