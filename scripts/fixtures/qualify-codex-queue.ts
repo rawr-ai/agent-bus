@@ -5,6 +5,7 @@ import {
   appServerQueue,
   codexConnections,
 } from "../../resources/native/providers/codex/connections.ts";
+import { validToken } from "../../services/bus/src/service/modules/wake/model/policy/inventory.ts";
 import { qualifyHandback } from "./qualify-codex-handback.ts";
 
 const home = process.env.CODEX_HOME;
@@ -205,7 +206,12 @@ for (const [index, binary] of binaries.entries()) {
         const writer = yield* appServerQueue(binary, realpathSync(home));
         if ((yield* writer.list(threadId)).length !== 0) throw new Error("expected an empty queue");
         const item = yield* writer.add(threadId, text);
-        if (!item.id || !item.clientUserMessageId || item.text !== text)
+        if (
+          !validToken(item.id) ||
+          !validToken(item.clientUserMessageId) ||
+          item.id === item.clientUserMessageId ||
+          item.text !== text
+        )
           throw new Error("unexpected queue add result");
         const stored = yield* writer.rollout(threadId);
         if (
@@ -225,8 +231,10 @@ for (const [index, binary] of binaries.entries()) {
           binaries[(index + 1) % binaries.length]!,
           realpathSync(home)
         );
-        const [listed] = yield* reader.list(threadId);
+        const items = yield* reader.list(threadId);
+        const [listed] = items;
         if (
+          items.length !== 1 ||
           listed?.id !== posted.id ||
           listed.clientUserMessageId !== posted.clientUserMessageId ||
           !listed.plainText ||

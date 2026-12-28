@@ -47,13 +47,23 @@ Dependabot checks the pinned stable `@openai/codex` dependency daily and opens a
 
 2. **List the findings to recheck** with the command in [Before you start](#before-you-start), pattern `Codex|daemon|desktop app is|bundled CLI`. Rerun each experiment its row names or links, on throwaway threads. The queue methods are experimental and the register says to retest them after every Codex upgrade, and CI qualifies the unloaded queue. In the live retest, look for `Codex wake attempt for <address>` in `serve`'s log, a matching nudge turn in the throwaway thread, and the owner's read of the test mail ([delivery](../architecture/delivery.md#codex-threads)). *Unverified*
 
-   To check handback on macOS before activation, use the repository's installed dependencies and pass the absolute paths of the two candidate Codex executables. The pinned helper participates automatically.
+   For the macOS handback check, use the repository’s installed dependencies. Set `daemon_binary` and `desktop_binary` to the absolute paths identified in step 1. The pinned source helper runs first. Each process hands off to the next binary in the list, wrapping to the first.
 
    ```sh
    bun --no-env-file scripts/qualify-codex.ts "$daemon_binary" "$desktop_binary"
    ```
 
-   Expect an owner-scope check, one handback result for each binary and the helper's protocol confirmation. The fixture tests queue interoperability and a second process acquiring the original synthetic thread after a normal borrow and a withheld reply. It also checks that a different subscriber keeps its writer. This does not exercise the Desktop UI or a model turn. *Rehearsed 2026-12-16 on disposable app-servers.*
+   Expect an owner-scope check, one handback result per binary and the pinned version confirmation. The next process must read one item on the unloaded thread with the same two distinct IDs and text, delete it and see an empty queue. A competing writer must acquire the original thread after ordinary and lost-reply cleanup. A separate subscriber must keep its writer until it unsubscribes. *Rehearsed 2026-12-28 on disposable app-servers.*
+
+   When replacing the packaged helper, supply the old and staged executables as well. This order checks both directions by version. It uses both the pinned source helper and the staged copy. Check the staged version and digest against the release manifest first.
+
+   ```sh
+   bun --no-env-file scripts/qualify-codex.ts \
+     "$old_helper" "$staged_helper" "$daemon_binary" "$desktop_binary" \
+     "$staged_helper" "$desktop_binary" "$daemon_binary"
+   ```
+
+   Expect the same checks for all eight handoffs. Keep the desktop UI, live wake delivery and unattended daemon startup as separate observations. *Rehearsed 2026-12-28 with a sealed helper and private homes.*
 
 3. **Verify delivery after activating the new Bus release.** Its next post and removal use the release’s pinned helper ([topology](../architecture/topology.md#processes)). Watch its log for new warnings:
 
