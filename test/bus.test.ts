@@ -2600,6 +2600,136 @@ describe("codex delivery", () => {
       )
   );
 
+  test.each(["full", "partial", "peek", "dropped"] as const)(
+    "a resident burst gives a waiting owner one chance to read before another add (%s)",
+    (mode) =>
+      run(
+        Effect.gen(function* () {
+          const {
+            bus,
+            deliver,
+            send,
+            runNext,
+            dropNext,
+            openQueue,
+            waiting,
+            daemon,
+            daemonState,
+            holds,
+          } = yield* setup;
+          daemonState.answer = "resident";
+          yield* deliver;
+          yield* send("tail");
+          if (mode === "dropped") dropNext("t-1");
+          else runNext("t-1");
+
+          // Start the owner read while the next list holds the address permit.
+          const listing = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          const deadlines: Array<bigint | undefined> = [];
+          let lists = 0;
+          const observe = openQueue.pipe(
+            Effect.map(
+              (queue): Queue => ({
+                ...queue,
+                list: (thread) =>
+                  queue.list(thread).pipe(
+                    Effect.tap(() => {
+                      if (++lists > 1) return Effect.void;
+                      return Deferred.succeed(listing, undefined).pipe(
+                        Effect.andThen(Deferred.await(release))
+                      );
+                    })
+                  ),
+                add: (...args) => {
+                  deadlines.push(args[3]);
+                  return queue.add(...args);
+                },
+              })
+            )
+          );
+          const start = yield* Clock.monotonicTimeNanos;
+          const sweep = yield* Effect.forkChild(deliverOnce(observe, daemon, holds));
+          yield* Deferred.await(listing);
+          const reader =
+            mode === "dropped"
+              ? undefined
+              : yield* Effect.forkChild(
+                  makeMailboxReader(bus.mailbox).read({
+                    address: "codex/a",
+                    session: "t-1",
+                    peek: mode === "peek",
+                    ...(mode === "partial" ? { limit: 1 } : {}),
+                  }),
+                  { startImmediately: true }
+                );
+          yield* TestClock.adjust("1 second");
+          if (reader) expect(reader.pollUnsafe()).toBeUndefined();
+          yield* Deferred.succeed(release, undefined);
+          if (reader) {
+            const result = yield* Fiber.join(reader);
+            expect(bodies(result.messages)).toEqual(mode === "partial" ? ["hi"] : ["hi", "tail"]);
+          }
+          yield* Fiber.join(sweep);
+          expect(deadlines).toEqual(mode === "full" ? [] : [start + 6_000_000_000n]);
+          expect(waiting("t-1")).toEqual(mode === "full" ? [] : [formatNudge("codex/a")]);
+          if (mode !== "full") expect(lists).toBe(2);
+          expect(daemonState.borrows).toHaveLength(mode === "full" ? 1 : 2);
+        })
+      )
+  );
+
+  test.each(["same", "replacement"] as const)(
+    "an expired resident burst deadline belongs only to the original holder (%s)",
+    (owner) =>
+      run(
+        Effect.gen(function* () {
+          const { bus, deliver, runNext, send, openQueue, daemon, holds, daemonState, waiting } =
+            yield* setup;
+          daemonState.answer = "resident";
+          yield* deliver;
+          runNext("t-1");
+          yield* send("tail");
+          const holder = (yield* bus.peers).find((peer) => peer.address === "codex/a");
+          let visits = 0;
+          const observed: typeof bus = {
+            ...bus,
+            deliverWake: (address, post, options) =>
+              Effect.gen(function* () {
+                // A prior permit waiter finishes after the check outside the lock.
+                if (++visits === 2) {
+                  yield* TestClock.adjust("7 seconds");
+                  if (owner === "replacement")
+                    yield* bus
+                      .join({
+                        address,
+                        runtime: "codex",
+                        session: "t-2",
+                        codexThreadId: "t-2",
+                        cwd: process.cwd(),
+                        takeover: holder?.joinId,
+                      })
+                      .pipe(Effect.orDie);
+                }
+                return yield* bus.deliverWake(address, post, options);
+              }),
+          };
+          yield* deliverOnce(openQueue, daemon, holds).pipe(
+            Effect.provideService(BusFixture, observed)
+          );
+          expect(visits).toBe(2);
+          expect(waiting("t-1")).toEqual([]);
+          expect(waiting("t-2")).toEqual([]);
+          if (owner === "same") {
+            expect(holds.get("codex/a")?.failures).toBe(1);
+          } else {
+            yield* deliver;
+            expect(waiting("t-2")).toEqual([formatNudge("codex/a")]);
+          }
+        })
+      )
+  );
+
   test("a taken hint during backoff keeps the original reconcile clock", () =>
     run(
       Effect.gen(function* () {
@@ -3285,6 +3415,30 @@ describe("codex app-server queue", () => {
     expect(result._tag === "Failure" && result.failure.method).toBe("initialize");
     expect(codex.requests().map((request) => request.method)).toEqual(["initialize"]);
     expect(() => process.kill(codex.pid(), 0)).toThrow();
+  });
+
+  test("an expired posting deadline sends no add without a listener check", async () => {
+    const codex = fakeCodex("receipt-ok");
+    const gate = makeAdmission();
+    try {
+      const result = await withQueue(
+        codex.bin,
+        (queue) =>
+          Effect.gen(function* () {
+            const deadline = yield* Clock.monotonicTimeNanos;
+            yield* queue.list("t-1");
+            return yield* queue.add("t-1", "late", undefined, deadline);
+          }),
+        gate
+      );
+      expect(result._tag === "Failure" && result.failure.method).toBe("thread/queue/add");
+      const methods = codex.requests().map((request) => request.method);
+      expect(methods).toContain("thread/queue/list");
+      expect(methods).not.toContain("thread/queue/add");
+      expect(gate.unanswered.adds).toBe(0);
+    } finally {
+      codex.cleanup();
+    }
   });
 
   test("lists and adds through a private app-server with plugins disabled", async () => {

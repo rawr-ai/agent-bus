@@ -157,7 +157,12 @@ End to end from a send, add the ledger's change detection (Fluree's event stream
 
 **A direct turn can change the user's work.** On the same build, after an idle observation, a second client began a user turn. A subsequent `turn/start` put the test nudge in that same turn. In a separate run the user stopped their turn first. The late nudge then began another turn. *Verified live with disposable clients.* The [request processor](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/app-server/src/request_processors/turn_processor.rs#L733-L813) can start or steer. The [idle-only operations in core](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/core/src/codex_thread.rs#L627-L710) do not give this client that condition on `turn/start`. *Read in code.*
 
-**Recovery can occur with an empty queue.** The [CIM team's isolated managed-daemon trials](https://github.com/rawr-ai/codex-instance-manager/blob/3d848557d8d7e46786c8df332794d1da52620c23/probes/WAKE.md#why-not-just-send-a-direct-turn) on Codex 0.177.1 and 0.180.0-alpha.5.1 observed a replacement process continuing unfinished work from a restart snapshot before another client connected. Completed, drained and no-snapshot controls did not continue in those trials. *Verified live by the runtime owner with synthetic providers.* Check pending recovery separately from queue depth.
+**A managed restart can continue work with an empty queue.** In [CIM's managed-daemon experiments](https://github.com/rawr-ai/codex-instance-manager/blob/3d848557d8d7e46786c8df332794d1da52620c23/probes/WAKE.md#why-not-just-send-a-direct-turn) and the follow-up below, the successor could send a model request before its first client connected. Two causes were observed independently.
+
+- A shutdown snapshot recorded an interrupted turn.
+- A goal was still active even though the preceding turn had completed. This also occurred with a snapshot containing only the thread ID.
+
+The paused-goal, ordinary completed-turn and missing-snapshot controls produced no such request. The fixture never enqueued input. Every sampled queue page was empty and had no continuation. These snapshots cannot describe every instant or establish the cause of a production turn. *Verified live by the runtime owner, 2026-12-27, with disposable homes and loopback models on Codex 0.177.1 and 0.180.0-alpha.5.1. Engineering record `CIM-20261227-NR1`, 12 cases per build, SHA-256 `49c78cda5ffca3cd82dddae1369e701a3d71e4d295ddf9180425c4c8d373165d`.*
 
 ## Across machines: SSH projects
 
@@ -328,6 +333,8 @@ A thread's writer lock is released when its app-server unloads it, and until som
 ## An interrupted thread runs no queued input
 
 The queue service's automatic dispatch runs nothing while a thread's status is `Interrupted`, and ignores the idle event an interrupt causes (read in `ext/queue/src/service.rs`, 0.164.0-alpha.11.1). The status comes back with the thread: after a turn was interrupted (by the user's Stop, or by a `codex exec` run exiting mid-turn), a later resume loaded the thread, wrote its settings record and ran nothing, while the queued item kept waiting (verified live 2026-10-28, bus host daemon). Automatic delivery resumes only after new input starts a turn. An explicit `thread/queue/start` on a server that has the thread loaded isn't subject to this check (read in code), so it would start the item.
+
+**Verified live on two Macs, 2026-12-28.** A signed-out Codex 0.177.1 writer on each host used an isolated home, a loopback model and a 0.174.0 queue helper. An interrupted turn left one queued nudge and the unread position unchanged for 23 seconds. In one trial per host, an explicit owner turn finished and the waiting item then ran automatically. In a separate control on each host, resume alone left the item waiting and explicit `thread/queue/start` ran it. Both paths preserved the queued client ID and input and reached the same sequence of attention, peek and acknowledgment. An idle successor received new mail in every trial. Distinguishing the starts required recording the calls made by the only client. These trials exercised no Desktop UI or signed-in account.
 
 ## Persisted status events
 

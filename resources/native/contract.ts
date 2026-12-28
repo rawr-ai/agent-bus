@@ -24,15 +24,15 @@ export class CodexError extends Schema.TaggedError<CodexError>()("CodexError", {
   message: Schema.String,
 }) {}
 
+export const noAnswerWithin = (method: string, timeout: Duration.Duration) =>
+  new CodexError({ method, message: `no answer within ${Duration.format(timeout)}` });
+
 export const timeLimit =
   (method: string, timeout: Duration.Duration) =>
   <A, R>(effect: Effect.Effect<A, CodexError, R>) =>
     Effect.timeoutOrElse(effect, {
       duration: timeout,
-      orElse: () =>
-        Effect.fail(
-          new CodexError({ method, message: `no answer within ${Duration.format(timeout)}` })
-        ),
+      orElse: () => Effect.fail(noAnswerWithin(method, timeout)),
     });
 
 /** A deadline passed: the daemon, or whatever it waits on, isn't answering. */
@@ -126,7 +126,7 @@ export interface Queue {
   /** Each item waiting in the thread's queue. */
   readonly list: (threadId: string) => Effect.Effect<ReadonlyArray<Queued>, CodexError>;
   /** Notify the caller even on interruption when a sent add received no matching answer.
-   * A guarded add shares the enclosing nudge's absolute monotonic deadline. */
+   * Check the enclosing nudge's absolute monotonic deadline before sending. */
   readonly add: (
     threadId: string,
     text: string,
