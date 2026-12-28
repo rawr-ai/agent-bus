@@ -20,10 +20,10 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 
-const archiveHash = "90ac182ec316eaff54b787573ca076aea5bd98e346d2f6290945f05a4c244cce";
-const entryHash = "e8b43e25a64d0bf5e70cc4efc358c0d3e4bc7e901706933fe1d026db6d38f8d5";
+const archiveHash = "7189ef4278eb0cfd12d44d4562d382170449cdd3e1a1fda127b8cf0848744e70";
+const entryHash = "84d6a6a61c33f0ecf52eeaea4c8d4e1cb9f7423bf5c8999ce6c703e1e541c7cb";
 const effectHash = "c25c5cec1df1befc27ae354843dc57534e22b76cb93488ddf8042ef520dda9d0";
-const archivePath = "dist/private-artifacts/mcp-openapi-2.1.0-a1ca308.tgz";
+const archivePath = "dist/private-artifacts/mcp-openapi-2.2.0-rc.1.tgz";
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const fileHash = (path: string) => hash(readFileSync(path));
 const withoutShebang = (source: string) =>
@@ -147,8 +147,8 @@ async function bundle(root: string, out: string, isolated: boolean): Promise<Bui
   }
   return {
     host: {
-      sourceCommit: "a1ca3083913b9d9cc0794c1acdf6c682678de1d1",
-      sourceTree: "074ff06aeea433776af79040f368c9cf2b3377f4",
+      sourceCommit: "9245e0837cd930dfd8cf63f12543af240755551c",
+      sourceTree: "d64de09c33b73b258af3851d7459f215ce3be4b4",
       archiveSha256: archiveHash,
       entrySha256: entryHash,
       bundleSha256: fileHash(host),

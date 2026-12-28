@@ -10,7 +10,7 @@ The fixture and full developer install both need the pinned private host archive
 
 ```sh
 bun --no-env-file run bootstrap:private-artifact
-HOST_ARCHIVE="$PWD/dist/private-artifacts/mcp-openapi-2.1.0-a1ca308.tgz"
+HOST_ARCHIVE="$PWD/dist/private-artifacts/mcp-openapi-2.2.0-rc.1.tgz"
 bun --no-env-file install --frozen-lockfile --ignore-scripts
 ```
 
@@ -51,6 +51,8 @@ The selected host speaks the modern wire contract only. The qualification-only h
    ```
 
    Expected: the qualifier verifies the selected three-file bundle's manifest and checksums, copies it away from the checkout, checks there are no `node_modules` ancestors, and starts its actual entry sequentially with fresh `HOME`, minimal `PATH`, synthetic private configs and a local HTTPS provider. It explicitly provisions disposable watch state through the bundled initializer, never creates it implicitly on startup, and refuses existing-state reinitialization. Events-enabled startup configurations with omitted, explicit `false` and explicit `true` diagnostics complete the same unauthenticated OAuth challenge. Only the enabled mode emits a parsed host POST admission record and consumer enabled control; neither disabled mode emits either diagnostic prefix. With the authority parked, Events startup must fail before provider discovery and leave the database and sidecars absent. A tools-only startup with the flag true emits host diagnostics but no consumer prefix and requires no watch state. The authenticated tools-only check in `test/private-web-peer.test.ts` calls `bus_prepare_watch` and `bus_observe_wake` directly and expects the host to reject both names. Stderr capture is bounded and evaluated after owned-process shutdown. A separate modern HTTP fixture invokes the relocated real service with two provider subjects and protected grants, exercises owning preparation, direct Events authority callbacks, grant failure/recovery, ownership refusal and preserved unread mail. The relocated Events profile accepts `bus_prepare_watch` and rejects a direct `bus_observe_wake` call as unknown. Step 4 qualifies the public Events transport. Its API-key-to-synthetic-token adapter is not actual OAuth evidence. Supervised children and temporary files are removed. A review manifest does not attest the working tree. *Rehearsed 2026-12-27 against the relocated review bundle.*
+
+   The qualifier submits a token request with a repeated synthetic code field at each successful startup. Expect the same HTTP 400 and OAuth error in each mode. With diagnostics enabled, expect exactly one `token_refusal` for `authorization_code` with reason `invalid_request`, including on the tools-only host. Neither synthetic code may appear in the capture. *Rehearsed 2026-12-28 on a disposable instance.*
 
    The relocated peer must refuse both a tool exchange and a watch check after an atomic change to an unmatched writer version. Restoring the approved value must let the same ticket work again without restarting. *Rehearsed 2026-12-28 on a disposable instance.*
 
