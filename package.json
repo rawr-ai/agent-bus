@@ -4,7 +4,8 @@
   "type": "module",
   "packageManager": "bun@1.5.0",
   "engines": {
-    "bun": "1.5.0"
+    "bun": "1.5.0",
+    "node": "^26.15.1"
   },
   "bin": {
     "agent-bus": "./apps/agent-bus/src/bin.ts"
@@ -62,7 +63,7 @@
     "@agent-bus/store": "workspace:*",
     "@agent-bus/viewer": "workspace:*",
     "@effect/platform-bun": "4.2.2",
-    "@habitat-ai/sdk": "0.36.1",
+    "@habitat-ai/sdk": "0.37.0",
     "@orpc/client": "2.0.0-beta.54",
     "@orpc/server": "2.0.0-beta.54",
     "effect": "4.2.2",
@@ -82,12 +83,13 @@
     "@browserbasehq/stagehand": "4.3.0",
     "@catenarycloud/linteffect": "0.1.0",
     "@effect/tsgo": "0.63.0",
-    "@habitat-ai/cli": "0.36.1",
+    "@habitat-ai/cli": "0.37.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@nx/eslint": "24.2.1",
     "@nx/eslint-plugin": "24.2.1",
     "@storybook/react-vite": "10.6.3",
     "@types/bun": "1.5.0",
+    "@types/node": "26.6.12",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@types/sparqljs": "3.1.12",
@@ -97,7 +99,7 @@
     "mcp-openapi": "file:dist/private-artifacts/mcp-openapi-2.1.0-a1ca308.tgz",
     "nx": "24.2.1",
     "storybook": "10.6.3",
-    "typescript": "npm:@typescript/typescript6@6.0.2",
+    "typescript": "6.0.3",
     "vite": "7.3.1"
   },
   "overrides": {
