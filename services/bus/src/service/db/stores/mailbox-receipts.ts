@@ -709,7 +709,9 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
     Effect.gen(function* () {
       const record = yield* checkInput(input, basis);
       if (record.kind !== "ack") return yield* invalid();
-      const { current, existing } = yield* inspectWrite(record, basis);
+      const { current, existing } = yield* inspectWrite(record, basis).pipe(
+        Effect.withSpan("Ledger.ack.inspect")
+      );
       if (existing.status === "FOUND")
         return mailboxIntentMatches(record, existing.record)
           ? ({
@@ -743,7 +745,9 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
         (yield* transport.ownership.prepare(record.address, current)) !== slot
       )
         return { status: "CONFLICT", cut: current } satisfies MailboxWrite;
-      const response = yield* Effect.option(transport.update(update(record, prior, slot)));
+      const response = yield* transport
+        .update(update(record, prior, slot))
+        .pipe(Effect.withSpan("Ledger.ack.update"), Effect.option);
       return yield* Effect.gen(function* () {
         const answered =
           Option.isSome(response) && response.value >= current.head && response.value > 0;
@@ -765,7 +769,10 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
         if (saved.status === "ABSENT" && answered)
           return { status: "CONFLICT", cut } satisfies MailboxWrite;
         return { status: "UNKNOWN" } satisfies MailboxWrite;
-      }).pipe(Effect.catch(() => Effect.succeed({ status: "UNKNOWN" } satisfies MailboxWrite)));
+      }).pipe(
+        Effect.withSpan("Ledger.ack.settle"),
+        Effect.catch(() => Effect.succeed({ status: "UNKNOWN" } satisfies MailboxWrite))
+      );
     }).pipe(
       Effect.timeoutOrElse({
         duration: transport.timeout,
