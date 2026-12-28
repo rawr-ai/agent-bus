@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerFluree } from "@agent-bus/app/ledger";
 import { MIN_READ_RESULT_BYTES, ReadResult } from "@agent-bus/protocol/mailbox";
-import { Message, Origin } from "@agent-bus/protocol/messages";
+import { Message, MessageJson, Origin } from "@agent-bus/protocol/messages";
 import { Ledger } from "@agent-bus/store/contract";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -20,7 +20,7 @@ import {
   type AckInput,
   type ReadOutcome,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
-import { freshLedger, insertRaw } from "./fluree-server.ts";
+import { freshLedger, insertRaw, retractRaw } from "./fluree-server.ts";
 import {
   ack,
   acks,
@@ -74,12 +74,13 @@ const fixture = async (
     readonly root: string;
     readonly store: ReturnType<typeof storeOf>;
     readonly bus: (probe?: Probe) => Machine;
-  }) => Promise<void>
+  }) => Promise<void>,
+  unfilteredHistory = false
 ) => {
   const config = await freshLedger(name);
   const root = mkdtempSync(join(tmpdir(), "agent-bus-read-fluree-"));
   roots.push(root);
-  const store = storeOf(config);
+  const store = storeOf(config, unfilteredHistory);
   const runtimes: Array<Machine> = [];
   const bus = (probe: Probe = {}) => {
     const runtime = machine(store, root, "installation-a", probe);
@@ -92,8 +93,8 @@ const fixture = async (
     await Promise.all(runtimes.map((runtime) => runtime.dispose()));
   }
 };
-const storeOf = (config: Awaited<ReturnType<typeof freshLedger>>) =>
-  layerFluree(config).pipe(Layer.provide(platform));
+const storeOf = (config: Awaited<ReturnType<typeof freshLedger>>, unfilteredHistory = false) =>
+  layerFluree(config, { unfilteredHistory }).pipe(Layer.provide(platform));
 
 const peekReceipt = (outcome: ReadOutcome): AckInput["receipt"] => {
   const receipt = outcome.receipt;
@@ -137,6 +138,87 @@ test(
       probe.hiddenId = first.id;
       expect(await failure(read(a, { readId }))).toContain("could not be established");
       expect(await head(a)).toBe(before);
+    }),
+  TIMEOUT
+);
+
+test.each(["encoding withdrawal", "second encoding", "type withdrawal"] as const)(
+  "%s breaks the original group but preserves an earlier peek and its replay",
+  (edit) =>
+    fixture(
+      "read-carrier",
+      async ({ bus, config }) => {
+        const a = bus();
+        await joinInbox(a);
+        await joinSender(a);
+        const message = await send(a, inbox, "original");
+        const original = await head(a);
+        const before = await position(a);
+        const peek = await read(a, { peek: true });
+        expect(ids(peek)).toEqual([message.id]);
+        const encode = Schema.encodeSync(MessageJson);
+        const node = toNode(message, encode(message));
+        if (edit === "type withdrawal") {
+          await retractRaw(config, node["@context"], {
+            "@id": node["@id"],
+            "@type": "bus:Message",
+          });
+        } else if (edit === "encoding withdrawal") {
+          await retractRaw(config, node["@context"], {
+            "@id": node["@id"],
+            "bus:json": node["bus:json"],
+          });
+        } else {
+          await insertRaw(config, {
+            "@context": node["@context"],
+            "@id": node["@id"],
+            "bus:json": encode(new Message({ ...message, body: "additional" })),
+          });
+        }
+        // An unlimited read could refuse at the later edit after admitting the original.
+        const end = await head(a);
+        expect(await failure(read(a, { limit: 1 }))).toContain(`group at t=${original} `);
+        expect(await position(a)).toBe(before);
+        expect(await head(a)).toBe(end);
+
+        const receipt = peekReceipt(peek);
+        await ack(a, receipt);
+        const replay = await read(bus(), { readId: receipt.readId });
+        expect(replay.receipt?.replayed).toBe(true);
+        expect(replay.messages).toEqual(peek.messages);
+        expect(await position(a)).toBe(original);
+      },
+      true
+    ),
+  TIMEOUT
+);
+
+test(
+  "a restricted empty hint cannot skip a change to another recipient's message",
+  () =>
+    fixture("read-empty-edit", async ({ bus, config }) => {
+      const reads: Array<number> = [];
+      const a = bus({ reads });
+      await joinInbox(a);
+      await joinSender(a);
+      const other = "fixture/other";
+      const sibling = await send(a, other, "for another inbox");
+      const original = await head(a);
+      const before = await position(a);
+      expect(ids(await read(a))).toEqual([]);
+      expect(reads.at(-1)).toBe(before);
+      expect(ids(await read(a))).toEqual([]);
+      expect(reads.at(-1)).toBe(original);
+      const node = toNode(sibling, Schema.encodeSync(MessageJson)(sibling));
+      await retractRaw(config, node["@context"], { "@id": node["@id"], "bus:to": other });
+      await send(a, inbox, "later mail");
+      const end = await head(a);
+      for (const reader of [a, bus()]) {
+        expect(await failure(read(reader))).toContain(`group at t=${original} `);
+        expect(await position(reader)).toBe(before);
+      }
+      expect(reads.at(-1)).toBe(before);
+      expect(await head(a)).toBe(end);
     }),
   TIMEOUT
 );

@@ -96,8 +96,8 @@ export const scanMailboxCandidates = (
           for (const row of rows) {
             const [subject, , , t] = row;
             if (t < start || t > stop) return yield* invalid();
-            // Any routing assertion or retraction after an earlier type's window breaks its proof,
-            // including removing and restoring the identical value. Do not move damage to this t.
+            // A later route edit or carrier withdrawal breaks the earlier type's proof,
+            // even if the value was restored. Keep damage at the original commit.
             const earlier = watching.get(subject);
             if (earlier !== undefined) {
               for (const candidate of earlier) delete candidate.routing;
@@ -114,7 +114,7 @@ export const scanMailboxCandidates = (
           );
         }
       });
-      // A single window can scan the three predicates once for several subjects. Keep the
+      // A single window can scan the predicates once for several subjects. Keep the
       // smaller response for a lone subject, and retain the sweep strategy for longer scans.
       const wholeWindow = oneWindow
         ? current.size >= 2

@@ -7,6 +7,10 @@ const event = { "@id": "?m", "?p": { "@value": "?value", "@t": "?t", "@op": "?op
 const type = `(= ?p <${RDF_TYPE}>)`;
 const message = `(and ${type} (isIRI ?value) (= ?value <${BUS}Message>))`;
 const route = `(or (= ?p <${BUS}id>) (= ?p <${BUS}from>) (= ?p <${BUS}to>))`;
+const carrier = `(= ?p <${BUS}json>)`;
+// The independent carrier scan already returns every assertion. Only withdrawals
+// need to travel with the routing evidence for a typed subject.
+const evidence = `(or ${route} (and ${carrier} (= ?op false)))`;
 const datatype = ["bind", "?datatype", "(datatype ?value)"];
 const routeColumns = ["?m", "?p", "?value", "?t", "?op", "?datatype"];
 
@@ -18,18 +22,20 @@ export const assertions = (field: "json" | "to") => [
 export const messageTypes = { select: ["?m", "?t", "?op"], where: [event, ["filter", message]] };
 export const routingEvents = {
   select: routeColumns,
-  where: [event, ["filter", route], datatype],
+  where: [event, ["filter", evidence], datatype],
 };
+// A closed window skips the original type and carrier scans. Either sign of
+// either event can invalidate a message even when its routing is unchanged.
 export const changedRoutes = {
   selectDistinct: ["?m", "?t"],
-  where: [event, ["filter", route]],
+  where: [event, ["filter", `(or ${message} ${route} ${carrier})`]],
 };
 
 // Evaluate the two sets independently. Feeding subjects into an ungrouped
 // event scan can repeat that scan for every message in a busy transaction.
 const events = {
   select: [...routeColumns, "?isType"],
-  where: [event, ["filter", `(or ${message} ${route})`], datatype, ["bind", "?isType", type]],
+  where: [event, ["filter", `(or ${message} ${evidence})`], datatype, ["bind", "?isType", type]],
 };
 
 // Only the subjects are distinct. Keep both signs and every routing value,

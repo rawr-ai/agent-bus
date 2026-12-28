@@ -7,6 +7,8 @@ import { isFor, runOf, type Subscriber } from "./subscriptions";
 
 /** Windows begin at the reader's actual position, including on tail replay. */
 export const MAILBOX_WINDOW = 500;
+export const closedThrough = (position: number, head: number) =>
+  position + Math.floor((head - position) / MAILBOX_WINDOW) * MAILBOX_WINDOW;
 
 export const incompleteMailbox = (t: number) =>
   new LedgerError({
@@ -28,6 +30,7 @@ const sameAudience = (expected: ReadonlyArray<string>, actual: ReadonlyArray<str
  * before exposing any row in it; a later group cannot repair, or be offered past, a damaged one.
  */
 const reconcile = (
+  from: number,
   raw: LocatedSlice,
   typed: ReadonlyArray<MailboxCandidate>,
   subscriber: Subscriber
@@ -38,16 +41,23 @@ const reconcile = (
     groups.set(end, group);
     return group;
   };
-  for (const candidate of typed) groupAt(candidate.end).candidates.push(candidate);
-  for (const entry of raw.entries) {
-    // Ordinary presence carriers share the encoding predicate but are not message candidates.
-    if (
-      entry.message.kind === "message" ||
-      groups.get(entry.end)?.candidates.some(({ subject }) => subject === entry.subject)
-    )
-      groupAt(entry.end).entries.push(entry);
+  // Check the whole range before admitting a prefix. A later type event
+  // invalidates the original group, even with a one-message limit.
+  const candidateAt = new Map<string, number | undefined>();
+  for (const candidate of typed) {
+    const { subject, end } = candidate;
+    groupAt(end).candidates.push(candidate);
+    candidateAt.set(subject, candidateAt.has(subject) ? undefined : end);
   }
-  const witnessed = new Set<string>();
+  for (const entry of raw.entries) {
+    // As with routing, check every encoding from the start of the type's
+    // window through the cut. Include an encoding that decodes as a presence.
+    const t = candidateAt.get(entry.subject);
+    if (t !== undefined && entry.end !== t && entry.end > closedThrough(from, t - 1))
+      candidateAt.delete(entry.subject);
+    // Ordinary presence carriers share the encoding predicate but are not message candidates.
+    if (entry.message.kind === "message" || t === entry.end) groupAt(entry.end).entries.push(entry);
+  }
   const entries: Array<Entry> = [];
   for (const [end, { entries: encoded, candidates }] of [...groups].sort(([a], [b]) => a - b)) {
     const expected = new Map(candidates.map((candidate) => [candidate.subject, candidate]));
@@ -59,7 +69,7 @@ const reconcile = (
       if (
         routing === undefined ||
         message.kind !== "message" ||
-        witnessed.has(subject) ||
+        candidateAt.get(subject) !== end ||
         subject !== messageIri(message.id) ||
         routing.id !== message.id ||
         routing.from !== message.from ||
@@ -68,7 +78,6 @@ const reconcile = (
         return { entries, damage: end };
       }
       expected.delete(subject);
-      witnessed.add(subject);
     }
     for (const entry of encoded) {
       if (isFor(entry.message, subscriber)) entries.push({ message: entry.message, end });
@@ -140,7 +149,7 @@ export const readMailboxEvidence = (
     )
       return yield* incompleteMailbox(cut.head);
     return {
-      ...reconcile(raw, typed, subscriber),
+      ...reconcile(from, raw, typed, subscriber),
       typed,
       borrowed: raw.borrowedPresence === true,
     };

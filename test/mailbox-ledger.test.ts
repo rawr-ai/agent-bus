@@ -25,7 +25,7 @@ import {
 } from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { boundary } from "./fluree-boundary.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
-import { flureeBin, flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
+import { flureeBin, flureeFetch, freshLedger, insertRaw, retractRaw } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 
 const waitForIndex = async (config: Awaited<ReturnType<typeof freshLedger>>, through: number) => {
@@ -2346,6 +2346,46 @@ describe("mailbox Fluree boundaries", () => {
     });
   });
 
+  test("an earlier presence encoding conflicts only within the candidate's window", async () => {
+    const config = await freshLedger("mailbox-pre-type-carrier");
+    const store = await handle(layerFluree(config).pipe(Layer.provide(platform)) as LedgerLayer);
+    const before = await store.cut();
+    const context = { bus: "https://rawr.ai/ns/agent-bus#" };
+    for (let i = 0; i < 498; i++) {
+      await insertRaw(config, { "@context": context, "@id": `urn:filler:${i}`, "bus:fixture": i });
+    }
+    const near = await store.cut();
+    const first = message();
+    await store.append(first);
+    const complete = await store.cut();
+    const later = message();
+    const stray = new Message({ ...presence(), id: later.id });
+    await insertRaw(config, {
+      "@context": context,
+      "@id": messageIri(later.id),
+      "bus:json": Schema.encodeSync(MessageJson)(stray),
+    });
+    const boundary = await store.cut();
+    expect(boundary.head).toBe(before.head + 500);
+    // Bypass subject vacancy so the same cut has two encodings for the later message.
+    await store.append(later);
+    const after = await store.cut();
+    const prefix = { message: first, end: complete.head };
+    const next = { message: later, end: after.head };
+    expect(await store.checked(near.head, after)).toEqual({
+      entries: [prefix],
+      damage: after.head,
+    });
+    expect(await store.checked(before.head, after)).toEqual({
+      entries: [prefix, next],
+      damage: undefined,
+    });
+    expect(await store.checked(boundary.head, after)).toEqual({
+      entries: [next],
+      damage: undefined,
+    });
+  }, 30_000);
+
   test("a route asserted and removed before the type is damage only within the candidate window", async () => {
     const config = await freshLedger("mailbox-pre-type-route");
     const store = await handle(layerFluree(config).pipe(Layer.provide(platform)) as LedgerLayer);
@@ -2355,16 +2395,7 @@ describe("mailbox Fluree boundaries", () => {
     const ctx = { bus: "https://rawr.ai/ns/agent-bus#" };
     const stray = { "@id": subject, "bus:to": "other/stray" };
     await insertRaw(config, { "@context": ctx, ...stray });
-    const removed = await flureeFetch(
-      `/v1/fluree/update?ledger=${encodeURIComponent(config.ledger)}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ "@context": ctx, where: stray, delete: stray }),
-      }
-    );
-    expect(removed.ok).toBe(true);
-    await removed.arrayBuffer();
+    await retractRaw(config, ctx, stray);
     const afterRemoval = await store.cut();
     // Local filtering would give the same candidates but overflow this transport.
     await insertRaw(config, {
@@ -2423,10 +2454,8 @@ describe("mailbox Fluree boundaries", () => {
     await store.append(prefix);
     const prefixT = (await store.cut()).head;
     const direct = message();
-    const typedOnly = message("other");
     const group = [
       direct,
-      typedOnly,
       new Message({ ...message(), to: [] }),
       ...Array.from({ length: 100 }, () => message("other")),
     ];
@@ -2436,6 +2465,10 @@ describe("mailbox Fluree boundaries", () => {
     );
     const groupCut = await store.cut();
     const groupT = groupCut.head;
+    // Keep the two damaged groups distinct so a broken type cannot mask a route edit.
+    const typedOnly = message("other");
+    await store.append(typedOnly);
+    const typedT = (await store.cut()).head;
     // No type candidates in these transactions; their unrelated routes are not mailbox groups.
     for (let i = 0; i < 499; i++) {
       await insertRaw(config, {
@@ -2450,28 +2483,17 @@ describe("mailbox Fluree boundaries", () => {
       "bus:to": "outside",
     });
     const good = await store.cut();
-    const retract = async (node: Record<string, string>) => {
-      const response = await flureeFetch(
-        `/v1/fluree/update?ledger=${encodeURIComponent(config.ledger)}`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ "@context": ctx, where: node, delete: node }),
-        }
-      );
-      expect(response.ok).toBe(true);
-    };
-    await retract({ "@id": messageIri(typedOnly.id), "@type": "bus:Message" });
+    await retractRaw(config, ctx, { "@id": messageIri(typedOnly.id), "@type": "bus:Message" });
     const typeCut = await store.cut();
     const route = { "@id": messageIri(direct.id), "bus:to": address };
-    await retract(route);
+    await retractRaw(config, ctx, route);
     await insertRaw(config, { "@context": ctx, ...route });
     const restored = await store.cut();
     const first = { message: prefix, end: prefixT };
     const both = [first, { message: direct, end: groupT }];
     expect(await store.checked(from, groupCut)).toEqual({ entries: both, damage: undefined });
     expect(await store.checked(from, good)).toEqual({ entries: both, damage: undefined });
-    expect(await store.checked(from, typeCut)).toEqual({ entries: both, damage: typeCut.head });
+    expect(await store.checked(from, typeCut)).toEqual({ entries: both, damage: typedT });
     expect(await store.checked(from, restored)).toEqual({ entries: [first], damage: groupT });
   }, 30_000);
 

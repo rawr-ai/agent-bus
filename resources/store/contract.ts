@@ -232,8 +232,9 @@ export class Ledger extends Context.Service<
       { readonly raw: LocatedSlice; readonly typed: ReadonlyArray<MailboxCandidate> },
       LedgerError
     >;
-    /** Only for unrestricted history. All subjects of id/from/to assertions and retractions
-     * in (from, cut.head], even without a type. Undefined declines the optimization. */
+    /** Only for unrestricted history. All subjects with a message type, id, sender, recipient
+     * or encoding change in (from, cut.head]. Include both signs, even on subjects that
+     * currently have no type. Undefined declines the optimization. */
     readonly mailboxRouteSubjectsAt?: (
       from: number,
       cut: Pin
