@@ -28,8 +28,8 @@ const fixture = () => {
   writeFileSync(join(root, "main.js"), peer);
   writeFileSync(join(root, "mcp-host.mjs"), host);
   const hostFields = {
-    sourceCommit: "9245e0837cd930dfd8cf63f12543af240755551c",
-    sourceTree: "d64de09c33b73b258af3851d7459f215ce3be4b4",
+    sourceCommit: "1efc1795dc70436238493a97e6950de80b9a60c8",
+    sourceTree: "8caa2e989b568ca6ce5105a9300ac3b23e261090",
     archiveSha256: archiveHash,
     entrySha256: entryHash,
     bundleSha256: sha(host),

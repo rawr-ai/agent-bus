@@ -10,11 +10,13 @@ The fixture and full developer install both need the pinned private host archive
 
 ```sh
 bun --no-env-file run bootstrap:private-artifact
-HOST_ARCHIVE="$PWD/dist/private-artifacts/mcp-openapi-2.2.0-rc.1.tgz"
+HOST_ARCHIVE="$PWD/dist/private-artifacts/mcp-openapi-2.2.0-rc.2.tgz"
 bun --no-env-file install --frozen-lockfile --ignore-scripts
 ```
 
 The bootstrap reports a verified existing archive or stages one after checking its SHA-256. *Rehearsed 2026-11-30* in a fresh clone: authenticated download, reuse, checksum refusal, then a frozen install with the lockfile unchanged.
+
+When updating the host pin, stage the verified archive, update the manifest and run `bun --no-env-file install --lockfile-only` before the frozen install. Review the archive path **and** integrity digest in `bun.lock`. Editing just the path can leave Bun using a cached entry from the previous release. The review build below checks the installed entry against its independent digest. *Rehearsed 2026-12-28 with two successive private archives.*
 
 If the download fails, check repository access or use the approved local handoff. A checksum refusal preserves the existing archive. Obtain the approved bytes and keep the pin. If the helper refuses the destination, resolve the symlink or other unexpected entry before retrying. For rollback, stage the archive pinned by the rollback target before its frozen install. Use that checkout's helper if available, or its recorded archive handoff.
 

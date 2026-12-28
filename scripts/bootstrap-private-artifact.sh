@@ -3,10 +3,10 @@ set -eu
 umask 077
 
 root=$(CDPATH='' cd -P -- "$(dirname -- "$0")/.." && pwd -P)
-archive=mcp-openapi-2.2.0-rc.1.tgz
+archive=mcp-openapi-2.2.0-rc.2.tgz
 parent="$root/dist/private-artifacts"
 destination="$parent/$archive"
-sha256=7189ef4278eb0cfd12d44d4562d382170449cdd3e1a1fda127b8cf0848744e70
+sha256=90ccdbcb371e2bba7100db946adbd1ff6f8153d4642df1f75d719a6ad95bf40d
 
 fail() {
   printf '%s\n' "$1" >&2
@@ -41,7 +41,7 @@ if [ "$#" -eq 2 ]; then
   cat < "$2" > "$staged"
 else
   unset GH_DEBUG
-  GH_PROMPT_DISABLED=1 gh release download v2.2.0-rc.1 --repo rawr-ai/mcp-openapi \
+  GH_PROMPT_DISABLED=1 gh release download v2.2.0-rc.2 --repo rawr-ai/mcp-openapi \
     --pattern "$archive" --output "$staged" >/dev/null 2>&1 ||
     fail 'Download failed. Sign in to gh with read access to rawr-ai/mcp-openapi or use --from.'
 fi

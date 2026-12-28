@@ -149,7 +149,7 @@ try {
     root,
     cloneEnv
   );
-  const privateArchive = "dist/private-artifacts/mcp-openapi-2.2.0-rc.1.tgz";
+  const privateArchive = "dist/private-artifacts/mcp-openapi-2.2.0-rc.2.tgz";
   check("cloneHasNoPrivateArchive", !existsSync(join(clone, privateArchive)));
   must(
     [bun, "install", "--production", "--frozen-lockfile", "--ignore-scripts"],
@@ -206,8 +206,8 @@ try {
     "12cc12d7df1441b2926c4664a60376afa9fdaf2738ea90e91b7585d703d9c3cf",
     "440a54c91fd51ca1f60363c1d4015c476606baa32f3bb733b7760babc3227eac",
     "0d34d216281d75e8504563739757984e0100fffbf7e7719fe6035ddfd6b91fd4",
-    "7189ef4278eb0cfd12d44d4562d382170449cdd3e1a1fda127b8cf0848744e70",
-    "84d6a6a61c33f0ecf52eeaea4c8d4e1cb9f7423bf5c8999ce6c703e1e541c7cb",
+    "90ccdbcb371e2bba7100db946adbd1ff6f8153d4642df1f75d719a6ad95bf40d",
+    "fb62ff0dd1be0e83acdb87f23d3a4c5e2482655b2ae83f38919d4256612a8417",
   ];
   const privatePath = (path: string) =>
     path
