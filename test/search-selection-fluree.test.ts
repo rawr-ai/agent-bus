@@ -162,7 +162,7 @@ test("one grouped evaluation keeps every node of an entry, and hydration reads e
         limit,
       })
     ) as Promise<Array<Ranked>>;
-  // A new ledger's index can briefly find nothing.
+  // Body and subject can start matching at different times. Wait for both.
   const { head } = await runtime.runPromise(gateway.pin);
   let ranked: Array<Ranked> = [];
   const everyId = [...valid, ...damaged].map((m) => m.id).sort();
