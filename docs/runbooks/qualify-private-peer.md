@@ -92,7 +92,7 @@ Expected: all lanes check the same externally selected manifest and source ident
 
 ## Compare the direct and local tunnel paths
 
-Set `TUNNEL_CLIENT` to the absolute path of a trusted OpenAI tunnel client with `dev proxy` support. Pass the flag below to compare the direct and proxied paths. Omit it for the ordinary Events run. Both paths use the same disposable peer, synthetic issuer, two members and one unmapped caller. No hosted account or tunnel profile is needed.
+Set `TUNNEL_CLIENT` to the absolute path of the trusted full OpenAI `tunnel-client` executable. Check that `"$TUNNEL_CLIENT" dev proxy --help` lists `--print-json`. Pass the flag below to compare the direct and proxied paths. Omit it for the ordinary Events run. Both paths use the same disposable peer, synthetic issuer, two members and one unmapped caller. No hosted account or tunnel profile is needed.
 
 ```sh
 bun --no-env-file scripts/qualify-private-events.ts "$HOST_ARCHIVE" \
@@ -101,10 +101,10 @@ bun --no-env-file scripts/qualify-private-events.ts "$HOST_ARCHIVE" \
 
 Habitat’s `withOpenAiMcpProxy` from `@habitat-ai/sdk/testing/mcp` starts an isolated loopback proxy and verifies its endpoint. The Bus supervisor stops the child if the runner exits. Only the MCP requests use the proxy. The OAuth audience stays bound to the original peer.
 
-Keep the same `--expect`, `--commit` and `--tree` arguments as above when testing a production bundle. Expect the local proxy confirmation followed by a successful Events run. The check compares tool lists, verifies each member’s addresses and reads the same absent ID at one ledger position. It also checks empty history, the anonymous challenge and refusals for a wrong audience and an unmapped caller. After the proxy stops, the direct host must still respond. *Rehearsed 2026-12-27* on a [disposable ledger](../platforms/mcp-openapi.md#direct-host-and-http-admission). A [saved ChatGPT connection](deploy-hosted-peer.md) requires a separate check.
+Keep the same `--expect`, `--commit` and `--tree` arguments as above when testing a production bundle. Expect the local proxy confirmation followed by a successful Events run. The check compares tool lists, verifies each member’s addresses and reads the same absent ID at one ledger position. It also checks empty history, the anonymous challenge and refusals for a wrong audience and an unmapped caller. After the proxy stops, the direct host must still respond. *Rehearsed 2026-12-28* on a [disposable ledger](../platforms/mcp-openapi.md#direct-host-and-http-admission). A [saved ChatGPT connection](deploy-hosted-peer.md) requires a separate check.
 
 ## If it fails
 
-If proxy setup fails, run `"$TUNNEL_CLIENT" dev proxy --help` and check for `--print-json`. Rerun the same fixture without `--tunnel-client` to check the origin independently. A direct pass leaves the proxy path unverified.
+If the executable rejects `dev` or lacks `--print-json`, check whether `TUNNEL_CLIENT` points to [the standalone runtime](../platforms/mcp-openapi.md#direct-host-and-http-admission). Select the full client for the fixture. Leave the running tunnel and its profile unchanged. Rerun the same fixture without `--tunnel-client` to check the origin independently. A direct pass leaves the proxy path unverified.
 
 Check the pinned runtime and fixture output. A checksum mismatch refuses before host import; obtain the intended artifact rather than relaxing the check. Enabled Events with incompatible storage/key, missing or damaged watch authority, or unsupported native authorization must refuse rather than silently fall back to tools-only operation; omission of Events is the intentional disabled mode. Never delete watch state to recover from a refusal or capacity bound: preserve the evidence and use an explicitly scoped operator recovery. Identify any fixture process by its own supervisor before stopping it; never kill by a shared pattern or touch the installed Bus. For installed-service recovery, see [recover](recover.md).
