@@ -323,17 +323,17 @@ For a source installation, use the full installer when service provisioning must
 
 ## Read or change the Codex unload setting
 
-`thread_unload_delay_secs` in `~/.codex/config.toml` is how long a Codex app-server keeps a thread loaded after it is idle and nobody is subscribed. The owner set it to 300 on both machines (Codex's default is 1800). How it applies, and what it does and doesn't govern, is in [platforms: Codex](../platforms/codex.md#how-long-a-thread-stays-loaded); why waking doesn't depend on it is in [delivery's rules](../architecture/delivery.md#rules) and [limits](../architecture/delivery.md#for-codex-threads).
+Check [which writer loaded the thread](../platforms/codex.md#how-long-a-thread-stays-loaded) before changing a setting. A [cold Bus borrow](../architecture/delivery.md#for-codex-threads) requests its own delay. The Bus skips resume when it finds a thread already loaded. That thread keeps its existing delay until it reloads. A running turn or a retaining subscriber can keep the writer past either interval.
 
-1. Read it. This is the only step to run.
+1. Read the top-level setting in the home used by the writer.
 
    ```sh
    grep -n thread_unload_delay_secs ~/.codex/config.toml
    ```
 
-   Expect `thread_unload_delay_secs = 300`. *Checked read-only 2026-10-28.*
+   Both installations had `thread_unload_delay_secs = 300`. This is an operator choice. Check the [default for the running binary](../platforms/codex.md#how-long-a-thread-stays-loaded) if the key is absent or handback is slow. *Checked read-only 2026-12-28.*
 
-2. To change it, the owner edits that line: a top-level key (not in a profile), in whole seconds. It is the owner's setting, so it is described here and not run. Whether an edit applies without a daemon restart is read in code, not tested. *Unverified: not run.*
+2. If a change is needed, the owner edits the top-level key in whole seconds. Verify on a fresh load. A thread already loaded can retain its previous delay. *Rehearsed 2026-12-28 on directly started disposable app-servers. Unverified on an existing managed daemon.*
 
 ## Resume a Codex thread after confirmed clean exit
 

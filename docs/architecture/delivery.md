@@ -477,7 +477,7 @@ A loaded listing describes one daemon at one instant. A thread can change state 
 | **An unresponsive daemon** can accept connections while requests time out. A timed-out borrow backs off; a lost reply does not establish writer exit or request outcome ([recover](../runbooks/recover.md#the-codex-daemon-is-wedged)) | Known limit |
 | **A nudge run on a thread already loaded restarts its holder's idle clock,** so each message can prolong that holder's lock by up to its unload delay ([platforms: Codex](../platforms/codex.md#the-bundled-cli-and-private-app-servers)). A daemon restart or update during a borrow reloads the thread under the global delay, not the borrow's 5 s | Known limit |
 | **A borrow can land after a takeover, a rejoin or a leave.** Its result applies only to the run it was for, but it costs one turn in the old thread, whose `bus_read` is refused | Known limit |
-| **Whether an edit to the global `thread_unload_delay_secs` applies without restarting the daemon** ([platforms: Codex](../platforms/codex.md#how-long-a-thread-stays-loaded)). Waking doesn't depend on it | Read in code, not tested |
+| **A resident thread keeps its delay until it reloads.** The next load in a directly started app-server picks up a [file edit](../platforms/codex.md#how-long-a-thread-stays-loaded). | Reload without restarting the managed daemon remains unverified |
 | **Another machine's desktop running a nudge,** and a desktop subagent's add being refused like the daemon's | Unverified |
 
 ### When a Claude session isn't armed
