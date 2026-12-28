@@ -245,6 +245,7 @@
       "name": "@agent-bus/installation",
       "dependencies": {
         "@agent-bus/installation-files": "workspace:*",
+        "@agent-bus/native": "workspace:*",
         "@agent-bus/protocol": "workspace:*",
         "@agent-bus/store": "workspace:*",
         "@habitat-ai/sdk": "0.37.0",

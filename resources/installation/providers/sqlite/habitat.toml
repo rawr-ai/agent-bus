@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "provider-installation-sqlite"
+ownerProject = "provider-installation-sqlite"
+blueprint = "provider"
+blueprintVersion = 1
+
+[roots]
+project = "resources/installation/providers/sqlite"
+
+[selections]

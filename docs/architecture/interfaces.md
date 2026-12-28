@@ -11,12 +11,13 @@ The contract of every way into the bus: the MCP tools and their parameters, anno
 | MCP over Streamable HTTP | The tools below, at `http://127.0.0.1:<port>/mcp` on loopback, served by `serve` | Claude, Codex and Antigravity sessions |
 | Private hosted peer | A separate authenticated bridge forwards an allowlist of participation and lookup tools, excluding `bus_wake`, `bus_observe_wake` and `bus_check_wake_binding`, to loopback `serve` | Authorized interactive ChatGPT conversations; [connections](connections.md#private-hosted-peer) |
 | `agent-bus` CLI | `join`, `orient`, `publish` and `peers` from a shell, each an MCP client of the local `serve`; and `serve` itself | People, scripts and shell-only agents |
+| Local installation commands | Verify or attach a store, initialize an installation or [manage Rex links](#rex-commands) | Installation operator |
 | Plugin hook | `agent-bus claude-wake`, a CLI command that calls `bus_wake` and wakes a Claude session | Claude Code, through the agent-bus plugin |
 | Compact hook | `agent-bus compact-context --runtime`, with claude or codex, a synchronous ownership observation and guidance route | Native sessions through their plugin compact hook |
 | `GET /health` | Returns `ok`; no authentication. It reports only that `serve` answers, and stays `ok` while Fluree is down, so `agent-bus peers` is the end-to-end check ([operate](../runbooks/operate.md)) | The installer's waits, operators |
 | Optional local viewer | A separate loopback browser app and four fixed read-only RPC procedures; it does not add a browser route to `serve` | People observing public coordination; [viewer](viewer.md) and its [runbook](../runbooks/viewer.md) |
 
-`serve` is the only process that touches the store. The CLI and the hook reach it through the same tools as an agent. The server answers the MCP revisions listed in `apps/agent-bus/src/listener.ts` under the name `agent-bus`, and sends the `instructions` described under [Instructions and wake texts](#instructions-and-wake-texts). Its tool list never changes while it runs, and it offers no subscriptions.
+`serve` owns runtime access to mail on each machine. Participant commands and hooks use its tools. Installation commands perform separate, explicit binding checks. The server answers the MCP revisions listed in `apps/agent-bus/src/listener.ts` under the name `agent-bus`, and sends the `instructions` described under [Instructions and wake texts](#instructions-and-wake-texts). Its tool list never changes while it runs, and it offers no subscriptions.
 
 Both the native endpoint and the private hosted peer publish the authored `agent-bus` skill through MCP Skills. `skills/list` and `skills/get` name `skill://agent-bus/SKILL.md` and a manifest of all seven Markdown files with their byte sizes and SHA-256 digests. `resources/list`, `resources/read` and `resources/directory/read` expose the files and the `skill://agent-bus` and `skill://agent-bus/references` directories. Relative links keep their authored paths; clients resolve fragments within the retrieved document. The files are bundled from `plugin/skills/agent-bus/` when the server is built. A client with ordinary MCP resource support can list and read the files; Skills support is needed for the skill-specific methods and server loading flow. The same authored files can also be carried in an installed plugin, including the existing hosted workspace plugin ([deploy](../runbooks/deploy-hosted-guidance.md#update-the-existing-hosted-plugins-skill)). Publication does not establish that a particular client activates the skill. The transport and hosted-tool boundaries are in [connections](connections.md#rules).
 
@@ -562,9 +563,9 @@ The CLI adds messages of its own, each printed alone with exit status 1:
 `agent-bus` runs `apps/agent-bus/src/bin.ts` in a source installation, or its bundle in a release installation. The installer writes one managed `~/.local/bin/agent-bus` launcher; the hook calls it, and the `serve` LaunchAgent's arguments are that launcher and `serve`. Both bindings name an exact Bun with `--no-env-file`. A release additionally names `--config=<release>/app/bunfig.toml` and `<release>/app/cli.js`, preventing caller-directory Bun preloads while preserving the caller's cwd ([Bun](../platforms/bun.md#runtime-and-toml)). `agent-bus --help` and `--version` work. A refused or failed bus call, or a missing store, prints its message alone and sets exit status 1. The CLI finds `serve` at `http://127.0.0.1:<AGENT_BUS_PORT>/mcp` and opens a fresh MCP connection for each call, with the deadline `CALL_TIMEOUT_SECONDS` (`WAKE_CALL_TIMEOUT_SECONDS` for `claude-wake`'s `bus_wake` calls).
 
 After parsing, `join`, `orient`, `publish` and `peers` select the [participant process](../../apps/agent-bus/cli.ts). Its [command plugin](../../plugins/cli/topics/bus/src/index.ts) handles presentation. The [participant service](../../services/participant/src/client.ts) resolves the runtime and session and calls the [loopback provider](../../resources/upstream/providers/loopback/index.ts). Only the resident writer owns the ledger. Cancellation reaches the outstanding call and the CLI waits for application shutdown. The [native hooks](../../apps/agent-bus/src/hooks.ts) use only the provider’s [wake and ownership operations](../../resources/upstream/providers/loopback/hooks.ts). The app reads stdin and controls retry, cancellation and output. Installation and server commands leave the loopback transport unloaded.
-The three installation commands select the [installation topic](../../plugins/cli/topics/installation/src/index.ts) and [service](../../services/installation/src/client.ts). The [binding policy](../../services/installation/src/service/modules/binding/model/policy/admission.ts) decides whether installation evidence permits verification, attachment or first use. The [files provider](../../resources/installation/providers/files/index.ts) reads private records and publishes them exclusively. The [history provider](../../resources/store/providers/fluree/installation.ts) supplies only the ledger identity, pinned head, ownership era and source commits for verification. It exposes existence and creation only to the first-use process. The app retains credentials and rechecks the selected configuration. Initialization and attachment are silent on success. Verification prints one capability line to stdout. The installer checks that line exactly.
+The installation commands select the [installation topic](../../plugins/cli/topics/installation/src/index.ts) and [service](../../services/installation/src/client.ts). The [binding policy](../../services/installation/src/service/modules/binding/model/policy/admission.ts) decides whether installation evidence permits verification, attachment or first use. The [files provider](../../resources/installation/providers/files/index.ts) reads private records and publishes them exclusively. The [history provider](../../resources/store/providers/fluree/installation.ts) supplies only the ledger identity, pinned head, ownership era and source commits for verification. It exposes existence and creation only to the first-use process. The app retains credentials and rechecks the selected configuration. Initialization and attachment are silent on success. Verification prints one capability line to stdout. The installer checks that line exactly.
 
-The [serve launcher](../../apps/agent-bus/src/serve.ts) reads a saved binding first. Only a missing binding selects an installation process with first-use authority. This internal operation has no public command. The launcher awaits the end of that process, rereads the binding and compares it with the intended installation, target and admitted genesis. The ordinary writer opens only an existing ledger and runs the same [history checks](../../services/installation/src/service/modules/binding/model/policy/history.ts) on that connection before opening the listener.
+The [serve launcher](../../apps/agent-bus/src/serve.ts) reads a saved binding first. Only a missing binding selects an installation process with first-use authority. This internal operation has no public command. The launcher awaits the end of that process, rereads the binding and compares it with the intended installation, target and admitted genesis. The ordinary writer opens only an existing ledger and runs the same [history checks](../../services/installation/src/service/model/policy/history.ts) on that connection before opening the listener.
 
 For source, the installer accepts `--bun /absolute/path`, checks it against both exact source pins, and resolves it once. `--runtime-only --bun /absolute/path` changes only the launcher and `serve`; `--remote` cannot be combined with it. For a release, `--release /absolute/releases/<id> --expect <manifest-sha256>` checks the installed Bun against the anchored manifest’s SHA-256 and version. Select the executable with `--bun /absolute/path` or put it first on `PATH`. The launcher records its resolved path. Release mode excludes `--remote` and `--runtime-only`. It requires this installation's existing valid `installation-id` and creates none. Both narrow modes preserve an existing owned `serve` plist byte for byte, check its state directory and port, and restart only `serve`. The installer adopts its old source symlink or a recognized unmodified source/release launcher, but refuses foreign files and symlinks. Writes are atomic per file, not across surfaces. Full source installation is in [install](../runbooks/install.md); controlled activation and rollback are in [deploy](../runbooks/deploy.md).
 
@@ -625,6 +626,7 @@ Enabled Events also requires its independently initialized watch-map sibling, ow
 
 | Subcommand | Purpose | Calls |
 | --- | --- | --- |
+| `rex enroll`, `rex link`, `rex inspect`, `rex retire` | [Manage an existing Rex session's local topic link](#rex-commands) | Installation service only |
 | `serve` | Run this machine's bus: MCP at `/mcp` and native delivery to this installation's Codex and Claude peers. One per machine | none: it is the server |
 | `verify-serve-binding` | Verify the configured existing ledger against the local binding without serving or writing. Exact success prints `serve-binding-v1`. A previously completed native bootstrap can establish only its verified era-1 incarnation | the configured existing ledger; none in the explicitly allowed first-create reservation check |
 | `initialize-installation` | Create this installation's native delivery identity once without printing or replacing it. With both explicit target flags, only a genuinely new identity receives a one-shot, target-bound bootstrap grant; incomplete or established state refuses rather than receiving a new identity | none: it writes local state only |
@@ -641,6 +643,10 @@ Enabled Events also requires its independently initialized watch-map sibling, ow
 
 | Subcommand | Flag | Required | Default | Meaning |
 | --- | --- | --- | --- | --- |
+| `rex enroll` | `--socket` | yes | none | Absolute path of a running Rex server's private Unix socket |
+| `rex link` | `--topic`, `--session`, `--operation` | all | none | Topic name, exact Rex session ID and a new link UUID |
+| `rex inspect` | `--topic`, `--session`, `--operation` | exactly one | none | Current pair by endpoint, or a current or retired pair by operation |
+| `rex retire` | `--operation` | yes | none | The link UUID to release |
 | `serve` | `--codex` | no | The pinned Codex CLI from the Bus release or source installation | The Codex CLI whose app-server queues nudges. An explicit path overrides the pin |
 | `initialize-installation` | `--fluree-url`, `--fluree-ledger` | together, for new-ledger bootstrap | none | The exact intended provider origin and ledger for a new identity's one-shot grant; neither changes an existing identity |
 | `verify-serve-binding` | `--allow-first-create` | no | false | For local full installation only: recognize an unspent targeted reservation, printing `first-create-reservation-v1` without checking the provider or granting creation |
@@ -679,6 +685,21 @@ Enabled Events also requires its independently initialized watch-map sibling, ow
 
 The CLI previously dropped blank comma-separated topic items silently. With the current server, `--topics "a,,b"` and `--topics "a,b,"` now refuse the join; change them to `--topics "a,b"`. Whitespace-only `--topics " "` now refuses rather than clearing subscriptions. The explicit `--topics ""` still clears them. Against an older server the CLI trims items but sends blanks and leading `#` literally: blank items can be stored, and `#reviews` will not receive `#reviews` mail. Until that server is upgraded, use nonblank bare names such as `reviews,ops`.
 
+#### Rex commands
+
+Use the [operator procedure](../runbooks/rex.md) to enroll, link, inspect or retire. These commands bypass the participant session defaults. `--session` must contain the exact lowercase `session:<uuid>` from Rex. `--operation` accepts a lowercase UUIDv4 or UUIDv7. `--topic` uses [topic spelling](messaging.md#addressing-and-replies) and rejects controls and unpaired surrogates.
+
+Success prints one JSON object. A refusal prints a diagnostic on stderr and exits with status 1. An error provides no evidence of absence. A missing answer after a write calls for [recovery by the original ID](../runbooks/rex.md#if-it-fails).
+
+| Field | Meaning |
+| --- | --- |
+| `state` | `enrolled` for successful initial setup, `current` for a saved claim, `retired` for a released operation or `absent` for an unmatched inspection |
+| `topic`, `session`, `operation` | Canonical topic, exact Rex ID and link UUID, present on current and retired pairs |
+| `history` | `verified` on enrollment and a newly committed link. `recorded-only` on inspection, retirement or replay, which check local installation evidence |
+| `availability` | On a current pair, `observed` means the selected session and original server instance matched during this call. `unverified` covers an inconclusive check or a replay without a new observation |
+
+The [Installation module](../../services/installation/src/service/modules/rex/module.ts) receives its private store from service middleware. The installation profile selects the [SQLite provider](../../resources/installation/providers/sqlite/index.ts) and [Rex observer](../../resources/native/providers/rex/index.ts) lazily. No command exposes socket, executable, host, instance or terminal contents in its result.
+
 #### Session and runtime defaults
 
 The CLI presents the session id of the runtime in question and never another runtime's (messaging rule 6, [messaging](messaging.md#rules)).
@@ -716,6 +737,7 @@ Files in the state directory that the code reads:
 | File | Read by | Meaning |
 | --- | --- | --- |
 | `config.json` | `serve` | `{ "fluree": { "url": "...", "ledger": "..." } }`. `serve` refuses to start without the `fluree` entry. The installer writes `http://127.0.0.1:8095` and `agent-bus:main` only if the file is absent. The optional top-level `flureeRequestSummaryStart` selects [one request report](#fluree-request-reports) with a numeric start or an object specifying the version and start. See [Count Fluree requests](../runbooks/operate.md#count-fluree-requests-for-one-window) |
+| `rex/links.sqlite` | `rex` commands | Optional private enrollment and local operation records. See [where state lives](topology.md#where-state-lives) |
 | `installation-id` | `serve`, `initialize-installation` | Local native delivery identity. `serve` refuses missing or invalid state; it never creates or replaces it. See [deployment](../runbooks/deploy-transitions.md#switch-to-stable-native-delivery) and [recovery](../runbooks/recover.md#the-installation-identity-is-missing-or-invalid) |
 | `.mailbox-bootstrap-*-v1` | initialization, admission without an existing serving binding, explicit attachment | Private one-time setup and spend records. A spent or incomplete attempt with no binding requires [recovery](../runbooks/recover.md), not another create or attachment |
 | `wake-evidence/key` | paired writers | A dedicated shared key of 32 random bytes in lowercase hex. Owner-only regular file under a private directory |
@@ -850,6 +872,8 @@ Why addresses have owners, why `session` is an argument and optional in the sche
 
 ## Rests on
 
+- [Rex session selection and restart](../platforms/rex.md) underpin the optional installation commands.
+
 - [Codex: approvals for MCP tools](../platforms/codex.md#approvals-for-mcp-tools): the rule that makes the annotations decide whether a call is asked for approval, and the modes that change it.
 - [Codex: thread ids and `CODEX_THREAD_ID`](../platforms/codex.md#thread-ids-and-codex_thread_id): the thread id a thread's shell exposes as `CODEX_THREAD_ID`, which `session` carries.
 - [Claude Code: session ids](../platforms/claude-code.md#session-ids): `CLAUDE_CODE_SESSION_ID`, which a `/clear` or fork changes; [hooks](../platforms/claude-code.md#hooks): the hook input's `session_id` equals it.
@@ -857,6 +881,8 @@ Why addresses have owners, why `session` is an argument and optional in the sche
 - [Bun: runtime and TOML](../platforms/bun.md#runtime-and-toml): exact-runtime selection and caller-directory configuration.
 
 ## History
+
+- [Private Rex links](../frames/rex-links.md) records the initial selection and recovery evidence.
 
 - [Habitat installation](../frames/habitat-installation.md) records operator selection and the first-use handoff.
 - [Habitat writer](../frames/habitat-writer.md) records installation checks, the shared listener and shutdown behavior.

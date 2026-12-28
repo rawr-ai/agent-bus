@@ -324,6 +324,7 @@ test("hooks, help, parsing failures and helper lookup need neither command host 
     });
   for (const args of [
     ["--help"],
+    ["rex", "link", "--help"],
     ["codex-path"],
     ["claude-wake"],
     ["compact-context", "--runtime", "codex"],
@@ -356,6 +357,11 @@ test("the relocated bundle verifies its binding and does not offer the retired c
   const help = await run("bundle", ["--help"]);
   expect(help.code).toBe(0);
   expect(help.stdout).toMatch(/^\s+verify-serve-binding\b/m);
+  const rex = await run("bundle", ["rex", "inspect", "--topic", "Review"]);
+  expect(rex.code).toBe(1);
+  expect(rex.stdout).toBe("");
+  expect(rex.stderr).toContain("No Rex enrollment");
+  expect(existsSync(join(servers.bundle!.dir, "rex"))).toBe(false);
   expect(help.stdout).not.toMatch(
     /^\s+(cursors|mailbox-source|mailbox-import|mailbox-transition|serve-admission-capability)\b/m
   );

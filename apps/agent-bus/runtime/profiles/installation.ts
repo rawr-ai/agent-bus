@@ -1,4 +1,6 @@
 import { filesProvider } from "@agent-bus/installation-files/providers/files";
+import { databaseProvider } from "@agent-bus/installation-files/providers/sqlite";
+import { rexProvider } from "@agent-bus/native/providers/rex";
 import { historyProvider } from "@agent-bus/store/providers/fluree";
 import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
 import { Effect, FileSystem } from "effect";
@@ -18,6 +20,8 @@ export const installationProfile = (
     harnesses: [harness],
     providers: [
       providerSelection({ provider: filesProvider(busDir, fs) }),
+      providerSelection({ provider: databaseProvider(busDir) }),
+      providerSelection({ provider: rexProvider() }),
       providerSelection({
         provider: historyProvider(
           fluree,

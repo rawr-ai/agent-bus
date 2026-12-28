@@ -13,7 +13,7 @@ import {
   noServingBinding,
   verifyServeHistory,
   verifyServingLedger,
-} from "./history";
+} from "../../../../model/policy";
 export const attachExistingLedger = (
   files: InstallationFiles,
   history: InstallationHistory,

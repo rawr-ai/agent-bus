@@ -165,6 +165,7 @@ required = [
   "release-status.test.ts",
   "release-verify.test.ts",
   "release-viewer.test.ts",
+  "rex-links.test.ts",
   "search-selection-fluree.test.ts",
   "search-selection.test.ts",
   "serve-binding-fixture.ts",

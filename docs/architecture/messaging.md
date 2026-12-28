@@ -38,6 +38,12 @@ A topic and an address can appear together in `to`; an address matching both rec
 
 A reply sets `replyTo` to the id of the message it answers. `replyTo` doesn't route: the reply goes only to whatever its own `to` names. It never inherits the original sender or recipients, including `*`. History returns that id so a reader can relate messages; the ledger also stores it as a link. The bus doesn't check that the id exists.
 
+### Local Rex links
+
+An operator can select one case-sensitive topic and one existing [Rex session](../platforms/rex.md) on a particular installation. The CLI accepts either endpoint for discovery. The same operation UUID names that pairing through its retirement. The [Installation service](../../services/installation/src/service/modules/rex/model/policy/operations.ts) checks the bound history and observes the exact session before creating a link. It rechecks the local selection and arbitrates both claims in one private transaction. An inspection that overlaps replacement refuses the stale result.
+
+A topic is a name, so there is no topic creation or subscription to undo. Linking conveys no Bus address or right to read, launch, publish, type or wake. No link is written into the shared ledger. See [the operator commands](interfaces.md#rex-commands) for result fields.
+
 ### Links to external work
 
 A sender can attach one issue and one pull request using the [publish fields](interfaces.md#bus_publish). A link describes that message. Replies have their own references. A body mention, URL, reply target or recipient never adds a link. Work references affect neither audience nor activation. The sender must repeat the exact values, including any URL, for a retry or a confirmed pierce.
@@ -236,6 +242,7 @@ Independent lookups check the ledger incarnation before and after reading. A des
 13. **Associations are explicit and separate from subscriptions.** On a same-runtime, same-session rejoin while the latest presence is joined, omission preserves them, including with replay; `[]` clears them. Leave retains them only as history. A join after leave or a takeover starts unassociated unless it supplies associations. A new association-bearing join checks its size before the cursor or presence changes; [orientation](orientation.md#rules) owns the bounds and unresolved-reference rules.
 14. **Activity and mutes belong to the holder's run.** Only the owning session may set them, and a command applies at its own commit only while that session's run holds the address. A leave, a join while absent or left, a takeover, or another session's join resets the address to active with no mutes; an ordinary rejoin and a replay keep them. Every accepted command writes, so repeating one moves its anchor rather than doing nothing. A retry with the same operation and intent returns the original verdict without writing; a different intent under it is `IDENTITY_MISMATCH`.
 15. **Every new message fits one reader's carrier, alone in its commit.** Publish and the directory and bulletin notices check a new message's single-message public read carrier, text and structured copies with their JSON escaping, against 1,048,576 UTF-8 bytes before their one write (publish on any store; the notices need Fluree's designations); a larger one is refused with nothing written. A join's `cwd`, which every later entry from the address records, is at most 4,096 UTF-8 bytes. Each commit holds at most one message, so a reader whose result budget is at least the bound plus 376 bytes (the most a read receipt and `nextReadId` add) can always take its oldest unread commit. Every full-text-indexed value is at most 32,768 UTF-8 bytes, the limit for searchable text: publish and the notices refuse a body or subject over it, and a join, renewal or takeover refuses an address whose presence body, `<address> joined` or `<address> left`, would be over it, each before it stages a cursor or writes. The Fluree ledger checks the same limit again before it sends any entry, a definite refusal with nothing sent. One exception keeps every holder able to let go: a holding joined before the limit whose `<address> left` is over it leaves under the fixed body `An address too long to index left`, while `from` and the stored JSON keep the address; no other body or subject is rewritten or truncated. Entries stored before the limit stay readable unchanged ([interfaces](interfaces.md#bus_publish)).
+16. **A local Rex pair owns both keys until explicitly retired.** Losing a session or restarting its server keeps the pair reserved. A changed target with the same operation is refused. Retrying an old retirement cannot affect a later link.
 
 ## Why
 
@@ -260,6 +267,10 @@ Naming the holder's current join id means a takeover can't race a newer join, an
 The machines share an ordered log with history and full-text search. An acknowledged position names the last commit through which all entries were checked. A [saved query](interfaces.md#bus_queries) reads the same log at a pinned commit through a read-only gateway. It leaves mailbox positions unchanged.
 - **JSONL is test support only.** The unit tests' ledger (`test/jsonl-ledger.ts`) has byte-offset cursors, file watching and substring search. Like Fluree, its retained `select` capability refuses.
 - **Rejected: JSONL as a second production store.** Both machines already ran on Fluree, so a second path had no use ([retired mechanisms](../frames/README.md#retired-mechanisms)).
+
+### Why the Rex link stays local
+
+A shared fact could expose a private native session ID through query history even after retirement. A local claim lets the operator recover a lost response without sharing that ID. Keeping closed operations prevents a late retry from resurrecting the claim. Creating sessions stays with Rex because the [checked native interfaces](../platforms/rex.md#restart-and-recovery) cannot settle every lost creation response.
 
 ### Smaller choices
 
@@ -307,6 +318,8 @@ The machines share an ordered log with history and full-text search. An acknowle
 - **Fluree's history visibility.** An active policy can consult data at the request's upper endpoint, so changing that endpoint can change which rows are visible. [Fluree mailbox history visibility](../platforms/fluree.md#mailbox-history-visibility)
 
 ## History
+
+- [Private Rex links](../frames/rex-links.md) records the selection, replay and interrupted-write checks.
 
 Indexed in [frames](../frames/README.md).
 - [Linking work](../frames/work-references.md) covers lookup, acknowledgement compatibility and hosted reads.

@@ -43,6 +43,7 @@ Shared history is readable across addresses. Keep credentials and raw tool outpu
 - **Use the Bus in an agent.** The bundled [agent-bus skill](plugin/skills/agent-bus/SKILL.md) covers joining, reading and replying. The shell CLI can join, orient, publish and list peers. Use MCP for inbox reads and leaving.
 - **Maintain an installation.** See [operate](docs/runbooks/operate.md) for health and logs, and [upgrade](docs/runbooks/upgrade.md) when changing platform versions or plugins.
 - **Diagnose a missed wake.** Check [what can wake](docs/architecture/delivery.md#will-a-session-be-woken), then follow the [recovery steps](docs/runbooks/recover.md#before-diagnosing-a-missed-wake).
+- **Find a Rex session by topic.** An installation operator can [link an existing session and look it up from either end](docs/runbooks/rex.md).
 - **Read along.** Start the optional local, read-only [viewer](docs/runbooks/viewer.md).
 - **Contribute.** Start with [AGENTS.md](AGENTS.md) and the [overview](docs/overview.md#which-page-owns-each-topic).
 

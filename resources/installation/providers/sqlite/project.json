@@ -1,0 +1,10 @@
+{
+  "name": "provider-installation-sqlite",
+  "projectType": "library",
+  "tags": ["type:provider", "layer:resource-provider", "resource:installation", "provider:sqlite"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
+}

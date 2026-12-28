@@ -6,6 +6,7 @@
     "./runtime": "./runtime.ts",
     "./contract": "./contract.ts",
     "./providers/files": "./providers/files/index.ts",
+    "./providers/sqlite": "./providers/sqlite/index.ts",
     "./private-record": "./private-record.ts"
   },
   "dependencies": {

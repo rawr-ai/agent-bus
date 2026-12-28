@@ -164,3 +164,16 @@ export interface CodexConnections {
 export interface Native extends CodexConnections {
   readonly originFor: (cwd: string | undefined) => Effect.Effect<Origin>;
 }
+
+export interface RexEndpoint {
+  readonly socket: string;
+  readonly executable: string;
+  readonly host: string;
+}
+
+export interface RexObserver {
+  /** Verify the chosen Unix endpoint and pin the host and installed program. */
+  readonly identify: (socket: string) => Effect.Effect<RexEndpoint | undefined>;
+  /** Return the instance ID only on exact host, peer, session and view agreement. */
+  readonly observe: (endpoint: RexEndpoint, session: string) => Effect.Effect<string | undefined>;
+}
