@@ -45,7 +45,32 @@ export interface Ownership {
     expected?: string
   ) => IO<boolean>;
 }
-const Rows = Schema.Array(Schema.Tuple([Schema.String, Schema.Int, Schema.Boolean, Schema.String]));
+const literal = [
+  Schema.String,
+  Schema.Int,
+  Schema.Literal(true),
+  Schema.Literals(["xsd:string", "http://www.w3.org/2001/XMLSchema#string"]),
+] as const;
+const Rows = Schema.Array(Schema.Tuple(literal));
+const EdgeRows = Schema.Array(Schema.Tuple([Schema.Int, ...literal]));
+const columns = ["?value", "?t", "?literal", "?datatype"];
+const pattern = (subject: string, property: string) => ({
+  "@id": subject,
+  [property]: { "@value": "?value", "@t": "?t" },
+});
+const metadata = [
+  ["bind", "?literal", "(isLiteral ?value)"],
+  ["bind", "?datatype", "(datatype ?value)"],
+];
+const branch = (subject: string, property: string, part: number) => [
+  pattern(subject, property),
+  // Ask the indexed scan for the assertion time before UNION. Pass missing times
+  // through to the decoder so a competing value cannot disappear from the proof.
+  ["filter", "(>= (coalesce (t ?value) 0) 0)"],
+  ["bind", "?part", String(part)],
+  ...metadata,
+];
+
 export const makeOwnership = (
   at: (head: number, query: Query) => IO<unknown>,
   history: (from: number, through: number, query: Query) => IO<unknown>,
@@ -54,24 +79,12 @@ export const makeOwnership = (
   const term = (subject: string, property: string, cut: Pin) =>
     Effect.gen(function* () {
       const rows = yield* at(cut.head, {
-        select: ["?value", "?t", "?literal", "?datatype"],
-        where: [
-          { "@id": subject, [property]: { "@value": "?value", "@t": "?t" } },
-          ["bind", "?literal", "(isLiteral ?value)"],
-          ["bind", "?datatype", "(datatype ?value)"],
-        ],
+        select: columns,
+        where: [pattern(subject, property), ...metadata],
         limit: 2,
       }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Rows)), Effect.mapError(invalid));
       const row = rows[0];
-      if (
-        rows.length !== 1 ||
-        !row ||
-        !row[2] ||
-        (row[3] !== "xsd:string" && row[3] !== "http://www.w3.org/2001/XMLSchema#string") ||
-        row[1] < 1 ||
-        row[1] > cut.head
-      )
-        return yield* invalid();
+      if (rows.length !== 1 || !row || row[1] < 1 || row[1] > cut.head) return yield* invalid();
       return { value: row[0], t: row[1] };
     });
   let proved: { readonly era: number; readonly through: number } | undefined;
@@ -99,18 +112,42 @@ export const makeOwnership = (
       if (
         prior
           ? rows.length !== 0
-          : rows.length !== 1 ||
-            !row ||
-            row[0] !== "successor-1" ||
-            row[1] !== current.t ||
-            row[2] !== true ||
-            (row[3] !== "xsd:string" && row[3] !== "http://www.w3.org/2001/XMLSchema#string")
+          : rows.length !== 1 || !row || row[0] !== "successor-1" || row[1] !== current.t
       )
         return yield* invalid();
       // Concurrent calls may finish in reverse pin order.
       if (!proved || proved.through < cut.head) proved = { era: current.t, through: cut.head };
       return current.t;
     });
+  // Preparation knows both subjects from the validated transition. Read them in
+  // one snapshot. A third row or two rows from one side disprove the pair.
+  const checkEdge = (address: string, last: Transition, cut: Pin) =>
+    Effect.gen(function* () {
+      const previous = slot(address, last.previous);
+      const rows = yield* at(cut.head, {
+        select: ["?part", ...columns],
+        where: [
+          [
+            "union",
+            branch(messageIri(last.id), "bus:presencePredecessor", 1),
+            branch(previous, "bus:presenceSuccessor", 2),
+          ],
+        ],
+        limit: 3,
+      }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(EdgeRows)), Effect.mapError(invalid));
+      const link = rows.find(([part]) => part === 1);
+      const edge = rows.find(([part]) => part === 2);
+      if (
+        rows.length !== 2 ||
+        last.t > cut.head ||
+        link?.[1] !== previous ||
+        link[2] !== last.t ||
+        edge?.[1] !== hash(JSON.stringify(last.id)) ||
+        edge[2] !== last.t
+      )
+        return yield* invalid();
+    });
+  // Confirmation may have to discover the successor subject from the stored link.
   const matchesEdge: Ownership["proves"] = (address, id, t, cut, expected) =>
     Effect.gen(function* () {
       const link = yield* term(messageIri(id), "bus:presencePredecessor", cut);
@@ -136,13 +173,7 @@ export const makeOwnership = (
         const era = yield* eraAt(basis);
         const last = yield* transition(address, basis);
         if (last?.t === era) return yield* invalid();
-        if (
-          last &&
-          last.t > era &&
-          !(yield* matchesEdge(address, last.id, last.t, basis, slot(address, last.previous)))
-        ) {
-          return yield* invalid();
-        }
+        if (last && last.t > era) yield* checkEdge(address, last, basis);
         return slot(address, last?.id ?? null);
       }),
   };

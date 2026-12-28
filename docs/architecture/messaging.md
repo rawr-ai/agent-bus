@@ -176,6 +176,8 @@ The Bus service constructs one ownership proof cache per admitted ledger. The sa
 
 The ownership marker records when the successor rule began. The writer checks the active marker at each decision and checks its history through that commit. A competing marker invalidates the decision even if it was retracted before the read. The writer remembers how far it checked, so it needs one append-only history with [complete, stable visibility of marker changes](../platforms/fluree.md#mailbox-history-visibility) for its lifetime. This requirement applies even when optional read optimizations are off. [Recovery](../runbooks/recover-provider-copy.md#before-you-start) starts a new writer and verifies the retained commit.
 
+For a transition after the marker, preparation knows both ends of the link. It reads the presence’s predecessor and the slot’s successor in one [pinned query](../platforms/fluree.md#historical-lookups). Each side must have exactly one string literal with the expected value and the transition’s assertion time. Two values on one side cannot make up for a missing value on the other. When confirming a write, the reader can still follow the stored predecessor to discover which slot to check.
+
 ### How an entry is stored
 
 The [message schema](../../packages/protocol/src/messages.ts) defines these entry fields.

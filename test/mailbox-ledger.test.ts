@@ -893,7 +893,7 @@ describe("mailbox Fluree boundaries", () => {
     }
   });
 
-  test("a damaged successor cannot settle the original join or authorize a new send", async () => {
+  test("both ownership links must still prove the original transition at the decision cut", async () => {
     const config = await freshLedger("damaged-successor");
     const store = await handle(layerFluree(config).pipe(Layer.provide(platform)) as LedgerLayer);
     const entry = presence();
@@ -914,17 +914,33 @@ describe("mailbox Fluree boundaries", () => {
     });
     if (!response.ok) throw new Error("successor lookup failed");
     const [link] = Schema.decodeUnknownSync(Schema.Tuple([Schema.String]))(await response.json());
-    await insertRaw(config, {
-      "@context": ctx,
-      "@id": link,
-      "bus:presenceSuccessor": "another transition",
-    });
+    const extra = { "@id": link, "bus:presenceSuccessor": "another transition" };
+    const send = () => new Message({ ...message(), from: address });
+    await insertRaw(config, { "@context": ctx, ...extra });
     const damaged = await store.cut();
     expect((await store.start(entry, start, initial)).status).toBe("UNKNOWN");
-    await expect(
-      store.admit(new Message({ ...message(), from: address }), damaged)
-    ).rejects.toThrow();
+    await expect(store.admit(send(), damaged)).rejects.toThrow("ownership fence");
     expect(await store.cut()).toEqual(damaged);
+
+    await retractRaw(config, ctx, extra);
+    const repaired = await store.cut();
+    await expect(store.admit(send(), damaged)).rejects.toThrow("ownership fence");
+    expect(await store.cut()).toEqual(repaired);
+    expect((await store.admit(send(), repaired)).status).toBe("ADMITTED");
+
+    // Two successors and no predecessor still return two rows. Restoring the
+    // original text later cannot restore the predecessor's assertion time.
+    const prior = { "@id": messageIri(entry.id), "bus:presencePredecessor": link };
+    await insertRaw(config, { "@context": ctx, ...extra });
+    await retractRaw(config, ctx, prior);
+    const missing = await store.cut();
+    await expect(store.admit(send(), missing)).rejects.toThrow("ownership fence");
+    expect(await store.cut()).toEqual(missing);
+    await retractRaw(config, ctx, extra);
+    await insertRaw(config, { "@context": ctx, ...prior });
+    const reasserted = await store.cut();
+    await expect(store.admit(send(), reasserted)).rejects.toThrow("ownership fence");
+    expect(await store.cut()).toEqual(reasserted);
   });
 
   test("the existing store proves a pinned native commit, not a matching height or genesis name", async () => {
