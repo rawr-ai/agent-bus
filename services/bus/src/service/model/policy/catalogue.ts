@@ -2222,6 +2222,6 @@ export const listing = (pin: Pin) => ({
     maxRows: MAX_SPARQL_ROWS,
     maxQueryLength: MAX_QUERY_LENGTH,
     predicates: READABLE_PREDICATES,
-    note: "One SPARQL SELECT over the bus ledger at t: no FROM, GRAPH or SERVICE, and only the listed predicates, each named (no variable predicates or negated property sets). Entries are bus:Message and bus:Presence nodes; bus:json is not readable here, so use bus_run_query for decoded entries and damage counts. A predicate's commit is readable with RDF-star, e.g. << ?m bus:id ?id >> f:t ?t.",
+    note: "One SPARQL SELECT over the bus ledger at t. No FROM, GRAPH or SERVICE. Name each predicate from the list. Paths allow only ^, /, | and + at every level. Entries are bus:Message and bus:Presence nodes. The stored bus:json is not readable here. Use bus_run_query for decoded entries and damage counts. Read a predicate's commit with RDF-star, e.g. << ?m bus:id ?id >> f:t ?t.",
   },
 });

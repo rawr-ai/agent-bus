@@ -720,6 +720,11 @@ describe("official client over the stateful protocol", () => {
     const { refused } = await connect();
     await refused(
       "bus_query",
+      { query: "SELECT ?id WHERE { ?m bus:id ?id . ?m bus:replyTo? <urn:example> }" },
+      /^Each path step must follow a listed predicate/
+    );
+    await refused(
+      "bus_query",
       { query: "SELECT ?j WHERE { ?m bus:json ?j }" },
       /bus:json is not readable/
     );

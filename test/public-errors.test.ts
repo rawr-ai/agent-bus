@@ -147,7 +147,26 @@ test("bus_query refuses forbidden and malformed queries before reading head or q
     const result = await client.callTool({ name: "bus_query", arguments: { query } });
     expect(result).toMatchObject({ isError: true });
   }
+  const lookup = (path: string) => ({
+    query: `SELECT ?id WHERE { ?m bus:id ?id OPTIONAL { ?m ${path} <urn:example> } }`,
+  });
+  for (const suffix of ["*", "?"]) {
+    for (const path of [`bus:replyTo${suffix}`, `(bus:to|^bus:from/bus:replyTo${suffix})+`]) {
+      await refused(
+        "bus_query",
+        lookup(path),
+        "Each path step must follow a listed predicate. Use only ^, /, | and + as path operators."
+      );
+    }
+  }
   expect(storeRequests.length).toBe(before);
+  // The supported form reaches the same upstream, which is configured to fail.
+  await refused(
+    "bus_query",
+    lookup("(bus:to|^bus:from/bus:replyTo)+"),
+    "Fluree request failed (HTTP 500)."
+  );
+  expect(storeRequests.length).toBeGreaterThan(before);
 });
 
 test("transport failures do not echo request paths or raw transport errors", async () => {

@@ -2111,7 +2111,7 @@ describe("raw SPARQL", () => {
       ["PREFIX x: <https://rawr.ai/ns/agent-bus#> SELECT ?j WHERE { ?m x:json ?j }", json],
       ["BASE <https://rawr.ai/ns/agent-bus> SELECT ?j WHERE { ?m <#json> ?j }", json],
       ["BASE <https://rawr.ai/ns/> SELECT ?j WHERE { ?m <agent-bus#json> ?j }", json],
-      ["SELECT ?j WHERE { ?m bus:replyTo*/bus:json ?j }", json],
+      ["SELECT ?j WHERE { ?m bus:replyTo+/bus:json ?j }", json],
       ["SELECT ?j WHERE { ?j ^bus:json ?m }", json],
       ["SELECT ?j WHERE { ?m bus:id|bus:json ?j }", json],
       ["SELECT ?j WHERE { ?m !bus:id ?j }", negated],

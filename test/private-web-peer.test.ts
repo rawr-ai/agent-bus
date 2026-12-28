@@ -524,6 +524,10 @@ test("real Bus peer ownership, complete mail and reconnect", async () => {
         replyTo: sent?.id,
       },
     ]);
+    const original = await ok("bus_query", {
+      query: `SELECT ?id WHERE { ?reply bus:id "${reply?.id}" . ?reply bus:replyTo+/bus:id ?id }`,
+    });
+    expect(original?.rows).toEqual([{ "?id": sent?.id }]);
     const page = await ok("bus_run_query", { name: "messages", args: { ids: [reply?.id] } });
     expect(page).toMatchObject({
       rows: [
