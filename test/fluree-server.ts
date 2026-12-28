@@ -134,18 +134,26 @@ export const ledgerOn = (server: FlureeServer, name = "bus-test") => {
 /** A config for a new, empty ledger on the shared server. */
 export const freshLedger = async (name = "bus-test") => ledgerOn(await shared(), name);
 
-/** Inserts a raw JSON-LD node, bypassing the bus: for damaged entries in tests. */
-export const insertRaw = async (config: FlureeConfig & { token: string }, node: unknown) => {
+/** Bypass the writer to exercise damaged history on a disposable ledger. */
+type WritableLedger = FlureeConfig & { token: string };
+const writeRaw = async (config: WritableLedger, action: "insert" | "update", body: unknown) => {
   const response = await fetch(
-    `${config.url}/v1/fluree/insert?ledger=${encodeURIComponent(config.ledger)}`,
+    `${config.url}/v1/fluree/${action}?ledger=${encodeURIComponent(config.ledger)}`,
     {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${config.token}` },
-      body: JSON.stringify(node),
+      body: JSON.stringify(body),
     }
   );
-  if (!response.ok) throw new Error(`raw insert failed (HTTP ${response.status})`);
+  await response.arrayBuffer();
+  if (!response.ok) throw new Error(`raw ${action} failed (HTTP ${response.status})`);
 };
+
+export const insertRaw = (config: WritableLedger, node: unknown) =>
+  writeRaw(config, "insert", node);
+
+export const retractRaw = (config: WritableLedger, context: unknown, node: unknown) =>
+  writeRaw(config, "update", { "@context": context, delete: node });
 
 /** Sends a request to the shared server with its token, for refusal checks that bypass the bus. */
 export const flureeFetch = async (path: string, init: RequestInit = {}) => {

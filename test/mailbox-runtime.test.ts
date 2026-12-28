@@ -20,7 +20,7 @@ import { scanWake } from "../services/bus/src/service/model/policy/wake-scan.ts"
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { servedCarrierBytes } from "../services/bus/src/service/modules/mailbox/model/policy/read-result.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
-import { freshLedger, insertRaw } from "./fluree-server.ts";
+import { freshLedger, insertRaw, retractRaw } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { takeMail } from "./mailbox-reader.ts";
 
@@ -363,18 +363,7 @@ test(
       const node = toNode(entry, carrier);
       const extra = "not a carrier";
       await insertRaw(config, { ...node, "bus:json": [carrier, extra] });
-      const response = await fetch(
-        `${config.url}/v1/fluree/update?ledger=${encodeURIComponent(config.ledger)}`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json", authorization: `Bearer ${config.token}` },
-          body: JSON.stringify({
-            "@context": node["@context"],
-            delete: { "@id": node["@id"], "bus:json": extra },
-          }),
-        }
-      );
-      expect(response.status).toBe(200);
+      await retractRaw(config, node["@context"], { "@id": node["@id"], "bus:json": extra });
       expect(
         (await a.runPromise(Effect.flatMap(Ledger, (ledger) => ledger.presenceAt()))).entries.some(
           (presence) => presence.id === entry.id

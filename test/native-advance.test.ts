@@ -8,7 +8,7 @@ import { FetchHttpClient } from "effect/http";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
-import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
+import { freshLedger, insertRaw, retractRaw } from "./fluree-server.ts";
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 const inbox = "codex/advance";
@@ -186,9 +186,16 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
       "@graph": [node(ambient, [`#${topic}`]), sibling, lowSibling],
     });
     const originalGroup = await head();
+    // A different earlier commit must fail on each edit. Reuse the same closed window.
+    const secondBody = node(fixtureId(6), [siblingRecipient]);
+    const missingBody = node(fixtureId(7), [siblingRecipient]);
+    const missingType = node(fixtureId(8), [siblingRecipient]);
+    await insertRaw(config, secondBody);
+    await insertRaw(config, missingBody);
+    await insertRaw(config, missingType);
     const boundary = position + 500;
     const seed = boundary + 1;
-    for (let t = originalGroup + 1; t < seed; t++) {
+    for (let t = (await head()) + 1; t < seed; t++) {
       await insertRaw(config, { "@id": `urn:fixture:gap:${t}`, "urn:fixture:step": t });
     }
     const tail = fixtureId(25);
@@ -262,55 +269,53 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
     expect(await deliver()).toEqual(pending);
     expectScans([[position, low]], [[advanced, low]]);
 
-    const retractRecipient = async (subject: string, recipient: string) => {
-      const response = await flureeFetch(
-        `/v1/fluree/update?ledger=${encodeURIComponent(config.ledger)}`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            "@context": sibling["@context"],
-            delete: { "@id": subject, "bus:to": recipient },
-          }),
-        }
-      );
-      await response.arrayBuffer();
-      expect(response.ok).toBe(true);
+    // A refusal leaves the last valid proof in place. Check the full change set and
+    // compare with a fresh reader after each edit, moving backwards through the groups.
+    const context = sibling["@context"];
+    const changes: Array<string> = [];
+    const expectDamage = async (subject: string, at: number) => {
+      changes.push(subject);
+      const changed = await head();
+      const damage = `The complete mailbox group at t=${at} `;
+      await expect(deliver()).rejects.toThrow(damage);
+      expect(changedRouteSubjects?.slice().sort()).toEqual(changes.slice().sort());
+      expectScans([[position, changed]], [[low, changed]]);
+      const cold = makeRuntime();
+      try {
+        await expect(deliver(cold)).rejects.toThrow(damage);
+        expectScans([[position, changed]]);
+      } finally {
+        await cold.dispose();
+      }
+      expect({ nudges, idle, acknowledgements }).toEqual({
+        nudges: 4,
+        idle: 0,
+        acknowledgements: 0,
+      });
+      expect(await mailbox()).toEqual(start);
+      expect(await head()).toBe(changed);
     };
-    // The closed proof covers this typed sibling even though its mail never went to the inbox.
-    // Both edits occur between wakes, restoring the original route at the final cut.
-    await insertRaw(config, {
-      "@context": sibling["@context"],
-      "@id": lowSibling["@id"],
-      "bus:to": inbox,
+
+    await retractRaw(config, context, { "@id": missingType["@id"], "@type": "bus:Message" });
+    await expectDamage(missingType["@id"], originalGroup + 3);
+    await retractRaw(config, context, {
+      "@id": missingBody["@id"],
+      "bus:json": missingBody["bus:json"],
     });
-    await retractRecipient(lowSibling["@id"], inbox);
-    const restored = low + 2;
-    expect(await head()).toBe(restored);
+    await expectDamage(missingBody["@id"], originalGroup + 2);
+    await insertRaw(config, {
+      "@context": context,
+      "@id": secondBody["@id"],
+      "bus:json": node(fixtureId(6), [inbox])["bus:json"],
+    });
+    await expectDamage(secondBody["@id"], originalGroup + 1);
 
-    const damage = `The complete mailbox group at t=${originalGroup}`;
-    await expect(deliver()).rejects.toThrow(damage);
-    expect(changedRouteSubjects).toEqual([lowSibling["@id"]]);
-    expectScans([[position, restored]], [[low, restored]]);
-
-    const cold = makeRuntime();
-    try {
-      await expect(deliver(cold)).rejects.toThrow(damage);
-      expectScans([[position, restored]]);
-    } finally {
-      await cold.dispose();
-    }
-    expect({ nudges, idle, acknowledgements }).toEqual({ nudges: 4, idle: 0, acknowledgements: 0 });
-    expect(await mailbox()).toEqual(start);
-    expect(await head()).toBe(restored);
-
-    await retractRecipient(sibling["@id"], siblingRecipient);
-    const damaged = restored + 1;
-    await expect(deliver()).rejects.toThrow(damage);
-    expectScans([[position, damaged]], [[low, damaged]]);
-    expect(changedRouteSubjects?.slice().sort()).toEqual([lowSibling["@id"], sibling["@id"]]);
-    expect({ nudges, idle, acknowledgements }).toEqual({ nudges: 4, idle: 0, acknowledgements: 0 });
-    expect(await mailbox()).toEqual(start);
+    const extra = { "@id": lowSibling["@id"], "bus:to": inbox };
+    await insertRaw(config, { "@context": context, ...extra });
+    await retractRaw(config, context, extra);
+    await expectDamage(lowSibling["@id"], originalGroup);
+    await retractRaw(config, context, { "@id": sibling["@id"], "bus:to": siblingRecipient });
+    await expectDamage(sibling["@id"], originalGroup);
   } finally {
     await runtime.dispose();
   }

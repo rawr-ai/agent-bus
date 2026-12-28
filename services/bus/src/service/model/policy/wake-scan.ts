@@ -4,8 +4,8 @@ import type { WakeScanInput, WakeScanResult } from "@agent-bus/store/contract";
 import { Effect } from "effect";
 import { messageIri, validEntryId } from "./entry-identity.ts";
 import {
+  closedThrough,
   incompleteMailbox,
-  MAILBOX_WINDOW,
   type MailboxReader,
   readMailboxEvidence,
 } from "./mailbox-read.ts";
@@ -14,8 +14,6 @@ export const canonicalSubject = (subject: string) => {
   const id = subject.slice(messageIri("").length);
   return validEntryId(id) && subject === messageIri(id);
 };
-export const closedThrough = (position: number, head: number) =>
-  position + Math.floor((head - position) / MAILBOX_WINDOW) * MAILBOX_WINDOW;
 
 /** Reconcile a pinned history range and project its wake evidence. Only address and topics
  * participate in recipient matching. The caller owns cut confirmation and proof retention. */

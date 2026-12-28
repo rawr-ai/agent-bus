@@ -34,7 +34,7 @@ const Rows = Schema.Array(
 );
 const CandidateRow = Schema.Tuple([Schema.String, Schema.Int, Schema.Boolean]);
 const CandidateRows = Schema.Array(CandidateRow);
-const routingFields = ["id", "from", "to"];
+const routingFields = ["id", "from", "to", "json"];
 const routeValue = [Schema.Unknown, Schema.Int, Schema.Boolean, Schema.Unknown] as const;
 const RoutingRow = Schema.Tuple([Schema.String, Schema.String, ...routeValue]);
 const RoutingRows = Schema.Array(RoutingRow);

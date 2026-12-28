@@ -9,10 +9,13 @@ import {
 import { expired } from "@agent-bus/store/observation";
 import { Effect } from "effect";
 import { pairedScan } from "../../../../model/policy";
-import type { MailboxReader } from "../../../../model/policy/mailbox-read.ts";
-import { MAILBOX_WINDOW } from "../../../../model/policy/mailbox-read.ts";
+import {
+  closedThrough,
+  MAILBOX_WINDOW,
+  type MailboxReader,
+} from "../../../../model/policy/mailbox-read.ts";
 import { type Subscriber } from "../../../../model/policy/subscriptions";
-import { canonicalSubject, closedThrough, scanWake } from "../../../../model/policy/wake-scan.ts";
+import { canonicalSubject, scanWake } from "../../../../model/policy/wake-scan.ts";
 
 type Basis = {
   readonly subscriber: Subscriber;

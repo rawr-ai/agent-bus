@@ -1,6 +1,6 @@
 import type { AddressPermits } from "@agent-bus/coordination/contract";
 import { LedgerError, NotJoined } from "@agent-bus/protocol/errors";
-import type { Ledger, Pin } from "@agent-bus/store/contract";
+import type { Pin } from "@agent-bus/store/contract";
 import type { MailboxState } from "@agent-bus/store/mailbox";
 import { Effect } from "effect";
 import {
@@ -39,7 +39,7 @@ export function makeMailboxAccess(
     | "touch"
     | "changeWaits"
   >,
-  ledger: MailboxAccess["ledger"] & Pick<Ledger["Service"], "mailboxRouteSubjectsAt">,
+  ledger: MailboxAccess["ledger"],
   permits: Pick<AddressPermits, "exclusive">
 ) {
   const unprovedSource = () =>
@@ -148,27 +148,20 @@ export function makeMailboxAccess(
     );
 
   const pendingStart = (basis: MailboxBasis) =>
-    Effect.gen(function* () {
+    Effect.sync(() => {
       const { subscriber, cut, position } = basis;
       const hint = hints.get(subscriber.address);
       if (hint === undefined) return position;
-      // An empty hint has no proof about edits to older candidates. The guarded
-      // provider can use it for ordinary reads only at its original native cut.
-      if (ledger.mailboxRouteSubjectsAt !== undefined && hint.through !== cut.head) return position;
       if (hint.basis === hintBasis(basis) && hint.through >= position && hint.through <= cut.head) {
-        const nativeCommit = ledger.nativeCommitFor?.(cut);
-        if (nativeCommit === undefined) {
-          if (ledger.nativeCommitFor === undefined) return hint.through;
-        } else if (hint.nativeCommit !== undefined) {
-          const same =
-            hint.through === cut.head
-              ? hint.nativeCommit === nativeCommit
-              : yield* nativeCommitMatches(
-                  { head: hint.through, incarnation: cut.incarnation },
-                  hint.nativeCommit
-                );
-          if (same) return hint.through;
-        }
+        if (ledger.nativeCommitFor === undefined) return hint.through;
+        // An empty hint cannot rule out later edits to an older sibling.
+        // Both restricted and unrestricted Fluree reads need the original cut.
+        if (
+          hint.through === cut.head &&
+          hint.nativeCommit !== undefined &&
+          ledger.nativeCommitFor(cut) === hint.nativeCommit
+        )
+          return hint.through;
       }
       hints.delete(subscriber.address);
       return position;
