@@ -2,6 +2,7 @@ import {
   type CodexConnections,
   type CodexError,
   CodexRouteCurrent,
+  noAnswerWithin,
   type Queued,
   timedOut,
   timeLimit,
@@ -68,6 +69,12 @@ const postedOf = ({ id, clientUserMessageId, text, plainText }: Queued): Posted 
     ? undefined
     : { id, clientUserMessageId, text };
 
+const matchesPost = (item: Queued, posted: Posted) =>
+  item.plainText &&
+  item.id === posted.id &&
+  item.clientUserMessageId === posted.clientUserMessageId &&
+  item.text === posted.text;
+
 /** What the deliverer has learned about a peer's thread. */
 interface Hold {
   /** Queue evidence is local to this provider lifetime. */
@@ -90,7 +97,12 @@ interface Hold {
   readonly covered?: Covered | undefined;
   /** A confirmed or unanswered post. Absence alone does not warrant an early repost. */
   readonly queued?:
-    | (Covered & { readonly recheckAt: number | undefined; readonly deferred: boolean })
+    | (Covered & {
+        readonly recheckAt: number | undefined;
+        readonly deferred: boolean;
+        /** This visit confirmed our exact item, independently of any older cleanup receipt. */
+        readonly ours: boolean;
+      })
     | undefined;
   /** One eligible message witnessed at this read position; new tail mail only resets the wake schedule. */
   readonly backlog?:
@@ -277,8 +289,9 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       let attempted: Subscriber = peer;
       let selected: Pick<Hold, "home" | "binding"> | undefined;
       let authorized = () => true;
+      // Only a complete list missing our recent post can request a fresh decision.
+      let handoffDeadline: bigint | undefined;
       const select = (subscriber: Subscriber, binding: WakeBinding, unchanged?: () => boolean) => {
-        attempted = subscriber;
         const resolve =
           typeof destinations === "function"
             ? undefined
@@ -288,6 +301,19 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           ? { kind: "default" as const, native: nativeFor(subscriber) }
           : assignment?.home;
         if (!target) return;
+        // A replacement can win the permit while we wait for the second visit.
+        // Never give it the old deadline, cleanup receipt or failure charge.
+        if (
+          handoffDeadline !== undefined &&
+          (!authorized() ||
+            attempted.joinId !== subscriber.joinId ||
+            target.kind !== "default" ||
+            !selected ||
+            selected.home !== homeOf(target.native) ||
+            !sameWakeBinding(selected.binding, binding))
+        )
+          return;
+        attempted = subscriber;
         authorized = () => unchanged?.() !== false && (!resolve || resolve() === assignment);
         if (target.kind === "managed") {
           holds.delete(subscriber.address);
@@ -397,8 +423,9 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
             }
           }
           const reconciles = again ? covered.reconciles + (early ? 0 : 1) : 0;
-          const deadline =
-            (yield* Clock.monotonicTimeNanos) + Duration.toNanosUnsafe(NUDGE_TIMEOUT);
+          const start = yield* Clock.monotonicTimeNanos;
+          const deadline = handoffDeadline ?? start + Duration.toNanosUnsafe(NUDGE_TIMEOUT);
+          if (deadline <= start) return yield* noAnswerWithin("queue nudge", NUDGE_TIMEOUT);
           // The app-server is ended before the lock is released, so an add can't land later.
           const queued = yield* Effect.scoped(
             Effect.gen(function* () {
@@ -406,7 +433,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
               const ours = formatNudge(subscriber.address);
               // Any nudge of ours covers the mail, but only one this deliverer added is ever removed:
               // the owner can queue our text too.
-              const waiting = (yield* queue.list(threadId)).some(({ text }) =>
+              const waiting = (yield* queue.list(threadId)).find(({ text }) =>
                 text.startsWith(nudgeHead(subscriber.address))
               );
               if (!waiting && early) {
@@ -416,15 +443,30 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
                 return undefined;
               }
               if (!waiting) {
+                // A resident may have taken our hint and be waiting on this very
+                // permit to read the burst. Absence proves neither a read nor a start.
+                const submittedAt = yield* Clock.currentTimeMillis;
+                if (
+                  handoffDeadline === undefined &&
+                  news &&
+                  joined()?.failures === 0 &&
+                  retry?.ours &&
+                  retry.coverage.cursor === found.cursor &&
+                  !retry.deferred &&
+                  (retry.recheckAt ?? 0) > submittedAt
+                ) {
+                  handoffDeadline = deadline;
+                  return undefined;
+                }
                 // A sent add can have run before we list again. Keep the normal
                 // reminder deadline, without claiming ownership for deletion.
-                const submittedAt = yield* Clock.currentTimeMillis;
                 const unanswered = (_id: string, issuedAt = submittedAt) =>
                   update({
                     queued: {
                       coverage,
                       at: issuedAt,
                       recheckAt: undefined,
+                      ours: false,
                       deferred: false,
                       reconciles,
                     },
@@ -433,9 +475,11 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
                   posted: postedOf(yield* queue.add(threadId, ours, unanswered, deadline)),
                 });
               }
+              const posted = current()?.posted;
               update({
                 queued: {
                   coverage,
+                  ours: posted !== undefined && (!waiting || matchesPost(waiting, posted)),
                   at: early ? covered.at : yield* Clock.currentTimeMillis,
                   recheckAt: early ? retry?.recheckAt : undefined,
                   deferred: false,
@@ -447,7 +491,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
               const { inspect } = yield* queue.rollout(threadId);
               return { added: !waiting, observation, inspect };
             })
-          ).pipe(timeLimit("queue nudge", NUDGE_TIMEOUT));
+          ).pipe(timeLimit("queue nudge", Duration.nanos(deadline - start)));
           if (queued === undefined) return undefined;
           return { native, threadId, coverage, reconciles, ...queued };
         });
@@ -470,11 +514,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
               const queue = yield* openQueue;
               const item = (yield* queue.list(threadId)).find(({ id }) => id === posted.id);
               if (item === undefined) return "recorded nudge not listed";
-              if (
-                !item.plainText ||
-                item.clientUserMessageId !== posted.clientUserMessageId ||
-                item.text !== posted.text
-              ) {
+              if (!matchesPost(item, posted)) {
                 return "listed item no longer matched; left unchanged";
               }
               return (yield* queue.remove(threadId, posted.id))
@@ -489,10 +529,18 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           );
         });
       const waking = Effect.gen(function* () {
-        const posted = yield* deliverWake(peer.address, post, {
+        const visit = deliverWake(peer.address, post, {
           accepts,
           idle: retract,
         });
+        let posted = yield* visit;
+        if (handoffDeadline !== undefined) {
+          // The helper has closed and the permit is free. Re-read the holding,
+          // mailbox and queue immediately, even if no more ledger events arrive.
+          yield* Effect.yieldNow;
+          if (!authorized()) return undefined;
+          posted = yield* visit;
+        }
         if (posted === undefined) return undefined;
         const { daemon, admission } = posted.native;
         if (!authorized() || admission?.isClosed()) return undefined;

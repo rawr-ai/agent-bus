@@ -71,6 +71,8 @@ interface RequestProgress {
   readonly reservation?: ReservedAdd;
   /** Last synchronous check on the retained owner connection, before writing. */
   ownerCurrent?: () => boolean;
+  /** A list may finish after the deadline, before the timeout fiber runs. */
+  readonly expired?: () => boolean;
   readonly onIssued?: () => void;
 }
 
@@ -135,6 +137,13 @@ const rpc = (
         if (progress?.ownerCurrent && !progress.ownerCurrent()) {
           pending.delete(id);
           resume(Effect.fail(ownerUnavailable()));
+          return;
+        }
+        if (progress?.expired?.()) {
+          pending.delete(id);
+          resume(
+            Effect.fail(new CodexError({ method, message: "posting deadline expired before send" }))
+          );
           return;
         }
         if (progress?.reservation && !progress.reservation.admit()) {
@@ -717,6 +726,9 @@ export const appServerQueue = (
           sent: false,
           answered: false,
           ...(reservation && { reservation }),
+          ...(deadlineNanos !== undefined && {
+            expired: () => clock.monotonicTimeNanosUnsafe() >= deadlineNanos,
+          }),
           onIssued: () => {
             issuedAt = clock.currentTimeMillisUnsafe();
           },
