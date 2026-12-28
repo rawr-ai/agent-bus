@@ -1,4 +1,3 @@
-import type { ViewerClient } from "@agent-bus/viewer/client";
 import type {
   HistoryObservation,
   PeersObservation,
@@ -6,6 +5,7 @@ import type {
   ThreadInput,
   ThreadObservation,
 } from "@agent-bus/viewer-contract";
+import type { ViewerClient } from "@agent-bus/viewer-contract/rpc";
 import { ResponseError } from "@orpc/client";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, userEvent, waitFor, within } from "storybook/test";

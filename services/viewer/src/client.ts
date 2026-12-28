@@ -6,10 +6,7 @@ import { type Context, definition } from "./service/base";
 import { type Contract, contract } from "./service/contract";
 import { router } from "./service/router";
 
-export { type Contract, contract };
 export type Client = RouterContractClient<Contract>;
-/** The four flat procedures exposed by the viewer RPC adapter. */
-export type ViewerClient = Client["observations"];
 type CreateClientOptions = Pick<Context, "deps">;
 
 function context({ deps }: CreateClientOptions): Context {

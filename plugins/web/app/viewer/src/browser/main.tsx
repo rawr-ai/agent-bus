@@ -1,4 +1,4 @@
-import type { ViewerClient } from "@agent-bus/viewer/client";
+import type { ViewerClient } from "@agent-bus/viewer-contract/rpc";
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import { StrictMode } from "react";

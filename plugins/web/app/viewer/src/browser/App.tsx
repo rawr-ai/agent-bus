@@ -1,4 +1,3 @@
-import type { ViewerClient } from "@agent-bus/viewer/client";
 import type {
   HistoryInput,
   HistoryObservation,
@@ -8,6 +7,7 @@ import type {
   ThreadInput,
   ThreadObservation,
 } from "@agent-bus/viewer-contract";
+import type { ViewerClient } from "@agent-bus/viewer-contract/rpc";
 import { ArrowLeft, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AnnouncerOptions } from "./announcements";

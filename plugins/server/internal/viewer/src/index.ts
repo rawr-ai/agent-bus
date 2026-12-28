@@ -1,4 +1,5 @@
-import { contract, viewerService } from "@agent-bus/viewer/client";
+import { viewerService } from "@agent-bus/viewer/client";
+import { observations as rpc } from "@agent-bus/viewer-contract/rpc";
 import {
   defineServerInternalPlugin,
   implementServerInternalPlugin,
@@ -9,7 +10,7 @@ import { Cause, Effect, Exit } from "effect";
 
 const services = { viewer: useService(viewerService) };
 type Context = ServerPluginContext<typeof services>;
-const leaves = implementServerInternalPlugin(contract.observations).$context<Context>();
+const leaves = implementServerInternalPlugin(rpc).$context<Context>();
 const observations = (context: Context) =>
   context.clients.viewer.withInvocation({ invocation: undefined }).observations;
 

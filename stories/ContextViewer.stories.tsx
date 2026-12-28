@@ -1,5 +1,5 @@
-import type { ViewerClient } from "@agent-bus/viewer/client";
 import type { PublicMessage } from "@agent-bus/viewer-contract";
+import type { ViewerClient } from "@agent-bus/viewer-contract/rpc";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, userEvent, waitFor, within } from "storybook/test";
 import { App } from "../plugins/web/app/viewer/src/browser/App";
