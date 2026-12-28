@@ -127,6 +127,7 @@ Each LaunchAgent keeps its process alive (`KeepAlive`, restarted at most every 1
 | The ledger | The server's registered storage volume. The installer defaults to `~/.agent-bus/fluree/storage` with the project in `~/.agent-bus/fluree/.fluree` | The Fluree server, for every machine's `serve` | Every message and presence entry, append-only, in ledger `agent-bus:main`. [Messaging](messaging.md) gives its model |
 | Mailbox positions | The ledger | The installation holding each address | The latest start or acknowledgement for each exact address, in the same history as its presence and mail ([messaging](messaging.md#rules)) |
 | Serving binding | Each machine: `~/.agent-bus/.serve-binding-v1` | First creation, explicit attachment, or a verified upgrade handoff | Exact identity, target, incarnation, ownership era and native history anchor for `serve`; it never advances with mailbox writes. Retained predecessor fences and transition proofs are operator evidence, not startup state |
+| [Rex links](messaging.md#local-rex-links) | Optional, `rex/links.sqlite` under this machine’s Bus directory | Installation service | Enrollment, active pairs and retired operations. The original directory and file identity, installation and ledger incarnation must still match. Owner-only modes 0700 and 0600. No second mailbox or resident process. |
 | Native delivery identity | Each machine: `~/.agent-bus/installation-id` | The initialization command | Random identity initialized once and retained across restarts. Keep it with that installation's state and do not copy it to another installation |
 | `config.json` | Each machine: `~/.agent-bus/config.json` | The installer, only when absent | The Fluree URL and ledger. `serve` won't start without it |
 | `fluree-token` | Each machine: `~/.agent-bus/fluree-token`, mode 0600 | The installer; copied over `scp` to other machines | The bearer token for Fluree's data and admin APIs |
@@ -162,7 +163,7 @@ Each LaunchAgent keeps its process alive (`KeepAlive`, restarted at most every 1
 - **One `serve` per machine.** Locks, hints and the marks of what was last woken live in the process. The ledger fences conflicting acknowledgements, not duplicate local nudges, so the design still has one.
 - **Loopback and a tunnel.** Nothing needs to listen beyond its own machine, so nothing does. SSH authenticates the other machine, and the Fluree token still applies on top ([connections](connections.md)).
 - **One explicit installed binding.** Source installation supports bootstrap and development; a release removes the running bus's dependence on a checkout or its dependencies. Both use one launcher, independent of ambient `PATH`. Release verification anchors the complete cohort to an externally recorded manifest digest, not merely to its own claims.
-- **Rejected: JSONL, or SQLite, as a second production store.** Once every machine ran on Fluree, a fallback store doubled what had to stay correct, for a fallback nothing used. JSONL stays only as test support (see Limits).
+- **Keep a single mailbox store.** Local installation records, including Rex links, cannot serve mail. Once every machine ran on Fluree, a fallback store doubled what had to stay correct, for a fallback nothing used. JSONL stays only as test support (see Limits).
 
 ## Limits
 

@@ -10,6 +10,21 @@ export class InstallationError extends Schema.TaggedError<InstallationError>()(
 /** `config.json` names no Fluree ledger, so the store can't open. */
 export class NoStore extends Schema.TaggedError<NoStore>()("NoStore", { message: Schema.String }) {}
 
+export interface InstallationTransaction {
+  /** Stable local identity of this file, for comparison with the enrollment. */
+  readonly file: string;
+  readonly all: (sql: string, ...values: string[]) => readonly Record<string, unknown>[];
+  readonly run: (sql: string, ...values: string[]) => number;
+}
+
+export interface InstallationDatabase {
+  /** Run synchronous local statements only. Throw InstallationError to refuse and roll back. */
+  readonly transact: <A>(
+    mode: "enroll" | "read" | "write",
+    use: (transaction: InstallationTransaction) => A
+  ) => Effect.Effect<A, InstallationError>;
+}
+
 export interface MailboxBootstrapTarget {
   readonly url: string;
   readonly ledger: string;

@@ -6,7 +6,8 @@
     "./contract": "./contract.ts",
     "./runtime": "./runtime.ts",
     "./providers/codex/helper": "./providers/codex/helper.ts",
-    "./providers/codex": "./providers/codex/index.ts"
+    "./providers/codex": "./providers/codex/index.ts",
+    "./providers/rex": "./providers/rex/index.ts"
   },
   "dependencies": {
     "@agent-bus/protocol": "workspace:*",

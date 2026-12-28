@@ -33,10 +33,12 @@ export const installationService = sealService(definition, {
   }),
 });
 
-export { inputs } from "./service/modules/binding/model/dto";
+import { inputs as binding } from "./service/modules/binding/model/dto";
+import { inputs as rex } from "./service/modules/rex/model/dto";
+export const inputs = { ...binding, ...rex };
 
 export {
   nativeServeBinding,
   noServingBinding,
   verifyServingLedger,
-} from "./service/modules/binding/model/policy";
+} from "./service/model/policy";

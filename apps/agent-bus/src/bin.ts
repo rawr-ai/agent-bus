@@ -59,6 +59,67 @@ const serve = Command.make(
   )
 );
 
+const rexTopic = Flag.String("topic").pipe(
+  Flag.withDescription("Case-sensitive Bus topic, with or without a leading #")
+);
+const rexSession = Flag.String("session").pipe(
+  Flag.withDescription("Full existing Rex session ID (session:<uuid>)")
+);
+const rexOperation = Flag.String("operation").pipe(
+  Flag.withDescription("A lowercase UUID (v4 or v7) that identifies one link and all its retries")
+);
+const rex = Command.make("rex").pipe(
+  Command.withDescription(
+    "Manage private links between topics and existing Rex sessions on this installation"
+  ),
+  Command.withSubcommands([
+    Command.make(
+      "enroll",
+      {
+        socket: Flag.String("socket").pipe(
+          Flag.withDescription("Absolute path to the private Unix socket of a running Rex server")
+        ),
+      },
+      (input) => operator("rex-enroll", input)
+    ).pipe(
+      Command.withDescription("Enroll the local Rex host once using the installed rex command")
+    ),
+    Command.make(
+      "link",
+      { topic: rexTopic, session: rexSession, operation: rexOperation },
+      (input) => operator("rex-link", input)
+    ).pipe(
+      Command.withDescription(
+        "Link a topic and a session. Reuse the same operation only for the same pair."
+      )
+    ),
+    Command.make(
+      "inspect",
+      {
+        topic: Flag.optional(rexTopic),
+        session: Flag.optional(rexSession),
+        operation: Flag.optional(rexOperation),
+      },
+      (input) =>
+        operator(
+          "rex-inspect",
+          defined({
+            topic: Option.getOrUndefined(input.topic),
+            session: Option.getOrUndefined(input.session),
+            operation: Option.getOrUndefined(input.operation),
+          })
+        )
+    ).pipe(Command.withDescription("Look up a link by exactly one topic, session or operation")),
+    Command.make("retire", { operation: rexOperation }, (input) =>
+      operator("rex-retire", input)
+    ).pipe(
+      Command.withDescription(
+        "Retire the recorded link by operation. Leave the Rex session and Bus topic alone."
+      )
+    ),
+  ])
+);
+
 const verifyServeBinding = Command.make(
   "verify-serve-binding",
   {
@@ -307,6 +368,7 @@ const cli = Command.make("agent-bus").pipe(
   Command.withSubcommands([
     serve,
     codexPath,
+    rex,
     verifyServeBinding,
     bindExistingLedger,
     initialize,

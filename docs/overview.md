@@ -86,6 +86,7 @@ Each topic has one owner page; other pages link to it rather than restate it.
 | Superseded evidence-only qualification | [Private evidence runbook](runbooks/qualify-private-evidence.md) |
 | Installed versions, the findings register, and how platform claims are marked | [Platforms](platforms/README.md) |
 | How Bun, Codex, Claude Code, Antigravity, Fluree and the direct-tool MCP host behave | [Bun](platforms/bun.md), [Codex](platforms/codex.md), [Claude Code](platforms/claude-code.md), [Antigravity](platforms/antigravity.md), [Fluree](platforms/fluree.md), [Direct host](platforms/mcp-openapi.md) |
+| How to pair a topic with an existing Rex session and recover a link | [Operator procedure](runbooks/rex.md), [Rex behavior](platforms/rex.md) |
 | Setting up the bus host and other machines | [Install](runbooks/install.md) |
 | Starting, stopping, health and logs | [Operate](runbooks/operate.md) |
 | Putting a new version into service | [Deploy](runbooks/deploy.md), with [activate](runbooks/deploy-activate.md), [checks](runbooks/deploy-checks.md), [hosted peer](runbooks/deploy-hosted-peer.md), [hosted guidance](runbooks/deploy-hosted-guidance.md) and [one-time transitions](runbooks/deploy-transitions.md) |

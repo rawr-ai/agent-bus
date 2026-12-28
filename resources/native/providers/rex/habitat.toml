@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "provider-native-rex"
+ownerProject = "provider-native-rex"
+blueprint = "provider"
+blueprintVersion = 1
+
+[roots]
+project = "resources/native/providers/rex"
+
+[selections]

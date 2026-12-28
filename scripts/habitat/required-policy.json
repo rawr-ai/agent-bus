@@ -90,9 +90,9 @@
       "instance": {
         "id": "@agent-bus/installation",
         "blueprint": "service",
-        "version": 6,
+        "version": 7,
         "source": "@habitat-ai/sdk",
-        "sha256": "b5522f5b675921a21723afb5c594928dbb6823bf017996de22fb8db427b80b42"
+        "sha256": "308f5392e544e3c61a6eb176bcc0b12970dddc28125559c7387e3ce0b7e752fc"
       }
     },
     {
@@ -296,7 +296,7 @@
     {
       "owner": "agent-bus",
       "root": ".",
-      "overlay": "ac417045e8e21451bf389c065cdc704d606fdedd2dae8186a494220f1413f47d"
+      "overlay": "cbfa106c31f8c8c6d79b0b9c69b7b263f8cfa069b6de9e32ef38297a64c5483a"
     },
     {
       "owner": "provider-coordination-memory",
@@ -343,6 +343,17 @@
       }
     },
     {
+      "owner": "provider-installation-sqlite",
+      "root": "resources/installation/providers/sqlite",
+      "instance": {
+        "id": "provider-installation-sqlite",
+        "blueprint": "provider",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "d7a4fd7bf098a29367895ab900131e100b8788ce6137fe90241fd0a560c69419"
+      }
+    },
+    {
       "owner": "provider-native-codex",
       "root": "resources/native/providers/codex",
       "instance": {
@@ -351,6 +362,17 @@
         "version": 1,
         "source": "@habitat-ai/sdk",
         "sha256": "db680fb7ee05db2b90ea57dbaceb1ce29f458d06d4947c89b2e02e13b7914995"
+      }
+    },
+    {
+      "owner": "provider-native-rex",
+      "root": "resources/native/providers/rex",
+      "instance": {
+        "id": "provider-native-rex",
+        "blueprint": "provider",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "01f464de2ccd3cb3bd27b671762bce191d00fb0119beef1548101062df5819c5"
       }
     },
     {

@@ -10,7 +10,24 @@ import type { InstallationFiles, ServeBinding } from "../resources/installation/
 import { MAILBOX_BOOTSTRAP_SPENT_FILE } from "../resources/installation/providers/files/bootstrap.ts";
 import { recordsAt } from "../resources/installation/providers/files/index.ts";
 import { type InstallationHistory, InstallationReader } from "../resources/store/contract.ts";
-import { createClient } from "../services/installation/src/client.ts";
+import { createClient as client } from "../services/installation/src/client.ts";
+
+function createClient({
+  deps,
+}: {
+  deps: { files: InstallationFiles; history: InstallationHistory };
+}) {
+  const unexpected = () => {
+    throw new Error("binding command accessed Rex state");
+  };
+  return client({
+    deps: {
+      ...deps,
+      database: { transact: unexpected },
+      rex: { identify: unexpected, observe: unexpected },
+    },
+  });
+}
 
 const recheck = (changed: () => boolean) =>
   Effect.suspend(() =>
