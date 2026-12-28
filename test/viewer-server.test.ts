@@ -972,22 +972,46 @@ test("close cancels stalled intake and active calls, is idempotent and prevents 
 
 test("a port another owner holds on any interface is refused, leaving that owner's traffic", async () => {
   const assets = new Map();
-  for (const hostname of ["0.0.0.0", "::", "127.0.0.1"]) {
-    const holder = Bun.serve({ hostname, port: 0, fetch: () => new Response("holder") });
-    const port = holder.port ?? 0;
+  // On macOS a wildcard listener can share a port with a more specific loopback owner.
+  // Pick the port on loopback first, then exercise both wildcard binds on that same port.
+  let port = 0;
+  for (const hostname of ["127.0.0.1", "0.0.0.0", "::"]) {
+    let requests = 0;
+    const holder = Bun.serve({
+      hostname,
+      port,
+      fetch() {
+        requests++;
+        return new Response(null, { status: 204 });
+      },
+    });
     try {
-      await expect(createViewer({ port, busPort: 1, assets })).rejects.toThrow(ViewerPortInUse);
-      const answer = await fetch(`http://127.0.0.1:${port}/`, { headers: { host: "holder" } });
-      expect(await answer.text()).toBe("holder");
+      port = holder.port ?? 0;
+      expect(port).toBeGreaterThan(0);
+      const checkOwner = async (count: number) => {
+        // Reusing an existing connection could hide a new listener taking loopback traffic.
+        const response = await fetch(`http://127.0.0.1:${port}/`, {
+          keepalive: false,
+          redirect: "error",
+        });
+        await response.body?.cancel();
+        const request = `${hostname}:${port} request ${count}`;
+        expect(response.status, request).toBe(204);
+        expect(requests, request).toBe(count);
+      };
+      await checkOwner(1);
+      await expect(
+        createViewer({ port, busPort: 1, assets }).then((viewer) => viewer.close())
+      ).rejects.toThrow(ViewerPortInUse);
+      await checkOwner(2);
     } finally {
       await holder.stop(true);
     }
   }
-  // Once released, the same port is accepted.
-  const released = Bun.serve({ hostname: "0.0.0.0", port: 0, fetch: () => new Response() });
-  const port = released.port ?? 0;
-  await released.stop(true);
   const viewer = await createViewer({ port, busPort: 1, assets });
-  expect(viewer.url.port).toBe(String(port));
-  await viewer.close();
+  try {
+    expect(viewer.url.port).toBe(String(port));
+  } finally {
+    await viewer.close();
+  }
 });
