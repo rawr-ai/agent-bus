@@ -6655,13 +6655,16 @@ describe("mcp over http", () => {
     const { port, url, layer } = serve();
     return Effect.runPromise(
       Effect.gen(function* () {
-        expect(yield* Effect.promise(() => initialize(url, {}))).toBe(200);
-        expect(
-          yield* Effect.promise(() => initialize(url, { origin: "https://example.com" }))
-        ).toBe(403);
-        expect(
-          yield* Effect.promise(() => initialize(url, { host: `rebound.example:${port}` }))
-        ).toBe(403);
+        for (const endpoint of [url, `${url}/v-test`]) {
+          expect(yield* Effect.promise(() => initialize(endpoint, {}))).toBe(200);
+          expect(
+            yield* Effect.promise(() => initialize(endpoint, { origin: "https://example.com" }))
+          ).toBe(403);
+          expect(
+            yield* Effect.promise(() => initialize(endpoint, { host: `rebound.example:${port}` }))
+          ).toBe(403);
+        }
+        expect(yield* Effect.promise(() => initialize(`${url}/v-other`, {}))).toBe(404);
       }).pipe(Effect.provide(layer))
     );
   });

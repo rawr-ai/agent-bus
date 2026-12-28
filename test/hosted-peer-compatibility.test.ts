@@ -10,10 +10,9 @@ import {
   WakeBindingCheck,
   WakeObservation,
 } from "@agent-bus/protocol/wake";
-import { BunHttpServer } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
-import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
-import { HttpRouter } from "effect/http";
+import { McpServer, Tool, Toolkit } from "effect/ai";
+import { listener } from "../apps/agent-bus/src/listener.ts";
 import { peerTools } from "../apps/private-peer/src/tools.ts";
 import { PEER_PERMISSION, resolveFor } from "./hosted-identity.ts";
 
@@ -106,21 +105,9 @@ const fakeBus = async (options: {
         bus_observe_wake: unexpectedWake,
         bus_check_wake_binding: unexpectedWake,
       })
-    ),
-    Layer.provide(
-      McpServer.layerHttp({
-        name: "fixture-bus",
-        version: options.version,
-        path: "/mcp",
-        protocols: [McpProtocol.v2026_07_28],
-      })
     )
   );
-  const runtime = ManagedRuntime.make(
-    HttpRouter.serve(mcp, { disableLogger: true }).pipe(
-      Layer.provide(BunHttpServer.layer({ hostname: "127.0.0.1", port }))
-    )
-  );
+  const runtime = ManagedRuntime.make(listener({ port, version: options.version }, mcp));
   await runtime.runPromise(Effect.void);
   return { port, state, dispose: () => runtime.dispose() };
 };
@@ -388,43 +375,35 @@ test("a failure after the call reached the Bus is unknown, never not sent", asyn
   }
 });
 
-test("one peer forwards only to the writer still approved after discovery", async () => {
-  let version = "first";
-  let approved: string | undefined = version;
-  let replaceDuringList = false;
-  const calls: string[] = [];
+test("only the approved writer receives a call, even when the listener changes during discovery", async () => {
+  const first = await fakeBus({ version: "first+source", readAdmission: true });
+  const second = await fakeBus({ version: "second", readAdmission: true });
+  let writer = first;
+  let approved: string | undefined = "first+source";
+  let after: ((method: string) => void) | undefined;
+  let oldRoute: "missing" | "redirect" | undefined;
+  const requests: string[] = [];
+  const preflight = ["server/discover /mcp", "tools/list /mcp/v-first%2Bsource"];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch: async (request) => {
-      const { id, method } = (await request.json()) as { id: number; method: string };
-      const serverInfo = { name: "fixture-bus", version };
-      const reply = (result: object) =>
-        Response.json({
-          jsonrpc: "2.0",
-          id,
-          result: {
-            ...result,
-            ttlMs: 0,
-            cacheScope: "private",
-            _meta: { "io.modelcontextprotocol/serverInfo": serverInfo },
-          },
-        });
-      if (method === "server/discover")
-        return reply({
-          serverInfo,
-          supportedVersions: ["2026-07-28"],
-          capabilities: { tools: {} },
-        });
-      if (method === "tools/list") {
-        if (replaceDuringList) approved = "first";
-        return reply({
-          tools: [{ name: "bus_peers", inputSchema: { type: "object", properties: {} } }],
-        });
-      }
-      if (method !== "tools/call") return new Response(null, { status: 400 });
-      calls.push(version);
-      return reply({ content: [] });
+      const path = new URL(request.url).pathname;
+      const method = request.headers.get("mcp-method") ?? "";
+      requests.push(`${method} ${path}`);
+      if (oldRoute && path !== "/mcp")
+        return oldRoute === "missing"
+          ? new Response(null, { status: 404 })
+          : Response.redirect(new URL("/mcp", request.url).href, 307);
+      const headers = new Headers(request.headers);
+      headers.delete("host");
+      const result = await fetch(`http://127.0.0.1:${writer.port}${path}`, {
+        method: "POST",
+        headers,
+        body: await request.text(),
+      });
+      after?.(method);
+      return result;
     },
   });
   const lines: string[] = [];
@@ -436,10 +415,39 @@ test("one peer forwards only to the writer still approved after discovery", asyn
     },
     diagnostics: (line) => lines.push(line),
   });
-  const call = () => peer.exchange("bus_peers", {});
+  const call = () =>
+    peer.exchange("bus_read", {
+      address: "chatgpt/reader",
+      session: SESSION,
+      maxResultBytes: 1048576,
+    });
   try {
-    await call();
-    version = "second";
+    // Neither an earlier writer nor a redirect can grant permission to use the ordinary path.
+    for (const response of ["missing", "redirect"] as const) {
+      oldRoute = response;
+      await expect(call()).rejects.toBeInstanceOf(BeforeDispatch);
+      expect(requests.splice(0)).toEqual(preflight);
+    }
+    oldRoute = undefined;
+    after = (method) => {
+      if (method === "server/discover") writer = second;
+    };
+    await expect(call()).rejects.toBeInstanceOf(BeforeDispatch);
+    expect(writer).toBe(second);
+    expect(requests.splice(0)).toEqual(preflight);
+    writer = first;
+    after = (method) => {
+      if (method === "tools/list") writer = second;
+    };
+    const read = peerTools(peer.exchange, "/bridge").find((tool) => tool.name === "bus_read");
+    if (!read) throw new Error("Missing hosted tool.");
+    const result = await read.execute({ address: "chatgpt/reader" }, { actor, signal });
+    expect(publicText(result)).toContain("may have consumed messages");
+    expect(requests.splice(0)).toEqual([...preflight, "tools/call /mcp/v-first%2Bsource"]);
+    expect(writer).toBe(second);
+    expect([first.state.calls, second.state.calls]).toEqual([0, 0]);
+
+    after = undefined;
     await expect(call()).rejects.toBeInstanceOf(VersionMismatch);
     await expect(call()).rejects.toBeInstanceOf(VersionMismatch);
     approved = "second";
@@ -447,16 +455,20 @@ test("one peer forwards only to the writer still approved after discovery", asyn
     approved = undefined;
     await expect(call()).rejects.toBeInstanceOf(BeforeDispatch);
     approved = "second";
-    replaceDuringList = true;
+    after = (method) => {
+      if (method === "tools/list") approved = "first+source";
+    };
     await expect(call()).rejects.toBeInstanceOf(VersionMismatch);
-    expect(approved).toBe("first");
-    version = "first";
+    expect(approved).toBe("first+source");
+    writer = first;
     await call();
-    expect(calls).toEqual(["first", "second", "first"]);
+    expect([first.state.calls, second.state.calls]).toEqual([1, 1]);
     expectNoSecrets(lines.join("\n"));
   } finally {
     await peer.dispose();
     server.stop(true);
+    await first.dispose();
+    await second.dispose();
   }
 });
 

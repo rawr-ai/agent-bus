@@ -1,10 +1,11 @@
 import { MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
 import { MIN_READ_RESULT_BYTES } from "@agent-bus/protocol/mailbox";
 import { supportsWorkReferences } from "@agent-bus/protocol/messages";
+import { writerMcpPath } from "@agent-bus/protocol/version";
 import { MAX_WAKE_OBSERVATION_BYTES } from "@agent-bus/protocol/wake";
-import { Effect, ManagedRuntime } from "effect";
+import { Effect, Layer, ManagedRuntime } from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import {
   BeforeDispatch,
   type Exchange,
@@ -153,10 +154,11 @@ export const busPeer = async (options: {
   )
     throw new Error("Invalid Bus connection.");
   const runtime = ManagedRuntime.make(FetchHttpClient.layer);
+  const origin = `http://127.0.0.1:${options.busPort}`;
   const layer = McpClient.layerHttp({
     name: "agent-bus-hosted-peer",
     version: "1.0.0",
-    url: `http://127.0.0.1:${options.busPort}/mcp`,
+    url: `${origin}/mcp`,
     protocol: McpProtocol.v2026_07_28,
     timeout: "5 seconds",
     maxMessageBytes: 8 * 1024 * 1024,
@@ -171,17 +173,24 @@ export const busPeer = async (options: {
     let dispatched = false;
     let mismatch: string | undefined;
     let observed: unknown;
+    // Discovery uses the ordinary endpoint. Pin every subsequent request in this exchange.
+    let target = `${origin}/mcp`;
+    const routed = Layer.updateService(
+      layer,
+      HttpClient.HttpClient,
+      HttpClient.mapRequest((request) => HttpClientRequest.setUrl(request, target))
+    );
     return runtime
       .runPromise(
         Effect.gen(function* () {
           const client = yield* McpClient.McpClient;
           observed = client.serverInfo?.version;
           const checkVersion = Effect.flatMap(version, (expected) => {
-            if (expected && observed === expected) return Effect.void;
+            if (expected && observed === expected) return Effect.succeed(expected);
             mismatch = expected;
             return Effect.fail(new BeforeDispatch());
           });
-          yield* checkVersion;
+          target = origin + writerMcpPath(yield* checkVersion);
           preflight.matched();
           const listed = yield* client.listTools();
           const tool = listed.find((candidate) => candidate.name === name);
@@ -216,7 +225,10 @@ export const busPeer = async (options: {
           if (typeof binding === "function") yield* checkVersion;
           dispatched = true;
           return yield* client.callTool({ tool, arguments: args }, { timeout: "60 seconds" });
-        }).pipe(Effect.provide(layer)),
+        }).pipe(
+          Effect.provide(routed),
+          Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" })
+        ),
         { signal }
       )
       .then((result) => {

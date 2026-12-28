@@ -58,7 +58,7 @@ Its opt-in [Events program](interfaces.md#hosted-events) adds one address-only m
 
 ## Rules
 
-1. **`serve` answers only requests whose `Host` is `127.0.0.1:<port>` or `localhost:<port>`,** and the MCP endpoint rejects any browser `Origin`. Both answer 403. This stops a web page, or one that rebinds a domain to loopback, from reaching the bus.
+1. **`serve` answers only requests whose `Host` is `127.0.0.1:<port>` or `localhost:<port>`,** and the MCP endpoint rejects any browser `Origin`. Both checks apply to the ordinary MCP path and the hosted peer’s [versioned path](interfaces.md#release-tools). A refusal returns 403. This stops a web page, or one that rebinds a domain to loopback, from reaching the bus.
 2. **Loopback is not authentication.** The bus trusts every process of the user on the machine. Ownership of an address is collision protection between cooperating sessions, not security.
 3. **Fluree's data and admin APIs require the bearer token,** and CORS is off. The installer starts Fluree with `--data-auth-mode required`, `--admin-auth-mode required` and `--cors-enabled=false`. The token is in `~/.agent-bus/fluree-token` (mode 0600), is sent only to the data and admin APIs, and is never logged.
 4. **The token has no subject.** One naming an identity would be held to identity policies, which deny writes.

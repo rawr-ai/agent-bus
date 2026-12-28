@@ -9,3 +9,6 @@ export const RELEASE: string = typeof AGENT_BUS_RELEASE === "string" ? AGENT_BUS
 
 /** What `--version` and the MCP server report: the release id, or the version and `+source`. */
 export const BUILD = RELEASE === "source" ? `${VERSION}+source` : RELEASE;
+
+/** A different or older writer must have no route for the approved release. */
+export const writerMcpPath = (version: string) => `/mcp/v-${encodeURIComponent(version)}`;
