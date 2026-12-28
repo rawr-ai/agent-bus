@@ -4,33 +4,37 @@
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 
 mem:constraint-01m5y26y2g6hjydmb652z0sb3w a mem:Constraint ;
-    mem:content "bus_wake never marks mail read: it reads through Bus.deliver (passing over only non-mail) and moves only an in-memory woken mark per address and join (the unread span, first to newest). Marks move in one step while the call is still the session's current wait, and are put back if the result is not returned. It is annotated closed-world and non-destructive but not read-only, since it moves that mark." ;
+    mem:content "bus_wake signals eligible unread mail without acknowledging it. For each address and join, keep a volatile record of the cursor and the IDs already signalled that remain unread. Newly eligible mail or a partial read can ring again. An empty scan moves no wake mark or mailbox position. The reader can retain a separate in-memory scan hint. Commit the marks together only for the current wait and undo unreturned marks only if no later wait replaced them. This operation is closed-world and non-destructive. Because it changes coverage, set readOnlyHint to false." ;
     mem:tag "annotations" ;
     mem:tag "claude" ;
     mem:tag "cursors" ;
     mem:tag "wake" ;
     mem:scope mem:repo ;
     mem:severity "must" ;
-    mem:artifactRef "src/Bus.ts" ;
-    mem:artifactRef "src/mcp.ts" ;
+    mem:artifactRef "packages/protocol/src/mcp.ts" ;
+    mem:artifactRef "services/bus/src/service/model/policy/mailbox-access.ts" ;
+    mem:artifactRef "services/bus/src/service/model/policy/wake-access.ts" ;
+    mem:artifactRef "services/bus/src/service/modules/wake/model/policy/session.ts" ;
+    mem:artifactRef "test/wake-marks.test.ts" ;
     mem:branch "claude-host-wake" ;
-    mem:createdAt "2026-10-27T06:54:21.776907Z"^^xsd:dateTime .
+    mem:createdAt "2026-10-27T06:54:21.776907Z"^^xsd:dateTime ;
+    mem:updatedAt "2026-12-28T13:32:14.039063+00:00"^^xsd:dateTime .
 
 mem:decision-01m5y26y0mphzhke0krefx8rhb a mem:Decision ;
-    mem:content "Claude Code sessions are woken by the agent-bus plugin (plugin/: one hook manifest, beside the agent-bus skill): an asyncRewake hook on SessionStart, Stop and StopFailure runs the installer's managed launcher as `agent-bus claude-wake`, which waits in bus_wake until an address the session holds as claude, joined from this machine, has unread mail other than what it was last woken for, then prints a fixed nudge to call bus_read and exits 2. bus_join returns hooked: true once serve has seen the session's hook (held in serve's memory). A session without the plugin isn't woken; it reads with bus_read or bus_wait. Plugin monitors were rejected: they don't start in stream-json mode, how the desktop app runs Claude Code." ;
+    mem:content "Claude Code uses the plugin's asyncRewake hook at SessionStart, Stop and StopFailure. The managed launcher runs agent-bus claude-wake. When the armed hook receives a nonempty response for a local Claude session, it emits a fixed bus_read hint on stderr and exits 2. Only SessionStart from compact requests fresh coverage, including across empty waits and retries. The separate synchronous compact hook supplies context. A hooked result means this writer saw the hook for the session. It cannot establish continuing availability. Use bus_read or bus_wait when the hook is unavailable." ;
     mem:tag "claude" ;
     mem:tag "hooks" ;
     mem:tag "plugin" ;
     mem:tag "wake" ;
     mem:scope mem:repo ;
+    mem:artifactRef "apps/agent-bus/src/claude.ts" ;
     mem:artifactRef "docs/architecture/delivery.md" ;
     mem:artifactRef "plugin/.claude-plugin/plugin.json" ;
-    mem:artifactRef "src/Bus.ts" ;
-    mem:artifactRef "src/claude.ts" ;
+    mem:artifactRef "services/bus/src/service/modules/wake/model/policy/session.ts" ;
     mem:branch "claude-host-wake" ;
     mem:createdAt "2026-10-27T06:54:21.716683Z"^^xsd:dateTime ;
-    mem:updatedAt "2026-11-03T02:48:01.291538+00:00"^^xsd:dateTime ;
-    mem:rationale "The host re-arms the wake at session start and every turn end, so the model starts nothing, in the desktop app (stream-json mode) and the terminal alike." ;
+    mem:updatedAt "2026-12-28T13:32:14.089465+00:00"^^xsd:dateTime ;
+    mem:rationale "The host arms the hook without a model action. The desktop runs in stream-json mode, where the plugin monitor did not start in the tested client." ;
     mem:alternatives "a plugin monitor running a streaming watch (never starts in stream-json mode; desktop sessions run that way),serve posting into the session inbox socket (held for sessions that bypass permissions; the desktop drops held messages after five minutes),channels (terminal only)" .
 
 mem:fact-01m5y26y48w2rk3e0yh14fszrs a mem:Fact ;
@@ -46,16 +50,18 @@ mem:fact-01m5y26y48w2rk3e0yh14fszrs a mem:Fact ;
     mem:updatedAt "2026-10-29T01:15:03.229835Z"^^xsd:dateTime .
 
 mem:fact-01m5y26y5y9r72px418615x6tq a mem:Fact ;
-    mem:content "Effect 4.0.6 McpServer returns a declared tool failure that is an Error with a message as plain text (the message alone), not its encoded JSON, so a client can't tell a LedgerError from a NotOwner by type. The Claude wake hook therefore checks the session itself and retries every failed bus_wake call for up to ten minutes." ;
+    mem:content "The Claude wake hook checks its session input before calling bus_wake. The loopback hook adapter reduces failures to BusCallError with a message. Branching on text to infer a typed refusal would tie retry behavior to presentation. Pause five seconds between failed calls and give up after ten consecutive minutes of failure. Any successful call, even an empty wait, resets that interval. A later hook event can arm a new wait." ;
     mem:tag "effect" ;
     mem:tag "errors" ;
     mem:tag "mcp" ;
     mem:tag "trap" ;
     mem:scope mem:repo ;
-    mem:artifactRef "src/claude.ts" ;
-    mem:artifactRef "src/client.ts" ;
+    mem:artifactRef "apps/agent-bus/src/claude.ts" ;
+    mem:artifactRef "docs/architecture/delivery.md" ;
+    mem:artifactRef "resources/upstream/providers/loopback/transport.ts" ;
     mem:branch "claude-host-wake" ;
-    mem:createdAt "2026-10-27T06:54:21.886327Z"^^xsd:dateTime .
+    mem:createdAt "2026-10-27T06:54:21.886327Z"^^xsd:dateTime ;
+    mem:updatedAt "2026-12-28T13:29:24.904945Z"^^xsd:dateTime .
 
 mem:constraint-01m6d1r49k07g6h4s6v9d7rkfj a mem:Constraint ;
     mem:content "Raw bus_query requires every path step to traverse a listed public predicate. An allowlist of predicate names alone cannot establish that a path actually follows one. Resolve prefixes and BASE before checking all terms, including quoted triples, then admit only named public edges, inverse, sequence, alternatives and one-or-more recursively. A new stored predicate needs deliberate projection. Keep stored session claims in bus:json outside raw reads. Saved operations decode their own fields and report damage. Their separate thread traversal must include its root." ;
@@ -148,7 +154,7 @@ mem:constraint-01m5xn3cfyazcft2fzpm61vfvp a mem:Constraint ;
     mem:createdAt "2026-10-27T03:05:13.982763Z"^^xsd:dateTime .
 
 mem:constraint-01m5xpmd26mdncn7hmmkp0b53j a mem:Constraint ;
-    mem:content "Never edit, branch or switch the primary agent-bus checkout: it stays clean and detached at the exact reviewed deployed commit, leaving main free for Graphite. A source binding runs serve and Claude wake hooks from that checkout through the managed launcher. A release binding uses the immutable package and retains the checkout for recovery. Develop in a worktree; the primary moves only when a reviewed deploy activates a new commit." ;
+    mem:content "Develop in a dedicated worktree and leave the primary clean and detached so Graphite can use main. First identify what runs. Moving a primary used as a source installation can change the code used by the next hook invocation or service start. A waiting hook keeps its loaded code until it rearms. A packaged installation can retain a newer merged primary without deploying it. Verify the jobs, clients and launcher still use the sealed release, then follow the release owner's retained-primary procedure in deploy.md." ;
     mem:tag "hooks" ;
     mem:tag "operations" ;
     mem:tag "serve" ;
@@ -156,16 +162,16 @@ mem:constraint-01m5xpmd26mdncn7hmmkp0b53j a mem:Constraint ;
     mem:scope mem:repo ;
     mem:severity "must" ;
     mem:artifactRef "AGENTS.md" ;
+    mem:artifactRef "apps/agent-bus/src/bin.ts" ;
     mem:artifactRef "docs/runbooks/deploy.md" ;
     mem:artifactRef "docs/runbooks/install.md" ;
-    mem:artifactRef "apps/agent-bus/src/bin.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-27T03:32:00.198214Z"^^xsd:dateTime ;
-    mem:updatedAt "2026-11-03T02:35:11.670017+00:00"^^xsd:dateTime ;
+    mem:updatedAt "2026-12-28T13:32:14.223805+00:00"^^xsd:dateTime ;
     mem:rationale "Found 2026-10-27 when a simplification edit in the primary checkout made the running wait fail to import; the hook and a serve restart would have failed the same way." .
 
 mem:constraint-01m5xxta54dma2s3jwfcbhk54n a mem:Constraint ;
-    mem:content "serve adds and removes only its own nudges, and loads a Codex thread only to run them, through the machine's daemon: after posting under the address's lock, it reads the thread's rollout and, if the thread is eligible, borrows it (thread/resume with excludeTurns and config thread_unload_delay_secs 5, then thread/unsubscribe, then disconnect). It starts or steers no turn and waits for none; the writer lock refuses the borrow while another process holds the thread. Eligible: approval never, Default mode, permissions a resume keeps, no client-registered dynamic tools, and a last persisted status event that isn't turn_aborted interrupted or budget_limited (a fork by reference with no turn of its own is not eligible). It removes a nudge only by the id and clientUserMessageId its own add returned, with identical text, once the mail is read; never one it found waiting." ;
+    mem:content "A Codex nudge can run in the process already holding the thread. Post under the address lock. Outside it, check the rollout and the daemon's loaded threads before attempting an eligible borrow. Respect an existing writer and skip a borrow when the persisted state is ambiguous. A borrow excludes turns, sets a five-second idle unload delay, unsubscribes and disconnects. It cannot guarantee when another client will release the thread. On an empty mailbox try removal once, only for our own recorded post with both returned IDs and matching plain text." ;
     mem:tag "app-server" ;
     mem:tag "codex" ;
     mem:tag "daemon" ;
@@ -174,17 +180,18 @@ mem:constraint-01m5xxta54dma2s3jwfcbhk54n a mem:Constraint ;
     mem:tag "wake" ;
     mem:scope mem:repo ;
     mem:severity "must" ;
+    mem:artifactRef "docs/architecture/delivery.md" ;
     mem:artifactRef "docs/frames/nudge-hygiene.md" ;
-    mem:artifactRef "services/bus/src/service/modules/wake/model/policy/codex.ts" ;
     mem:artifactRef "resources/native/providers/codex/rollout.ts" ;
+    mem:artifactRef "services/bus/src/service/modules/wake/model/policy/codex.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-27T05:37:33.860507Z"^^xsd:dateTime ;
-    mem:updatedAt "2026-10-28T18:11:13.661921Z"^^xsd:dateTime ;
+    mem:updatedAt "2026-12-28T13:29:25.408866Z"^^xsd:dateTime ;
     mem:rationale "A thread has one writer. Resuming a desktop-app thread once the app released it made the daemon its writer and locked the owner's window ('open in another app'). A queued item runs in whichever app-server has the thread loaded, so adding one needs no knowledge of where the thread lives." ;
     mem:alternatives "classifying each join's host (codexHost) and resuming only daemon threads (a wait at every join; stale once the thread moves),retrying a refused resume with back-off (contends with the owner's app)" .
 
 mem:constraint-01m5xxtabswcyy08b31skk6s4z a mem:Constraint ;
-    mem:content "Every bus MCP tool is annotated openWorldHint false and, except bus_takeover, destructiveHint false; pure lookups also readOnlyHint true. bus_takeover is destructive because it replaces another session's hold; bus_join is not, since it claims a free address or reconnects the caller and refuses a held one before writing. Codex 0.164 (default auto approval mode, no strict auto-review) then lets a thread outside full access join, read and answer under approval never, and refuses the takeover. Effect's ai Tool defaults to destructive and open-world, which would make Codex ask for every call." ;
+    mem:content "Declare MCP hints for the whole tool. Keep bus_takeover separate so only that operation carries the destructive hint. bus_join claims a free address or reconnects its owner and refuses a conflicting holder. Mark the local tools closed-world and only pure lookups read-only. A tool that can change a mailbox position or wake coverage must advertise readOnlyHint as false even when one input selects a peek. Check the published catalogue through the SDK since clients use these hints in approval decisions." ;
     mem:tag "annotations" ;
     mem:tag "approval" ;
     mem:tag "codex" ;
@@ -194,11 +201,12 @@ mem:constraint-01m5xxtabswcyy08b31skk6s4z a mem:Constraint ;
     mem:severity "must" ;
     mem:artifactRef "docs/architecture/interfaces.md" ;
     mem:artifactRef "docs/platforms/codex.md" ;
-    mem:artifactRef "src/mcp.ts" ;
+    mem:artifactRef "packages/protocol/src/mcp.ts" ;
+    mem:artifactRef "test/mcp-official.test.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-27T05:37:34.073037Z"^^xsd:dateTime ;
-    mem:updatedAt "2026-10-29T01:15:03.032167Z"^^xsd:dateTime ;
-    mem:rationale "Codex's requires_mcp_tool_approval requires approval when destructiveHint is true, or when a tool isn't read-only and destructiveHint or openWorldHint is unset or true; only policy never with full disk write access, or a server approval mode of approve, skips that. Found live when a read-only-sandbox thread ran its nudge and bus_read was refused; the Stop hook masked it by delivering at turn end." .
+    mem:updatedAt "2026-12-28T13:32:14.133652+00:00"^^xsd:dateTime ;
+    mem:rationale "Missing hints let client defaults decide whether a queued wake can run its read unattended. The earlier Stop hook could hide a refused read by delivering at turn end." .
 
 mem:constraint-01m5zvh3rypm1qrxpmr95bc8y8 a mem:Constraint ;
     mem:content "The apps/agent-bus/src/bin.ts shebang must keep bun's --no-env-file (#!/usr/bin/env -S bun --no-env-file): the Claude wake hook runs in the session's project directory, and bun otherwise loads that project's .env, which can set AGENT_BUS_PORT or other variables and point the hook at the wrong bus." ;
@@ -214,7 +222,7 @@ mem:constraint-01m5zvh3rypm1qrxpmr95bc8y8 a mem:Constraint ;
     mem:createdAt "2026-10-27T23:36:04.126583Z"^^xsd:dateTime .
 
 mem:constraint-01m62kk2wvxhmka4gq0fk694x7 a mem:Constraint ;
-    mem:content "Run scripts/install-launch-agents.sh outside a real install only with all five overrides set (AGENT_BUS_DIR, AGENT_BUS_FLUREE_PORT, AGENT_BUS_PORT, AGENT_BUS_LABEL, AGENT_BUS_LAUNCHER), in a subshell: without them it rewrites the live LaunchAgents and the installed managed launcher and restarts the live bus. An installer from a revision before the overrides ignores them." ;
+    mem:content "A subshell alone cannot isolate scripts/install-launch-agents.sh. Installer writes can reach launch jobs, the managed launcher and configuration outside the checkout. For tests, follow the disposable fixture in test/install-runtime.test.ts. Use its isolated home, installation, label, local ports and stand-in system tools. Resolve the launcher and release paths inside the fixture. Never assume an older installer honors current overrides." ;
     mem:tag "installer" ;
     mem:tag "launchd" ;
     mem:tag "operations" ;
@@ -222,23 +230,26 @@ mem:constraint-01m62kk2wvxhmka4gq0fk694x7 a mem:Constraint ;
     mem:scope mem:repo ;
     mem:severity "must" ;
     mem:artifactRef "docs/runbooks/deploy.md" ;
-    mem:artifactRef "docs/runbooks/operate.md" ;
     mem:artifactRef "scripts/install-launch-agents.sh" ;
+    mem:artifactRef "test/install-runtime.test.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-29T01:15:03.451116Z"^^xsd:dateTime ;
-    mem:updatedAt "2026-11-03T03:15:21.490916+00:00"^^xsd:dateTime .
+    mem:updatedAt "2026-12-28T13:29:25.500716Z"^^xsd:dateTime .
 
 mem:decision-01m5x1zt1sy4dfmyp66p7ah4ep a mem:Decision ;
-    mem:content "Each machine runs one agent-bus serve that owns the store for that machine's sessions; sessions and the CLI reach it over MCP (streamable HTTP on loopback), and it also runs the Codex deliverer." ;
+    mem:content "One writer per installation owns the verified store, address permits and reconciliation. Local tools and the CLI use that writer's loopback MCP endpoint. Admitted hosted calls use the same local writer. A paired scan can delegate the bounded read to the serving installation. The requesting writer retains local delivery decisions. Keep message and mailbox writes behind the Bus service even when several processes share the same ledger." ;
     mem:tag "architecture" ;
     mem:tag "mcp" ;
     mem:tag "serve" ;
     mem:scope mem:repo ;
-    mem:artifactRef "src/Bus.ts" ;
-    mem:artifactRef "src/serve.ts" ;
+    mem:artifactRef "apps/agent-bus/runtime/processes.ts" ;
+    mem:artifactRef "apps/agent-bus/runtime/profiles/writer.ts" ;
+    mem:artifactRef "docs/architecture/topology.md" ;
+    mem:artifactRef "services/bus/src/service/model/policy/paired-scan.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-26T21:31:13.849993Z"^^xsd:dateTime ;
-    mem:rationale "One process gives one cursor writer per address, one per-address lock (Bus.deliver) shared by reads and deliveries, and one ledger change stream; only serve holds the Fluree token." ;
+    mem:updatedAt "2026-12-28T13:29:25.083521Z"^^xsd:dateTime ;
+    mem:rationale "A single writer gives local operations one set of address locks and one owner for background delivery. Guarded ledger updates still arbitrate across installations." ;
     mem:alternatives "a stdio MCP server per session (raced on cursors and needed the token in every session),Fluree's native MCP endpoint for agents,a separate deliver-codex process" .
 
 mem:decision-01m5x1zt9exbx6s973sqkt00kh a mem:Decision ;
@@ -258,22 +269,24 @@ mem:decision-01m5x1zt9exbx6s973sqkt00kh a mem:Decision ;
     mem:alternatives "a desktop SSH project to the same machine,launching the app with CODEX_APP_SERVER_WS_URL,deep links (they only prefill the composer)" .
 
 mem:decision-01m5x9h50yh252vteyr31k9jtk a mem:Decision ;
-    mem:content "Each bus address is owned by one session, identified by (runtime, the runtime's own id: CODEX_THREAD_ID or CLAUDE_CODE_SESSION_ID), passed as an explicit session argument on every call and recorded in the presence entry. Only the owner reads, waits, leaves or sends from it; takeover must name the holder's join id." ;
+    mem:content "One session owns each joined address. Use the caller's own runtime and session ID for operations on that address. Only its holder may read, acknowledge, wait, leave or publish from it. A different session's ordinary join must fail. Only replace an ended session when the human asks, using bus_takeover with the current holder's join ID. Check the ledger again when committing a change of holder. An idle interval or an old connection cannot prove that the current holder has left." ;
     mem:tag "addresses" ;
     mem:tag "identity" ;
     mem:tag "ownership" ;
     mem:tag "takeover" ;
     mem:scope mem:repo ;
-    mem:artifactRef "docs/frames/address-ownership.md" ;
-    mem:artifactRef "src/Bus.ts" ;
-    mem:artifactRef "src/client.ts" ;
+    mem:artifactRef "docs/architecture/messaging.md" ;
+    mem:artifactRef "services/bus/src/service/model/policy/ownership.ts" ;
+    mem:artifactRef "services/bus/src/service/modules/membership/model/policy/membership.ts" ;
+    mem:artifactRef "test/lifecycle-takeover-race.test.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-26T23:43:02.174817Z"^^xsd:dateTime ;
+    mem:updatedAt "2026-12-28T13:29:25.17529Z"^^xsd:dateTime ;
     mem:rationale "Two sessions on one address were competing consumers: a reply went to the wrong session. Runtime ids survive compaction and reach background waits and hooks without extra storage." ;
     mem:alternatives "lease token issued at join (must survive compaction and be handed to waits and hooks),identity in an HTTP header (connection headers stay fixed across /clear; one Codex daemon serves many threads),idle-based automatic takeover (inactivity cannot prove a session ended)" .
 
 mem:decision-01m5xn3ccvw8spz95s87csea3r a mem:Decision ;
-    mem:content "A Codex thread is woken by a nudge in its own queue. Serve starts a short-lived stdio app-server with the stable CLI pinned and qualified with its release, or the explicit serve --codex override. It lists every page and adds a fixed nudge only when none of ours waits for that address. The nudge carries no text from other sessions and marks nothing read. Only the owner's bus_read moves its cursor." ;
+    mem:content "Treat queue insertion as a best-effort hint. The release's pinned Codex helper or the explicit serve --codex override runs a short-lived app-server. List every queue page before adding. Preserve the nudge's first sentence across releases so existing items for that address still suppress duplicates. Recheck the queue after an uncertain result. Finding an item can prevent another add but gives no authority to remove it." ;
     mem:tag "codex" ;
     mem:tag "delivery" ;
     mem:tag "desktop" ;
@@ -283,76 +296,80 @@ mem:decision-01m5xn3ccvw8spz95s87csea3r a mem:Decision ;
     mem:artifactRef "docs/architecture/delivery.md" ;
     mem:artifactRef "resources/native/providers/codex/connections.ts" ;
     mem:artifactRef "resources/native/providers/codex/helper.ts" ;
+    mem:artifactRef "services/bus/src/service/modules/wake/model/policy/codex.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-27T03:05:13.883838Z"^^xsd:dateTime ;
-    mem:updatedAt "2026-12-05T02:23:52.518387+00:00"^^xsd:dateTime ;
-    mem:rationale "The desktop app runs a queued item as a turn within seconds in an idle open thread and stays the thread's only writer. Listing before adding keeps at most one nudge waiting, which bounds empty turns to one per read, survives serve restarts and reconciles adds whose outcome is unknown." ;
+    mem:updatedAt "2026-12-28T13:29:25.455082Z"^^xsd:dateTime ;
+    mem:rationale "The queue outlives the posting process. A list can recognize an earlier add after a restart, while deletion requires the exact evidence retained from a successful add." ;
     mem:alternatives "the desktop coordination socket (spike, never run past Gate 0),a heartbeat automation in the thread (crude fallback only),the daemon taking the thread (second writer locks the owner out),the codex queue CLI with an in-memory mark (reads before a nudge runs stack empty turns; timed-out adds force duplicate or missed wake),thread/queue/start (could run the item in an app-server that is not the thread's owner)" .
 
 mem:decision-01m5xxta7vr0wb7b7640a0wqyv a mem:Decision ;
-    mem:content "Every Codex thread is woken by a content-free nudge in its own queue that tells it to call bus_read and not to join to make that read succeed, while a deliberate rejoin to change topics or associations stays open; a thread loaded nowhere is then borrowed by the daemon so the nudge runs, if it is eligible. serve sends no messages as turns, steers no busy turn and marks nothing read; only the owner's read marks mail read. Once the mail is read some other way while our nudge waits, serve removes that nudge (best effort, tried once). What serve knows about a thread (the covered span, the posted nudge, the warning given) carries over a run of joins: a rejoin while joined, without replay, records rejoinOf, the run's first join; a replay, a join after a leave or a takeover start a new run. Unread mail is reconciled 5, 15 and 60 minutes after the attempt that covered it, then hourly." ;
+    mem:content "For Codex, eligible local mail may trigger a fixed bus_read hint. Posting that nudge never acknowledges mail. The Bus never calls turn/start or steers a busy turn. A complete consuming read or wait, or an owner acknowledgement, can advance the mailbox. A renewal in the same run on the same installation keeps coverage and the recorded post while clearing refusal and retry delay. Recheck unchanged covered unread mail after successive intervals of 5, 15 and 60 minutes, then hourly. A new run starts fresh." ;
     mem:tag "codex" ;
     mem:tag "delivery" ;
     mem:tag "queue" ;
     mem:tag "wake" ;
     mem:scope mem:repo ;
     mem:artifactRef "docs/architecture/delivery.md" ;
-    mem:artifactRef "src/Bus.ts" ;
     mem:artifactRef "services/bus/src/service/modules/wake/model/policy/codex.ts" ;
+    mem:artifactRef "services/bus/src/service/modules/wake/model/policy/timing.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-27T05:37:33.947759Z"^^xsd:dateTime ;
-    mem:updatedAt "2026-11-07T04:38:25.158917Z"^^xsd:dateTime ;
-    mem:rationale "Agents are woken, never polled. The daemon runs a queued item for a thread it has loaded, with or without a client attached, within seconds when idle and after the current turn when busy, and keeps it for a thread nothing has loaded until one resumes it. So the daemon route's resume, turn/start, host classification and holds bought only steering and headless resume, at the cost of a second path that writes to threads and most of the delivery code. The empty-batch skip stays because Fluree's read from a cursor queries every commit up to the head, so a peer with no mail would otherwise re-read a growing range on every change." ;
-    mem:alternatives "keeping the daemon route for steering and closed TUI threads (a second writer path that nothing relied on),marking mail read when the nudge is queued (a lost nudge then loses the mail),dropping the empty-batch skip (the cost grows with the ledger)" .
+    mem:updatedAt "2026-12-28T13:32:14.176771+00:00"^^xsd:dateTime ;
+    mem:rationale "A queued hint can be missed, delayed or edited. Keeping the mailbox position independent lets the owner read directly and allows reconciliation to signal still-unread mail." ;
+    mem:alternatives "steering a busy turn,acknowledging on enqueue,assuming queue acceptance proves delivery" .
 
 mem:decision-01m5y0xfhgx4cre4rg53xnyzwh a mem:Decision ;
-    mem:content "Messages live in a Fluree ledger (one message per insert commit; a cursor is the last commit t read). Delivery reads it through the Ledger service; queries (bus_queries, bus_run_query, bus_query and the bus_history and bus_peers presets) go only through QueryGateway, pinned to ledger@t in the request path. It is the only production store: serve won't start without a fluree entry in config.json. The unit tests' JSONL ledger (test/jsonl-ledger.ts) serves delivery only and refuses every query, so query tests run on the shared throwaway server in test/fluree-server.ts." ;
+    mem:content "Use Ledger for mailbox reads and writes. Use the read-only QueryGateway for analysis against the same verified Fluree store. A raw SELECT uses the transaction number for its single request and checks the returned position and ledger identity. A saved operation resolves the selected transaction to a full commit digest, binds its data requests to that digest and verifies it again before returning. A transaction number alone can recur on another history. Exercise query behavior on disposable Fluree. The JSONL delivery fixture refuses queries." ;
     mem:tag "fluree" ;
     mem:tag "ledger" ;
     mem:tag "store" ;
     mem:scope mem:repo ;
+    mem:artifactRef "docs/architecture/connections.md" ;
+    mem:artifactRef "resources/store/contract.ts" ;
     mem:artifactRef "resources/store/providers/fluree/adapter.ts" ;
-    mem:artifactRef "src/Query.ts" ;
-    mem:artifactRef "apps/agent-bus/src/bin.ts" ;
     mem:artifactRef "test/fluree-server.ts" ;
     mem:artifactRef "test/jsonl-ledger.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-27T06:31:43.408992Z"^^xsd:dateTime ;
-    mem:updatedAt "2026-11-02T02:21:40.274939Z"^^xsd:dateTime ;
-    mem:rationale "The ledger is queryable (SPARQL SELECT and full-text through bus_query and bus_history), readable as of any t, and shared by every machine through one transaction server. A second production store doubled what had to stay correct, for a fallback nothing used once every machine had Fluree." ;
+    mem:updatedAt "2026-12-28T13:29:25.267246Z"^^xsd:dateTime ;
+    mem:rationale "A single shared ledger supplies both mailbox order and historical reads. Maintaining a second production store would duplicate both correctness obligations." ;
     mem:alternatives "JSONL as a fallback production store (unused once every machine had Fluree),SQLite" .
 
 mem:decision-01m5y0xfm8zx0cxdqqxm1nrm3p a mem:Decision ;
-    mem:content "Every entry records its origin: the machine, the session's joined directory, and that directory's Git repo and branch as optional metadata (bus:repo, bus:branch) for queries. Each git call gets 2 seconds under the address's lock; a field it misses is left out. No commit-window view is built." ;
+    mem:content "Capture origin for each new publication from the host and available working directory. Read the repository root and then the current branch with a 250 ms deadline per Git call. A branch timeout can still leave a valid root. Under macOS Documents, one provider shares a single probe and cooldown across repositories. When busy or cooling down, omit Git metadata. Never reuse an earlier write's values. A branch can change between writes, and repeated probes can keep an operating system worker busy even after Git exits." ;
     mem:tag "git" ;
     mem:tag "metadata" ;
     mem:tag "origin" ;
     mem:tag "query" ;
     mem:scope mem:repo ;
-    mem:artifactRef "src/Bus.ts" ;
-    mem:artifactRef "src/domain.ts" ;
+    mem:artifactRef "resources/native/providers/codex/origin.ts" ;
+    mem:artifactRef "services/bus/src/service/modules/messaging/model/policy/publish.ts" ;
+    mem:artifactRef "test/origin.test.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-27T06:31:43.496623Z"^^xsd:dateTime ;
-    mem:rationale "A branch is a cheap proxy for the workstream and task behind a message, and can't be recovered once its worktree or branch is gone; it is recorded per entry, not per join, because a session can switch branches. The owner plans richer ledger properties so history can be queried by meaning, and repo and branch are the first of them." ;
+    mem:updatedAt "2026-12-28T13:29:25.315394Z"^^xsd:dateTime ;
+    mem:rationale "Fresh origin helps identify the workstream after the worktree disappears. Optional enrichment must leave the mailbox available when Git cannot respond." ;
     mem:alternatives "recording repo and branch once at join (misses branch switches),dropping them (the workstream context can't be reconstructed),a Git SHA per message (a git call per send that says nothing for uncommitted work)" .
 
 mem:decision-01m5y0xfnyv3fhekaj29gcg196 a mem:Decision ;
-    mem:content "The Codex Stop hook is retired, and so is the codex-stop-hook command that covered the transition: a nudged turn reads the mail itself with bus_read. Codex builds a thread's hooks when it loads the thread, so removing a hook takes effect only for threads loaded after every app-server (the desktop app's and the daemon) has restarted; check start times with ps -o lstart before removing anything a loaded thread could still call." ;
+    mem:content "The Codex Stop hook and its transition command are retired. A nudged turn calls bus_read itself. Before retiring a command that hooks could still invoke, check how the targeted clients refresh hooks. During the original removal a loaded session could retain the command until its app-server restarted. On a newer client verify its actual behavior before asking anyone to restart." ;
     mem:tag "codex" ;
     mem:tag "hooks" ;
     mem:tag "retired" ;
     mem:tag "wake" ;
     mem:scope mem:repo ;
-    mem:artifactRef "docs/frames/simplification-pass.md" ;
     mem:artifactRef "apps/agent-bus/src/bin.ts" ;
+    mem:artifactRef "docs/frames/simplification-pass.md" ;
+    mem:artifactRef "docs/platforms/codex.md" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-27T06:31:43.550044Z"^^xsd:dateTime ;
-    mem:updatedAt "2026-10-27T23:36:04.033848Z"^^xsd:dateTime ;
-    mem:rationale "With approval-free reads, the nudge alone delivers to idle, busy, clientless and unloaded threads. The hook's remaining effects were inline delivery at a busy turn's end, the empty turn after it, and hiding a failed read. Codex keeps a loaded thread's hooks until its app-server restarts, so deleting the command at once would record a failure at every turn end of those threads." ;
+    mem:updatedAt "2026-12-28T13:32:14.310896+00:00"^^xsd:dateTime ;
+    mem:rationale "Inline delivery at turn end could hide a refused read and leave an empty turn. The transition command let previously loaded threads finish without a hook failure." ;
     mem:alternatives "deleting the command at once (recorded failures until each app-server restarts),two deploys with the no-op first (guards only against one recorded failure),keeping the hook (message text in the turn and an extra empty turn)" .
 
 mem:decision-01m5zvh3qar2276yby9g3xqbmd a mem:Decision ;
-    mem:content "The Claude Code plugin's hook runs the selected installation through the installer's managed launcher (`agent-bus claude-wake`), not through ${CLAUDE_PLUGIN_ROOT}: claude plugin install from a local-directory marketplace copies the plugin into Claude Code's per-version plugin cache, so a path inside the plugin root is a stale copy. The launcher is a regular file the installer writes, binding the exact pinned Bun and the CLI of the selected source checkout or sealed release." ;
+    mem:content "Run the Claude Code wake hook through the installer's managed launcher using agent-bus claude-wake. Installing from a local-directory marketplace copies the plugin into Claude Code's per-version cache. Locating the executable under the plugin root can keep invoking a stale copy. The launcher binds the selected Bun and the CLI of the chosen source checkout or sealed release." ;
     mem:tag "claude" ;
     mem:tag "deploy" ;
     mem:tag "hooks" ;
@@ -364,8 +381,8 @@ mem:decision-01m5zvh3qar2276yby9g3xqbmd a mem:Decision ;
     mem:artifactRef "scripts/install-launch-agents.sh" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-27T23:36:04.074554Z"^^xsd:dateTime ;
-    mem:updatedAt "2026-11-03T02:48:01.246773+00:00"^^xsd:dateTime ;
-    mem:rationale "One stable manifest, and the hook always runs the deployed checkout without a plugin update per release" ;
+    mem:updatedAt "2026-12-28T13:32:14.267364+00:00"^^xsd:dateTime ;
+    mem:rationale "Each new hook invocation uses the selected installation through the stable launcher. Changing that binding alone requires no plugin update." ;
     mem:alternatives "${CLAUDE_PLUGIN_ROOT}/src/bin.ts (a cached copy, stale after each deploy); per-machine path configuration" .
 
 mem:fact-01m5x1ztcfrgxg1r3zcbxt5s0f a mem:Fact ;
@@ -381,15 +398,19 @@ mem:fact-01m5x1ztcfrgxg1r3zcbxt5s0f a mem:Fact ;
     mem:rationale "Each of these was found by a failing write or test during setup." .
 
 mem:fact-01m5x1zte4rznzfcj9npy234jz a mem:Fact ;
-    mem:content "HttpRouter.serve forks its layer memo map, so a service built inside it is a separate instance from one built outside. Provide Bus (and the Ledger) around Serve.layer, never inside the router, or the MCP tools and the Codex deliverer get separate cursors and locks." ;
+    mem:content "MCP calls and background reconciliation must use the same Habitat Bus service and writer-scoped coordination provider. A mailbox read, acknowledgement and native delivery for the same address share its exclusive permit. Separate permit maps can pass isolated tests and still let those operations race against one ledger. Keep the verified store and coordination providers in the writer profile. Mailbox positions persist in the ledger." ;
     mem:tag "effect" ;
     mem:tag "layers" ;
     mem:tag "serve" ;
     mem:scope mem:repo ;
-    mem:artifactRef "src/serve.ts" ;
+    mem:artifactRef "apps/agent-bus/runtime/profiles/writer.ts" ;
+    mem:artifactRef "resources/coordination/providers/memory/permits.ts" ;
+    mem:artifactRef "services/bus/src/client.ts" ;
+    mem:artifactRef "test/habitat-mailbox.test.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-26T21:31:14.244634Z"^^xsd:dateTime ;
-    mem:rationale "Found in Effect 4.0.6's source while wiring serve; nothing fails visibly, deliveries just stop being serialized with reads." .
+    mem:updatedAt "2026-12-28T13:29:25.129016Z"^^xsd:dateTime ;
+    mem:rationale "Local serialization depends on the identity and lifetime of the permit map. Independently constructing a provider at each entry point defeats that guarantee." .
 
 mem:fact-01m5x1ztfs8vfda4m06w25nvj8 a mem:Fact ;
     mem:content "codex app-server daemon stop and restart act only on a daemon the managed lifecycle started (daemon start); they leave one an SSH-project connection or the CLI auto-started. A managed daemon's update loop runs for a stable standalone release only, restarts the daemon only while it is running, and survives a stop without starting it again (Codex 0.164, update_loop.rs). serve starts a stopped daemon itself when a borrow finds nothing listening (verified live on the other machine, 0.165.0). On the bus host a desktop SSH project from another machine restarts a stopped daemon within about 5 s, unmanaged. A running daemon keeps the login it started with until it restarts. To replace an unmanaged one, kill -TERM it by PID." ;
@@ -429,27 +450,28 @@ mem:fact-01m5xnf9zqad6yt71b5exbs2dc a mem:Fact ;
     mem:updatedAt "2026-10-29T01:15:03.306515Z"^^xsd:dateTime .
 
 mem:fact-01m5xp8sc3dxn0nzd394qprgrr a mem:Fact ;
-    mem:content "Effect 4.0.6 McpServer as official tooling sees it: any Origin is refused (403) unless in allowedOrigins, so the MCP conformance dns-rebinding check fails on a localhost Origin by design; an MCP-Protocol-Version header differing from the negotiated version gets 400 (-32020), though the spec requires 400 only for invalid or unsupported versions, failing conformance server-sse-multiple-streams; stateful versions always advertise completions, logging and tools.listChanged; tools carry default annotations (destructiveHint true, readOnlyHint false) unless set. Most conformance server scenarios need the reference server's fixture tools." ;
+    mem:content "The loopback writer rejects MCP requests carrying an Origin header at the HTTP listener before dispatch. Keep the empty 403 response there so the transport cannot echo the supplied value in an error. Test the listener itself. An in-process tool call never exercises this boundary." ;
     mem:tag "conformance" ;
     mem:tag "effect" ;
     mem:tag "mcp" ;
     mem:tag "spec" ;
     mem:scope mem:repo ;
-    mem:artifactRef "src/mcp.ts" ;
-    mem:artifactRef "src/serve.ts" ;
+    mem:artifactRef "apps/agent-bus/src/listener.ts" ;
+    mem:artifactRef "test/mcp-upgrade.test.ts" ;
     mem:branch "main" ;
-    mem:createdAt "2026-10-27T03:25:39.587953Z"^^xsd:dateTime .
+    mem:createdAt "2026-10-27T03:25:39.587953Z"^^xsd:dateTime ;
+    mem:updatedAt "2026-12-28T13:29:24.993396Z"^^xsd:dateTime .
 
 mem:fact-01m5y0xfrbrcwbym2ws681paww a mem:Fact ;
-    mem:content "Codex builds a thread's hooks once, when it loads the thread (Hooks::new at session construction), and never reloads them: editing hooks.json reaches a thread only after its app-server restarts. A Stop hook that exits 1 is recorded as a failure and never blocks a turn; only exit 2 with stderr, or decision block, continues the turn. Codex ignores a broken pipe on the hook's stdin. Read in openai/codex 0.164 source." ;
+    mem:content "Hook refresh depends on the Codex version. In 0.164 the app-server built hooks when loading a thread and retained them until restart. A Stop hook exiting 1 recorded a failure. Exit 2 with stderr or a block decision continued the turn. In 0.166.0-alpha.6 the source also refreshes changed plugin hooks at task admission and handles config refresh. Editing an external cache provides no refresh notification. Check the installed client's behavior before relying on either mechanism." ;
     mem:tag "codex" ;
     mem:tag "hooks" ;
     mem:scope mem:repo ;
+    mem:artifactRef "docs/frames/simplification-pass.md" ;
     mem:artifactRef "docs/platforms/codex.md" ;
-    mem:artifactRef "apps/agent-bus/src/bin.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-27T06:31:43.627731Z"^^xsd:dateTime ;
-    mem:updatedAt "2026-10-29T01:15:03.351151Z"^^xsd:dateTime .
+    mem:updatedAt "2026-12-28T13:32:14.354323+00:00"^^xsd:dateTime .
 
 mem:fact-01m60d3nbs2fz6yv2hyvwgf417 a mem:Fact ;
     mem:content "Codex runs no queued input for a thread whose status is Interrupted, and a resume restores that status from the last persisted status event (task_started, task_complete or turn_aborted; turn_aborted interrupted or budget_limited means Interrupted), so a borrow would load such a thread and run nothing (0.164, ext/queue/src/service.rs, core/src/agent/status.rs; seen live). serve doesn't borrow it: the nudge stays queued and runs after the thread's next input. A turn is interrupted by the user's Stop, a quit mid-turn, or a codex exec run exiting mid-turn." ;
@@ -476,16 +498,17 @@ mem:fact-01m61vb18k0gk4cjf683q87gzn a mem:Fact ;
     mem:createdAt "2026-10-28T18:11:13.811302Z"^^xsd:dateTime .
 
 mem:fact-01m62kk2v4gtv2cdthc99c5nsd a mem:Fact ;
-    mem:content "In Effect 4.0.6, a tool parameter declared as Schema.Number reaches MCP clients as anyOf [number, \"NaN\"/\"Infinity\" strings], with its description and bounds dropped. Declare numbers as Schema.Int or Schema.Finite with checks; test/mcp-official.test.ts fails on any input property without a description." ;
+    mem:content "For numeric MCP inputs, choose Schema.Int or Schema.Finite with the domain bounds. The JSON codec for plain Schema.Number can admit string representations of non-finite values. Check the schema seen by the official SDK after listTools, since the TypeScript input type alone cannot show a client's accepted JSON. The catalogue test checks top-level descriptions. Check nested properties explicitly where their shape matters." ;
     mem:tag "effect" ;
     mem:tag "mcp" ;
     mem:tag "schema" ;
     mem:tag "tools" ;
     mem:scope mem:repo ;
-    mem:artifactRef "src/mcp.ts" ;
+    mem:artifactRef "packages/protocol/src/mailbox.ts" ;
     mem:artifactRef "test/mcp-official.test.ts" ;
     mem:branch "main" ;
-    mem:createdAt "2026-10-29T01:15:03.396258Z"^^xsd:dateTime .
+    mem:createdAt "2026-10-29T01:15:03.396258Z"^^xsd:dateTime ;
+    mem:updatedAt "2026-12-28T13:29:25.038711Z"^^xsd:dateTime .
 
 mem:fact-01m5xp8mhr201tna2derhkerve a mem:Fact ;
     mem:content "The official MCP SDK Client (@modelcontextprotocol/sdk 1.x) validates a tool's structuredContent only when that client's own listTools() cached the tool's output schema, and never for a tool without one; a tool whose success schema is void lists no outputSchema and returns empty text. So wire tests call listTools first and also assert structuredContent equals the JSON in the first text block. SDK 1.x always offers its latest protocol (2025-11-25) at initialize with no option to choose; it cannot speak the stateless 2026-07-28." ;
