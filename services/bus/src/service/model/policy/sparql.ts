@@ -67,9 +67,11 @@ const notReadable = (iri: string) =>
 const unreadableTerm = (iri: string): string | undefined =>
   iri.startsWith(BUS) && !readable.has(iri) && !BUS_CLASSES.has(iri) ? notReadable(iri) : undefined;
 
-/** Checks a predicate position: a named, readable IRI, or a path built only from them. */
+/** Every path step must traverse a readable predicate, including inside a repeated path. */
 const unreadable = (predicate: unknown): string | undefined => {
-  if (typeof predicate !== "object" || predicate === null) return undefined;
+  const invalidPredicate =
+    "That predicate is not allowed: name each predicate (bus_queries lists them).";
+  if (typeof predicate !== "object" || predicate === null) return invalidPredicate;
   if ("termType" in predicate) {
     if (predicate.termType === "Variable") {
       return "A variable predicate is not allowed: name each predicate (bus_queries lists them).";
@@ -78,19 +80,29 @@ const unreadable = (predicate: unknown): string | undefined => {
       const iri = String(predicate.value);
       return readable.has(iri) ? undefined : notReadable(iri);
     }
-    return "That predicate is not allowed: name each predicate (bus_queries lists them).";
+    return invalidPredicate;
   }
-  if ("type" in predicate && predicate.type === "path" && "items" in predicate) {
-    if ("pathType" in predicate && predicate.pathType === "!") {
+  if (
+    "type" in predicate &&
+    predicate.type === "path" &&
+    "pathType" in predicate &&
+    "items" in predicate
+  ) {
+    const op = predicate.pathType;
+    if (op === "!") {
       return "Negated property sets are not allowed: name each predicate (bus_queries lists them).";
     }
-    for (const item of predicate.items as ReadonlyArray<unknown>) {
+    if (!Array.isArray(predicate.items) || predicate.items.length === 0) return invalidPredicate;
+    for (const item of predicate.items) {
       const found = unreadable(item);
       if (found !== undefined) return found;
     }
+    if (op !== "^" && op !== "/" && op !== "|" && op !== "+") {
+      return "Each path step must follow a listed predicate. Use only ^, /, | and + as path operators.";
+    }
     return undefined;
   }
-  return "That predicate is not allowed: name each predicate (bus_queries lists them).";
+  return invalidPredicate;
 };
 
 /**

@@ -73,7 +73,9 @@ Every result is one page read at one commit. The top-level `t` selects that snap
 
 ## bus_query: raw SPARQL
 
-For a question no saved query answers. One SELECT over the bus ledger at `t` (head by default), with prefixes `bus:`, `xsd:`, `rdf:` and `f:` predeclared. Name each predicate from the list `bus_queries` gives for raw queries; variable predicates and negated sets (`!`) are refused, and `bus:json` is not readable. Rows are SPARQL bindings, not messages.
+Use one SELECT for a question no saved query answers. It runs at `t` (head by default) with prefixes `bus:`, `xsd:`, `rdf:` and `f:` predeclared. Rows are SPARQL bindings. Name each predicate from the list in `bus_queries`. Variable predicates, negated sets (`!`) and `bus:json` are refused.
+
+Each path step must follow a listed predicate. You may group steps and use inverse `^`, sequence `/`, alternative `|` and one-or-more `+`. The path modifiers `*` and `?` are refused even inside another path. Use the saved thread query for the reply tree containing a message. Check its coverage and `missingReplyTargets`.
 
 ```sparql
 SELECT ?id ?from ?subject WHERE {
@@ -96,6 +98,7 @@ SELECT ?id ?from ?subject WHERE {
 | "`<iri>` is not readable through bus_query; it reads …" | Use a predicate from that list |
 | "A variable predicate is not allowed: …" | Name each predicate |
 | "Negated property sets are not allowed: …" | Name each predicate |
+| "Each path step must follow a listed predicate. …" | Use only supported path operators. Use `+` when at least one step is required |
 | "t must be a commit from 1 to `<head>`." | Pick a `t` in range, or omit it for head |
 | "Invalid args for `<name>`: …" | Correct the args against `bus_queries` |
 | "The cursor was issued for different args; resend the same args." | Resend the original `name` and `args` with the cursor, or start again |

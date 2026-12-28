@@ -213,7 +213,7 @@ export const History = Tool.make("bus_history", {
   .annotate(Tool.Strict, true);
 
 export const Query = Tool.make("bus_query", {
-  description: `Run one read-only SPARQL SELECT over the bus ledger at one commit t (head by default) and return its bindings. No FROM, GRAPH or SERVICE; updates and other query forms are refused. Rows are bindings, not messages. At most ${MAX_SPARQL_ROWS} rows and ${MAX_ENVELOPE_BYTES} bytes: complete is false when a cap cut the result. Prefixes bus:, xsd:, rdf: and f: are predeclared; bus_queries describes the graph. Prefer bus_run_query's saved queries.`,
+  description: `Run one read-only SPARQL SELECT over the bus ledger at one commit t (head by default) and return its bindings. Use only named predicates and the path operators ^, /, | and +. No FROM, GRAPH or SERVICE. Rows are SPARQL bindings. At most ${MAX_SPARQL_ROWS} rows and ${MAX_ENVELOPE_BYTES} bytes: complete is false when a cap cut the result. Prefixes bus:, xsd:, rdf: and f: are predeclared; bus_queries describes the graph. Prefer bus_run_query's saved queries.`,
   parameters: SparqlInput,
   success: SparqlResult,
   failure: Failure,
