@@ -140,16 +140,19 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
         orElse: () => expired("state", "The mailbox read timed out."),
       })
     );
+  // Return the head that established this cut is still available.
   const present = (cut: Pin) =>
     Effect.gen(function* () {
       if (
         cut.incarnation !== transport.instance ||
         !Number.isSafeInteger(cut.head) ||
         cut.head < 0 ||
-        (yield* transport.incarnation) !== cut.incarnation ||
-        (yield* transport.head) < cut.head
+        (yield* transport.incarnation) !== cut.incarnation
       )
         return yield* replaced();
+      const head = yield* transport.head;
+      if (head < cut.head) return yield* replaced();
+      return head;
     });
   const predicatesAt = (subject: string, cut: Pin) =>
     transport
@@ -697,9 +700,7 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
 
   const inspectWrite = (record: MailboxAck | MailboxStart, basis: Pin) =>
     Effect.gen(function* () {
-      yield* present(basis);
-      const current = yield* latest;
-      if (current.incarnation !== basis.incarnation) return yield* replaced();
+      const current = { head: yield* present(basis), incarnation: basis.incarnation };
       const existing = yield* inspectReceipt(record.address, record.operation, current);
       return { current, existing };
     });
