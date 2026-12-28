@@ -1128,11 +1128,15 @@ describe("mailbox Fluree boundaries", () => {
   test("a write checks each distinct mailbox pin once and settles at the answered commit", async () => {
     const config = await freshLedger("mailbox-write-pins");
     const trace: (number | "write")[] = [];
+    const reportedHeads: number[] = [];
     let failGuard = false;
     const observe = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input);
       if (url.origin !== config.url) throw new Error("Expected the disposable provider.");
       if (url.pathname === "/v1/fluree/update") trace.push("write");
+      if (reportedHeads.length && url.pathname.startsWith("/v1/fluree/info/")) {
+        return Response.json({ ledger: { t: reportedHeads.shift() } });
+      }
       if (failGuard && trace.length && url.pathname.startsWith("/v1/fluree/show/")) {
         failGuard = false;
         return new Response(null, { status: 503 });
@@ -1184,6 +1188,13 @@ describe("mailbox Fluree boundaries", () => {
     expect(trace.splice(0)).toEqual([basis.head, "write", saved.cut.head]);
 
     const stale = acknowledgement(owner.id, initial.head, basis.head, basis);
+    // The original basis still exists, but the selected newer head disappeared.
+    // Do not fall back to the old pointer or dispatch an update.
+    reportedHeads.push(saved.cut.head, basis.head);
+    expect(await store.ack(stale, basis)).toEqual({ status: "UNKNOWN" });
+    expect(reportedHeads).toHaveLength(0);
+    expect(trace).toEqual([]);
+
     expect(await store.ack(stale, basis)).toEqual({ status: "CONFLICT", cut: saved.cut });
     expect(trace.splice(0)).toEqual([saved.cut.head]);
 
