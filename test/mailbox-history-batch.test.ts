@@ -7,7 +7,7 @@ import {
   type HistoryKind,
   makeRequestSummary,
 } from "@agent-bus/store/providers/fluree/request-summary";
-import { Deferred, Effect, Fiber, Layer } from "effect";
+import { Deferred, Effect, Fiber, Layer, Tracer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
@@ -24,6 +24,18 @@ import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { unavailableQueries } from "./query-observations.ts";
 
 const from = 3;
+const recordSpans = (spans: Tracer.NativeSpan[]) =>
+  Effect.provideService(
+    Tracer.Tracer,
+    Tracer.make({
+      span(options) {
+        const span = new Tracer.NativeSpan(options);
+        spans.push(span);
+        return span;
+      },
+    })
+  );
+
 const incarnation = "history-fixture";
 const address = "claude/inbox";
 const subscriber = {
@@ -319,6 +331,7 @@ test.each(["append", "rollback"])(
 test.each(["carrier", "candidates"])(
   "a failed %s request cancels the other mailbox request before returning",
   async (failed) => {
+    const spans: Tracer.NativeSpan[] = [];
     const started = Promise.withResolvers<void>();
     const held = Promise.withResolvers<Response>();
     let cancelled = false;
@@ -348,6 +361,7 @@ test.each(["carrier", "candidates"])(
           // The sibling must be gone before the enclosing service is released.
           expect(cancelled).toBe(true);
         }).pipe(
+          recordSpans(spans),
           Effect.provideService(DeadlineLog, (stage) =>
             Effect.sync(() => {
               deadlines.push(stage);
@@ -356,6 +370,11 @@ test.each(["carrier", "candidates"])(
         )
       );
       expect(deadlines).toEqual([]);
+      const interrupted = spans.filter((span) => span.attributes.has("mailbox.request_age"));
+      expect(interrupted.map((span) => span.attributes.get("mailbox.interrupted"))).toEqual([
+        failed === "carrier" ? "candidate_events" : "carriers",
+      ]);
+      expect(spans.some((span) => span.attributes.has("mailbox.deadline"))).toBe(false);
       expect(f.requests.map((request) => request.kind).sort()).toEqual(["candidates", "carrier"]);
       expect(f.trace.filter((name) => name === "info")).toHaveLength(2);
     } finally {
@@ -1117,17 +1136,81 @@ test("remote attention retries fresh after cancellation or unconfirmed evidence"
   );
 });
 
+test.each(["headers", "body", "caller"] as const)(
+  "the interrupted request keeps its own age and deadline attribution (%s)",
+  async (phase) => {
+    const first = Promise.withResolvers<void>();
+    const headers = Promise.withResolvers<Response>();
+    const stalled = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<Response>();
+    const spans: Tracer.NativeSpan[] = [];
+    const f = fixture({
+      cutAt: from + 501,
+      entries: [],
+      override: ({ start }, signal) => {
+        if (start === from + 1) {
+          first.resolve();
+          return headers.promise;
+        }
+        signal.addEventListener("abort", () => pending.resolve(Response.json([])), { once: true });
+        stalled.resolve();
+        return pending.promise;
+      },
+    });
+    try {
+      await f.run((service) =>
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(Effect.flip(service.readAt(from, f.cut)));
+          yield* Effect.promise(() => first.promise);
+          yield* TestClock.adjust("8 seconds");
+          if (phase === "caller") return yield* Fiber.interrupt(fiber);
+          // Either the next request stalls, or the first request has only delivered headers.
+          headers.resolve(
+            phase === "headers"
+              ? Response.json([])
+              : new Response(
+                  new ReadableStream({ pull: () => stalled.resolve() }, { highWaterMark: 0 })
+                )
+          );
+          yield* Effect.promise(() => stalled.promise);
+          yield* TestClock.adjust("2 seconds");
+          expect((yield* Fiber.join(fiber)).message).toBe("Fluree request timed out.");
+        }).pipe(recordSpans(spans), Effect.provide(TestClock.layer()))
+      );
+      const span = spans.find((s) => s.name === "Ledger.readAt");
+      expect(span?.attributes.get("mailbox.range")).toBe("501-4000");
+      expect(span?.attributes.get("mailbox.deadline")).toBe(
+        phase === "caller" ? undefined : "carriers"
+      );
+      expect(span?.attributes.get("mailbox.phase")).toBe(phase === "body" ? "body" : "headers");
+      const age = { headers: "1_to_5s", body: "9s_or_more", caller: "5_to_9s" };
+      expect(span?.attributes.get("mailbox.request_age")).toBe(age[phase]);
+    } finally {
+      headers.resolve(Response.json([]));
+      pending.resolve(Response.json([]));
+    }
+  }
+);
+
 test.each(["carrier", "routes", "changes"] as const)(
   "only the owning deadline reports a stalled %s request",
   async (stalled) => {
+    const spans: Tracer.NativeSpan[] = [];
     const entered = Promise.withResolvers<void>();
     const held = Promise.withResolvers<Response>();
+    const sibling = Promise.withResolvers<Response>();
     const deadlines: [string, string][] = [];
     const origin = stalled === "changes" ? "bus_wake" : "bus_read";
     const f = fixture({
       cutAt: 504,
       entries: [mail(4, uid(4))],
       override: ({ kind }, signal) => {
+        if (stalled === "carrier" && kind === "types") {
+          signal.addEventListener("abort", () => sibling.resolve(Response.json([])), {
+            once: true,
+          });
+          return sibling.promise;
+        }
         if (kind !== stalled) return undefined;
         signal.addEventListener("abort", () => held.resolve(Response.json([])), { once: true });
         entered.resolve();
@@ -1146,16 +1229,26 @@ test.each(["carrier", "routes", "changes"] as const)(
               mailboxRouteSubjectsAt: (start, cut) => Effect.delay(guard(start, cut), "1 second"),
             });
             if (stalled === "changes") yield* reader.check(503);
+            // Let the carrier timer win while a younger candidate request is in flight.
+            const ledger =
+              stalled === "carrier"
+                ? {
+                    ...service,
+                    mailboxCandidatesAt: (start: number, cut: Pin) =>
+                      Effect.delay(service.mailboxCandidatesAt(start, cut), "2 seconds"),
+                  }
+                : service;
             const reading =
               stalled === "changes"
                 ? reader.check(504).pipe(Effect.asVoid)
-                : readMailboxSlice(service, from, f.cut, subscriber).pipe(Effect.asVoid);
+                : readMailboxSlice(ledger, from, f.cut, subscriber).pipe(Effect.asVoid);
             const fiber = yield* Effect.forkChild(Effect.flip(reading));
             if (stalled === "changes") yield* TestClock.adjust("1 second");
             yield* Effect.promise(() => entered.promise);
             yield* TestClock.adjust("10 seconds");
             expect((yield* Fiber.join(fiber)).message).toBe("Fluree request timed out.");
           }).pipe(
+            recordSpans(spans),
             withRequestOrigin(origin),
             Effect.provideService(DeadlineLog, (stage, caller) =>
               Effect.sync(() => {
@@ -1172,8 +1265,18 @@ test.each(["carrier", "routes", "changes"] as const)(
           origin,
         ],
       ]);
+      if (stalled === "carrier") {
+        expect(spans.flatMap((span) => span.attributes.get("mailbox.deadline") ?? [])).toEqual([
+          "carriers",
+        ]);
+        const candidate = spans.find((span) => span.name === "Ledger.mailboxCandidatesAt");
+        expect(candidate?.attributes.get("mailbox.interrupted")).toBe("candidate_types");
+        expect(candidate?.attributes.get("mailbox.phase")).toBe("headers");
+        expect(candidate?.attributes.get("mailbox.request_age")).toBe("5_to_9s");
+      }
     } finally {
       held.resolve(Response.json([]));
+      sibling.resolve(Response.json([]));
     }
   }
 );

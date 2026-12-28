@@ -58,6 +58,20 @@ const CandidateHistoryRows = Schema.Array(
   ])
 );
 const invalidResponse = () => new LedgerError({ message: "Fluree returned an invalid response." });
+
+// Measure the requested suffix after any prefix reuse, before splitting it into requests.
+const scanRange = (gap: number) => {
+  if (gap === 0) return "0";
+  if (gap <= 500) return "1-500";
+  if (gap <= 4000) return "501-4000";
+  if (gap <= 32_000) return "4001-32000";
+  return "32001+";
+};
+const scanOptions = (from: number, { head }: Pin) =>
+  Number.isSafeInteger(from) && Number.isSafeInteger(head) && from >= 0 && from <= head
+    ? { attributes: { "mailbox.range": scanRange(head - from) } }
+    : undefined;
+
 const decode =
   <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S) =>
   (value: unknown) =>
@@ -172,7 +186,7 @@ export const makeMailboxHistory: MailboxHistoryFactory = ({
         } satisfies LocatedSlice;
       }),
       "carriers"
-    ).pipe(Effect.withSpan("Ledger.readAt"));
+    ).pipe(Effect.withSpan("Ledger.readAt", scanOptions(from, cut)));
 
   const routes = (
     kind: "candidate_routes" | "targeted_routes",
@@ -274,7 +288,7 @@ export const makeMailboxHistory: MailboxHistoryFactory = ({
         return candidates;
       }),
       "candidates"
-    ).pipe(Effect.withSpan("Ledger.mailboxCandidatesAt"));
+    ).pipe(Effect.withSpan("Ledger.mailboxCandidatesAt", scanOptions(from, cut)));
 
   return {
     read,

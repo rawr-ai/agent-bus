@@ -185,6 +185,8 @@ function checkTraces(batches: string[], expected: string[]) {
   const instances = new Set<string>();
   const admissions = new Set<string>();
   const publications = new Set<string>();
+  const reads = new Set<string>();
+  const scans = new Set<string>();
   const outcomes = new Set<string>();
   for (const body of batches) {
     for (const { resource, scopeSpans } of packet(body).resourceSpans) {
@@ -206,8 +208,15 @@ function checkTraces(batches: string[], expected: string[]) {
           const method = span.attributes.find(({ key }) => key === "rpc.method")?.value.stringValue;
           if (BigInt(span.endTimeUnixNano) <= BigInt(span.startTimeUnixNano)) continue;
           if (span.name === "Ledger.admit") admissions.add(span.traceId);
+          if (span.name === "Ledger.readAt" || span.name === "Ledger.mailboxCandidatesAt") {
+            const range = span.attributes.find(({ key }) => key === "mailbox.range");
+            const age = span.attributes.find(({ key }) => key === "mailbox.request_age");
+            if (range?.value.stringValue === "1-500" && !age)
+              scans.add(span.traceId + " " + span.name);
+          }
           if (span.name === "service.operation" && method) {
             outcomes.add(method + " " + span.status.code);
+            if (method === "mailbox.read" && span.status.code === 0) reads.add(span.traceId);
             if (method === "messaging.publish" && span.status.code === 0)
               publications.add(span.traceId);
           }
@@ -216,6 +225,12 @@ function checkTraces(batches: string[], expected: string[]) {
     }
   }
   expect([...outcomes]).toEqual(expect.arrayContaining(expected));
+  if (expected.includes("mailbox.read 0"))
+    expect(
+      [...reads].some(
+        (id) => scans.has(id + " Ledger.readAt") && scans.has(id + " Ledger.mailboxCandidatesAt")
+      )
+    ).toBe(true);
   if (expected.includes("messaging.publish 0"))
     expect([...publications].some((id) => admissions.has(id))).toBe(true);
   expect(instances.size).toBe(1);

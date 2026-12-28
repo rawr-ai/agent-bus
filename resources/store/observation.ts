@@ -50,6 +50,18 @@ export const deadlineStages = [
 ] as const;
 export type DeadlineStage = (typeof deadlineStages)[number];
 
+/** Only these projections can label an interrupted mailbox request on a writer trace. */
+export const tracedMailboxRequests: ReadonlySet<string> = new Set([
+  "carriers",
+  "candidate_routes",
+  "targeted_routes",
+  "candidate_types",
+  "candidate_events",
+  "route_changes",
+  "presence",
+  "presence_witness",
+]);
+
 export const DeadlineLog = Context.Reference<
   (stage: DeadlineStage, origin: RequestOrigin) => Effect.Effect<void>
 >("agent-bus/DeadlineLog", { defaultValue: () => () => Effect.void });
