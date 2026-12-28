@@ -18,6 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileSha256, removeOwned, type Verdict, verify } from "../scripts/release.ts";
+import { authoredSkill } from "../scripts/skill-wire.ts";
 import { bunWrapper, fakeRelease, mutate, reseal as resealRelease } from "./release-fixture.ts";
 
 const ID = "0.0.0-test";
@@ -47,6 +48,7 @@ test("an intact release verifies, here and after relocation, and reports only id
   const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
   expect(manifest.bun).toEqual({ version: Bun.version, sha256: fileSha256(bun) });
   expect(existsSync(join(dir, "runtime/bun"))).toBe(false);
+  expect(authoredSkill(dir)).toEqual(authoredSkill(join(import.meta.dir, "..")));
   const verdict = check();
   expect(verdict).toEqual({ ok: true, root: dir, id: ID, manifestSha256: digest, problems: [] });
   const elsewhere = join(root, "moved");

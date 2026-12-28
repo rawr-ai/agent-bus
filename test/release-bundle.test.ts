@@ -30,6 +30,7 @@ import { modernHttp, modernRequest } from "../scripts/private-modern-http.ts";
 import { bundle, externalImports, removeOwned, sourceEntry } from "../scripts/release.ts";
 import { authoredSkill, verifySkillWire } from "../scripts/skill-wire.ts";
 import { flureeServer, ledgerOn } from "./fluree-server.ts";
+import { copyReleaseSource } from "./release-fixture.ts";
 import { sourceIsolated, sourceIsolationRefusesRead } from "./source-isolation.ts";
 import { type Supervised, spawnSupervised } from "./supervised.ts";
 
@@ -172,10 +173,7 @@ async function start(kind: "source" | "bundle", ledger: ReturnType<typeof ledger
 
 function copyApp(destination: string) {
   const app = join(repo, "apps/agent-bus");
-  cpSync(app, destination, {
-    recursive: true,
-    filter: (path) => path !== join(app, "node_modules"),
-  });
+  copyReleaseSource(app, destination, join(app, "node_modules"));
   symlinkSync(join(app, "node_modules"), join(destination, "node_modules"), "dir");
 }
 
@@ -186,8 +184,8 @@ beforeAll(async () => {
   mkdirSync(sourceCopy);
   copyApp(join(sourceCopy, "apps/agent-bus"));
   symlinkSync(join(repo, "plugins"), join(sourceCopy, "plugins"), "dir");
-  cpSync(join(repo, "plugin"), join(sourceCopy, "plugin"), { recursive: true });
-  cpSync(join(repo, "package.json"), join(sourceCopy, "package.json"));
+  copyReleaseSource(join(repo, "plugin"), join(sourceCopy, "plugin"));
+  copyReleaseSource(join(repo, "package.json"), join(sourceCopy, "package.json"));
   symlinkSync(join(repo, "node_modules"), join(sourceCopy, "node_modules"), "dir");
   const stage = join(root, "stage");
   mkdirSync(stage);

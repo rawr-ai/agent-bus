@@ -6,9 +6,10 @@
  */
 import {
   chmodSync,
-  cpSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -20,16 +21,35 @@ import { bundle, fileSha256, seal } from "../scripts/release.ts";
 
 const repo = resolve(import.meta.dir, "..");
 
-/** The release tool, bundled as a build bundles it, once per test process. */
-const scratch = mkdtempSync(join(tmpdir(), "agent-bus-release-tool-"));
-bundle({
-  src: repo,
-  entry: "scripts/release.ts",
-  outfile: join(scratch, "release.js"),
-  bun: process.execPath,
-});
-const tool = readFileSync(join(scratch, "release.js"));
-rmSync(scratch, { recursive: true });
+/** Read the small authored tree as bytes. On macOS, cloning from the checkout can stall. */
+export function copyReleaseSource(source: string, destination: string, omit?: string) {
+  if (source === omit) return;
+  const stat = lstatSync(source);
+  if (stat.isDirectory()) {
+    mkdirSync(destination, { recursive: true });
+    for (const name of readdirSync(source)) {
+      copyReleaseSource(join(source, name), join(destination, name), omit);
+    }
+    return;
+  }
+  if (!stat.isFile()) throw new Error(`Unexpected release source: ${source}`);
+  writeFileSync(destination, readFileSync(source), { mode: stat.mode & 0o777 });
+}
+
+/** Bundle the real tool once, only for tests that need a sealed release. */
+let tool: Buffer | undefined;
+function releaseTool() {
+  if (tool) return tool;
+  const scratch = mkdtempSync(join(tmpdir(), "agent-bus-release-tool-"));
+  try {
+    const outfile = join(scratch, "release.js");
+    bundle({ src: repo, entry: "scripts/release.ts", outfile, bun: process.execPath });
+    tool = readFileSync(outfile);
+    return tool;
+  } finally {
+    rmSync(scratch, { recursive: true });
+  }
+}
 
 /** A Bun "executable" that runs the test's own Bun, optionally marked with an identity. */
 export function bunWrapper(path: string, identity?: string) {
@@ -49,7 +69,7 @@ export function fakeRelease(releases: string, id: string, bun: string) {
   const stage = join(releases, `.tmp-${id}`);
   mkdirSync(join(stage, "app/dist/viewer/public"), { recursive: true });
   writeFileSync(join(stage, "app/cli.js"), cli(id));
-  writeFileSync(join(stage, "app/release.js"), tool);
+  writeFileSync(join(stage, "app/release.js"), releaseTool());
   writeFileSync(
     join(stage, "app/install-launch-agents.sh"),
     readFileSync(join(repo, "scripts/install-launch-agents.sh"))
@@ -57,7 +77,7 @@ export function fakeRelease(releases: string, id: string, bun: string) {
   writeFileSync(join(stage, "app/bunfig.toml"), "");
   writeFileSync(join(stage, "app/dist/viewer/main.js"), "console.log('viewer');\n");
   writeFileSync(join(stage, "app/dist/viewer/public/manifest.json"), "[]\n");
-  cpSync(join(repo, "plugin"), join(stage, "plugin"), { recursive: true });
+  copyReleaseSource(join(repo, "plugin"), join(stage, "plugin"));
   for (const client of [".claude-plugin", ".codex-plugin"]) {
     const path = join(stage, "plugin", client, "plugin.json");
     const plugin = JSON.parse(readFileSync(path, "utf8"));
