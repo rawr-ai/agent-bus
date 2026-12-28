@@ -87,12 +87,15 @@ const machine = (store: Store, _root: string, installation: string, probe: Probe
             const outcome = yield* ledger.appendMailboxAck(record, basis);
             return uncertain === "committed" ? { status: "UNKNOWN" as const } : outcome;
           }),
-        readAt: (from, cut) =>
+        mailboxEvidenceAt: (from, cut) =>
           Effect.sync(() => probe.reads?.push(from)).pipe(
-            Effect.andThen(ledger.readAt(from, cut)),
-            Effect.map((slice) => ({
-              ...slice,
-              entries: slice.entries.filter((entry) => entry.message.id !== probe.hiddenId),
+            Effect.andThen(ledger.mailboxEvidenceAt(from, cut)),
+            Effect.map(({ raw, typed }) => ({
+              raw: {
+                ...raw,
+                entries: raw.entries.filter((entry) => entry.message.id !== probe.hiddenId),
+              },
+              typed,
             }))
           ),
       });
@@ -868,15 +871,15 @@ test(
   TIMEOUT
 );
 
-for (const indexed of [true, false]) {
+for (const sibling of ["type only", "type with routes", "carrier only"] as const) {
   test(
-    "a mixed commit with an " +
-      (indexed ? "indexed" : "unindexed") +
-      " unreadable candidate is not split",
+    `an incomplete sibling (${sibling}) prevents delivery of the whole commit`,
     async () => {
       const root = mkdtempSync(join(tmpdir(), "agent-bus-mailbox-damage-"));
       const config = await freshLedger("mailbox-runtime-damage");
-      const store = layerFluree(config).pipe(Layer.provide(platform));
+      const store = layerFluree(config, { unfilteredHistory: sibling !== "type only" }).pipe(
+        Layer.provide(platform)
+      );
       const a = machine(store, root, "installation-a");
       try {
         await joinInbox(a);
@@ -893,18 +896,15 @@ for (const indexed of [true, false]) {
         const encoded = Schema.encodeSync(MessageJson)(valid);
         const node = toNode(valid, encoded);
         const { "@context": context, ...ordinary } = node;
-        const id = Bun.randomUUIDv7();
-        await insertRaw(config, {
-          "@context": context,
-          "@graph": [
-            ordinary,
-            {
-              "@id": "urn:agent-bus:message:" + id,
-              "@type": "bus:Message",
-              ...(indexed ? { "bus:id": id, "bus:to": [inbox] } : {}),
-            },
-          ],
-        });
+        const other = new Message({ ...valid, id: Bun.randomUUIDv7(), body: "incomplete sibling" });
+        const incomplete = {
+          "@id": "urn:agent-bus:message:" + other.id,
+          ...(sibling === "carrier only"
+            ? { "bus:json": Schema.encodeSync(MessageJson)(other) }
+            : { "@type": "bus:Message" }),
+          ...(sibling === "type with routes" ? { "bus:id": other.id, "bus:to": [inbox] } : {}),
+        };
+        await insertRaw(config, { "@context": context, "@graph": [ordinary, incomplete] });
         const beforeRead = await head(a);
         for (const limit of [1, undefined]) {
           const error = await a.runPromise(

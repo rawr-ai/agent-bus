@@ -131,12 +131,15 @@ export const busLayer = (store: Store, _root: string, installation: string, prob
             const found = yield* ledger.mailboxReceiptAt(address, operation, cut);
             return probe.forgeReceipt === undefined ? found : probe.forgeReceipt(found, operation);
           }),
-        readAt: (from, cut) =>
+        mailboxEvidenceAt: (from, cut) =>
           Effect.sync(() => probe.reads?.push(from)).pipe(
-            Effect.andThen(ledger.readAt(from, cut)),
-            Effect.map((slice) => ({
-              ...slice,
-              entries: slice.entries.filter((entry) => entry.message.id !== probe.hiddenId),
+            Effect.andThen(ledger.mailboxEvidenceAt(from, cut)),
+            Effect.map(({ raw, typed }) => ({
+              raw: {
+                ...raw,
+                entries: raw.entries.filter((entry) => entry.message.id !== probe.hiddenId),
+              },
+              typed,
             }))
           ),
       });

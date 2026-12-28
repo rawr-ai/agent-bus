@@ -1,8 +1,15 @@
 import { expect, test } from "bun:test";
-import { layerFluree } from "@agent-bus/app/ledger";
+import { mailboxStores } from "@agent-bus/bus/client";
 import { Message, Presence } from "@agent-bus/protocol/messages";
-import { type Entry, Ledger, type Pin, type WakeScanInput } from "@agent-bus/store/contract";
+import {
+  type Entry,
+  Ledger,
+  type MailboxHistorySource,
+  type Pin,
+  type WakeScanInput,
+} from "@agent-bus/store/contract";
 import { DeadlineLog, withRequestOrigin } from "@agent-bus/store/observation";
+import { bindFluree } from "@agent-bus/store/providers/fluree";
 import {
   type HistoryKind,
   makeRequestSummary,
@@ -63,9 +70,27 @@ const mail = (t: number, id: string, to = address, body = id): Stored => ({
 
 const carrier = ({ t, message }: Stored) => [messageIri(message.id), JSON.stringify(message), t];
 
+const evidenceCarrier = ({ message, t }: Stored) => [
+  messageIri(message.id),
+  null,
+  null,
+  t,
+  null,
+  null,
+  null,
+  JSON.stringify(message),
+];
+
 type Route = readonly [string, string, string, number, boolean, string];
 interface HistoryRequest {
-  readonly kind: "carrier" | "inventory" | "types" | "routes" | "candidates" | "changes";
+  readonly kind:
+    | "evidence"
+    | "carrier"
+    | "inventory"
+    | "types"
+    | "routes"
+    | "candidates"
+    | "changes";
   readonly start: number;
   readonly stop: number;
   readonly values: string | undefined;
@@ -74,6 +99,7 @@ interface HistoryRequest {
 
 const historyKinds = new Map<string, HistoryRequest["kind"]>([
   ['["?m","?json","?t"]', "carrier"],
+  ['["?m","?p","?value","?t","?op","?datatype","?isType","?json"]', "evidence"],
   ['["?m","?t"]', "inventory"],
   ['["?m","?t","?op"]', "types"],
   ['["?m","?p","?value","?t","?op","?datatype"]', "routes"],
@@ -81,6 +107,7 @@ const historyKinds = new Map<string, HistoryRequest["kind"]>([
 ]);
 
 interface ProviderFixture {
+  readonly wrap?: (bounded: MailboxHistorySource["bounded"]) => MailboxHistorySource["bounded"];
   readonly cutAt: number;
   readonly entries: ReadonlyArray<Stored>;
   readonly routeEdits?: ReadonlyArray<Route>;
@@ -100,7 +127,19 @@ const route = (id: string, value: string, t: number, asserted = true): Route => 
   "xsd:string",
 ];
 
-const fixture = ({ cutAt, entries, routeEdits = [], visible, override }: ProviderFixture) => {
+const fixture = ({ cutAt, entries, routeEdits = [], visible, override, wrap }: ProviderFixture) => {
+  const { layerFluree } = bindFluree(
+    wrap
+      ? {
+          ...mailboxStores,
+          open: (sources) =>
+            mailboxStores.open({
+              ...sources,
+              history: { ...sources.history, bounded: wrap(sources.history.bounded) },
+            }),
+        }
+      : mailboxStores
+  );
   const requests: Array<HistoryRequest> = [];
   const cut = { head: cutAt, incarnation };
   const current = { ...cut };
@@ -181,9 +220,10 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override }: Provide
             .filter(([, , , t]) => within(t))
             .map(([subject, , , t]) => [subject, t])
         );
+      case "evidence":
       case "candidates": {
         const subjects = new Set(selected.map(({ message }) => messageIri(message.id)));
-        return Response.json([
+        const candidates = [
           ...selected.map(({ message, t }) => [
             messageIri(message.id),
             "rdf:type",
@@ -196,7 +236,12 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override }: Provide
           ...[...routing, ...routeEdits]
             .filter(([subject, , , t]) => within(t) && subjects.has(subject))
             .map((row) => [...row, false]),
-        ]);
+        ];
+        return Response.json(
+          kind === "candidates"
+            ? candidates
+            : [...candidates.map((row) => [...row, null]), ...selected.map(evidenceCarrier)]
+        );
       }
     }
   };
@@ -230,6 +275,10 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override }: Provide
     checked: (options?: Parameters<typeof layerFluree>[1]) =>
       run((service) => readMailboxSlice(service, from, cut, subscriber), options),
     historyRequests: () => requests.map(({ payload }) => payload).sort(),
+    carrierRanges: () =>
+      requests
+        .filter(({ kind }) => kind === "evidence" || kind === "carrier")
+        .map(({ start, stop }) => [start, stop]),
     ranges: (kind: HistoryRequest["kind"], selective = false) =>
       requests
         .filter((request) => request.kind === kind && (request.values !== undefined) === selective)
@@ -248,6 +297,12 @@ test.each(["carrier", "candidates"])(
     const f = fixture({
       cutAt: 5,
       entries: first === "carrier" ? [visible] : [missing, visible],
+      wrap: (bounded) => (effect, stage) => {
+        const run = bounded(effect, stage);
+        return stage === (first === "carrier" ? "carriers" : "candidates")
+          ? run.pipe(Effect.ensuring(restore))
+          : run;
+      },
       // At the original ledger t=4 lacks its carrier. The replacement hides its type too.
       visible: (entry, query) => entry !== missing || (restored && query.kind === "candidates"),
       override: async ({ kind }) => {
@@ -273,19 +328,7 @@ test.each(["carrier", "candidates"])(
     try {
       await f.run((service) =>
         Effect.gen(function* () {
-          const guarded: Ledger["Service"] = {
-            ...service,
-            readAt:
-              first === "carrier"
-                ? (start, cut) => service.readAt(start, cut).pipe(Effect.ensuring(restore))
-                : service.readAt,
-            mailboxCandidatesAt:
-              first === "candidates"
-                ? (start, cut) =>
-                    service.mailboxCandidatesAt(start, cut).pipe(Effect.ensuring(restore))
-                : service.mailboxCandidatesAt,
-          };
-          const error = yield* Effect.flip(readMailboxSlice(guarded, from, f.cut, subscriber));
+          const error = yield* Effect.flip(readMailboxSlice(service, from, f.cut, subscriber));
           expect(error.message).toContain("entry snapshot is unavailable");
           expect(restored).toBe(true);
           expect(yield* readMailboxSlice(service, from, f.cut, subscriber)).toEqual(
@@ -302,28 +345,31 @@ test.each(["carrier", "candidates"])(
   }
 );
 
-test.each(["append", "rollback"])(
-  "both mailbox scans validate the original cut during %s",
+test.each(["append", "rollback", "replacement"])(
+  "both mailbox plans validate the original cut during %s",
   async (change) => {
     const visible = mail(5, "visible");
-    const f = fixture({
-      cutAt: 5,
-      entries: [visible],
-      override: () => {
-        f.current.head = change === "append" ? 6 : 4;
-        return undefined;
-      },
-    });
-    if (change === "rollback") {
-      await expect(f.checked()).rejects.toThrow("entry snapshot is unavailable");
-    } else {
-      expect(await f.checked()).toEqual({
-        entries: [{ message: visible.message, end: visible.t }],
-        damage: undefined,
+    for (const unfilteredHistory of [false, true]) {
+      const f = fixture({
+        cutAt: 5,
+        entries: [visible],
+        override: () => {
+          if (change === "replacement") f.current.incarnation = "replacement";
+          else f.current.head = change === "append" ? 6 : 4;
+          return undefined;
+        },
       });
-      expect(f.trace.filter((name) => name === "info")).toHaveLength(4);
-      expect(f.ranges("carrier")).toEqual([[4, 5]]);
-      expect(f.ranges("candidates")).toEqual([[4, 5]]);
+      const result = f.checked({ unfilteredHistory });
+      if (change !== "append") {
+        await expect(result).rejects.toThrow("entry snapshot is unavailable");
+      } else {
+        expect(await result).toEqual({
+          entries: [{ message: visible.message, end: visible.t }],
+          damage: undefined,
+        });
+      }
+      expect(f.ranges(unfilteredHistory ? "evidence" : "carrier")).toEqual([[4, 5]]);
+      if (!unfilteredHistory) expect(f.ranges("candidates")).toEqual([[4, 5]]);
     }
   }
 );
@@ -434,7 +480,9 @@ test.each([false, true])(
         entries: visible.map(({ t, message }) => ({ end: t, message })),
       });
       const combined = cutAt > from && cutAt <= 503;
-      expect(f.ranges("candidates")).toEqual(combined ? [[4, cutAt]] : []);
+      const paired = combined && unfilteredHistory;
+      expect(f.ranges("evidence")).toEqual(paired ? [[4, cutAt]] : []);
+      expect(f.ranges("candidates")).toEqual(combined && !paired ? [[4, cutAt]] : []);
       expect(firstBin(requestSummary, "candidate_events")).toEqual(
         combined ? [1, 1, 0, 0, 0, 1, 0, 0] : undefined
       );
@@ -453,7 +501,7 @@ test.each([false, true])(
               ]
           : [];
       expect(f.ranges("types")).toEqual(split);
-      expect(f.ranges("carrier")).toEqual(combined ? [[4, cutAt]] : split);
+      expect(f.ranges("carrier")).toEqual(combined && !paired ? [[4, cutAt]] : split);
       if (cutAt <= 503) {
         expect(f.ranges("routes", true)).toEqual([]);
         expect(f.ranges("routes")).toEqual([]);
@@ -461,6 +509,99 @@ test.each([false, true])(
     }
   }
 );
+
+test("one history response respects the smaller carrier cap and splits only above it", async () => {
+  const entry = mail(4, uid(1));
+  // A lower carrier cap must not shrink the candidate allowance on fallback.
+  const limit = Buffer.byteLength(JSON.stringify([carrier(entry)]));
+  const options = { ...unfiltered, mailboxHistoryBytes: limit };
+  const empty = fixture({
+    cutAt: 4,
+    entries: [],
+    override: ({ kind }) => (kind === "evidence" ? new Response("[]".padEnd(limit)) : undefined),
+  });
+  expect(await empty.checked(options)).toEqual({ entries: [], damage: undefined });
+  expect(empty.requests.map(({ kind }) => kind)).toEqual(["evidence"]);
+  const full = fixture({ cutAt: 4, entries: [entry] });
+  expect(await full.checked(options)).toEqual({
+    entries: [{ end: 4, message: entry.message }],
+    damage: undefined,
+  });
+  expect(full.ranges("evidence")).toEqual([[4, 4]]);
+  expect(full.ranges("candidates")).toEqual([[4, 4]]);
+  expect(full.ranges("carrier")).toEqual([[4, 4]]);
+});
+
+test("a failed or inconsistent union cannot be retried as a different history", async () => {
+  const row = evidenceCarrier(mail(4, uid(1)));
+  for (const response of [
+    new Response("", { status: 503 }),
+    new Response("[["),
+    Response.json([[row[0], "bus:to", ...row.slice(2)]]),
+    Response.json([[...row.slice(0, 3), 5, ...row.slice(4)]]),
+    Response.json([[...row.slice(0, 7), "{"]]),
+    Response.json([[row[0], "rdf:type", "bus:Message", 4, true, "@id", true, row[7]]]),
+  ]) {
+    const f = fixture({
+      cutAt: 4,
+      entries: [],
+      override: ({ kind }) => (kind === "evidence" ? response : undefined),
+    });
+    await expect(f.checked(unfiltered)).rejects.toMatchObject({ _tag: "LedgerError" });
+    expect(f.requests.map(({ kind }) => kind)).toEqual(["evidence"]);
+  }
+});
+
+test("an over-budget union leaves only its remaining time for both fallback requests", async () => {
+  const started = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<Response>();
+  const pending = Promise.withResolvers<Response>();
+  const waiting = Promise.withResolvers<void>();
+  const active = new Set<string>();
+  const deadlines: string[] = [];
+  const f = fixture({
+    cutAt: 4,
+    entries: [],
+    override: ({ kind }, signal) => {
+      if (kind === "evidence") {
+        started.resolve();
+        return first.promise;
+      }
+      active.add(kind);
+      signal.addEventListener("abort", () => active.delete(kind), { once: true });
+      if (active.has("carrier") && active.has("candidates")) waiting.resolve();
+      return pending.promise;
+    },
+  });
+  try {
+    await f.run(
+      (service) =>
+        Effect.gen(function* () {
+          const read = service.mailboxEvidenceAt(from, f.cut);
+          const fiber = yield* Effect.forkChild(Effect.flip(read));
+          yield* Effect.promise(() => started.promise);
+          yield* TestClock.adjust("8 seconds");
+          first.resolve(new Response("[] "));
+          yield* Effect.promise(() => waiting.promise);
+          yield* TestClock.adjust("2 seconds");
+          expect((yield* Fiber.join(fiber)).message).toBe("Fluree request timed out.");
+        }).pipe(
+          Effect.provideService(DeadlineLog, (stage) =>
+            Effect.sync(() => {
+              deadlines.push(stage);
+            })
+          ),
+          Effect.provide(TestClock.layer())
+        ),
+      { ...unfiltered, mailboxHistoryBytes: 2 }
+    );
+    expect(deadlines).toEqual(["evidence"]);
+    expect(active.size).toBe(0);
+  } finally {
+    first.resolve(Response.json([]));
+    pending.resolve(Response.json([]));
+  }
+});
 
 const overBudget = () => {
   const mib = new Uint8Array(1024 * 1024).fill(32);
@@ -750,12 +891,14 @@ const wake = (service: Ledger["Service"], budget = 512 * 1024) => {
     Ledger.of({
       ...service,
       nativeCommitFor: ({ head }) => (head === control.noCid ? undefined : cid(head)),
-      readAt: (start, cut) =>
+      mailboxEvidenceAt: (start, cut) =>
         service
-          .readAt(start, cut)
+          .mailboxEvidenceAt(start, cut)
           .pipe(
             Effect.map((s) =>
-              cut.head === control.borrowed ? { ...s, borrowedPresence: true as const } : s
+              cut.head === control.borrowed
+                ? { ...s, raw: { ...s.raw, borrowedPresence: true as const } }
+                : s
             )
           ),
     }),
@@ -809,9 +952,9 @@ test("a long wake transfers only routing and keeps the caller's short-tail and s
         };
         const { check, control } = wake({
           ...service,
-          readAt: (start, cut) => {
+          mailboxEvidenceAt: (start, cut) => {
             callerReads.push(start);
-            return service.readAt(start, cut);
+            return service.mailboxEvidenceAt(start, cut);
           },
           remoteWakeScan: (input, commit, basis) =>
             Effect.gen(function* () {
@@ -1203,6 +1346,11 @@ test.each(["carrier", "routes", "changes"] as const)(
     const origin = stalled === "changes" ? "bus_wake" : "bus_read";
     const f = fixture({
       cutAt: 504,
+      // Let the carrier deadline win while the younger candidate request is in flight.
+      wrap: (bounded) => (effect, stage) =>
+        stalled === "carrier" && stage === "candidates"
+          ? Effect.delay(bounded(effect, stage), "2 seconds")
+          : bounded(effect, stage),
       entries: [mail(4, uid(4))],
       override: ({ kind }, signal) => {
         if (stalled === "carrier" && kind === "types") {
@@ -1229,19 +1377,10 @@ test.each(["carrier", "routes", "changes"] as const)(
               mailboxRouteSubjectsAt: (start, cut) => Effect.delay(guard(start, cut), "1 second"),
             });
             if (stalled === "changes") yield* reader.check(503);
-            // Let the carrier timer win while a younger candidate request is in flight.
-            const ledger =
-              stalled === "carrier"
-                ? {
-                    ...service,
-                    mailboxCandidatesAt: (start: number, cut: Pin) =>
-                      Effect.delay(service.mailboxCandidatesAt(start, cut), "2 seconds"),
-                  }
-                : service;
             const reading =
               stalled === "changes"
                 ? reader.check(504).pipe(Effect.asVoid)
-                : readMailboxSlice(ledger, from, f.cut, subscriber).pipe(Effect.asVoid);
+                : readMailboxSlice(service, from, f.cut, subscriber).pipe(Effect.asVoid);
             const fiber = yield* Effect.forkChild(Effect.flip(reading));
             if (stalled === "changes") yield* TestClock.adjust("1 second");
             yield* Effect.promise(() => entered.promise);
@@ -1297,7 +1436,7 @@ test("an equal route on the highest sibling breaks the proof after two advances,
           const { check } = wake(service);
           for (const at of [502, 504, 1004])
             expect((yield* check(at)).length).toBe(Number(withMail));
-          expect(f.ranges("carrier")).toEqual([
+          expect(f.carrierRanges()).toEqual([
             [4, 502],
             [4, 504],
             [504, 1004],
@@ -1305,7 +1444,7 @@ test("an equal route on the highest sibling breaks the proof after two advances,
           f.requests.length = 0;
           const error = yield* Effect.flip(check(1006));
           expect(error.message).toContain("t=8 ");
-          expect(f.ranges("carrier")).toEqual([[4, 1006]]);
+          expect(f.carrierRanges()).toEqual([[4, 1006]]);
           expect(f.ranges("changes")).toEqual([[1005, 1006]]);
           const oracle = yield* readMailboxSlice(service, from, f.cut, subscriber);
           expect(oracle.damage).toBe(8);
@@ -1328,11 +1467,11 @@ test("a lower ID in the open window replays only that window and protects it onc
         expect((yield* check(1002)).map((entry) => entry.end)).toEqual([8]);
         f.requests.length = 0;
         expect((yield* check(1003)).map((entry) => entry.end)).toEqual([8, 1003]);
-        expect(f.ranges("carrier")).toEqual([[504, 1003]]);
+        expect(f.carrierRanges()).toEqual([[504, 1003]]);
 
         f.requests.length = 0;
         expect((yield* Effect.flip(check(1004))).message).toContain("t=950 ");
-        expect(f.ranges("carrier")).toEqual([[4, 1004]]);
+        expect(f.carrierRanges()).toEqual([[4, 1004]]);
         expect((yield* readMailboxSlice(service, from, f.cut, subscriber)).damage).toBe(950);
       }),
     unfiltered
@@ -1355,7 +1494,7 @@ test("a window replay includes early stray routes and excludes closed windows fr
           if (stray === 1000)
             expect((yield* Effect.flip(check(1002))).message).toContain("t=1002 ");
           else expect((yield* check(1002)).map((entry) => entry.end)).toEqual([8, 1002]);
-          expect(f.ranges("carrier")).toEqual([[504, 1002]]);
+          expect(f.carrierRanges()).toEqual([[504, 1002]]);
           expect((yield* readMailboxSlice(service, from, f.cut, subscriber)).damage).toBe(
             stray === 1000 ? 1002 : undefined
           );
@@ -1382,7 +1521,7 @@ test("a changed ancestry, missing CID, substituted carrier or large gap starts a
         yield* check(509);
         yield* check(1010);
         yield* check(1011, address, "new subscription");
-        expect(f.ranges("carrier")).toEqual([
+        expect(f.carrierRanges()).toEqual([
           [4, 504],
           [4, 505],
           [504, 506],
@@ -1410,7 +1549,7 @@ test("a failed final confirmation cannot install progress and eviction is bounde
         yield* Effect.flip(check(505));
         control.refuse = 0;
         const firstRoutes = yield* check(505);
-        expect(f.ranges("carrier")).toEqual([
+        expect(f.carrierRanges()).toEqual([
           [4, 504],
           [504, 505],
           [504, 505],
@@ -1422,18 +1561,18 @@ test("a failed final confirmation cannot install progress and eviction is bounde
         const secondRoutes = yield* check(505, second);
         expect(secondRoutes.map((r) => r.message.id)).toEqual([uid(2)]);
         expect(firstRoutes.map((r) => r.message.id)).toEqual([uid(1)]);
-        expect(f.ranges("carrier")).toEqual([[4, 505]]);
+        expect(f.carrierRanges()).toEqual([[4, 505]]);
         for (let pass = 0; pass < 2; pass++) {
           f.requests.length = 0;
           expect(yield* check(505, second)).toEqual(secondRoutes);
-          expect(f.ranges("carrier")).toEqual([[4, 505]]);
+          expect(f.carrierRanges()).toEqual([[4, 505]]);
           expect(yield* check(505)).toEqual(firstRoutes);
-          expect(f.ranges("carrier")).toEqual([[4, 505]]);
+          expect(f.carrierRanges()).toEqual([[4, 505]]);
         }
         f.requests.length = 0;
         expect(yield* check(506, second)).toEqual(secondRoutes);
         expect(yield* check(506, second)).toEqual(secondRoutes);
-        expect(f.ranges("carrier")).toEqual([[4, 506]]);
+        expect(f.carrierRanges()).toEqual([[4, 506]]);
       }),
     unfiltered
   );
@@ -1490,8 +1629,11 @@ test("a type after the boundary cannot take routing from its subject in a closed
     override: ({ kind, start, stop }) => {
       if (start !== 504 || stop !== 504) return;
       // Preserve the late type event. Its route assertions are in the closed window.
-      if (kind === "candidates")
-        return Response.json([[subject, "rdf:type", "bus:Message", 504, true, "@id", true]]);
+      if (kind === "evidence")
+        return Response.json([
+          [subject, "rdf:type", "bus:Message", 504, true, "@id", true, null],
+          evidenceCarrier(late),
+        ]);
       if (kind === "routes") return Response.json([]);
       return;
     },
@@ -1508,7 +1650,7 @@ test("a type after the boundary cannot take routing from its subject in a closed
         yield* check(503);
         f.requests.length = 0;
         expect((yield* Effect.flip(check(504))).message).toContain("t=504 ");
-        expect(f.ranges("carrier")).toEqual([[504, 504]]);
+        expect(f.carrierRanges()).toEqual([[504, 504]]);
         expect((yield* readMailboxSlice(service, from, f.cut, subscriber)).damage).toBe(504);
       }),
     unfiltered
@@ -1533,14 +1675,14 @@ test("a partial guard is a refusal and a retry checks the same old proof again",
         expect((yield* Effect.flip(check(505))).message).toBe(
           "Fluree returned an invalid response."
         );
-        expect(f.ranges("carrier")).toEqual([]);
+        expect(f.carrierRanges()).toEqual([]);
         interrupted = false;
         expect((yield* check(505)).map((x) => x.end)).toEqual([8]);
         expect(f.ranges("changes")).toEqual([
           [505, 505],
           [505, 505],
         ]);
-        expect(f.ranges("carrier")).toEqual([[504, 505]]);
+        expect(f.carrierRanges()).toEqual([[504, 505]]);
       }),
     { ...unfiltered, requestSummary }
   );
@@ -1562,7 +1704,7 @@ test("an over-budget route guard rereads from the receipt even when the old pref
         f.requests.length = 0;
         expect((yield* check(505)).map((row) => row.end)).toEqual([8]);
         expect(f.ranges("changes")).toEqual([[505, 505]]);
-        expect(f.ranges("carrier")).toEqual([[4, 505]]);
+        expect(f.carrierRanges()).toEqual([[4, 505]]);
       }),
     unfiltered
   );

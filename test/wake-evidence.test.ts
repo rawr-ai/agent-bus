@@ -68,6 +68,14 @@ const topic = entry(2, 4512, ["#reviews"]);
 const unrelated = entry(3, 4510, ["codex/unrelated"]);
 const slice: LocatedSlice = { entries: [direct, unrelated, topic], next: input.cut.head };
 
+const evidence = {
+  raw: slice,
+  typed: slice.entries.map(({ subject, end, message: { id, from, to } }) => ({
+    subject,
+    end,
+    routing: { id, from, to },
+  })),
+};
 const unsupported = () => Effect.die(new Error("Unexpected fixture ledger operation"));
 const fixture = (overrides: Partial<Ledger["Service"]> = {}) =>
   Ledger.of({
@@ -76,15 +84,8 @@ const fixture = (overrides: Partial<Ledger["Service"]> = {}) =>
     guardedPoint: unsupported,
     appendGuarded: unsupported,
     read: unsupported,
-    readAt: () => Effect.succeed(slice),
-    mailboxCandidatesAt: () =>
-      Effect.succeed(
-        slice.entries.map(({ subject, end, message: { id, from, to } }) => ({
-          subject,
-          end,
-          routing: { id, from, to },
-        }))
-      ),
+    readAt: unsupported,
+    mailboxEvidenceAt: () => Effect.succeed(evidence),
     mailboxRouteSubjectsAt: () => Effect.succeed([]),
     end: unsupported(),
     changes: Stream.empty,
@@ -135,7 +136,7 @@ const serve = (root: string, ledger: Ledger["Service"]) =>
 
 const requester = (root: string, installation = requesting, peer = serving) =>
   attachRequester(
-    fixture({ readAt: unsupported, mailboxCandidatesAt: unsupported }),
+    fixture({ mailboxEvidenceAt: unsupported }),
     {
       ...binding,
       installation,
@@ -162,10 +163,10 @@ test("returns the complete routing projection at the requested cut and releases 
                   checked.push(cut);
                   return committed;
                 }),
-              readAt: (from, cut) =>
+              mailboxEvidenceAt: (from, cut) =>
                 Effect.sync(() => {
                   expect({ from, cut }).toEqual({ from: input.from, cut: input.cut });
-                  return slice;
+                  return evidence;
                 }),
             })
           );
@@ -199,10 +200,10 @@ test("refuses a different installation, expected peer, or incarnation before sca
       let reads = 0;
       let calls = 0;
       const ledger = fixture({
-        readAt: () =>
+        mailboxEvidenceAt: () =>
           Effect.sync(() => {
             reads++;
-            return slice;
+            return evidence;
           }),
       });
       const handle = bindWakeEvidence(ledger);
@@ -250,10 +251,10 @@ test("refuses a commit mismatch both before and after reconciling the range", ()
         root,
         fixture({
           sourceCommitAt: () => Effect.sync(() => (reads === 0 ? committed : changed)),
-          readAt: () =>
+          mailboxEvidenceAt: () =>
             Effect.sync(() => {
               reads++;
-              return slice;
+              return evidence;
             }),
         })
       );
@@ -274,10 +275,10 @@ test("withholds the earlier valid routes when a later candidate has no carrier",
       yield* serve(
         root,
         fixture({
-          readAt: () =>
+          mailboxEvidenceAt: () =>
             Effect.sync(() => {
               reads++;
-              return { ...slice, entries: [direct, unrelated] };
+              return { ...evidence, raw: { ...slice, entries: [direct, unrelated] } };
             }),
         })
       );
@@ -296,7 +297,7 @@ test("cancels the provider scan when the requesting fiber disconnects", () =>
       yield* serve(
         root,
         fixture({
-          readAt: () =>
+          mailboxEvidenceAt: () =>
             Effect.suspend(() => {
               reads++;
               return reads === 1
@@ -304,7 +305,7 @@ test("cancels the provider scan when the requesting fiber disconnects", () =>
                     Effect.andThen(Effect.never),
                     Effect.onInterrupt(() => Deferred.succeed(stopped, undefined))
                   )
-                : Effect.succeed(slice);
+                : Effect.succeed(evidence);
             }),
         })
       );
@@ -330,14 +331,14 @@ test("overlapping scans from one writer take turns and an interrupted waiter nev
       yield* serve(
         root,
         fixture({
-          readAt: (from) =>
+          mailboxEvidenceAt: (from) =>
             Effect.gen(function* () {
               starts.push(from);
               if (from === input.from) {
                 yield* Deferred.succeed(started, undefined);
                 yield* Deferred.await(release);
               }
-              return slice;
+              return evidence;
             }),
         })
       );
@@ -378,7 +379,7 @@ test("closing the provider scope waits for an active scan to stop", () =>
       yield* serve(
         root,
         fixture({
-          readAt: () =>
+          mailboxEvidenceAt: () =>
             Deferred.succeed(started, undefined).pipe(
               Effect.andThen(Effect.never),
               Effect.onInterrupt(() => Deferred.succeed(stopped, undefined))

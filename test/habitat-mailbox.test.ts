@@ -275,8 +275,8 @@ async function fixture(scenario?: Scenario) {
           if (!request) throw new Error("Missing paired requester");
           const handle = bindWakeEvidence({
             ...ledger,
-            readAt: (from, cut) =>
-              ledger.readAt(from, cut).pipe(
+            mailboxEvidenceAt: (from, cut) =>
+              ledger.mailboxEvidenceAt(from, cut).pipe(
                 Effect.tap(() => Deferred.succeed(waiting, undefined)),
                 Effect.andThen(Effect.never),
                 Effect.onInterrupt(() => Deferred.succeed(canceled, undefined))

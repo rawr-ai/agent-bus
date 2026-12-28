@@ -39,9 +39,8 @@ type Range = readonly [from: number, through: number];
 test("native Codex delivery and Claude wake extend complete proofs and refuse changed evidence", async () => {
   const config = await freshLedger("native-advance");
   const store = layerFluree(config, { unfilteredHistory: true }).pipe(Layer.provide(platform));
-  const scans: Record<"carriers" | "candidates" | "routes", Array<Range>> = {
-    carriers: [],
-    candidates: [],
+  const scans: Record<"evidence" | "routes", Array<Range>> = {
+    evidence: [],
     routes: [],
   };
   const presenceHeads: number[] = [];
@@ -73,13 +72,9 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
           cut.head === wrongCommitAt ? "fixture:wrong-cid" : cids.get(cut),
         sourceCommitAt: (cut) =>
           refuseConfirmation ? Effect.succeed("fixture:unconfirmed") : base.sourceCommitAt(cut),
-        readAt: (from, cut) =>
-          Effect.sync(() => scans.carriers.push([from, cut.head])).pipe(
-            Effect.andThen(base.readAt(from, cut))
-          ),
-        mailboxCandidatesAt: (from, cut) =>
-          Effect.sync(() => scans.candidates.push([from, cut.head])).pipe(
-            Effect.andThen(base.mailboxCandidatesAt(from, cut))
+        mailboxEvidenceAt: (from, cut) =>
+          Effect.sync(() => scans.evidence.push([from, cut.head])).pipe(
+            Effect.andThen(base.mailboxEvidenceAt(from, cut))
           ),
         mailboxRouteSubjectsAt: (from, cut) =>
           Effect.sync(() => scans.routes.push([from, cut.head])).pipe(
@@ -135,8 +130,7 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
       on
     );
   const expectScans = (ranges: Array<Range>, routes: Array<Range> = []) => {
-    expect(scans.carriers.splice(0)).toEqual(ranges);
-    expect(scans.candidates.splice(0)).toEqual(ranges);
+    expect(scans.evidence.splice(0)).toEqual(ranges);
     expect(scans.routes.splice(0)).toEqual(routes);
   };
   const expectClaudeWake = async (at: number, addresses: string[] = [], fresh = false) => {

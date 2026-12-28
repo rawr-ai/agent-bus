@@ -573,26 +573,21 @@ export const layerJsonl = (file: string) =>
             })),
           };
         }).pipe(Effect.withSpan("Ledger.readAt"));
-      const mailboxCandidatesAt = (from: number, at: Pin) =>
-        Effect.gen(function* () {
-          if (!Number.isSafeInteger(from) || from < 0 || from > at.head) {
-            return yield* ledgerError("Invalid entry snapshot.");
-          }
-          yield* mailboxLines(at);
-          yield* mailboxLines({ head: from, incarnation: at.incarnation });
-          const slice = yield* readWithin(from, at.head, true);
-          return slice.entries.flatMap(({ message, end }) =>
+      const mailboxEvidenceAt = (from: number, at: Pin) =>
+        Effect.map(readAt(from, at), (raw) => ({
+          raw,
+          typed: raw.entries.flatMap(({ message, end, subject }) =>
             message.kind === "message"
               ? [
                   {
-                    subject: messageIri(message.id),
+                    subject,
                     end,
                     routing: { id: message.id, from: message.from, to: [...new Set(message.to)] },
                   },
                 ]
               : []
-          );
-        }).pipe(Effect.withSpan("Ledger.mailboxCandidatesAt"));
+          ),
+        })).pipe(Effect.withSpan("Ledger.mailboxEvidenceAt"));
       const mailboxReceiptAt = (address: string, operation: string, at: Pin) =>
         Effect.gen(function* () {
           const all = yield* mailboxLines(at);
@@ -849,7 +844,7 @@ export const layerJsonl = (file: string) =>
           Effect.fail(new LedgerError({ message: "Guarded designations need Fluree." })),
         read,
         readAt,
-        mailboxCandidatesAt,
+        mailboxEvidenceAt,
         end,
         changes,
         presenceAt,
