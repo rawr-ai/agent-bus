@@ -9,14 +9,14 @@ import type {
   InstallationStore,
   SelectedHistory,
 } from "../../contract.ts";
-import { InstallationReader, Ledger, QueryGateway } from "../../contract.ts";
+import { InstallationReader, QueryGateway, StoreOpening } from "../../contract.ts";
 import { installationHistory } from "../../runtime.ts";
 
 /** Verification borrows the same store that the writer will use. */
 export const installationReader = Layer.effect(
   InstallationReader,
   Effect.gen(function* () {
-    const { instance, ownershipEraAt, sourceCommitAt } = yield* Ledger;
+    const { instance, ownershipEraAt, sourceCommitAt } = yield* StoreOpening;
     const { pin } = yield* QueryGateway;
     return { instance, ownershipEraAt, sourceCommitAt, pin };
   })

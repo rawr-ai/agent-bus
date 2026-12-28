@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Message, Presence } from "@agent-bus/protocol/messages";
 import {
@@ -21,6 +20,7 @@ import { FetchHttpClient } from "effect/http";
 import { peerTools } from "../apps/private-peer/src/tools.ts";
 import type { ActivityInput } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { takeMail } from "./mailbox-reader.ts";

@@ -96,13 +96,13 @@ const served = async () => {
 
 const { tools, instructions } = await served();
 // Construct actual hosted metadata without acquiring its state or executing a callback.
-const notExecuted = async (): Promise<never> => {
+const notExecuted = (): never => {
   throw new Error("Docs catalogue only.");
 };
 const hostedPreparation = prepareWatchTool({
-  identity: { resolveAuthorized: notExecuted },
+  identity: { client: notExecuted },
   wake: { observe: notExecuted, check: notExecuted },
-  authority: { prepare: notExecuted },
+  watches: { update: notExecuted, match: notExecuted },
 });
 const documentedToolNames = new Set([...tools.map((tool) => tool.name), hostedPreparation.name]);
 const toolNamed = (name: string) => tools.find((tool) => tool.name === name);

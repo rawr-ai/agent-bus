@@ -2,6 +2,7 @@ import type { MailboxBootstrapTarget, Refusal } from "@agent-bus/installation-fi
 import type { AddressCommand } from "@agent-bus/protocol/activity";
 import type { InvalidQuery, LedgerError } from "@agent-bus/protocol/errors";
 import type { Message } from "@agent-bus/protocol/messages";
+import type { WakeScanResult as Evidence, WakeRange } from "@agent-bus/protocol/paired";
 import {
   Context,
   Duration,
@@ -349,7 +350,7 @@ export interface InstallationStore {
   ) => Effect.Effect<FlureeCreation, never, HttpClient.HttpClient>;
   readonly openExisting: (
     config: FlureeConfig
-  ) => Layer.Layer<Ledger | QueryGateway, LedgerError, HttpClient.HttpClient>;
+  ) => Layer.Layer<StoreOpening | QueryGateway, LedgerError, HttpClient.HttpClient>;
 }
 
 type Projection =
@@ -394,6 +395,8 @@ type ProjectionBody = Readonly<Record<string, unknown>>;
 /** One admitted ledger. Physical limits and request lifetimes stay with the provider.
  * The store chooses when to read evidence and when to dispatch a single write. */
 export interface GuardedSource {
+  /** Shared with installation verification. The caller holds the enclosing cut guard. */
+  readonly eraAt: (cut: Pin) => StoreIO<number>;
   readonly instance: string;
   readonly timeout: Duration.Input;
   readonly head: StoreIO<number>;
@@ -418,7 +421,6 @@ export type AdmissionMethods = Pick<
   Ledger["Service"],
   | "append"
   | "appendGuarded"
-  | "ownershipEraAt"
   | "admit"
   | "mailboxAt"
   | "mailboxReceiptAt"
@@ -475,57 +477,34 @@ export interface ActivitySource {
   readonly direct: QueryGateway["Service"]["jsonld"];
 }
 
-export interface MailboxStores {
-  readonly ownershipEra: ProjectionBody;
-  readonly context: Readonly<Record<string, string>>;
-  readonly fullText: { readonly language: string; readonly properties: readonly string[] };
-  readonly open: (sources: {
-    history: MailboxHistorySource;
-    guarded: GuardedSource;
-    activity: ActivitySource;
-  }) => AdmissionMethods &
-    MailboxHistoryMethods &
-    Pick<
-      Ledger["Service"],
-      | "guardedPoint"
-      | "readCommand"
-      | "appendCommand"
-      | "readEntry"
-      | "presenceAt"
-      | "log"
-      | "direct"
-      | "nativeCommitFor"
-    >;
-}
+/** Physical access to one history, before Bus constructs any domain stores. */
+export class StoreOpening extends Context.Service<
+  StoreOpening,
+  Pick<
+    Ledger["Service"],
+    "instance" | "end" | "changes" | "sourceCommitAt" | "ownershipEraAt" | "remoteWakeScan"
+  > & {
+    readonly history: MailboxHistorySource;
+    readonly guarded: GuardedSource;
+    readonly activity: ActivitySource;
+  }
+>()("agent-bus/StoreOpening") {}
 
-export type Route = {
-  readonly end: number;
-  readonly message: Pick<Message, "id" | "ts" | "to" | "pierce">;
-};
-export type WakeScanInput = {
-  readonly from: number;
-  readonly cut: Pin;
-  readonly address: string;
-  readonly topics: readonly string[];
-};
-export type WakeScanResult = {
-  readonly routes: ReadonlyArray<Route>;
-  /** Greatest typed subject in the closed windows, or empty if none. Absent if reuse is unsafe. */
-  readonly upper?: string;
-};
+export type WakeScanInput = typeof WakeRange.Type;
+export type WakeScanResult = typeof Evidence.Type;
+export type Route = WakeScanResult["routes"][number];
 
-export type WakeScanHandler = (
-  range: WakeScanInput,
-  commit: string
-) => Effect.Effect<WakeScanResult, LedgerError>;
+/** The private Unix listener accepts only an authenticated fixed-path request.
+ * Dispatch settles after the service finishes cancellation cleanup. */
+export type WakeDispatch = (request: Request) => Promise<Response | undefined>;
 
 /** The writer's dependencies all come from one admitted history. Only the
  * serving installation has a listener, scoped to its mounted local host. */
 export interface Store {
   readonly installation: string;
-  readonly ledger: Ledger["Service"];
+  readonly opening: StoreOpening["Service"];
   readonly gateway: QueryGateway["Service"];
-  readonly listen?: (scan: WakeScanHandler) => Effect.Effect<void, LedgerError, Scope.Scope>;
+  readonly listen?: (dispatch: WakeDispatch) => Effect.Effect<void, LedgerError, Scope.Scope>;
 }
 
 /** Admission can check history without receiving append or general query access. */

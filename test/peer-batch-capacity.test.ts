@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { layerFluree } from "@agent-bus/app/ledger";
 import type { LedgerError } from "@agent-bus/protocol/errors";
 import { QueryGateway } from "@agent-bus/store/contract";
 import { Effect, Exit, Layer } from "effect";
@@ -12,6 +11,7 @@ import {
   type Shown,
 } from "../services/bus/src/service/model/policy/activity-read.ts";
 import { commandIri, messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 
 const url = "http://peer-batch.invalid";
 const ledger = "fixture:main";

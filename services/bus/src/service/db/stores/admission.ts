@@ -36,11 +36,7 @@ export const makeAdmission: AdmissionFactory = (source) => {
     presenceAt,
     update,
   } = source;
-  const ownership = makeOwnership(
-    source.at,
-    (start, stop, body) => source.history(start, stop, body, "ownership"),
-    source.transition
-  );
+  const ownership = makeOwnership(source.at, source.eraAt, source.transition);
   const { knownEntry, ...receipts } = makeMailboxReceipts({
     ownership,
     instance: source.instance,
@@ -184,14 +180,5 @@ export const makeAdmission: AdmissionFactory = (source) => {
     append,
     appendGuarded,
     admit: (entry, basis) => admitEntry(entry, basis, false),
-    ownershipEraAt: (cut) =>
-      bounded(
-        Effect.gen(function* () {
-          yield* checkEntryCut(1, cut);
-          const era = yield* ownership.eraAt(cut);
-          yield* checkEntryCut(1, cut);
-          return era;
-        })
-      ).pipe(Effect.withSpan("Ledger.ownershipEraAt")),
   };
 };

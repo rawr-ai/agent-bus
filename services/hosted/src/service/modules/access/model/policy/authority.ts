@@ -61,4 +61,3 @@ export function bindWatchAuthority(store: WatchStore, resource: string) {
     },
   };
 }
-export type WatchAuthority = ReturnType<typeof bindWatchAuthority>;

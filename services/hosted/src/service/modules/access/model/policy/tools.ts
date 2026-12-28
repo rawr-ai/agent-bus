@@ -1,29 +1,8 @@
 import { HOSTED_READ_BYTES } from "@agent-bus/forwarding/contract";
+import { hostedFields } from "@agent-bus/protocol/mcp";
 
-// The same fields are omitted from the public schema and refused in caller input.
-const trustedFields = {
-  bus_join: ["session", "runtime", "cwd", "codexThreadId"],
-  bus_takeover: ["session", "runtime", "cwd", "codexThreadId"],
-  bus_publish: ["session"],
-  bus_activity: ["session"],
-  bus_directory: ["session"],
-  bus_bulletin: ["session"],
-  bus_orient: [],
-  bus_attention: ["session"],
-  bus_read: ["session", "maxResultBytes"],
-  bus_wait: ["session", "maxResultBytes"],
-  bus_ack: ["session"],
-  bus_owned_addresses: ["session", "runtime"],
-  bus_peers: [],
-  bus_history: [],
-  bus_query: [],
-  bus_run_query: [],
-  bus_queries: [],
-  bus_leave: ["session"],
-} as const;
-type HostedTool = keyof typeof trustedFields;
-
-export const hiddenFields = (name: HostedTool): readonly string[] => trustedFields[name];
+type HostedTool = keyof typeof hostedFields;
+const reserved = [...new Set(Object.values(hostedFields).flat())];
 
 /** Bind only the current actor. An explicit orientation cwd is caller data. */
 export function prepareHostedCall(
@@ -32,8 +11,9 @@ export function prepareHostedCall(
   session: string | undefined,
   cwd: string
 ) {
-  const fields = hiddenFields(name);
-  if (fields.some((key) => key in input)) return { refusal: "invalid" } as const;
+  const fields: readonly string[] = hostedFields[name];
+  if (reserved.some((key) => key in input && !(key === "cwd" && name === "bus_orient")))
+    return { refusal: "invalid" } as const;
   if (fields.includes("session") && !session) return { refusal: "conversation" } as const;
   const args = { ...input };
   if (name === "bus_join" || name === "bus_takeover") {

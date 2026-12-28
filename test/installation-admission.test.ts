@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { BunFileSystem } from "@effect/platform-bun";
-import { Effect, FileSystem, Layer } from "effect";
+import { Deferred, Effect, FileSystem, Layer } from "effect";
 import type { InstallationFiles, ServeBinding } from "../resources/installation/contract.ts";
 import { MAILBOX_BOOTSTRAP_SPENT_FILE } from "../resources/installation/providers/files/bootstrap.ts";
 import { recordsAt } from "../resources/installation/providers/files/index.ts";
@@ -120,6 +120,99 @@ test("only one concurrent observation of absence can spend and dispatch, even af
     expect(await Effect.runPromise(files.readBinding(installation, target))).toBeUndefined();
   }));
 
+test("first use closes its history reader before publishing admission, even when interrupted", async () => {
+  for (const interrupt of [false, true]) {
+    await fixture(async (_, files) => {
+      const selected = Effect.die("unexpected second source");
+      await createClient({ deps: { files, history: { selected } } }).binding.initialize({
+        flureeUrl: target.url,
+        flureeLedger: target.ledger,
+      });
+      const installation = await Effect.runPromise(files.identity);
+      if (!installation) throw new Error("missing installation");
+      const at = { head: 1, incarnation: "babc" };
+      const checking = Deferred.makeUnsafe<void>();
+      const closing = Deferred.makeUnsafe<void>();
+      const resume = Deferred.makeUnsafe<void>();
+      let creates = 0;
+      let releases = 0;
+      const existing = Layer.effect(InstallationReader)(
+        Effect.acquireRelease(
+          Effect.succeed({
+            instance: at.incarnation,
+            pin: Effect.succeed(at),
+            ownershipEraAt: () =>
+              Deferred.succeed(checking, undefined).pipe(
+                Effect.andThen(interrupt ? Effect.never : Effect.succeed(1))
+              ),
+            sourceCommitAt: () => Effect.succeed(at.incarnation),
+          }),
+          () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(closing, undefined);
+              yield* Deferred.await(resume);
+              releases++;
+            })
+        )
+      );
+      const history: InstallationHistory = {
+        selected,
+        firstUse: {
+          installation,
+          target,
+          existing,
+          unchanged: Effect.void,
+          exists: Effect.succeed(false),
+          createOnce: Effect.sync(() => {
+            creates++;
+            return { status: "CREATED", cut: at } as const;
+          }),
+        },
+      };
+      const { binding } = createClient({ deps: { files, history } });
+      const controller = new AbortController();
+      let settled = false;
+      const result = Promise.allSettled([binding.admit({}, { signal: controller.signal })]).finally(
+        () => {
+          settled = true;
+        }
+      );
+      const wait = (event: Deferred.Deferred<void>) =>
+        Effect.runPromise(Deferred.await(event).pipe(Effect.timeout("3 seconds")));
+      try {
+        await wait(checking);
+        if (interrupt) controller.abort();
+        await wait(closing);
+        expect(await Effect.runPromise(files.readBinding(installation, target))).toBeUndefined();
+        expect(
+          await Effect.runPromise(Effect.flip(files.inspect(installation, target)))
+        ).toBeInstanceOf(LedgerError);
+        expect(settled).toBe(false);
+        expect(releases).toBe(0);
+        Deferred.doneUnsafe(resume, Effect.void);
+        expect(await result).toMatchObject([
+          interrupt ? { status: "rejected" } : { status: "fulfilled", value: at.incarnation },
+        ]);
+        const saved = await Effect.runPromise(files.readBinding(installation, target));
+        if (interrupt) {
+          expect(saved).toBeUndefined();
+          const retry = createClient({ deps: { files, history } });
+          await expect(retry.binding.admit({})).rejects.toMatchObject({
+            defined: true,
+            code: "LedgerError",
+          });
+        } else expect(saved?.incarnation).toBe(at.incarnation);
+        expect(creates).toBe(1);
+        expect(releases).toBe(1);
+      } finally {
+        controller.abort();
+        Deferred.doneUnsafe(resume, Effect.void);
+        await result;
+      }
+    });
+  }
+}, 15_000);
+
 test("ambiguous recovery and unauthorized first use refuse before accessing the installation", () =>
   fixture(async (_, files) => {
     let accesses = 0;
@@ -146,11 +239,13 @@ test("ambiguous recovery and unauthorized first use refuse before accessing the 
       { allowFirstCreate: true, expectedRecoveryHead: 1, expectedRecoveryCommit: "babc" },
     ]) {
       await expect(binding.verify(input)).rejects.toMatchObject({
+        defined: true,
         code: "LedgerError",
         message: "Supply both recovery anchor flags together, without --allow-first-create.",
       });
     }
     await expect(binding.admit({})).rejects.toMatchObject({
+      defined: true,
       code: "InstallationError",
       message: "First use requires the serve launcher.",
     });

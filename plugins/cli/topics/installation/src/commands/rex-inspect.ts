@@ -1,7 +1,7 @@
-import { inputs } from "@agent-bus/installation/client";
 import { defineCommand } from "@habitat-ai/sdk/plugins/cli/effect";
 import { RuntimeSchema } from "@habitat-ai/sdk/runtime/schema";
 import { Console } from "effect";
+import { inputs } from "../inputs";
 import type { Context } from "../services";
 
 export const inspect = defineCommand({

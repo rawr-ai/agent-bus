@@ -2,15 +2,14 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
 import { Ledger, type Pin } from "@agent-bus/store/contract";
+import { ownershipEra } from "@agent-bus/store/format";
 import type { MailboxAck, MailboxStart, MailboxUnresolved } from "@agent-bus/store/mailbox";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
-import { ownershipEra } from "../services/bus/src/service/db/stores/ownership.ts";
 import { messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
 import { readMailboxSlice } from "../services/bus/src/service/model/policy/mailbox-read.ts";
 import {
@@ -25,6 +24,7 @@ import {
 } from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { boundary } from "./fluree-boundary.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { flureeBin, flureeFetch, freshLedger, insertRaw, retractRaw } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 

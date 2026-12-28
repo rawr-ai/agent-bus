@@ -4,7 +4,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import { mkdtempSync, rmSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { InvalidQuery } from "@agent-bus/protocol/errors";
 import { WAKE_LISTED_BYTES } from "@agent-bus/protocol/limits";
 import { Message, Origin, Presence } from "@agent-bus/protocol/messages";
@@ -19,6 +18,7 @@ import { FetchHttpClient } from "effect/http";
 import { mailboxIri } from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { latestPresences } from "../services/bus/src/service/model/policy/subscriptions.ts";
 import { layerBus } from "./bus-fixture.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import * as Serve from "./serve.ts";
 

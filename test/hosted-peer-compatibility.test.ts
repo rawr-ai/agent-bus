@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { BeforeDispatch, VersionMismatch } from "@agent-bus/forwarding/contract";
 import { busPeer } from "@agent-bus/forwarding/providers/loopback";
+import { createClient } from "@agent-bus/hosted/client";
 import { AckInput, MIN_READ_RESULT_BYTES, ReadInput, WaitInput } from "@agent-bus/protocol/mailbox";
 import { Lookup } from "@agent-bus/protocol/mcp";
 import {
@@ -15,6 +16,52 @@ import { McpServer, Tool, Toolkit } from "effect/ai";
 import { listener } from "../apps/agent-bus/src/listener.ts";
 import { peerTools } from "../apps/private-peer/src/tools.ts";
 import { PEER_PERMISSION, resolveFor } from "./hosted-identity.ts";
+
+test("Hosted refuses caller identity fields even without the public tool projection", async () => {
+  const signal = new AbortController().signal;
+  const tool = { session: "admitted-session", cwd: "/bridge" };
+  const client = createClient({ deps: {}, invocation: { signal, tool } }).access;
+  const address = "chatgpt/test";
+  for (const key of ["session", "runtime", "cwd", "codexThreadId"]) {
+    await expect(
+      client.prepareTool({ name: "bus_join", args: { address, [key]: "override" } }, { signal })
+    ).resolves.toEqual({ refusal: "invalid" });
+  }
+  await expect(
+    client.prepareTool({ name: "bus_history", args: { session: "other" } }, { signal })
+  ).resolves.toEqual({ refusal: "invalid" });
+  await expect(
+    client.prepareTool({ name: "bus_wait", args: { address, maxResultBytes: 100 } }, { signal })
+  ).resolves.toEqual({ refusal: "invalid" });
+  await expect(
+    client.prepareTool({ name: "bus_takeover", args: { address: "codex/other" } }, { signal })
+  ).resolves.toEqual({ refusal: "address" });
+  await expect(
+    client.prepareTool({ name: "bus_read", args: { address } }, { signal })
+  ).resolves.toEqual({
+    args: { address, session: tool.session, maxResultBytes: 4 * 1024 * 1024 - 64 * 1024 },
+  });
+  await expect(
+    client.prepareTool({ name: "bus_orient", args: { cwd: "/explicit" } }, { signal })
+  ).resolves.toEqual({ args: { cwd: "/explicit" } });
+});
+
+test("cancellation during asynchronous tool preparation prevents exchange", async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const read = peerTools(async () => {
+    calls++;
+    return { content: [] };
+  }, "/bridge").find((tool) => tool.name === "bus_read");
+  if (!read) throw new Error("Missing read.");
+  const result = read.execute(
+    { address: "chatgpt/test" },
+    { actor: { session: "admitted-session" }, signal: controller.signal }
+  );
+  controller.abort();
+  expect((await result).isError).toBe(true);
+  expect(calls).toBe(0);
+});
 
 const freePort = () => {
   const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });

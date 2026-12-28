@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { Ledger, type Logged } from "@agent-bus/store/contract";
 import { Effect, Exit, Layer, ManagedRuntime, Scheduler } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -14,6 +13,7 @@ import {
   orderedActivity,
   unchangedActivity,
 } from "../services/bus/src/service/model/policy/native-activity.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 
 const id = (i: number) => `01a271d9-5c00-7000-8000-${i.toString().padStart(12, "0")}`;
 const subject = messageIri(id(1));

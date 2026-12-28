@@ -5,7 +5,7 @@ import {
   HOSTED_RESULT_BYTES,
   VersionMismatch,
 } from "@agent-bus/forwarding/contract";
-import { hiddenFields, prepareHostedCall } from "@agent-bus/hosted/client";
+import { createClient } from "@agent-bus/hosted/client";
 import * as native from "@agent-bus/protocol/mcp";
 import { Predicate, Schema, Struct } from "effect";
 import { wire } from "./wire";
@@ -72,7 +72,7 @@ const legacyResult = (result: ExchangeResult): ExchangeResult => {
 /** Ownership parameters are never accepted from a caller, even as excess input. */
 export const peerTools = (exchange: Exchange, cwd: string) =>
   specs.map((tool) => {
-    const hidden = hiddenFields(tool.name);
+    const hidden = native.hostedFields[tool.name];
     const name = tool.name;
     const compact =
       name === "bus_read" ||
@@ -130,15 +130,27 @@ export const peerTools = (exchange: Exchange, cwd: string) =>
         )
           return failure("Invalid tool input.");
         if (context.signal.aborted) return failure("Invocation was cancelled before the Bus call.");
-        const prepared = prepareHostedCall(name, checked.value, context.actor.session, cwd);
-        if (prepared.refusal === "invalid") return failure("Invalid tool input.");
-        if (prepared.refusal === "conversation")
-          return failure(
-            "This call requires supported conversation correlation metadata. No Bus call was sent."
-          );
-        if (prepared.refusal === "address")
-          return failure("Hosted joins and takeovers require a chatgpt/ address.");
-        const { includeWorkRefs: requested, ...args } = prepared.args;
+        const { includeWorkRefs: requested, ...inputArgs } = checked.value;
+        const { signal } = context;
+        const client = createClient({
+          deps: {},
+          invocation: { signal, tool: { session: context.actor.session, cwd } },
+        });
+        const prepared = await client.access
+          .prepareTool({ name, args: inputArgs }, { signal })
+          .catch(() => undefined);
+        if (signal.aborted) return failure("Invocation was cancelled before the Bus call.");
+        if (!prepared) return failure("Invalid tool input.");
+        if ("refusal" in prepared) {
+          if (prepared.refusal === "conversation")
+            return failure(
+              "This call requires supported conversation correlation metadata. No Bus call was sent."
+            );
+          if (prepared.refusal === "address")
+            return failure("Hosted joins and takeovers require a chatgpt/ address.");
+          return failure("Invalid tool input.");
+        }
+        const { args } = prepared;
         try {
           if (compact && requested === true)
             return await exchange(name, args, context.signal, "work-references");

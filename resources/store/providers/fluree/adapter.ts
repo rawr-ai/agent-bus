@@ -1,4 +1,5 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
+import { entryContext as context, ownershipEra } from "@agent-bus/store/format";
 import { Clock, Context, Duration, Effect, Layer, Option, Schedule, Schema, Stream } from "effect";
 import { Sse } from "effect/encoding";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
@@ -6,14 +7,14 @@ import {
   ENTRY_READ_BYTES,
   type FlureeConfig,
   type FlureeCreation,
+  type GuardedSource,
   HISTORY_DEADLINE,
   type InstallationStore,
-  Ledger,
-  type MailboxStores,
   type Observation,
   type Pin,
   POLL_INTERVAL,
   QueryGateway,
+  StoreOpening,
 } from "../../contract.ts";
 import {
   type DeadlineStage,
@@ -21,6 +22,7 @@ import {
   tracedMailboxRequests,
   withRequestOrigin,
 } from "../../observation.ts";
+import { makeEraProof } from "./era.ts";
 import { type HistoryKind, type RequestKind, type RequestSummary } from "./request-summary.ts";
 
 /** The pause before reconnecting Fluree's event stream. */
@@ -148,7 +150,7 @@ const AgentJson = Schema.Struct({
  * Encode the service's search defaults in the configuration graph before
  * writing any entries, so the initial installation needs no reindex.
  */
-const fullTextConfig = (ledger: string, { ownershipEra, context, fullText }: MailboxStores) => ({
+const fullTextConfig = (ledger: string) => ({
   "@context": { ...context, f: "https://ns.flur.ee/db#" },
   insert: {
     "@graph": [
@@ -159,8 +161,8 @@ const fullTextConfig = (ledger: string, { ownershipEra, context, fullText }: Mai
         "@graph": `urn:fluree:${ledger}#config`,
         "f:fullTextDefaults": {
           "@type": "f:FullTextDefaults",
-          "f:defaultLanguage": fullText.language,
-          "f:property": fullText.properties.map((property) => ({
+          "f:defaultLanguage": "en",
+          "f:property": ["bus:body", "bus:subject"].map((property) => ({
             "@type": "f:FullTextProperty",
             "f:target": { "@id": property },
           })),
@@ -181,7 +183,6 @@ const CreationReceipt = Schema.Struct({
  * writers until it opens this incarnation. At t=0 there is no commit CID to identify a replacement.
  */
 const createFlureeLedgerOnce = (
-  stores: MailboxStores,
   config: FlureeConfig
 ): Effect.Effect<FlureeCreation, never, HttpClient.HttpClient> => {
   const unknown = { status: "UNKNOWN" } as const;
@@ -201,14 +202,14 @@ const createFlureeLedgerOnce = (
     if (zero.ledger_id !== normalized || zero.t !== 0 || zero.commit.hash !== "") return unknown;
     const updated = yield* post(
       "/update?ledger=" + encodeURIComponent(normalized),
-      fullTextConfig(normalized, stores)
+      fullTextConfig(normalized)
     );
     if (updated.status !== 200) return unknown;
     const first = yield* Schema.decodeUnknownEffect(CreationReceipt)(yield* updated.json);
     if (first.ledger_id !== normalized || first.t !== 1 || !first.commit.hash) return unknown;
     const cut: Pin = { head: 1, incarnation: first.commit.hash };
     return yield* Effect.gen(function* () {
-      const ledger = yield* Ledger;
+      const ledger = yield* StoreOpening;
       if (
         ledger.instance !== cut.incarnation ||
         (yield* ledger.ownershipEraAt(cut)) !== 1 ||
@@ -216,9 +217,7 @@ const createFlureeLedgerOnce = (
       )
         return unknown;
       return { status: "CREATED", cut } as const;
-    }).pipe(
-      Effect.provide(layerFluree(stores, { ...config, ledger: normalized }, { existingOnly: true }))
-    );
+    }).pipe(Effect.provide(openFluree({ ...config, ledger: normalized }, { existingOnly: true })));
   }).pipe(
     Effect.scoped,
     Effect.timeoutOrElse({ duration: QUERY_TIMEOUT, orElse: () => Effect.succeed(unknown) }),
@@ -237,18 +236,13 @@ interface FlureeOptions {
   readonly reuseUnchangedNativeActivity?: boolean;
 }
 
-/** All installed opens use this guarded path. Only disposable callers need
- * the layer that can initialize an empty ledger without a grant. */
-export const bindFluree = (stores: MailboxStores) => ({
-  installation: {
-    exists: flureeLedgerExists,
-    createOnce: (config: FlureeConfig) => createFlureeLedgerOnce(stores, config),
-    openExisting: (config: FlureeConfig, options?: Omit<FlureeOptions, "existingOnly">) =>
-      layerFluree(stores, config, { ...options, existingOnly: true }),
-  } satisfies InstallationStore,
-  layerFluree: (config: FlureeConfig, options?: FlureeOptions) =>
-    layerFluree(stores, config, options),
-});
+/** The installed path always opens existing-only. Creation spends an independent grant. */
+export const fluree = {
+  exists: flureeLedgerExists,
+  createOnce: createFlureeLedgerOnce,
+  openExisting: (config: FlureeConfig, options?: Omit<FlureeOptions, "existingOnly">) =>
+    openFluree(config, { ...options, existingOnly: true }),
+} satisfies InstallationStore;
 
 /**
  * A ledger on one Fluree transaction server, shared over HTTP by every bus
@@ -256,10 +250,9 @@ export const bindFluree = (stores: MailboxStores) => ({
  * cursor is the last commit `t` read. The server's event stream only wakes
  * readers: reading from the cursor decides what is delivered.
  */
-const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: FlureeOptions) =>
+export const openFluree = (config: FlureeConfig, options?: FlureeOptions) =>
   Layer.effectContext(
     Effect.gen(function* () {
-      const { context } = stores;
       const base = providerTransport(yield* HttpClient.HttpClient);
       const summary = options?.requestSummary;
       const provider = authenticated(base, config);
@@ -412,10 +405,7 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
         if (created) yield* writeConfig;
       });
 
-      const writeConfig = postJson(
-        `/update?ledger=${ledger}`,
-        fullTextConfig(config.ledger, stores)
-      );
+      const writeConfig = postJson(`/update?ledger=${ledger}`, fullTextConfig(config.ledger));
 
       const observedTip = (value: unknown) =>
         decode(Info)(value).pipe(
@@ -774,7 +764,15 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
         }).pipe(Effect.withSpan("Ledger.sourceCommitAt"));
       const sourceCommitAt = (source: Pin) =>
         checkedCommitAt(source).pipe(Effect.map(({ id }) => id));
-      const methods = stores.open({
+      const history: GuardedSource["history"] = (from, through, body, kind) =>
+        entryHistory(kind, from, through, body);
+      const { eraAt, ownershipEraAt } = makeEraProof({ at, history, bounded, checkEntryCut });
+      const opening = StoreOpening.of({
+        instance,
+        end,
+        changes,
+        sourceCommitAt,
+        ownershipEraAt,
         history: {
           name: config.ledger,
           end,
@@ -806,7 +804,8 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
           checkEntryCut,
           at,
           guardedQuery,
-          history: (from, through, body, kind) => entryHistory(kind, from, through, body),
+          history,
+          eraAt,
           update,
           insert: (node) => postJson(`/insert?ledger=${ledger}`, node),
           entryQuery,
@@ -847,9 +846,6 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
         },
       });
 
-      return Context.make(
-        Ledger,
-        Ledger.of({ instance, end, changes, sourceCommitAt, ...methods })
-      ).pipe(Context.add(QueryGateway, gateway));
+      return Context.make(StoreOpening, opening).pipe(Context.add(QueryGateway, gateway));
     })
   );

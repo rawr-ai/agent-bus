@@ -12,16 +12,22 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { bindWakeEvidence } from "@agent-bus/bus/client";
 import { Message } from "@agent-bus/protocol/messages";
-import { Ledger, type LocatedSlice, type WakeScanInput } from "@agent-bus/store/contract";
-import { Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect";
+import { WakeEnvelope } from "@agent-bus/protocol/paired";
+import {
+  Ledger,
+  type LocatedSlice,
+  type WakeDispatch,
+  type WakeScanInput,
+} from "@agent-bus/store/contract";
+import { Deferred, Effect, Exit, Fiber, Schema, Scope, Stream } from "effect";
 import type { ServeBinding } from "../resources/installation/contract.ts";
 import {
   attachRequester,
   listenForEvidence,
 } from "../resources/store/providers/fluree/wake-evidence.ts";
 import { messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
+import { bindWakeEvidence } from "../services/bus/src/service/model/policy/paired-scan.ts";
 
 const serving = "70400000-0000-4000-8000-000000000001";
 const requesting = "70400000-0000-4000-8000-000000000002";
@@ -126,17 +132,32 @@ const withRoot = <A, E>(scenario: (root: string) => Effect.Effect<A, E, Scope.Sc
     )
   );
 
+// Isolate the signed socket protocol from the full plugin integration in habitat-mailbox.
+const dispatch =
+  (scan: ReturnType<typeof bindWakeEvidence>): WakeDispatch =>
+  async (request) => {
+    const { from, cut, address, topics, commit } = Schema.decodeUnknownSync(WakeEnvelope)(
+      await request.json(),
+      { onExcessProperty: "error" }
+    );
+    return Response.json(
+      await Effect.runPromise(scan({ from, cut, address, topics }, commit), {
+        signal: request.signal,
+      })
+    );
+  };
+const unrestricted = { instance: binding.incarnation, history: { unfiltered: true } };
 const serve = (root: string, ledger: Ledger["Service"]) =>
   listenForEvidence(
-    ledger,
+    { ...unrestricted, instance: ledger.instance },
     binding,
     { root, role: "serve", peer: requesting },
-    bindWakeEvidence(ledger)
+    dispatch(bindWakeEvidence(ledger))
   );
 
 const requester = (root: string, installation = requesting, peer = serving) =>
   attachRequester(
-    fixture({ mailboxEvidenceAt: unsupported }),
+    unrestricted,
     {
       ...binding,
       installation,
@@ -144,8 +165,11 @@ const requester = (root: string, installation = requesting, peer = serving) =>
     { root, role: "request", peer }
   );
 
-const scan = (ledger: Ledger["Service"], cut = input.cut, commit = committed) =>
-  (ledger.remoteWakeScan ?? unsupported)({ ...input, cut }, commit, basis);
+const scan = (
+  ledger: Pick<Ledger["Service"], "remoteWakeScan">,
+  cut = input.cut,
+  commit = committed
+) => (ledger.remoteWakeScan ?? unsupported)({ ...input, cut }, commit, basis);
 
 test("returns the complete routing projection at the requested cut and releases its socket", () =>
   withRoot((root) =>
@@ -208,14 +232,14 @@ test("refuses a different installation, expected peer, or incarnation before sca
       });
       const handle = bindWakeEvidence(ledger);
       yield* listenForEvidence(
-        ledger,
+        unrestricted,
         binding,
         { root, role: "serve", peer: requesting },
-        (range, commit) => {
+        dispatch((range, commit) => {
           calls++;
           expect(range).toEqual({ ...input, cut: range.cut });
           return handle(range, commit);
-        }
+        })
       );
       const wrongRequester = yield* requester(root, other);
       const wrongServer = yield* requester(root, requesting, other);

@@ -16,7 +16,6 @@ import {
 const cut = { head: 1, incarnation: "fixture" };
 const transport = (): ReceiptSource => ({
   ownership: {
-    eraAt: () => Effect.succeed(1),
     prepare: () => Effect.succeed("urn:slot"),
     proves: () => Effect.succeed(true),
   },

@@ -5,7 +5,7 @@ import { createRouterClient } from "@orpc/server";
 import { Context as NativeContext, Stream } from "effect";
 import { type Context, definition } from "./service/base";
 import { type Contract, contract } from "./service/contract";
-import { writerStores } from "./service/middleware/stores";
+import { makeLedger, writerStores } from "./service/middleware/stores";
 import {
   makeMailboxAccess,
   makeOwnership,
@@ -17,15 +17,13 @@ import { makeQueryExecution } from "./service/model/policy/query-execution.ts";
 import { makeWriterWake } from "./service/modules/wake/model/policy";
 import { router } from "./service/router";
 
-export { mailboxStores } from "./service/middleware/stores";
-export { bindWakeEvidence } from "./service/model/policy/paired-scan";
-export { type Contract, contract };
 export type Client = RouterContractClient<Contract>;
 type CreateClientOptions = Pick<Context, "deps" | "scope" | "invocation">;
 
 // Bind once per writer, outside both the invocation and request context factories.
 function writerScope({ store, coordination, native }: Context["deps"]): Context["scope"] {
-  const { ledger, gateway } = store;
+  const { opening, gateway } = store;
+  const ledger = makeLedger(opening);
   // Stop new notifications during drain. An in-flight acknowledgement still settles.
   const changes = ledger.changes.pipe(Stream.interruptWhen(coordination.draining));
   const writer = Ledger.of({ ...ledger, changes });
@@ -35,6 +33,7 @@ function writerScope({ store, coordination, native }: Context["deps"]): Context[
   const standing = makeStanding(ledger, orientation);
   const wake = makeWakeAccess(ownership, standing, writer, coordination.permits, delivery);
   return {
+    ledger,
     orientation,
     ownership,
     standing,

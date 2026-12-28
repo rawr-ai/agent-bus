@@ -75,6 +75,7 @@ required = [
   "fluree-boundary.ts",
   "fluree-complete-read.test.ts",
   "fluree-file-server.ts",
+  "fluree-fixture.ts",
   "fluree-listener.test.ts",
   "fluree-listener.ts",
   "fluree-point-read.test.ts",

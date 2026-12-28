@@ -48,7 +48,7 @@ export const wakeBinding = (subscriber: Subscriber, cut: Pin): WakeBinding => ({
   run: runOf(subscriber),
 });
 
-interface DeliveryOptions<E> {
+export interface DeliveryOptions<E> {
   readonly accepts?: (subscriber: Subscriber) => boolean;
   readonly idle?: (subscriber: Subscriber, binding: WakeBinding) => Effect.Effect<void, E>;
 }

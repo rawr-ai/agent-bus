@@ -1,4 +1,3 @@
-import { layerFluree } from "@agent-bus/app/ledger";
 import { QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { Effect, Layer, ManagedRuntime } from "effect";
@@ -6,6 +5,7 @@ import { FetchHttpClient } from "effect/http";
 import { logAt } from "../../services/bus/src/service/model/policy/activity-read.ts";
 import { commandIri } from "../../services/bus/src/service/model/policy/entry-identity.ts";
 import { startFileFlureeServer } from "../../test/fluree-file-server.ts";
+import { layerFluree } from "../../test/fluree-fixture.ts";
 
 const commandCount = 5_048;
 const rounds = 24;

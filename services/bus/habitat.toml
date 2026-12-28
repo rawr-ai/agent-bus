@@ -2,7 +2,7 @@ schemaVersion = 1
 id = "@agent-bus/bus"
 ownerProject = "@agent-bus/bus"
 blueprint = "service"
-blueprintVersion = 7
+blueprintVersion = 8
 
 [roots]
 project = "services/bus"

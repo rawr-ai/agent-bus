@@ -1,13 +1,22 @@
 import { service } from "../../impl";
+import { bindAccess } from "./model/policy";
 
-export const module = service.access.use(({ context, next }) =>
-  next({
+export const module = service.access.use(({ context, next, signal }) => {
+  const { invocation, deps } = context;
+  const cancellation =
+    signal && signal !== invocation.signal
+      ? AbortSignal.any([signal, invocation.signal])
+      : invocation.signal;
+  return next({
     context: {
-      accounts: context.deps.identity.accounts,
-      resource: context.deps.identity.resource,
-      identify: context.invocation.identify,
-      conversation: context.invocation.conversation,
-      cancellation: context.invocation.signal,
+      access: bindAccess(deps.identity, invocation.identify, invocation.conversation, cancellation),
+      resource: deps.identity?.resource,
+      wake: deps.wake,
+      watches: deps.watches,
+      tool: invocation.tool,
+      subscription: invocation.subscription,
+      watch: invocation.watch,
+      cancellation,
     },
-  })
-);
+  });
+});

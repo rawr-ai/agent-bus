@@ -1,7 +1,7 @@
 import type { ProcessRuntimeAccess } from "@habitat-ai/sdk/runtime/harnesses";
 import { defineRuntimeResource } from "@habitat-ai/sdk/runtime/resources";
 import type { Stream } from "effect";
-import type { InstallationHistory, Store, WakeScanHandler } from "./contract.ts";
+import type { InstallationHistory, Store, WakeDispatch } from "./contract.ts";
 
 export const installationHistory = defineRuntimeResource<
   "bus.store.installation",
@@ -28,8 +28,5 @@ export const storeChanges = defineRuntimeResource<"bus.store.changes", Stream.St
 /** Resolve the listener after the local HTTP port is bound. */
 export const pairedListener = (
   access: Pick<ProcessRuntimeAccess, "resource">,
-  bind: (ledger: Store["ledger"]) => WakeScanHandler
-) => {
-  const { ledger, listen } = access.resource(storeResource);
-  return listen?.(bind(ledger));
-};
+  dispatch: WakeDispatch
+) => access.resource(storeResource).listen?.(dispatch);

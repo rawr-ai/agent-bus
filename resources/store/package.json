@@ -4,6 +4,8 @@
   "type": "module",
   "exports": {
     "./contract": "./contract.ts",
+    "./format": "./format.ts",
+    "./binding": "./binding.ts",
     "./mailbox": "./mailbox.ts",
     "./observation": "./observation.ts",
     "./providers/fluree/request-summary": "./providers/fluree/request-summary.ts",

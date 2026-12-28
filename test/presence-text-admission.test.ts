@@ -7,7 +7,6 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { MAX_INDEXED_FIELD_BYTES } from "@agent-bus/protocol/limits";
 import { Message, Origin, Presence } from "@agent-bus/protocol/messages";
 import { Ledger } from "@agent-bus/store/contract";
@@ -17,6 +16,7 @@ import { Effect, Layer, ManagedRuntime, Option } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { latestPresences } from "../services/bus/src/service/model/policy/subscriptions.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { flureeFetch, freshLedger } from "./fluree-server.ts";
 import { mailboxPosition } from "./mailbox-position.ts";
 

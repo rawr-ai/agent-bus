@@ -20,7 +20,6 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, Presence } from "@agent-bus/protocol/messages";
 import { Ledger, QueryGateway } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
@@ -30,6 +29,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { boundary, type Forwarded } from "../test/fluree-boundary.ts";
+import { layerFluree } from "../test/fluree-fixture.ts";
 import { freshLedger, insertRaw, stopFlureeServer } from "../test/fluree-server.ts";
 import { createFixtureLedger, fixtureAttach } from "../test/serve-binding-fixture.ts";
 import { type Supervised, spawnSupervised } from "../test/supervised.ts";

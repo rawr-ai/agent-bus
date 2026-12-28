@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, Presence } from "@agent-bus/protocol/messages";
 import { Ledger } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
@@ -18,6 +17,7 @@ import {
 } from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import { takeMail } from "./mailbox-reader.ts";
 

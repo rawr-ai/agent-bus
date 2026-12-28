@@ -1,16 +1,18 @@
-import { sameServeBinding } from "@agent-bus/installation-files/contract";
+import {
+  existingServeBinding,
+  noServingBinding,
+  sameServeBinding,
+} from "@agent-bus/installation-files/contract";
+import { verifyServingLedger } from "@agent-bus/store/binding";
 import { Effect } from "effect";
 import type { Context } from "../../../../base";
 import {
-  existingServeBinding,
   type Key,
   normalizeTopic,
-  noServingBinding,
   type Pair,
   refused,
   validOperation,
   validSession,
-  verifyServingLedger,
 } from "../../../../model/policy";
 import type { Enrollment, Link, RexDirectory } from "../../../../model/ports";
 

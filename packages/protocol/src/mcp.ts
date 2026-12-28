@@ -241,3 +241,25 @@ export const Leave = Tool.make("bus_leave", {
   success: Left,
   failure: Failure,
 }).annotateMerge(Local);
+
+// The same fields are omitted from the public schema and refused in caller input.
+export const hostedFields = {
+  bus_join: ["session", "runtime", "cwd", "codexThreadId"],
+  bus_takeover: ["session", "runtime", "cwd", "codexThreadId"],
+  bus_publish: ["session"],
+  bus_activity: ["session"],
+  bus_directory: ["session"],
+  bus_bulletin: ["session"],
+  bus_orient: [],
+  bus_attention: ["session"],
+  bus_read: ["session", "maxResultBytes"],
+  bus_wait: ["session", "maxResultBytes"],
+  bus_ack: ["session"],
+  bus_owned_addresses: ["session", "runtime"],
+  bus_peers: [],
+  bus_history: [],
+  bus_query: [],
+  bus_run_query: [],
+  bus_queries: [],
+  bus_leave: ["session"],
+} as const;

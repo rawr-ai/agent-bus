@@ -1,19 +1,19 @@
-import type { InstallationFiles, ServeBinding } from "@agent-bus/installation-files/contract";
+import {
+  existingServeBinding,
+  type InstallationFiles,
+  makeServeBinding,
+  nativeServeBinding,
+  noServingBinding,
+  type ServeBinding,
+} from "@agent-bus/installation-files/contract";
 import { LedgerError } from "@agent-bus/protocol/errors";
+import { verifyServeHistory, verifyServingLedger } from "@agent-bus/store/binding";
 import {
   type FirstUseHistory,
   type InstallationHistory,
   InstallationReader,
 } from "@agent-bus/store/contract";
 import { Effect } from "effect";
-import {
-  existingServeBinding,
-  makeServeBinding,
-  nativeServeBinding,
-  noServingBinding,
-  verifyServeHistory,
-  verifyServingLedger,
-} from "../../../../model/policy";
 export const attachExistingLedger = (
   files: InstallationFiles,
   history: InstallationHistory,

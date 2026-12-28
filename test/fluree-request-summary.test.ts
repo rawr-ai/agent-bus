@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { layerFluree, observeRequests } from "@agent-bus/app/ledger";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Ledger, QueryGateway } from "@agent-bus/store/contract";
 import { RequestOrigin, withRequestOrigin } from "@agent-bus/store/observation";
 import {
   makeRequestSummary,
+  observeRequests,
   type RequestSummary,
 } from "@agent-bus/store/providers/fluree/request-summary";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
@@ -25,6 +25,7 @@ import { FetchHttpClient, HttpClientRequest, HttpClientResponse } from "effect/h
 import { TestClock } from "effect/testing";
 import { historyPreset } from "../services/bus/src/service/model/policy/query-execution.ts";
 import { layerBus } from "./bus-fixture.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { ledgerReads } from "./query-observations.ts";
 import * as Serve from "./serve.ts";
 

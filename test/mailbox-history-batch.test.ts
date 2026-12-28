@@ -1,15 +1,14 @@
 import { expect, test } from "bun:test";
-import { mailboxStores } from "@agent-bus/bus/client";
 import { Message, Presence } from "@agent-bus/protocol/messages";
 import {
   type Entry,
   Ledger,
   type MailboxHistorySource,
   type Pin,
+  StoreOpening,
   type WakeScanInput,
 } from "@agent-bus/store/contract";
 import { DeadlineLog, withRequestOrigin } from "@agent-bus/store/observation";
-import { bindFluree } from "@agent-bus/store/providers/fluree";
 import {
   type HistoryKind,
   makeRequestSummary,
@@ -17,6 +16,8 @@ import {
 import { Deferred, Effect, Fiber, Layer, Tracer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
+import { openFluree } from "../resources/store/providers/fluree/adapter.ts";
+import { makeLedger } from "../services/bus/src/service/middleware/stores.ts";
 import { messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
 import { readMailboxSlice } from "../services/bus/src/service/model/policy/mailbox-read.ts";
 import { mailboxFactOf } from "../services/bus/src/service/model/policy/mailbox-record.ts";
@@ -128,18 +129,19 @@ const route = (id: string, value: string, t: number, asserted = true): Route => 
 ];
 
 const fixture = ({ cutAt, entries, routeEdits = [], visible, override, wrap }: ProviderFixture) => {
-  const { layerFluree } = bindFluree(
-    wrap
-      ? {
-          ...mailboxStores,
-          open: (sources) =>
-            mailboxStores.open({
-              ...sources,
-              history: { ...sources.history, bounded: wrap(sources.history.bounded) },
-            }),
-        }
-      : mailboxStores
-  );
+  const layerFluree = (...args: Parameters<typeof openFluree>) =>
+    Layer.effect(Ledger)(
+      Effect.map(StoreOpening, (opening) =>
+        makeLedger(
+          wrap
+            ? {
+                ...opening,
+                history: { ...opening.history, bounded: wrap(opening.history.bounded) },
+              }
+            : opening
+        )
+      )
+    ).pipe(Layer.provideMerge(openFluree(...args)));
   const requests: Array<HistoryRequest> = [];
   const cut = { head: cutAt, incarnation };
   const current = { ...cut };

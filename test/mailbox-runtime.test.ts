@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { appendFileSync, mkdtempSync, rmSync, truncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
 import { Ledger, QueryGateway } from "@agent-bus/store/contract";
 import { makeRequestSummary } from "@agent-bus/store/providers/fluree/request-summary";
@@ -20,6 +19,7 @@ import { scanWake } from "../services/bus/src/service/model/policy/wake-scan.ts"
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { servedCarrierBytes } from "../services/bus/src/service/modules/mailbox/model/policy/read-result.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { freshLedger, insertRaw, retractRaw } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { takeMail } from "./mailbox-reader.ts";

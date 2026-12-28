@@ -1,12 +1,11 @@
 import { filesProvider } from "@agent-bus/installation-files/providers/files";
 import { databaseProvider } from "@agent-bus/installation-files/providers/sqlite";
 import { rexProvider } from "@agent-bus/native/providers/rex";
-import { historyProvider } from "@agent-bus/store/providers/fluree";
+import { fluree, historyProvider } from "@agent-bus/store/providers/fluree";
 import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
 import { Effect, FileSystem } from "effect";
 import type { HttpClient } from "effect/http";
 import { busDir, type ServeInputs, selectedSource, serveInputs } from "../../src/installation";
-import { fluree } from "../../src/ledger";
 import { harness } from "../processes";
 
 export type FirstUse = ServeInputs;

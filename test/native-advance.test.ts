@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { Message, MessageJson } from "@agent-bus/protocol/messages";
 import { Ledger, type Pin } from "@agent-bus/store/contract";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
@@ -8,6 +7,7 @@ import { FetchHttpClient } from "effect/http";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { freshLedger, insertRaw, retractRaw } from "./fluree-server.ts";
 
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);

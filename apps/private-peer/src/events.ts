@@ -1,23 +1,16 @@
 import type { WakePort } from "@agent-bus/forwarding/contract";
-import {
-  occurrenceIdentity,
-  previousCoverage,
-  scopedBinding,
-  type WatchAuthority,
-} from "@agent-bus/hosted/client";
 import { MAX_WAKE_OBSERVATION_BYTES } from "@agent-bus/protocol/wake";
-import { WATCH_EVENT as EVENT } from "@agent-bus/watches/contract";
+import { WATCH_EVENT as EVENT, type WatchStore } from "@agent-bus/watches/contract";
 import { Schema } from "effect";
-import type { DirectTool, EventsProgram, InvocationIdentity } from "mcp-openapi";
+import type { DirectTool, EventsProgram } from "mcp-openapi";
+import type { PeerAccess } from "./identity";
 import type { PeerActor } from "./tools";
 import { wire } from "./wire";
 
-interface WatchAccess {
-  readonly resolveAccount: (call: InvocationIdentity) => Promise<{ principal: string }>;
-  readonly resolveAuthorized: (
-    call: InvocationIdentity
-  ) => Promise<PeerActor & { principal: string }>;
-  readonly checkAccountGrant: (principal: string, signal: AbortSignal) => Promise<boolean>;
+interface WatchOptions {
+  readonly identity: Pick<PeerAccess, "client">;
+  readonly wake: WakePort;
+  readonly watches: WatchStore;
 }
 
 const Filter = Schema.Struct({
@@ -81,11 +74,11 @@ export const authorizationDiagnostics = (
 };
 
 /** Only a normal owning tool invocation can mint or replace explicit watch authority. */
-export const prepareWatchTool = (options: {
-  readonly identity: Pick<WatchAccess, "resolveAuthorized">;
-  readonly wake: WakePort;
-  readonly authority: Pick<WatchAuthority, "prepare">;
-}): DirectTool<PeerActor> => ({
+export const prepareWatchTool = ({
+  identity,
+  wake,
+  watches,
+}: WatchOptions): DirectTool<PeerActor> => ({
   name: "bus_prepare_watch",
   description:
     "Prepare mail.wake for an address this conversation already owns. Uses normal conversation metadata and a fresh nonconsuming ownership observation. Returns private Events arguments containing a stable ticket for this exact holding; use them unchanged for subscription and refresh. Never send the ticket in Bus messages or use it as tool identity. It cannot read, publish, join or take over. An accepted subscription and actual idle wake are separate outcomes.",
@@ -104,21 +97,10 @@ export const prepareWatchTool = (options: {
   execute: async (input, invocation) => {
     try {
       const { address } = decodeFilter(input);
-      const actor = await options.identity.resolveAuthorized(invocation);
-      if (invocation.signal.aborted || actor.session === undefined)
-        throw new Error("Watch preparation refused.");
-      const session = actor.session;
-      const { ticket } = await options.authority.prepare(
-        { address, principal: actor.principal, session },
-        async (signal) =>
-          (
-            await options.wake.observe(
-              { address, session, maxResultBytes: MAX_WAKE_OBSERVATION_BYTES },
-              signal
-            )
-          ).binding,
-        invocation.signal
-      );
+      const { ticket } = await identity
+        .client(invocation, { wake, watches })
+        .prepare({ address }, { signal: invocation.signal });
+      if (invocation.signal.aborted) throw new Error("Watch preparation refused.");
       const result = { event: EVENT, arguments: { address, ticket } };
       return {
         content: [{ type: "text", text: JSON.stringify(result) }],
@@ -135,19 +117,18 @@ export const prepareWatchTool = (options: {
   },
 });
 
-/** The host owns leases, pending notices and delivery; this adapter owns Bus authority and evidence. */
-export const eventsProgram = (options: {
-  readonly identity: WatchAccess;
-  readonly wake: WakePort;
-  readonly resource: string;
-  readonly authority: Pick<WatchAuthority, "resolve">;
-  readonly diagnostics?: AuthorizationDiagnosticObserver | undefined;
-  readonly storage: {
-    readonly path: string;
-    readonly maxBytes: number;
-    readonly encryptionKey: string;
-  };
-}): EventsProgram => {
+/** The host owns leases, pending notices and delivery. Hosted decides access and wake evidence. */
+export const eventsProgram = (
+  options: WatchOptions & {
+    readonly identity: PeerAccess;
+    readonly diagnostics?: AuthorizationDiagnosticObserver | undefined;
+    readonly storage: {
+      readonly path: string;
+      readonly maxBytes: number;
+      readonly encryptionKey: string;
+    };
+  }
+): EventsProgram => {
   const record: AuthorizationDiagnosticObserver = (...outcome) => {
     try {
       options.diagnostics?.(...outcome);
@@ -175,120 +156,49 @@ export const eventsProgram = (options: {
     canDiscover: (account, event, signal) =>
       event === EVENT && options.identity.checkAccountGrant(account.principal, signal),
     authorizeSubscription: async ({ account, event, arguments: input, invocation, signal }) => {
-      let failure:
-        | "input_refused"
-        | "context_refused"
-        | "watch_authority_refused"
-        | "native_observation_failed" = "input_refused";
+      if (signal.aborted || invocation.signal.aborted) {
+        record("subscription", "cancelled");
+        return undefined;
+      }
+      let failure: "input_refused" | "context_refused" = "input_refused";
       try {
-        if (signal.aborted || invocation.signal.aborted) {
-          record("subscription", "cancelled");
-          return undefined;
-        }
         if (event !== EVENT) {
           record("subscription", "input_refused");
           return undefined;
         }
         const { address, ticket } = decodeInput(input);
         failure = "context_refused";
-        const actor = await options.identity.resolveAuthorized(invocation);
-        if (signal.aborted) {
+        const client = options.identity.client(invocation, {
+          wake: options.wake,
+          watches: options.watches,
+          subscription: { principal: account.principal, ticket },
+        });
+        const decision = await client.subscribe({ address }, { signal });
+        if (signal.aborted || invocation.signal.aborted) {
           record("subscription", "cancelled");
           return undefined;
         }
-        if (actor.principal !== account.principal) {
-          record("subscription", "account_mismatch");
-          return undefined;
-        }
-        failure = "watch_authority_refused";
-        const binding = await options.authority.resolve(
-          { address, ticket, principal: actor.principal },
-          signal
-        );
-        if (actor.session !== undefined && actor.session !== binding.session) {
-          record("subscription", "correlation_mismatch");
-          return undefined;
-        }
-        failure = "native_observation_failed";
-        const observed = await options.wake.observe(
-          {
-            address,
-            session: binding.session,
-            expectedBinding: binding,
-            maxResultBytes: MAX_WAKE_OBSERVATION_BYTES,
-          },
-          signal
-        );
-        if (signal.aborted) {
-          record("subscription", "cancelled");
-          return undefined;
-        }
-        const scope = {
-          principal: actor.principal,
-          resource: options.resource,
-          binding: observed.binding,
-        };
-        record("subscription", "scope_returned");
-        return scope;
+        record("subscription", decision.outcome);
+        return decision.outcome === "scope_returned" ? decision.scope : undefined;
       } catch {
-        if (options.diagnostics !== undefined) {
-          try {
-            if (signal.aborted || invocation.signal.aborted) {
-              record("subscription", "cancelled");
-              return undefined;
-            }
-          } catch {
-            // Classification itself is best-effort.
-          }
-          record("subscription", failure);
-        }
+        record("subscription", signal.aborted || invocation.signal.aborted ? "cancelled" : failure);
         return undefined;
       }
     },
-    authorizeDelivery: async (scope, context) => {
-      let failure: "scope_refused" | "grant_refused" | "native_binding_failed" = "scope_refused";
+    authorizeDelivery: async (scope, { event, arguments: input, signal }) => {
       try {
-        if (context.signal.aborted) {
-          record("delivery", "cancelled");
+        if (signal.aborted || event !== EVENT) {
+          record("delivery", signal.aborted ? "cancelled" : "scope_refused");
           return { allowed: false };
         }
-        if (context.event !== EVENT || scope.resource !== options.resource) {
-          record("delivery", "scope_refused");
-          return { allowed: false };
-        }
-        const { address } = decodeInput(context.arguments);
-        const binding = scopedBinding(options.resource, address, scope);
-        if (!binding) {
-          record("delivery", "scope_refused");
-          return { allowed: false };
-        }
-        failure = "grant_refused";
-        if (!(await options.identity.checkAccountGrant(scope.principal, context.signal))) {
-          if (options.diagnostics !== undefined && context.signal.aborted)
-            record("delivery", "cancelled");
-          else record("delivery", "grant_refused");
-          return { allowed: false };
-        }
-        failure = "native_binding_failed";
-        await options.wake.check(
-          { address, session: binding.session, expectedBinding: binding },
-          context.signal
-        );
-        const allowed = !context.signal.aborted;
-        record("delivery", allowed ? "allowed" : "cancelled");
-        return { allowed };
+        const { address } = decodeInput(input);
+        const client = options.identity.client({ signal }, { wake: options.wake, watch: scope });
+        const decision = await client.delivery({ address }, { signal });
+        const outcome = signal.aborted ? "cancelled" : decision;
+        record("delivery", outcome);
+        return { allowed: outcome === "allowed" };
       } catch {
-        if (options.diagnostics !== undefined) {
-          try {
-            if (context.signal.aborted) {
-              record("delivery", "cancelled");
-              return { allowed: false };
-            }
-          } catch {
-            // Classification itself is best-effort.
-          }
-          record("delivery", failure);
-        }
+        record("delivery", signal.aborted ? "cancelled" : "scope_refused");
         return { allowed: false };
       }
     },
@@ -310,40 +220,23 @@ export const eventsProgram = (options: {
             signal,
           }) => {
             const { address } = decodeInput(filter);
-            const binding = scopedBinding(options.resource, address, principal);
-            if (
-              signal.aborted ||
-              !binding ||
-              !Number.isFinite(waitMs) ||
-              waitMs < 0 ||
-              !(await options.identity.checkAccountGrant(principal.principal, signal))
-            )
-              throw new Error("Wake observation denied.");
-            const previous = previousCoverage(checkpoint, binding);
-            const observed = await options.wake.observe(
-              {
-                address,
-                session: binding.session,
-                expectedBinding: binding,
-                ...(previous === undefined ? {} : { previousCoverage: previous }),
-                maxResultBytes: MAX_WAKE_OBSERVATION_BYTES,
-                timeoutSeconds: Math.min(waitMs / 1000, 50),
-              },
-              signal
+            const client = options.identity.client(
+              { signal },
+              { wake: options.wake, watch: principal }
             );
-            if (!observed.ready || !observed.news) return { kind: "idle" };
-            if (observed.nextCoverage === undefined || observed.latestEligibleAt === undefined)
-              throw new Error("Incomplete wake observation.");
-            const coverage = observed.nextCoverage;
+            const sample = await client.sample({ address, waitMs, checkpoint }, { signal });
+            if (signal.aborted) throw new Error("Wake observation denied.");
+            if (sample.kind === "idle") return sample;
             return {
               kind: "occurrence",
               occurrence: {
                 source: EVENT,
-                ...occurrenceIdentity(binding, coverage, observed.latestEligibleAt),
-                timestamp: observed.latestEligibleAt,
+                partition: sample.partition,
+                id: sample.id,
+                timestamp: sample.timestamp,
                 data: { address },
               },
-              nextCheckpoint: coverage,
+              nextCheckpoint: sample.coverage,
               expectedRevision: revision,
               expectedGeneration: generation,
             };

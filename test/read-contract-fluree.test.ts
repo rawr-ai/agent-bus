@@ -8,7 +8,6 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { MIN_READ_RESULT_BYTES, ReadResult } from "@agent-bus/protocol/mailbox";
 import { Message, MessageJson, Origin } from "@agent-bus/protocol/messages";
 import { Ledger } from "@agent-bus/store/contract";
@@ -20,6 +19,7 @@ import {
   type AckInput,
   type ReadOutcome,
 } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { freshLedger, insertRaw, retractRaw } from "./fluree-server.ts";
 import {
   ack,

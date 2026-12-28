@@ -4,10 +4,10 @@ import { isAbsolute, join } from "node:path";
 import type { ServeBinding } from "@agent-bus/installation-files/contract";
 import { readPrivateInstallationRecord } from "@agent-bus/installation-files/private-record";
 import { LedgerError } from "@agent-bus/protocol/errors";
+import { WakeScanResult } from "@agent-bus/protocol/paired";
 import { BUILD } from "@agent-bus/protocol/version";
-import { HISTORY_DEADLINE } from "@agent-bus/store/contract";
 import { Effect, Schema, type Scope, Semaphore } from "effect";
-import { Ledger, type WakeScanHandler } from "../../contract.ts";
+import type { Ledger, MailboxHistorySource, WakeDispatch } from "../../contract.ts";
 
 export interface WakeEvidence {
   readonly root: string;
@@ -19,33 +19,8 @@ const path = "/wake-scan";
 const maxInput = 64 * 1024;
 const maxOutput = 4 * 1024 * 1024;
 const refused = () => new LedgerError({ message: "The private wake scan could not be verified." });
-const text = Schema.Array(Schema.String);
-const input = Schema.Struct({
-  from: Schema.Int,
-  cut: Schema.Struct({ incarnation: Schema.String, head: Schema.Int }),
-  address: Schema.String,
-  topics: text,
-  commit: Schema.String,
-  basis: Schema.String,
-  nonce: Schema.String,
-});
-const output = Schema.Struct({
-  routes: Schema.Array(
-    Schema.Struct({
-      end: Schema.Int,
-      message: Schema.Struct({
-        id: Schema.String,
-        ts: Schema.String,
-        to: text,
-        pierce: Schema.optionalKey(text),
-      }),
-    })
-  ),
-  upper: Schema.optionalKey(Schema.String),
-});
 const parse = { onExcessProperty: "error" } as const;
-const decodeRequest = Schema.decodeUnknownSync(Schema.fromJsonString(input), parse);
-const decodeResponse = Schema.decodeUnknownSync(Schema.fromJsonString(output), parse);
+const decodeResponse = Schema.decodeUnknownSync(Schema.fromJsonString(WakeScanResult), parse);
 
 const privateFile = (file: string, type: "socket" | "directory" | "key") => {
   const stat = lstatSync(file);
@@ -144,7 +119,7 @@ const request =
 
 // A single active scan protects the local writer. Never convert contention,
 // partial data or an interruption into an empty delivery decision.
-const serve = (scan: WakeScanHandler, { unix, tag, check }: Channel) => {
+const serve = (dispatch: WakeDispatch, { unix, tag, check }: Channel) => {
   if (lstatSync(unix, { throwIfNoEntry: false })) throw refused();
   const owner = new AbortController();
   let active: Promise<Response> | undefined;
@@ -152,14 +127,21 @@ const serve = (scan: WakeScanHandler, { unix, tag, check }: Channel) => {
     const body = await req.text();
     const signature = tag("request", body);
     check(req.headers, signature);
-    const { from, cut, address, topics, commit } = decodeRequest(body);
     const signal = AbortSignal.any([owner.signal, req.signal]);
     signal.throwIfAborted();
-    const operation = scan({ from, cut, address, topics }, commit).pipe(
-      Effect.timeout(HISTORY_DEADLINE)
+    // Authenticate the exact bytes first. Forward only the fixed local route.
+    const response = await dispatch(
+      new Request(`http://localhost${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+        signal,
+      })
     );
-    const result = await Effect.runPromise(operation, { signal });
-    const reply = JSON.stringify(result);
+    signal.throwIfAborted();
+    if (!response || response.status !== 200) throw refused();
+    const reply = await response.text();
+    signal.throwIfAborted();
     if (Buffer.byteLength(reply) > maxOutput) throw refused();
     return new Response(reply, { headers: { "x-wake-proof": tag(signature, reply) } });
   };
@@ -197,40 +179,48 @@ const serve = (scan: WakeScanHandler, { unix, tag, check }: Channel) => {
   };
 };
 
-const endpoint = (ledger: Ledger["Service"], binding: ServeBinding, options: WakeEvidence) =>
-  !ledger.mailboxRouteSubjectsAt || ledger.instance !== binding.incarnation
+type PeerSource = {
+  readonly instance: string;
+  readonly history: Pick<MailboxHistorySource, "unfiltered">;
+};
+
+const endpoint = (
+  { instance, history }: PeerSource,
+  binding: ServeBinding,
+  options: WakeEvidence
+) =>
+  !history.unfiltered || instance !== binding.incarnation
     ? Effect.fail(refused())
     : Effect.tryPromise({ try: () => channel(binding, options), catch: refused });
 
 export const attachRequester = (
-  ledger: Ledger["Service"],
+  source: PeerSource,
   binding: ServeBinding,
   options: WakeEvidence
-): Effect.Effect<Ledger["Service"], LedgerError> =>
+): Effect.Effect<Required<Pick<Ledger["Service"], "remoteWakeScan">>, LedgerError> =>
   Effect.gen(function* () {
     if (options.role !== "request") return yield* refused();
-    const scan = request(yield* endpoint(ledger, binding, options));
+    const scan = request(yield* endpoint(source, binding, options));
     // Attention and wake share the peer's single scan slot. Waiting counts
     // against the caller's deadline and cancellation drops a queued request.
     const slot = yield* Semaphore.make(1);
-    return Ledger.of({
-      ...ledger,
+    return {
       remoteWakeScan: (range, commit, basis) =>
         scan(range, commit, basis).pipe(slot.withPermits(1)),
-    });
+    };
   });
 
 export const listenForEvidence = (
-  ledger: Ledger["Service"],
+  source: PeerSource,
   binding: ServeBinding,
   options: WakeEvidence,
-  scan: WakeScanHandler
+  dispatch: WakeDispatch
 ): Effect.Effect<void, LedgerError, Scope.Scope> =>
   Effect.gen(function* () {
     if (options.role !== "serve") return yield* refused();
-    const transport = yield* endpoint(ledger, binding, options);
+    const transport = yield* endpoint(source, binding, options);
     yield* Effect.acquireRelease(
-      Effect.try({ try: () => serve(scan, transport), catch: refused }),
+      Effect.try({ try: () => serve(dispatch, transport), catch: refused }),
       (stop) => Effect.promise(stop)
     );
   });

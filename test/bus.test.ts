@@ -12,7 +12,6 @@ import {
 } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { Joined, Left, OwnedAddresses, Published } from "@agent-bus/protocol/commands";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
@@ -81,6 +80,7 @@ import {
 } from "../services/participant/src/service/modules/commands/model/policy/index.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { deliverOnce } from "./delivery.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
 import { legacyTopicServer } from "./legacy-topic-server.ts";

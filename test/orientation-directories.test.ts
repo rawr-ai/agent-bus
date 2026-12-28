@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { Message } from "@agent-bus/protocol/messages";
 import { Ledger, QueryGateway } from "@agent-bus/store/contract";
 import { Effect, Fiber, Layer, ManagedRuntime } from "effect";
@@ -18,6 +17,7 @@ import {
   witnessIri,
 } from "../services/bus/src/service/model/policy/orientation-store.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { recordLayer } from "./orientation.ts";
 import { ledgerReads } from "./query-observations.ts";
 

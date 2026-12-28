@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Ledger } from "@agent-bus/store/contract";
 import { makeRequestSummary } from "@agent-bus/store/providers/fluree/request-summary";
@@ -13,6 +12,7 @@ import { fakeCodex } from "./activity-support.ts";
 import { BusFixture, layerBus } from "./bus-fixture.ts";
 import { deliverOnce } from "./delivery.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { takeMail } from "./mailbox-reader.ts";
 
 const a = "codex/proof-a";

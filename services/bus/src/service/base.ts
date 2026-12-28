@@ -1,9 +1,11 @@
 import { coordinationResource } from "@agent-bus/coordination/runtime";
 import { nativeResource } from "@agent-bus/native/runtime";
+import type { Ledger } from "@agent-bus/store/contract";
 import { storeResource } from "@agent-bus/store/runtime";
+import type { RuntimeResource } from "@habitat-ai/sdk/runtime/resources";
 import { RuntimeSchema } from "@habitat-ai/sdk/runtime/schema";
 import { defineService, resourceDep, type ServiceConstructorInput } from "@habitat-ai/sdk/service";
-import { TelemetryRuntimeResource } from "@habitat-ai/sdk/telemetry";
+import { type TelemetryResource, TelemetryRuntimeResource } from "@habitat-ai/sdk/telemetry";
 import { os } from "@orpc/server";
 import { Type } from "typebox";
 import type {
@@ -17,7 +19,13 @@ import type { makeQueryExecution } from "./model/policy/query-execution.ts";
 import type { makeWriterWake } from "./modules/wake/model/policy";
 
 const invocation = Type.Object(
-  { actor: Type.Union([Type.Literal("interactive"), Type.Literal("reconcile")]) },
+  {
+    actor: Type.Union([
+      Type.Literal("interactive"),
+      Type.Literal("reconcile"),
+      Type.Literal("peer"),
+    ]),
+  },
   { additionalProperties: false }
 );
 
@@ -25,7 +33,8 @@ export const definition = defineService({
   id: "bus",
   invocation: RuntimeSchema.fromTypeBox(invocation),
   deps: {
-    telemetry: resourceDep(TelemetryRuntimeResource),
+    telemetry:
+      resourceDep<RuntimeResource<"telemetry", TelemetryResource>>(TelemetryRuntimeResource),
     coordination: resourceDep(coordinationResource),
     native: resourceDep(nativeResource),
     store: resourceDep(storeResource),
@@ -36,6 +45,7 @@ type Empty = Readonly<Record<PropertyKey, never>>;
 export type Context = {
   readonly deps: ServiceConstructorInput<typeof definition>["deps"];
   readonly scope: {
+    readonly ledger: Ledger["Service"];
     readonly orientation: OrientationStore;
     readonly ownership: Ownership;
     readonly standing: StandingPolicy;

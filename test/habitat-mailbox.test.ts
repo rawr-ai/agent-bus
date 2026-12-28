@@ -1,13 +1,12 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { run as runWriter } from "@agent-bus/app/server";
-import { bindWakeEvidence, busService, contract } from "@agent-bus/bus/client";
+import { busService } from "@agent-bus/bus/client";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { AckInput, AckResult, ReadResult } from "@agent-bus/protocol/mailbox";
-import { Ledger } from "@agent-bus/store/contract";
+import { Ledger, StoreOpening } from "@agent-bus/store/contract";
 import { RequestOrigin } from "@agent-bus/store/observation";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "@habitat-ai/sdk/app";
@@ -22,16 +21,21 @@ import { Cause, Deferred, Effect, Exit, Fiber, Layer, Queue, Schema, Stream } fr
 import { McpClient, McpProtocol } from "effect/ai";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import { writerTelemetry } from "../apps/agent-bus/runtime/telemetry.ts";
+import { localHost } from "../apps/agent-bus/src/local-host.ts";
+import { pairedApi } from "../plugins/server/api/paired/src/index.ts";
 import { reconcile } from "../plugins/server/local/reconcile/src/index.ts";
 import { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
 import { memoryProvider } from "../resources/coordination/providers/memory/index.ts";
 import { coordinationResource } from "../resources/coordination/runtime.ts";
 import type { ServeBinding } from "../resources/installation/contract.ts";
 import { codexProvider } from "../resources/native/providers/codex/index.ts";
+import { openFluree } from "../resources/store/providers/fluree/adapter.ts";
 import { changesProvider, flureeProvider } from "../resources/store/providers/fluree/index.ts";
 import { attachRequester } from "../resources/store/providers/fluree/wake-evidence.ts";
 import { storeChanges, storeResource } from "../resources/store/runtime.ts";
 import { modernHttp } from "../scripts/private-modern-http.ts";
+import { contract } from "../services/bus/src/service/contract.ts";
+import * as stores from "../services/bus/src/service/middleware/stores.ts";
 import { mailboxRunRef } from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { formatNudge } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
 import { fakeCodex } from "./activity-support.ts";
@@ -64,7 +68,9 @@ test("Bus callers see only refusals available to their procedure", () => {
   for (const group of Object.values(contract)) {
     for (const procedure of Object.values(group)) {
       const codes = procedure["~orpc"].errorMap;
-      expect(Object.hasOwn(codes, "FORBIDDEN")).toBe(procedure === contract.wake.reconcile);
+      expect(Object.hasOwn(codes, "FORBIDDEN")).toBe(
+        procedure === contract.wake.reconcile || procedure === contract.wake.scan
+      );
       expect(Object.hasOwn(codes, "QUERY_CAPACITY")).toBe(
         procedure === contract.queries.history || procedure === contract.queries.run
       );
@@ -161,29 +167,101 @@ async function fixture(scenario?: Scenario) {
       }))
     ),
   }));
-  const existing = layerFluree(config, {
+  const existing = openFluree(config, {
     existingOnly: true,
     unfilteredHistory: serving !== undefined,
   }).pipe(Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer)));
-  const instrumented = Layer.effect(Ledger)(
+  const finalizing = Deferred.makeUnsafe<void>();
+  const finish = Deferred.makeUnsafe<void>();
+  const proof = { writers: 0, reads: 0 };
+  let writerLedger: Ledger["Service"] | undefined;
+  const instrumented = Layer.effect(StoreOpening)(
     Effect.gen(function* () {
-      const ledger = yield* Ledger;
+      const opening = yield* StoreOpening;
       events.push("acquired");
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           events.push("released");
         })
       );
-      return Ledger.of({
-        ...ledger,
-        sourceCommitAt: (cut) =>
-          disagreeOnCommit ? Effect.succeed(pin.commit) : ledger.sourceCommitAt(cut),
+      // Observe the real service constructor only for this physical opening.
+      // Do not build a second writer in the resource to inspect the first one.
+      const construct = stores.makeLedger;
+      const observe = spyOn(stores, "makeLedger").mockImplementation((source) => {
+        const ledger = construct(source);
+        if (source.instance !== opening.instance) return ledger;
+        proof.writers++;
+        writerLedger = Ledger.of({
+          ...ledger,
+          mailboxEvidenceAt: (from, cut) =>
+            !serving
+              ? ledger.mailboxEvidenceAt(from, cut)
+              : Effect.gen(function* () {
+                  proof.reads++;
+                  yield* ledger.mailboxEvidenceAt(from, cut);
+                  yield* Deferred.succeed(waiting, undefined);
+                  return yield* Effect.never;
+                }).pipe(
+                  Effect.onInterrupt(() =>
+                    Deferred.succeed(finalizing, undefined).pipe(
+                      Effect.andThen(Deferred.await(finish)),
+                      Effect.andThen(
+                        Effect.sync(() => {
+                          events.push("scan-finalized");
+                        })
+                      )
+                    )
+                  )
+                ),
+          sourceCommitAt: (cut) =>
+            disagreeOnCommit ? Effect.succeed(pin.commit) : ledger.sourceCommitAt(cut),
+          presenceAt: (at) =>
+            Effect.suspend(() => presenceCheck).pipe(
+              Effect.andThen(ledger.presenceAt(at)),
+              Effect.tap(() =>
+                Effect.gen(function* () {
+                  if ((yield* RequestOrigin) === "codex_delivery")
+                    yield* Deferred.succeed(initial, undefined);
+                })
+              )
+            ),
+          mailboxAt: (address, cut) =>
+            Effect.gen(function* () {
+              const state = yield* ledger.mailboxAt(address, cut);
+              if (scenario === "observation" && (yield* RequestOrigin) === "bus_observe_wake")
+                yield* Deferred.succeed(waiting, undefined);
+              if (
+                address === inbox &&
+                (yield* RequestOrigin) === "codex_delivery" &&
+                state.status === "FOUND"
+              )
+                observedPositions.push(state.position);
+              return state;
+            }),
+          appendMailboxAck: (record, basis) =>
+            Effect.gen(function* () {
+              if (record.address === inbox && ++appends === 1) {
+                // Pause before the write so this never holds a Fluree transaction open.
+                expect(yield* RequestOrigin).toBe("bus_read");
+                yield* Deferred.succeed(held, undefined);
+                yield* Deferred.await(release);
+              }
+              const status = yield* ledger.appendMailboxAck(record, basis);
+              if (record.address === inbox) firstAppendFinished = true;
+              return status;
+            }),
+        });
+        return writerLedger;
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => observe.mockRestore()));
+      return StoreOpening.of({
+        ...opening,
         // Control the first two signals. Only the actual change feed can trigger the last pass.
         changes: Stream.unwrap(
           Effect.gen(function* () {
             const origin = yield* RequestOrigin;
             if (origin === "bus_wake") {
-              if (scenario !== "claude") return ledger.changes;
+              if (scenario !== "claude") return opening.changes;
               // A finite feed lets an unchanged wake finish without a wall-clock timeout.
               return Stream.fromEffect(Deferred.await(release)).pipe(
                 Stream.onStart(Deferred.succeed(waiting, undefined))
@@ -198,7 +276,7 @@ async function fixture(scenario?: Scenario) {
             }
             return Stream.merge(
               Stream.fromQueue(signals),
-              ledger.changes.pipe(Stream.filter(() => blockQueue))
+              opening.changes.pipe(Stream.filter(() => blockQueue))
             ).pipe(
               Stream.prepend([undefined]),
               Stream.ensuring(
@@ -209,41 +287,6 @@ async function fixture(scenario?: Scenario) {
             );
           })
         ),
-        presenceAt: (at) =>
-          Effect.suspend(() => presenceCheck).pipe(
-            Effect.andThen(ledger.presenceAt(at)),
-            Effect.tap(() =>
-              Effect.gen(function* () {
-                if ((yield* RequestOrigin) === "codex_delivery")
-                  yield* Deferred.succeed(initial, undefined);
-              })
-            )
-          ),
-        mailboxAt: (address, cut) =>
-          Effect.gen(function* () {
-            const state = yield* ledger.mailboxAt(address, cut);
-            if (scenario === "observation" && (yield* RequestOrigin) === "bus_observe_wake")
-              yield* Deferred.succeed(waiting, undefined);
-            if (
-              address === inbox &&
-              (yield* RequestOrigin) === "codex_delivery" &&
-              state.status === "FOUND"
-            )
-              observedPositions.push(state.position);
-            return state;
-          }),
-        appendMailboxAck: (record, basis) =>
-          Effect.gen(function* () {
-            if (record.address === inbox && ++appends === 1) {
-              // Pause before the write so this never holds a Fluree transaction open.
-              expect(yield* RequestOrigin).toBe("bus_read");
-              yield* Deferred.succeed(held, undefined);
-              yield* Deferred.await(release);
-            }
-            const status = yield* ledger.appendMailboxAck(record, basis);
-            if (record.address === inbox) firstAppendFinished = true;
-            return status;
-          }),
       });
     })
   ).pipe(Layer.provideMerge(existing));
@@ -259,48 +302,25 @@ async function fixture(scenario?: Scenario) {
         events.push("entered");
         const { permits, pool } = resources.get(writer);
         const owner = clients.bus.withInvocation({ invocation: { actor: "interactive" } });
-        const { ledger, gateway, listen } = resources.get(store);
+        const { opening, gateway } = resources.get(store);
+        const ledger = writerLedger;
+        if (!ledger) throw new Error("No constructed writer");
         yield* Deferred.await(initial);
         if (serving) {
-          const socket = join(serving.root, "scan.sock");
-          expect(resources.get(feed)).toBe(ledger.changes);
-          if (!listen) throw new Error("Missing paired listener");
-          expect(existsSync(socket)).toBe(false);
-          const peer = yield* attachRequester(
-            ledger,
-            { ...binding, installation: serving.peer },
-            { root: serving.root, role: "request", peer: binding.installation }
-          );
-          const request = peer.remoteWakeScan;
-          if (!request) throw new Error("Missing paired requester");
-          const handle = bindWakeEvidence({
-            ...ledger,
-            mailboxEvidenceAt: (from, cut) =>
-              ledger.mailboxEvidenceAt(from, cut).pipe(
-                Effect.tap(() => Deferred.succeed(waiting, undefined)),
-                Effect.andThen(Effect.never),
-                Effect.onInterrupt(() => Deferred.succeed(canceled, undefined))
-              ),
-          });
-          const scanning = yield* Effect.scoped(
-            Effect.gen(function* () {
-              yield* listen(handle);
-              expect(lstatSync(socket).isSocket()).toBe(true);
-              const range = {
-                from: 0,
-                cut: { incarnation: pin.incarnation, head: pin.head },
-                address: inbox,
-                topics: [],
-              };
-              const fiber = yield* Effect.forkChild(request(range, pin.commit, "test basis"));
-              yield* Deferred.await(waiting);
-              return fiber;
+          expect(resources.get(feed)).toBe(opening.changes);
+          expect(lstatSync(join(serving.root, "scan.sock")).isSocket()).toBe(true);
+          const denied = yield* Effect.flip(
+            owner.wake.scan({
+              from: 0,
+              cut: { incarnation: pin.incarnation, head: pin.head },
+              address: inbox,
+              topics: [],
+              commit: pin.commit,
             })
           );
-          expect(yield* Deferred.isDone(canceled)).toBe(true);
-          expect((yield* Effect.flip(Fiber.join(scanning)))._tag).toBe("LedgerError");
-          expect(appends).toBe(0);
-          expect(existsSync(socket)).toBe(false);
+          expect(isDefinedError(denied)).toBe(true);
+          expect(denied).toMatchObject({ code: "FORBIDDEN" });
+          expect(proof.reads).toBe(0);
           expect(yield* gateway.pin).toEqual({
             head: yield* ledger.end,
             incarnation: ledger.instance,
@@ -939,7 +959,11 @@ async function fixture(scenario?: Scenario) {
         Effect.tap((exit) => Effect.sync(() => done.resolve(exit)))
       ),
   });
-  const app = defineApp({ id: "agent-bus", plugins: [local, reconcile, busMcp] });
+  const host = localHost(0, Deferred.makeUnsafe<void>());
+  const app = defineApp({
+    id: "agent-bus",
+    plugins: [local, reconcile, busMcp, ...(serving ? [pairedApi] : [])],
+  });
   const { writer: processDefinition } = defineProcessCatalog({
     writer: {
       id: "writer",
@@ -948,6 +972,7 @@ async function fixture(scenario?: Scenario) {
         { pluginId: local.id },
         { pluginId: reconcile.id },
         { pluginId: busMcp.id },
+        ...(serving ? [{ pluginId: pairedApi.id }] : []),
       ],
     },
   });
@@ -990,25 +1015,32 @@ async function fixture(scenario?: Scenario) {
         sources: { appRoot: import.meta.dir, memory: { telemetry: writerTelemetry(undefined) } },
         integrations: [
           { surface: "server/local", harness: createLocalHarness({ id: "local" }) },
-          {
-            surface: "server/mcp",
-            harness: createMcpHarness({
-              id: "mcp",
-              ...server,
-              protocols: [McpProtocol.v2026_07_28],
-              transport: {
-                kind: "http",
-                hostname: "127.0.0.1",
-                port: 0,
-                path: "/mcp",
-                admit: () => true,
-                onListening: (url) => {
-                  events.push("listening");
-                  listening.resolve(url);
+          ...(serving
+            ? [
+                { surface: "server/mcp" as const, harness: host },
+                { surface: "server/api" as const, harness: host },
+              ]
+            : [
+                {
+                  surface: "server/mcp" as const,
+                  harness: createMcpHarness({
+                    id: "mcp",
+                    ...server,
+                    protocols: [McpProtocol.v2026_07_28],
+                    transport: {
+                      kind: "http",
+                      hostname: "127.0.0.1",
+                      port: 0,
+                      path: "/mcp",
+                      admit: () => true,
+                      onListening: (url) => {
+                        events.push("listening");
+                        listening.resolve(url);
+                      },
+                    },
+                  }),
                 },
-              },
-            }),
-          },
+              ]),
         ],
         finalization: { policy: "waitForNativeStop", deadlineMs: 5000 },
       }
@@ -1023,17 +1055,42 @@ async function fixture(scenario?: Scenario) {
     codex,
     instrumented,
     initial,
+    proof,
+    waiting,
+    finalizing,
+    finish,
+    appends: () => appends,
+    request: () =>
+      Effect.gen(function* () {
+        if (!serving) throw new Error("Expected paired fixture");
+        const peer = yield* attachRequester(
+          { instance: binding.incarnation, history: { unfiltered: true } },
+          { ...binding, installation: serving.peer },
+          { root: serving.root, role: "request", peer: binding.installation }
+        );
+        return yield* peer.remoteWakeScan(
+          {
+            from: 0,
+            cut: { incarnation: pin.incarnation, head: pin.head },
+            address: inbox,
+            topics: [],
+          },
+          pin.commit,
+          "test basis"
+        );
+      }),
   };
 }
 
 async function exercise(scenario?: Scenario) {
-  const { events, binding, start, done, release, codex } = await fixture(scenario);
+  const { events, binding, start, done, release, codex, proof } = await fixture(scenario);
   const started = await start(binding);
   try {
     const outcome = await Effect.runPromise(
       Effect.promise(() => done).pipe(Effect.timeout("20 seconds"))
     );
     if (Exit.isFailure(outcome)) throw Cause.squash(outcome.cause);
+    expect(proof.writers).toBe(1);
     expect(events[0]).toBe("acquired");
     expect(events.slice(1).sort()).toEqual(["entered", "listening"]);
   } finally {
@@ -1049,8 +1106,43 @@ test("the paired listener closes before the shared writer store is released", as
   const listenerRoot = mkdtempSync("/tmp/bus-listener-");
   try {
     writeFileSync(join(listenerRoot, "key"), randomBytes(32).toString("hex"), { mode: 0o600 });
-    const { events } = await exercise({ listenerRoot });
-    expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
+    const run = await fixture({ listenerRoot });
+    const started = await run.start(run.binding);
+    const observe = (event: Deferred.Deferred<void>) =>
+      Effect.runPromise(Deferred.await(event).pipe(Effect.timeout("4 seconds")));
+    let stop: Promise<unknown> | undefined;
+    let stopped = false;
+    try {
+      const outcome = await Effect.runPromise(
+        Effect.promise(() => run.done).pipe(Effect.timeout("8 seconds"))
+      );
+      if (Exit.isFailure(outcome)) throw Cause.squash(outcome.cause);
+      const request = Effect.runPromiseExit(run.request());
+      await observe(run.waiting);
+      stop = started.stop().finally(() => {
+        stopped = true;
+      });
+      await observe(run.finalizing);
+      expect(stopped).toBe(false);
+      expect(run.events).not.toContain("released");
+      Deferred.doneUnsafe(run.finish, Effect.void);
+      await stop;
+      const result = await request;
+      expect(Exit.isFailure(result) && Cause.squash(result.cause)).toBeInstanceOf(LedgerError);
+      expect(existsSync(join(listenerRoot, "scan.sock"))).toBe(false);
+      expect(run.proof).toEqual({ writers: 1, reads: 1 });
+      expect(run.appends()).toBe(0);
+      expect(run.events.filter((event) => event !== "unsubscribed")).toEqual([
+        "acquired",
+        "entered",
+        "scan-finalized",
+        "released",
+      ]);
+      expect(run.events.filter((event) => event === "unsubscribed")).toHaveLength(1);
+    } finally {
+      Deferred.doneUnsafe(run.finish, Effect.void);
+      await (stop ?? started.stop());
+    }
   } finally {
     rmSync(listenerRoot, { recursive: true, force: true });
   }
@@ -1103,7 +1195,7 @@ test("Habitat shares one verified writer across owner reads and delivery", async
 }, 30_000);
 
 test("a wrong commit in the same ledger prevents both callers from starting", async () => {
-  const { events, binding, config, start } = await fixture();
+  const { events, binding, config, start, proof } = await fixture();
   await insertRaw(config, { "@id": "https://example.org/fixture", "https://example.org/step": 2 });
   const wrong = {
     ...binding,
@@ -1112,6 +1204,7 @@ test("a wrong commit in the same ledger prevents both callers from starting", as
   await expect(start(wrong).then((started) => started.stop())).rejects.toThrow(
     "Cannot verify the serving binding"
   );
+  expect(proof.writers).toBe(0);
   expect(events).toEqual(["acquired", "released"]);
 }, 30_000);
 
@@ -1140,7 +1233,7 @@ test("shutdown aborts the opening Fluree request and awaits the partial store's 
       })
     )
   );
-  const existing = layerFluree(binding, { existingOnly: true }).pipe(Layer.provide(transport));
+  const existing = openFluree(binding, { existingOnly: true }).pipe(Layer.provide(transport));
   const writer = Effect.runFork(
     runWriter(0, inactiveCodex, [binding, existing, verifyServeHistory(binding)])
   );

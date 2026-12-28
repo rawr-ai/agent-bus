@@ -137,3 +137,46 @@ export interface InstallationFiles {
   ) => Operation<void>;
   readonly persist: (binding: ServeBinding) => Operation<void>;
 }
+
+// The launcher and the installation service must interpret completed first use
+// identically, including an interrupted publish after the completion record.
+type BindingSource = {
+  readonly installation: string;
+  readonly target: MailboxBootstrapTarget;
+};
+
+export const noServingBinding = () =>
+  new LedgerError({
+    message:
+      "No serving binding. Restore the original installation's binding or use the explicit operator attachment procedure.",
+  });
+
+export const makeServeBinding = (
+  { target, installation }: BindingSource,
+  incarnation: string,
+  era: number,
+  anchor: ServeBinding["anchor"]
+): ServeBinding => ({
+  version: 1,
+  installation,
+  url: target.url,
+  ledger: target.ledger,
+  incarnation,
+  era,
+  anchor,
+});
+
+export const nativeServeBinding = (input: BindingSource, incarnation: string) =>
+  makeServeBinding(input, incarnation, 1, { head: 1, commit: incarnation });
+
+export const existingServeBinding = (
+  files: Pick<InstallationFiles, "inspect" | "readBinding">,
+  input: BindingSource
+) =>
+  Effect.gen(function* () {
+    const { target, installation } = input;
+    const binding = yield* files.readBinding(installation, target);
+    if (binding !== undefined) return binding;
+    const state = yield* files.inspect(installation, target);
+    return state.kind === "complete" ? nativeServeBinding(input, state.incarnation) : undefined;
+  });

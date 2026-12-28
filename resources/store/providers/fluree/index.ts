@@ -3,11 +3,11 @@ import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
-import { Ledger, QueryGateway, type WakeScanHandler } from "../../contract.ts";
+import { QueryGateway, StoreOpening, type WakeDispatch } from "../../contract.ts";
 import { storeChanges, storeResource } from "../../runtime.ts";
 import { attachRequester, listenForEvidence, type WakeEvidence } from "./wake-evidence.ts";
 
-export { bindFluree } from "./adapter.ts";
+export { fluree } from "./adapter.ts";
 
 const source = requireResource({
   resource: storeResource,
@@ -21,7 +21,7 @@ export const changesProvider = defineRuntimeProvider({
   requires: [source],
   build: ({ resources }) =>
     providerFx.acquireRelease({
-      acquire: Effect.sync(() => resources.get(source).ledger.changes),
+      acquire: Effect.sync(() => resources.get(source).opening.changes),
       release: () => Effect.void,
     }),
 });
@@ -30,8 +30,8 @@ export const changesProvider = defineRuntimeProvider({
  * Keep the layer alive until Habitat releases the last borrower. */
 export const flureeProvider = <E, F>([binding, existing, verify, evidence]: readonly [
   binding: ServeBinding,
-  existing: Layer.Layer<Ledger | QueryGateway, E>,
-  verify: Effect.Effect<void, F, Ledger | QueryGateway>,
+  existing: Layer.Layer<StoreOpening | QueryGateway, E>,
+  verify: Effect.Effect<void, F, StoreOpening | QueryGateway>,
   evidence?: WakeEvidence | undefined,
 ]) =>
   defineRuntimeProvider({
@@ -49,19 +49,20 @@ export const flureeProvider = <E, F>([binding, existing, verify, evidence]: read
           Effect.flatMap((context) =>
             Effect.gen(function* () {
               yield* Effect.provide(verify, context);
-              const ledger = Context.get(context, Ledger);
+              const opening = Context.get(context, StoreOpening);
               const gateway = Context.get(context, QueryGateway);
-              const store = { installation: binding.installation, ledger, gateway };
+              const store = { installation: binding.installation, opening, gateway };
               if (!evidence) return store;
               // The requester shares one permit across calls. The server socket
               // instead lives only as long as the local listener's scope.
               if (evidence.role === "request") {
-                return { ...store, ledger: yield* attachRequester(ledger, binding, evidence) };
+                const peer = yield* attachRequester(opening, binding, evidence);
+                return { ...store, opening: { ...opening, ...peer } };
               }
               return {
                 ...store,
-                listen: (scan: WakeScanHandler) =>
-                  listenForEvidence(ledger, binding, evidence, scan),
+                listen: (dispatch: WakeDispatch) =>
+                  listenForEvidence(opening, binding, evidence, dispatch),
               };
             })
           ),

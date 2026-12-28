@@ -1,9 +1,12 @@
-import { bindWakeEvidence } from "@agent-bus/bus/client";
 import { BUILD } from "@agent-bus/protocol/version";
 import { pairedListener } from "@agent-bus/store/runtime";
-import type { NativeIntegrationHarness } from "@habitat-ai/sdk/runtime/harnesses";
+import type {
+  NativeIntegrationHarness,
+  ServerMountRecord,
+} from "@habitat-ai/sdk/runtime/harnesses";
 import type { McpMountRecord } from "@habitat-ai/sdk/runtime/harnesses/mcp";
 import { Deferred, Effect, Layer } from "effect";
+import { pairedApi } from "../../../plugins/server/api/paired/src/index.ts";
 import { busMcp } from "../../../plugins/server/mcp/bus/src/index.ts";
 import { listener } from "./listener";
 
@@ -11,24 +14,32 @@ import { listener } from "./listener";
 export function localHost(
   port: number,
   drain: Deferred.Deferred<void>
-): NativeIntegrationHarness<McpMountRecord> {
+): NativeIntegrationHarness<McpMountRecord | ServerMountRecord> {
   return {
     id: "mcp",
     roles: ["server"],
-    surfaces: ["server/mcp"],
+    surfaces: ["server/mcp", "server/api"],
     async mount({ processAccess, requiredResources, mountReadyPayloads, launchIdentity }) {
-      const [record] = mountReadyPayloads;
+      const record = mountReadyPayloads.find((r) => r.payload.kind === "server/mcp");
+      const peer = mountReadyPayloads.find((r) => r.payload.kind === "server/api");
       if (
         !requiredResources.ready ||
         !record ||
-        mountReadyPayloads.length !== 1 ||
+        mountReadyPayloads.length !== 2 ||
+        !peer ||
+        peer.payload.kind !== "server/api" ||
+        peer.harnessId !== "mcp" ||
+        peer.capability !== pairedApi.capability ||
+        peer.instance !== pairedApi.instance ||
+        peer.payload.routeBase !== "/" ||
         record.harnessId !== "mcp" ||
         record.payload.kind !== "server/mcp" ||
         record.capability !== busMcp.capability ||
         record.instance !== busMcp.instance
       )
-        throw new Error("Expected the local Agent Bus MCP plugin.");
+        throw new Error("Expected the local Agent Bus MCP and private peer plugins.");
 
+      const api = peer.payload;
       const controller = new AbortController();
       const ready = Promise.withResolvers<void>();
       let closed = false;
@@ -37,7 +48,10 @@ export function localHost(
           Effect.scoped(
             Effect.gen(function* () {
               yield* Layer.build(listener({ port, version: BUILD }, registrations));
-              const listen = pairedListener(processAccess, bindWakeEvidence);
+              const listen = pairedListener(processAccess, async (request) => {
+                const result = await api.handle(request);
+                return result.matched ? result.response : undefined;
+              });
               if (listen) {
                 // A stale socket after an abrupt exit must not take down the writer.
                 // Keep the path intact and let the requester refuse unverified scans.

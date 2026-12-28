@@ -11,7 +11,6 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { layerFluree } from "@agent-bus/app/ledger";
 import { MAX_ENTRY_CARRIER_BYTES, MAX_INDEXED_FIELD_BYTES } from "@agent-bus/protocol/limits";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
 import { Ledger, QueryGateway } from "@agent-bus/store/contract";
@@ -31,6 +30,7 @@ import type {
 } from "../services/bus/src/service/modules/messaging/model/policy/index.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
+import { layerFluree } from "./fluree-fixture.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import { takeMail } from "./mailbox-reader.ts";
 

@@ -28,7 +28,7 @@ import { Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { writerVersion } from "../apps/private-peer/src/config.ts";
-import { PEER_PERMISSION, resolveFor } from "./hosted-identity.ts";
+import { accessFor, PEER_PERMISSION, resolveFor } from "./hosted-identity.ts";
 
 const provider = {
   issuer: "https://identity.invalid",
@@ -176,6 +176,26 @@ test("stalled UserInfo is interrupted by deadline and caller cancellation", asyn
   } finally {
     await runtime.dispose();
   }
+});
+
+test("Hosted declares refused account and authorization decisions on its direct client", async () => {
+  const resource = "https://bus.invalid/mcp";
+  const identity = accessFor({
+    issuer: provider.issuer,
+    key: new Uint8Array(32).fill(3),
+    principals: [{ subject: "owner", grantFile: "/owner" }],
+    resource,
+    identify: async (token) => token,
+    readGrant: async () => ({ subject: "owner", resource, permissions: [] }),
+  });
+  const signal = new AbortController().signal;
+  const client = (accessToken: string) =>
+    identity.client({ signal, auth: { authType: "oauth", accessToken } });
+  const refusal = { defined: true, code: "FORBIDDEN", message: "Peer access denied." };
+  await expect(client("unknown").account({}, { signal })).rejects.toMatchObject(refusal);
+  await expect(client("unknown").authorize({}, { signal })).rejects.toMatchObject(refusal);
+  expect(await client("owner").account({}, { signal })).toHaveProperty("principal");
+  await expect(client("owner").authorize({}, { signal })).rejects.toMatchObject(refusal);
 });
 
 test("provider identity, exact host resource and application grant remain independent", async () => {

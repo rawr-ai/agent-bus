@@ -114,15 +114,14 @@ await candidate.servePeer({
   events: {
     eventsPath: config.eventsPath,
     resource,
-    configure: ({ wake, identity, authority }) => {
+    configure: ({ wake, identity, watches }) => {
       const tracedWake = traceWake(wake);
       return {
-        prepareWatch: candidate.prepareWatchTool({ identity, wake: tracedWake, authority }),
+        prepareWatch: candidate.prepareWatchTool({ identity, wake: tracedWake, watches }),
         events: candidate.eventsProgram({
           identity,
           wake: tracedWake,
-          authority,
-          resource,
+          watches,
           diagnostics: candidate.authorizationDiagnostics(true, (line) =>
             appendFileSync(config.authorizationTrace, `${line}\n`)
           ),
