@@ -96,7 +96,7 @@
     "@typescript-eslint/parser": "8.76.0",
     "@typescript/native": "npm:typescript@7.0.2",
     "eslint": "10.17.0",
-    "mcp-openapi": "file:dist/private-artifacts/mcp-openapi-2.2.0-rc.1.tgz",
+    "mcp-openapi": "file:dist/private-artifacts/mcp-openapi-2.2.0-rc.2.tgz",
     "nx": "24.2.1",
     "storybook": "10.6.3",
     "typescript": "6.0.3",

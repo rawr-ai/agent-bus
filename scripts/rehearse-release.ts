@@ -625,13 +625,13 @@ try {
   // git archive excludes the approved private file: dependency required by the frozen install.
   const hostArchive =
     process.env.APPROVED_HOST_ARCHIVE ??
-    join(repo, "dist/private-artifacts/mcp-openapi-2.2.0-rc.1.tgz");
+    join(repo, "dist/private-artifacts/mcp-openapi-2.2.0-rc.2.tgz");
   if (
     !existsSync(hostArchive) ||
-    fileSha256(hostArchive) !== "7189ef4278eb0cfd12d44d4562d382170449cdd3e1a1fda127b8cf0848744e70"
+    fileSha256(hostArchive) !== "90ccdbcb371e2bba7100db946adbd1ff6f8153d4642df1f75d719a6ad95bf40d"
   )
     throw new Error("the approved private host archive is missing or does not match its pin");
-  const hostDestination = join(source, "dist/private-artifacts/mcp-openapi-2.2.0-rc.1.tgz");
+  const hostDestination = join(source, "dist/private-artifacts/mcp-openapi-2.2.0-rc.2.tgz");
   mkdirSync(resolve(hostDestination, ".."), { recursive: true });
   copyFileSync(hostArchive, hostDestination);
   chmodSync(hostDestination, 0o600);
