@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { BeforeDispatch, VersionMismatch } from "@agent-bus/forwarding/contract";
 import { busPeer } from "@agent-bus/forwarding/providers/loopback";
 import { AckInput, MIN_READ_RESULT_BYTES, ReadInput, WaitInput } from "@agent-bus/protocol/mailbox";
 import { Lookup } from "@agent-bus/protocol/mcp";
@@ -384,6 +385,78 @@ test("a failure after the call reached the Bus is unknown, never not sent", asyn
   } finally {
     await peer.dispose();
     await bus.dispose();
+  }
+});
+
+test("one peer forwards only to the writer still approved after discovery", async () => {
+  let version = "first";
+  let approved: string | undefined = version;
+  let replaceDuringList = false;
+  const calls: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: async (request) => {
+      const { id, method } = (await request.json()) as { id: number; method: string };
+      const serverInfo = { name: "fixture-bus", version };
+      const reply = (result: object) =>
+        Response.json({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            ...result,
+            ttlMs: 0,
+            cacheScope: "private",
+            _meta: { "io.modelcontextprotocol/serverInfo": serverInfo },
+          },
+        });
+      if (method === "server/discover")
+        return reply({
+          serverInfo,
+          supportedVersions: ["2026-07-28"],
+          capabilities: { tools: {} },
+        });
+      if (method === "tools/list") {
+        if (replaceDuringList) approved = "first";
+        return reply({
+          tools: [{ name: "bus_peers", inputSchema: { type: "object", properties: {} } }],
+        });
+      }
+      if (method !== "tools/call") return new Response(null, { status: 400 });
+      calls.push(version);
+      return reply({ content: [] });
+    },
+  });
+  const lines: string[] = [];
+  const peer = await busPeer({
+    busPort: Number(server.port),
+    expectedBusVersion: () => {
+      if (approved === undefined) throw new Error(TOKEN);
+      return approved;
+    },
+    diagnostics: (line) => lines.push(line),
+  });
+  const call = () => peer.exchange("bus_peers", {});
+  try {
+    await call();
+    version = "second";
+    await expect(call()).rejects.toBeInstanceOf(VersionMismatch);
+    await expect(call()).rejects.toBeInstanceOf(VersionMismatch);
+    approved = "second";
+    await call();
+    approved = undefined;
+    await expect(call()).rejects.toBeInstanceOf(BeforeDispatch);
+    approved = "second";
+    replaceDuringList = true;
+    await expect(call()).rejects.toBeInstanceOf(VersionMismatch);
+    expect(approved).toBe("first");
+    version = "first";
+    await call();
+    expect(calls).toEqual(["first", "second", "first"]);
+    expectNoSecrets(lines.join("\n"));
+  } finally {
+    await peer.dispose();
+    server.stop(true);
   }
 });
 

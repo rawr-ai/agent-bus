@@ -2,7 +2,7 @@ import { defineEntrypoint, startApp } from "@habitat-ai/sdk/app";
 import { app } from "./private-peer.app";
 import { processes } from "./runtime/processes";
 import { peerProfile } from "./runtime/profiles/peer";
-import { hostConfig, loadPrivateConfig, watchOptions } from "./src/config";
+import { hostConfig, loadPrivateConfig, watchOptions, writerVersion } from "./src/config";
 import { authorizationDiagnostics, eventsProgram, prepareWatchTool } from "./src/events";
 import { type PeerEvents, type PeerOptions, privateHost } from "./src/host";
 
@@ -84,7 +84,7 @@ export const runPrivatePeer = async (options: {
           };
     await servePeer({
       busPort: selected.port,
-      expectedBusVersion: selected.expectedBusVersion,
+      expectedBusVersion: writerVersion(options.configFile, config),
       cwd: process.cwd(),
       identity,
       ...(watch ? { events: watch } : {}),

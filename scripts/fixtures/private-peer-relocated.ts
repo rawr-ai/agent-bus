@@ -1,7 +1,7 @@
 // This fixture is bundled separately and run from a directory with no node_modules ancestors.
 import { strict as assert } from "node:assert";
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as Service from "@agent-bus/private-peer/server";
@@ -288,6 +288,27 @@ try {
   assert(text && typeof text === "object" && "text" in text && typeof text.text === "string");
   assert(JSON.stringify(JSON.parse(text.text)) === JSON.stringify(value));
   assert(checkWatch);
+  await checkWatch(args.ticket, true);
+  // Keep the same peer, client, holding and watch ticket across a writer mismatch.
+  const original = readFileSync(configFile, "utf8");
+  const config = JSON.parse(original);
+  assert.equal(config.binding, "fixture");
+  assert.equal(config.sources.fixture.expectedBusVersion, "relocated-peer-fixture");
+  const replaceConfig = (contents: string) => {
+    const next = `${configFile}.next`;
+    writeFileSync(next, contents, { flag: "wx", mode: 0o600 });
+    renameSync(next, configFile);
+  };
+  config.sources.fixture.expectedBusVersion = "another-build";
+  replaceConfig(JSON.stringify(config));
+  try {
+    await checkWatch(args.ticket, false);
+    const refused = await call("bus_attention", { address: "chatgpt/bundle-a" }, "first");
+    assert.equal(refused.isError, true);
+    assert.match(JSON.stringify(refused.content), /different versions/);
+  } finally {
+    replaceConfig(original);
+  }
   await checkWatch(args.ticket, true);
   const sent = await success(
     "bus_publish",

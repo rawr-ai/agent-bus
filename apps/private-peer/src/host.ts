@@ -22,7 +22,7 @@ export interface PeerEvents {
 }
 export interface PeerOptions {
   readonly busPort: number;
-  readonly expectedBusVersion: string;
+  readonly expectedBusVersion: string | (() => string);
   readonly identity: OpenIdentity;
   readonly cwd: string;
   readonly events?: PeerEvents;

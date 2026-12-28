@@ -91,10 +91,10 @@ const versionLabel = (value: unknown) =>
 /**
  * Operator lines for pre-dispatch refusals, never caller identity, arguments, tool names, URLs
  * or upstream error text. Each reason has its own budget, so one cannot hide the other. A
- * mismatch is reported once per observed version until a matching version re-arms it; an
+ * mismatch is reported once per expected/observed pair until a match re-arms it; an
  * unavailable tool once until that tool dispatches again. A failing writer is inert.
  */
-const preflightDiagnostics = (expected: string, writer: (line: string) => void) => {
+const preflightDiagnostics = (writer: (line: string) => void) => {
   const written: Record<Preflight, number> = { version_mismatch: 0, unavailable: 0 };
   let reportedVersion: string | undefined;
   const unavailableTools = new Set<string>();
@@ -115,14 +115,14 @@ const preflightDiagnostics = (expected: string, writer: (line: string) => void) 
     }
   };
   return {
-    mismatch: (observed: unknown) => {
-      const label = versionLabel(observed);
+    mismatch: (expected: string, observed: unknown) => {
+      const label = `${versionLabel(expected)}:${versionLabel(observed)}`;
       if (label === reportedVersion) return;
       reportedVersion = label;
       write("version_mismatch", {
         reason: "version_mismatch",
         expected: versionLabel(expected),
-        observed: label,
+        observed: versionLabel(observed),
       });
     },
     matched: () => {
@@ -142,7 +142,7 @@ const preflightDiagnostics = (expected: string, writer: (line: string) => void) 
 /** Fresh loopback transport per call; discovery checks version before every exchange. */
 export const busPeer = async (options: {
   readonly busPort: number;
-  readonly expectedBusVersion: string;
+  readonly expectedBusVersion: string | (() => string);
   readonly diagnostics?: (line: string) => void;
 }) => {
   if (
@@ -161,21 +161,27 @@ export const busPeer = async (options: {
     timeout: "5 seconds",
     maxMessageBytes: 8 * 1024 * 1024,
   });
-  const preflight = preflightDiagnostics(
-    options.expectedBusVersion,
-    options.diagnostics ?? ((line) => console.error(line))
-  );
+  const preflight = preflightDiagnostics(options.diagnostics ?? ((line) => console.error(line)));
+  const binding = options.expectedBusVersion;
+  const version =
+    typeof binding === "string"
+      ? Effect.succeed(binding)
+      : Effect.try({ try: binding, catch: () => new BeforeDispatch() });
   const exchange: Exchange = (name, args, signal, requirement) => {
     let dispatched = false;
-    let mismatch = false;
+    let mismatch: string | undefined;
     let observed: unknown;
     return runtime
       .runPromise(
         Effect.gen(function* () {
           const client = yield* McpClient.McpClient;
           observed = client.serverInfo?.version;
-          mismatch = observed !== options.expectedBusVersion;
-          if (mismatch) return yield* Effect.fail(new Error("Unexpected Bus version."));
+          const checkVersion = Effect.flatMap(version, (expected) => {
+            if (expected && observed === expected) return Effect.void;
+            mismatch = expected;
+            return Effect.fail(new BeforeDispatch());
+          });
+          yield* checkVersion;
           preflight.matched();
           const listed = yield* client.listTools();
           const tool = listed.find((candidate) => candidate.name === name);
@@ -206,6 +212,8 @@ export const busPeer = async (options: {
             )
               return yield* Effect.fail(new Error("Bus read byte admission unavailable."));
           }
+          // The operator can replace the binding while tools/list is in flight.
+          if (typeof binding === "function") yield* checkVersion;
           dispatched = true;
           return yield* client.callTool({ tool, arguments: args }, { timeout: "60 seconds" });
         }).pipe(Effect.provide(layer)),
@@ -230,7 +238,7 @@ export const busPeer = async (options: {
         }
         // A caller's own cancellation is not an operator fault.
         if (!signal?.aborted) {
-          if (mismatch) preflight.mismatch(observed);
+          if (mismatch) preflight.mismatch(mismatch, observed);
           else preflight.unavailable(name);
         }
         if (!mismatch) throw new BeforeDispatch();
