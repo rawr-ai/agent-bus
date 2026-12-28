@@ -135,9 +135,13 @@ export const PRESENCE_NODES = {
   select: ["?m", "?jt", "?it", "?id", "?json", "?from"],
   where: [
     { "@id": "?m", "@type": "bus:Presence" },
-    ["optional", { "@id": "?m", "bus:json": { "@value": "?json", "@t": "?jt" } }],
-    ["optional", { "@id": "?m", "bus:id": { "@value": "?id", "@t": "?it" } }],
+    // Keep the single-property lookups adjacent so Fluree can batch them by subject.
+    // Ask for the JSON and ID dates independently. Either field can be missing or newer.
+    ["optional", { "@id": "?m", "bus:json": "?json" }],
+    ["optional", { "@id": "?m", "bus:id": "?id" }],
     ["optional", { "@id": "?m", "bus:from": "?from" }],
+    ["bind", "?jt", "(t ?json)"],
+    ["bind", "?it", "(t ?id)"],
   ],
   orderBy: "?m",
 };

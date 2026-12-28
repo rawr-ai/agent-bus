@@ -14,7 +14,10 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
-import { directAt } from "../services/bus/src/service/model/policy/activity-read.ts";
+import {
+  directAt,
+  PRESENCE_NODES,
+} from "../services/bus/src/service/model/policy/activity-read.ts";
 import {
   orientationAssociations,
   peers,
@@ -1039,6 +1042,48 @@ describe("a damaged standing fails the read", () => {
       ...(identity.from === undefined ? {} : { "bus:from": identity.from }),
     };
   };
+
+  test(
+    "the full presence log and a selected witness keep separate JSON and ID assertion times",
+    () =>
+      scoped(async (track) => {
+        const config = await freshFluree("presence-dates");
+        const serve = await open(track, config);
+        const { "bus:id": id, ...first } = successorRecord();
+        const { "bus:json": json, ...second } = successorRecord();
+        await insertRaw(config, { "@context": context, "@graph": [first, second] });
+        const started = await serve.run(end);
+        await insertRaw(config, { "@context": context, "@id": first["@id"], "bus:id": id });
+        const partial = await serve.run(end);
+        const rows = (at: number, subject?: string) =>
+          serve.run(
+            Effect.flatMap(QueryGateway, (gateway) =>
+              gateway.jsonld(at, {
+                ...PRESENCE_NODES,
+                ...(subject === undefined
+                  ? {}
+                  : { values: [["?m"], [[{ "@type": "@id", "@value": subject }]]] }),
+              })
+            )
+          );
+        const read = (at: number) =>
+          serve.run(Effect.flatMap(Ledger, (ledger) => ledger.presenceAt(at)));
+        const complete = [first["@id"], started, partial, id, first["bus:json"], x];
+        const damaged = [second["@id"], null, started, second["bus:id"], null, x];
+        expect(await rows(partial)).toEqual([complete, damaged].sort());
+        expect(await rows(partial, first["@id"])).toEqual([complete]);
+        expect(await failure(read(partial))).toContain(DAMAGE);
+
+        await insertRaw(config, { "@context": context, "@id": second["@id"], "bus:json": json });
+        const repaired = await serve.run(end);
+        expect(await rows(repaired, second["@id"])).toEqual([
+          [second["@id"], repaired, started, second["bus:id"], json, x],
+        ]);
+        expect((await read(repaired)).entries.map((m) => m.id)).toEqual([id, second["bus:id"]]);
+        expect(await failure(read(partial))).toContain(DAMAGE);
+      }),
+    TIMEOUT
+  );
 
   /** A presence for x with no session, as an older join stored it. */
   const legacyMessage = (id: string, body: string) =>
