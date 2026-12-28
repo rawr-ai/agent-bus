@@ -4,17 +4,25 @@ import type { LocatedSlice } from "@agent-bus/store/contract";
 import { Effect, Schema } from "effect";
 import type { LocatedPresence } from "../../model/policy/activity-read";
 import { messageIri } from "../../model/policy/entry-identity.ts";
-import { assertions } from "./mailbox-projections";
+import { carrierAssertions } from "./mailbox-projections";
 
 type IO<A> = Effect.Effect<A, LedgerError>;
 type Body = Record<string, unknown>;
 const Rows = Schema.Array(Schema.Tuple([Schema.String, Schema.String, Schema.Int]));
 const Slots = Schema.Array(Schema.Tuple([Schema.String, Schema.Int]));
-const where = assertions("json");
-const select = ["?m", "?json", "?t"];
+const { where, select } = carrierAssertions;
 const invalid = () =>
   new LedgerError({ message: "The mailbox carrier inventory is inconsistent." });
 const key = (subject: string, t: number) => JSON.stringify([subject, t]);
+
+export const decodeCarriers =
+  (start: number, stop: number, decodeMessage: (text: string, t: number) => IO<Message>) =>
+  (raw: typeof Rows.Type) =>
+    Effect.forEach(raw, ([subject, json, end]) =>
+      end < start || end > stop
+        ? Effect.fail(invalid())
+        : Effect.map(decodeMessage(json, end), (message) => ({ subject, end, message }))
+    );
 
 /** Every asserted carrier in a history window, including nonmail and damaged candidates. */
 export const mailboxWindow = (
@@ -30,12 +38,7 @@ export const mailboxWindow = (
       Effect.flatMap(Schema.decodeUnknownEffect(Rows)),
       Effect.catchTag("SchemaError", () => Effect.fail(invalid()))
     );
-  const decoded = (raw: typeof Rows.Type) =>
-    Effect.forEach(raw, ([subject, json, end]) =>
-      end < start || end > stop
-        ? Effect.fail(invalid())
-        : Effect.map(decodeMessage(json, end), (message) => ({ subject, end, message }))
-    );
+  const decoded = decodeCarriers(start, stop, decodeMessage);
   const all = rows({ select, where }).pipe(Effect.flatMap(decoded));
   // The inventory proof belongs to a single logical window, never a speculative batch.
   if (presences === undefined) return all;

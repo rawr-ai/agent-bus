@@ -223,14 +223,15 @@ export class Ledger extends Context.Service<
      * discover a damaged entry with no encoding, or prove audience and served-prefix completeness.
      */
     readonly readAt: (from: number, cut: Pin) => Effect.Effect<LocatedSlice, LedgerError>;
-    /**
-     * Enumerate candidates in (from, cut.head] without requiring their id, routing or carrier.
-     * In Fluree the type history establishes membership independently of the encoded slice.
-     */
-    readonly mailboxCandidatesAt: (
+    /** Both independent witnesses for (from, cut.head]. Missing carriers must not
+     * hide typed subjects, nor missing types hide asserted carriers. */
+    readonly mailboxEvidenceAt: (
       from: number,
       cut: Pin
-    ) => Effect.Effect<ReadonlyArray<MailboxCandidate>, LedgerError>;
+    ) => Effect.Effect<
+      { readonly raw: LocatedSlice; readonly typed: ReadonlyArray<MailboxCandidate> },
+      LedgerError
+    >;
     /** Only for unrestricted history. All subjects of id/from/to assertions and retractions
      * in (from, cut.head], even without a type. Undefined declines the optimization. */
     readonly mailboxRouteSubjectsAt?: (
@@ -351,6 +352,7 @@ export interface InstallationStore {
 }
 
 type Projection =
+  | "mailbox_evidence"
   | "carriers"
   | "candidate_types"
   | "candidate_events"
@@ -371,7 +373,7 @@ export interface MailboxHistorySource {
   readonly routeOverflow: LedgerError;
   readonly bounded: <A>(
     effect: StoreIO<A>,
-    stage: "carriers" | "candidates" | "guard"
+    stage: "carriers" | "candidates" | "guard" | "evidence"
   ) => StoreIO<A>;
   readonly checkEntryCut: (from: number, cut: Pin) => StoreIO<number>;
   readonly history: (
@@ -384,7 +386,7 @@ export interface MailboxHistorySource {
 
 export type MailboxHistoryMethods = Pick<
   Ledger["Service"],
-  "read" | "readAt" | "recentRecipients" | "mailboxCandidatesAt" | "mailboxRouteSubjectsAt"
+  "read" | "readAt" | "recentRecipients" | "mailboxEvidenceAt" | "mailboxRouteSubjectsAt"
 >;
 
 type ProjectionBody = Readonly<Record<string, unknown>>;

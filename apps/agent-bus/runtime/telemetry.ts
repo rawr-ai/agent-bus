@@ -118,6 +118,7 @@ export function writerTelemetry({ port, host }: WriterTrace = {}): OpenTelemetry
       "Ledger.log",
       "Ledger.mailboxAt",
       "Ledger.mailboxCandidatesAt",
+      "Ledger.mailboxEvidenceAt",
       "Ledger.mailboxRouteSubjectsAt",
       "Ledger.ownershipEraAt",
       "Ledger.presenceAt",

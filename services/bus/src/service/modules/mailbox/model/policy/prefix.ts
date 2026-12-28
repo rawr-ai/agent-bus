@@ -66,7 +66,7 @@ export const longestPrefix = (
  * could have recorded there: the cut's head, or the end of a served commit.
  */
 export const servedPrefix = (
-  ledger: Pick<Ledger["Service"], "readAt" | "mailboxCandidatesAt">,
+  ledger: Pick<Ledger["Service"], "mailboxEvidenceAt">,
   from: number,
   through: number,
   cut: Pin,

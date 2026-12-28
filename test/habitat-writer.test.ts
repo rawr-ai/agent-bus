@@ -208,11 +208,10 @@ function checkTraces(batches: string[], expected: string[]) {
           const method = span.attributes.find(({ key }) => key === "rpc.method")?.value.stringValue;
           if (BigInt(span.endTimeUnixNano) <= BigInt(span.startTimeUnixNano)) continue;
           if (span.name === "Ledger.admit") admissions.add(span.traceId);
-          if (span.name === "Ledger.readAt" || span.name === "Ledger.mailboxCandidatesAt") {
+          if (span.name === "Ledger.mailboxEvidenceAt") {
             const range = span.attributes.find(({ key }) => key === "mailbox.range");
             const age = span.attributes.find(({ key }) => key === "mailbox.request_age");
-            if (range?.value.stringValue === "1-500" && !age)
-              scans.add(span.traceId + " " + span.name);
+            if (range?.value.stringValue === "1-500" && !age) scans.add(span.traceId);
           }
           if (span.name === "service.operation" && method) {
             outcomes.add(method + " " + span.status.code);
@@ -226,11 +225,7 @@ function checkTraces(batches: string[], expected: string[]) {
   }
   expect([...outcomes]).toEqual(expect.arrayContaining(expected));
   if (expected.includes("mailbox.read 0"))
-    expect(
-      [...reads].some(
-        (id) => scans.has(id + " Ledger.readAt") && scans.has(id + " Ledger.mailboxCandidatesAt")
-      )
-    ).toBe(true);
+    expect([...reads].some((id) => scans.has(id))).toBe(true);
   if (expected.includes("messaging.publish 0"))
     expect([...publications].some((id) => admissions.has(id))).toBe(true);
   expect(instances.size).toBe(1);
@@ -271,6 +266,7 @@ test("serve ends a subscribed wait with an empty batch and preserves unrelated m
       JSON.stringify({
         writerTracePort: collector.port,
         writerTraceHost: "mini",
+        batchUnfilteredMailboxHistory: true,
         fluree: { url, ledger: name },
       })
     );

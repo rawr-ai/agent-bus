@@ -6217,12 +6217,12 @@ describe("claude wake", () => {
         const inner = yield* Ledger;
         return Ledger.of({
           ...inner,
-          readAt: (from, cut) =>
+          mailboxEvidenceAt: (from, cut) =>
             Effect.suspend(() => {
               const next = planned.shift() ?? "read";
-              if (next === "read") return inner.readAt(from, cut);
+              if (next === "read") return inner.mailboxEvidenceAt(from, cut);
               if (next === "fail") return Effect.fail(new LedgerError({ message: "store down" }));
-              return Effect.andThen(Deferred.await(next), inner.readAt(from, cut));
+              return Effect.andThen(Deferred.await(next), inner.mailboxEvidenceAt(from, cut));
             }),
         });
       })

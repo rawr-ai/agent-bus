@@ -77,11 +77,11 @@ const reconcile = (
   return { entries, damage: undefined };
 };
 
-type MailboxHistory = Pick<Ledger["Service"], "readAt" | "mailboxCandidatesAt">;
+type MailboxHistory = Pick<Ledger["Service"], "mailboxEvidenceAt">;
 
 /** The subset of ledger reads needed for a non-consuming inspection. */
 export type MailboxReader = MailboxHistory &
-  Pick<Ledger["Service"], "nativeCommitFor" | "remoteWakeScan" | "sourceCommitAt">;
+  Pick<Ledger["Service"], "readAt" | "nativeCommitFor" | "remoteWakeScan" | "sourceCommitAt">;
 
 export interface MailboxBasis {
   readonly subscriber: Subscriber;
@@ -132,10 +132,7 @@ export const readMailboxEvidence = (
   subscriber: Subscriber
 ) =>
   Effect.gen(function* () {
-    const [raw, typed] = yield* Effect.all(
-      [ledger.readAt(from, cut), ledger.mailboxCandidatesAt(from, cut)],
-      { concurrency: 2 }
-    );
+    const { raw, typed } = yield* ledger.mailboxEvidenceAt(from, cut);
     if (
       raw.next !== cut.head ||
       raw.entries.some(({ end }) => !Number.isSafeInteger(end) || end <= from || end > cut.head) ||

@@ -58,10 +58,7 @@ const decode = ({ routes, packed }: Proof) =>
 /** One serving process, one explicitly unrestricted provider. The address lock serializes
  * updates for each inbox. Everything retained here is lost on restart. */
 export const advancingWakeReader = (
-  ledger: Pick<
-    MailboxReader,
-    "readAt" | "mailboxCandidatesAt" | "nativeCommitFor" | "remoteWakeScan"
-  >,
+  ledger: Pick<MailboxReader, "mailboxEvidenceAt" | "nativeCommitFor" | "remoteWakeScan">,
   changes: NonNullable<Ledger["Service"]["mailboxRouteSubjectsAt"]>,
   matches: (cut: Pin, expected: string) => Effect.Effect<boolean>,
   budget: number

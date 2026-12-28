@@ -269,7 +269,7 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
       const plainClient = HttpClient.withScope(provider);
       const plainEventsClient = HttpClient.withScope(eventsProvider);
       const execute = (
-        operation: RequestKind,
+        operation: RequestKind | "mailbox_evidence",
         request: HttpClientRequest.HttpClientRequest,
         cut?: number
       ) => {
@@ -278,7 +278,10 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
           return (events ? eventsClient : client).execute(request);
         }
         const response = (events ? plainEventsClient : plainClient).execute(request);
-        return summary.observe(operation, cut, response).pipe(Effect.flatMap(requireSuccess));
+        // The diagnostic wire has a fixed stride. Count the union as one candidate
+        // query, while traces retain the specific request that was interrupted.
+        const kind = operation === "mailbox_evidence" ? "candidate_events" : operation;
+        return summary.observe(kind, cut, response).pipe(Effect.flatMap(requireSuccess));
       };
       const api = apiFor(config);
       const ledger = encodeURIComponent(config.ledger);
@@ -319,7 +322,7 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
        * over-bound body or a timeout closes the connection instead of leaving the body flowing.
        */
       const sendBounded = (
-        operation: RequestKind,
+        operation: RequestKind | "mailbox_evidence",
         request: HttpClientRequest.HttpClientRequest,
         maxBytes: number,
         overflow?: LedgerError,
@@ -533,7 +536,7 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
         });
 
       const entryHistory = (
-        kind: HistoryKind,
+        kind: HistoryKind | "mailbox_evidence",
         start: number,
         stop: number,
         body: Record<string, unknown>,
@@ -789,7 +792,7 @@ const layerFluree = (stores: MailboxStores, config: FlureeConfig, options?: Flur
                 to: `${config.ledger}@t:${stop}`,
               });
             if (kind === "recent_recipients") return entryHistory(kind, start, stop, body, 65536);
-            if (kind === "carriers")
+            if (kind === "carriers" || kind === "mailbox_evidence")
               return entryHistory(kind, start, stop, body, carrierBytes, carrierOverflow);
             return entryHistory(kind, start, stop, body, JSONLD_RESPONSE_BYTES, routeOverflow);
           },

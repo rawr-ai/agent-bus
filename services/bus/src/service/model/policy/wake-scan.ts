@@ -20,7 +20,7 @@ export const closedThrough = (position: number, head: number) =>
 /** Reconcile a pinned history range and project its wake evidence. Only address and topics
  * participate in recipient matching. The caller owns cut confirmation and proof retention. */
 export const scanWake = Effect.fn("scanWake")(function* (
-  ledger: Pick<MailboxReader, "readAt" | "mailboxCandidatesAt">,
+  ledger: Pick<MailboxReader, "mailboxEvidenceAt">,
   { from, cut, address, topics }: WakeScanInput
 ): Effect.fn.Return<WakeScanResult, LedgerError> {
   const subscriber = {

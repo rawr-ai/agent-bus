@@ -18,10 +18,7 @@ export const pairedScan = (
  * must still identify the cut after every history window has been read. */
 export const bindWakeEvidence =
   (
-    ledger: Pick<
-      Ledger["Service"],
-      "instance" | "sourceCommitAt" | "readAt" | "mailboxCandidatesAt"
-    >
+    ledger: Pick<Ledger["Service"], "instance" | "sourceCommitAt" | "mailboxEvidenceAt">
   ): WakeScanHandler =>
   (range, commit) =>
     Effect.gen(function* () {

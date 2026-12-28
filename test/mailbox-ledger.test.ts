@@ -71,7 +71,8 @@ const handle = async (layer: LedgerLayer) => {
     read: (from: number) => use((ledger) => ledger.read(from)),
     hints: () => use((ledger) => ledger.recentRecipients ?? Effect.die("missing hints")),
     readAt: (from: number, cut: Pin) => use((ledger) => ledger.readAt(from, cut)),
-    candidates: (from: number, cut: Pin) => use((ledger) => ledger.mailboxCandidatesAt(from, cut)),
+    candidates: (from: number, cut: Pin) =>
+      use((ledger) => Effect.map(ledger.mailboxEvidenceAt(from, cut), ({ typed }) => typed)),
     checked: (from: number, cut: Pin) =>
       use((ledger) =>
         readMailboxSlice(ledger, from, cut, {
@@ -2377,7 +2378,9 @@ describe("mailbox Fluree boundaries", () => {
     const relay = boundary(config.url, { queryResponseBytes: () => 4096 });
     cleanups.push(() => relay.stop());
     const observed = await handle(
-      layerFluree({ ...config, url: relay.url }).pipe(Layer.provide(platform)) as LedgerLayer
+      layerFluree({ ...config, url: relay.url }, { unfilteredHistory: true }).pipe(
+        Layer.provide(platform)
+      ) as LedgerLayer
     );
     const queries = relay.queries();
     expect(await observed.candidates(before.head, afterType)).toEqual([

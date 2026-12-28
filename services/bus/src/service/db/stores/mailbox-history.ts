@@ -16,10 +16,11 @@ import {
   assertions,
   candidateEvents,
   changedRoutes,
+  mailboxEvents,
   messageTypes,
   routingEvents,
 } from "./mailbox-projections";
-import { mailboxWindow } from "./mailbox-window";
+import { decodeCarriers, mailboxWindow } from "./mailbox-window";
 
 type MailboxHistoryFactory = (
   source: MailboxHistorySource & Pick<ReturnType<typeof makeActivityStore>, "witnessesAt">
@@ -38,22 +39,39 @@ const routeValue = [Schema.Unknown, Schema.Int, Schema.Boolean, Schema.Unknown] 
 const RoutingRow = Schema.Tuple([Schema.String, Schema.String, ...routeValue]);
 const RoutingRows = Schema.Array(RoutingRow);
 const ChangedRows = Schema.Array(Schema.Tuple([Schema.String, Schema.Int]));
+const typeEvent = [
+  Schema.String,
+  Schema.Literals([RDF_TYPE, "rdf:type", "@type"]),
+  Schema.Literals(["bus:Message", `${BUS}Message`]),
+  Schema.Int,
+  Schema.Boolean,
+  Schema.Literal("@id"),
+  Schema.Literal(true),
+] as const;
+const routingEvent = [
+  Schema.String,
+  Schema.Literals(routingFields.flatMap((field) => [`bus:${field}`, `${BUS}${field}`])),
+  ...routeValue,
+  Schema.Literal(false),
+] as const;
 const CandidateHistoryRows = Schema.Array(
+  Schema.Union([Schema.Tuple(typeEvent), Schema.Tuple(routingEvent)])
+);
+// Fluree renders unbound UNION variables as null. Validate every column
+// before splitting the two bags, including the slots the other branch owns.
+const EvidenceRows = Schema.Array(
   Schema.Union([
+    Schema.Tuple([...typeEvent, Schema.Null]),
+    Schema.Tuple([...routingEvent, Schema.Null]),
     Schema.Tuple([
       Schema.String,
-      Schema.Literals([RDF_TYPE, "rdf:type", "@type"]),
-      Schema.Literals(["bus:Message", `${BUS}Message`]),
+      Schema.Null,
+      Schema.Null,
       Schema.Int,
-      Schema.Boolean,
-      Schema.Literal("@id"),
-      Schema.Literal(true),
-    ]),
-    Schema.Tuple([
+      Schema.Null,
+      Schema.Null,
+      Schema.Null,
       Schema.String,
-      Schema.Literals(routingFields.flatMap((field) => [`bus:${field}`, `${BUS}${field}`])),
-      ...routeValue,
-      Schema.Literal(false),
     ]),
   ])
 );
@@ -83,6 +101,22 @@ const decodeMessage = (text: string, t: number) =>
       () => new LedgerError({ message: `A ledger entry at t=${t} could not be decoded.` })
     )
   );
+
+const slice = (
+  entries: Array<LocatedSlice["entries"][number]>,
+  head: number,
+  borrowed = false
+): LocatedSlice => {
+  entries.sort(
+    (a, b) =>
+      a.end - b.end || (a.message.id < b.message.id ? -1 : a.message.id > b.message.id ? 1 : 0)
+  );
+  return {
+    entries,
+    next: head,
+    ...(borrowed ? { borrowedPresence: true as const } : {}),
+  };
+};
 
 /** One store per admitted ledger. Hints only schedule visits. A complete
  * mailbox decision requires both the carrier and the independent type history. */
@@ -174,16 +208,7 @@ export const makeMailboxHistory: MailboxHistoryFactory = ({
           for (const entry of window) entries.push(entry);
         }
         yield* checkEntryCut(from, cut);
-        entries.sort(
-          (a, b) =>
-            a.end - b.end ||
-            (a.message.id < b.message.id ? -1 : a.message.id > b.message.id ? 1 : 0)
-        );
-        return {
-          entries,
-          next: cut.head,
-          ...(borrowed ? { borrowedPresence: true as const } : {}),
-        } satisfies LocatedSlice;
+        return slice(entries, cut.head, borrowed);
       }),
       "carriers"
     ).pipe(Effect.withSpan("Ledger.readAt", scanOptions(from, cut)));
@@ -219,21 +244,69 @@ export const makeMailboxHistory: MailboxHistoryFactory = ({
       }),
       "guard"
     ).pipe(Effect.withSpan("Ledger.mailboxRouteSubjectsAt"));
-  // In one window the two branches have identical time and visibility bounds.
-  const combinedWindow = (start: number, stop: number) =>
+  const partition = (
+    rows: typeof CandidateHistoryRows.Type | typeof EvidenceRows.Type,
+    start: number,
+    stop: number
+  ) =>
     Effect.gen(function* () {
-      const rows = yield* history("candidate_events", start, stop, candidateEvents).pipe(
-        Effect.flatMap(decode(CandidateHistoryRows))
-      );
-      const typed: Array<typeof CandidateRow.Type> = [];
+      const types: Array<typeof CandidateRow.Type> = [];
       const routing: Array<typeof RoutingRow.Type> = [];
-      for (const [subject, predicate, value, t, asserted, datatype, isType] of rows) {
+      const carriers: Array<readonly [string, string, number]> = [];
+      for (const [subject, predicate, value, t, asserted, datatype, isType, json] of rows) {
         if (t < start || t > stop) return yield* invalidResponse();
-        if (isType === true) typed.push([subject, t, asserted]);
+        if (predicate === null) carriers.push([subject, json, t]);
+        else if (isType) types.push([subject, t, asserted]);
         else routing.push([subject, predicate, value, t, asserted, datatype]);
       }
-      return { typed, routing };
+      const typed = yield* scanMailboxCandidates(
+        start - 1,
+        stop,
+        READ_WINDOW,
+        () => Effect.succeed(types),
+        () => Effect.succeed(routing),
+        routeOverflow,
+        invalidResponse
+      );
+      return { typed, carriers };
     });
+
+  const separateCandidates = (from: number, head: number) => {
+    const types = historyWindows(
+      head,
+      READ_WINDOW,
+      unfiltered,
+      (start, stop) =>
+        history("candidate_types", start, stop, messageTypes).pipe(
+          Effect.flatMap(decode(CandidateRows))
+        ),
+      (row) => row[1],
+      routeOverflow,
+      invalidResponse
+    );
+    const broad = historyWindows(
+      head,
+      READ_WINDOW,
+      unfiltered,
+      (start, stop) => routes("candidate_routes", start, stop),
+      (row) => row[3],
+      routeOverflow,
+      invalidResponse
+    );
+    return scanMailboxCandidates(
+      from,
+      head,
+      READ_WINDOW,
+      types,
+      (start, stop, subjects) =>
+        subjects === undefined
+          ? broad(start, stop)
+          : routes("targeted_routes", start, stop, subjects),
+      routeOverflow,
+      invalidResponse
+    );
+  };
+
   const mailboxCandidatesAt = (from: number, cut: Pin) =>
     bounded(
       Effect.gen(function* () {
@@ -242,59 +315,58 @@ export const makeMailboxHistory: MailboxHistoryFactory = ({
         // Only a capacity error permits a retry with separate projections.
         const combined =
           head > from && head - from <= READ_WINDOW
-            ? yield* combinedWindow(from + 1, head).pipe(
+            ? yield* history("candidate_events", from + 1, head, candidateEvents).pipe(
+                Effect.flatMap(decode(CandidateHistoryRows)),
+                Effect.flatMap((rows) => partition(rows, from + 1, head)),
                 Effect.catchIf(
                   (error) => error === routeOverflow,
                   () => Effect.succeed(undefined)
                 )
               )
             : undefined;
-        const types = historyWindows(
-          head,
-          READ_WINDOW,
-          unfiltered,
-          (start, stop) =>
-            history("candidate_types", start, stop, messageTypes).pipe(
-              Effect.flatMap(decode(CandidateRows))
-            ),
-          (row) => row[1],
-          routeOverflow,
-          invalidResponse
-        );
-        const broad = historyWindows(
-          head,
-          READ_WINDOW,
-          unfiltered,
-          (start, stop) => routes("candidate_routes", start, stop),
-          (row) => row[3],
-          routeOverflow,
-          invalidResponse
-        );
-        const candidates = yield* scanMailboxCandidates(
-          from,
-          head,
-          READ_WINDOW,
-          combined ? () => Effect.succeed(combined.typed) : types,
-          combined
-            ? () => Effect.succeed(combined.routing)
-            : (start, stop, subjects) =>
-                subjects === undefined
-                  ? broad(start, stop)
-                  : routes("targeted_routes", start, stop, subjects),
-          routeOverflow,
-          invalidResponse
-        );
+        const candidates = combined?.typed ?? (yield* separateCandidates(from, head));
         yield* checkEntryCut(from, cut);
         return candidates;
       }),
       "candidates"
     ).pipe(Effect.withSpan("Ledger.mailboxCandidatesAt", scanOptions(from, cut)));
 
+  const mailboxEvidenceAt = (from: number, cut: Pin) => {
+    const separate = () =>
+      Effect.all(
+        { raw: readAt(from, cut), typed: mailboxCandidatesAt(from, cut) },
+        { concurrency: 2 }
+      );
+    const head = cut.head;
+    if (!unfiltered || head <= from || head - from > READ_WINDOW) return separate();
+
+    // Only an over-budget response can retry. The fallback shares the
+    // original deadline and retains each branch's own cut checks and limits.
+    return bounded(
+      Effect.gen(function* () {
+        yield* checkEntryCut(from, cut);
+        const rows = yield* history("mailbox_evidence", from + 1, head, mailboxEvents).pipe(
+          Effect.flatMap(decode(EvidenceRows)),
+          Effect.catchIf(
+            (error) => error === carrierOverflow,
+            () => Effect.succeed(undefined)
+          )
+        );
+        if (rows === undefined) return yield* separate();
+        const { typed, carriers } = yield* partition(rows, from + 1, head);
+        const entries = yield* decodeCarriers(from + 1, head, decodeMessage)(carriers);
+        yield* checkEntryCut(from, cut);
+        return { raw: slice(entries, head), typed };
+      }),
+      "evidence"
+    ).pipe(Effect.withSpan("Ledger.mailboxEvidenceAt", scanOptions(from, cut)));
+  };
+
   return {
     read,
     readAt,
     recentRecipients,
-    mailboxCandidatesAt,
+    mailboxEvidenceAt,
     ...(unfiltered ? { mailboxRouteSubjectsAt } : {}),
   };
 };

@@ -25,9 +25,9 @@ const fixture = (server: FileFlureeServer, label: string) => {
     )(await response.json());
     return info.ledger["index-t"];
   };
-  const open = () =>
+  const open = (unfilteredHistory = true) =>
     ManagedRuntime.make(
-      layerFluree(config, { unfilteredHistory: true }).pipe(Layer.provide(FetchHttpClient.layer))
+      layerFluree(config, { unfilteredHistory }).pipe(Layer.provide(FetchHttpClient.layer))
     );
   const context = {
     bus: "https://rawr.ai/ns/agent-bus#",
@@ -103,6 +103,7 @@ test("a whole message removed in one index interval stays in history after reope
     const { before, added, removed, cid } = await prepare().finally(() => writer.dispose());
     const check = async () => {
       const runtime = open();
+      const split = open(false);
       try {
         const ledger = await runtime.runPromise(Ledger);
         const changes = ledger.mailboxRouteSubjectsAt;
@@ -140,7 +141,9 @@ test("a whole message removed in one index interval stays in history after reope
         }
         // Losing every routing value would still produce the damaged pairs below.
         // A read ending before the retraction must recover each original route.
-        const original = await runtime.runPromise(ledger.mailboxCandidatesAt(before.head, added));
+        const { raw: addedCarriers, typed: original } = await runtime.runPromise(
+          ledger.mailboxEvidenceAt(before.head, added)
+        );
         expect(original).toHaveLength(messages.length);
         expect(original).toEqual(
           expect.arrayContaining(
@@ -151,8 +154,8 @@ test("a whole message removed in one index interval stays in history after reope
             }))
           )
         );
-        const candidates = await runtime.runPromise(
-          ledger.mailboxCandidatesAt(before.head, removed)
+        const { raw: removedCarriers, typed: candidates } = await runtime.runPromise(
+          ledger.mailboxEvidenceAt(before.head, removed)
         );
         const expected = subjects.flatMap((subject) => [
           { subject, end: added.head },
@@ -160,10 +163,21 @@ test("a whole message removed in one index interval stays in history after reope
         ]);
         expect(candidates).toHaveLength(expected.length);
         expect(candidates).toEqual(expect.arrayContaining(expected));
-        const located = await runtime.runPromise(ledger.readAt(before.head, removed));
-        expect(located.entries).toEqual(
+        expect(removedCarriers.entries).toEqual(
           messages.map((message) => ({ message, subject: messageIri(message.id), end: added.head }))
         );
+        expect(removedCarriers.next).toBe(removed.head);
+        expect(addedCarriers).toEqual({ ...removedCarriers, next: added.head });
+        const restricted = await split.runPromise(Ledger);
+        for (const [cut, raw, typed] of [
+          [added, addedCarriers, original],
+          [removed, removedCarriers, candidates],
+        ] as const) {
+          const other = await split.runPromise(restricted.mailboxEvidenceAt(before.head, cut));
+          expect(other.raw).toEqual(raw);
+          expect(other.typed).toHaveLength(typed.length);
+          expect(other.typed).toEqual(expect.arrayContaining([...typed]));
+        }
         const plain = await runtime.runPromise(ledger.read(before.head));
         expect(plain.entries.map(({ message }) => message.id).sort()).toEqual(
           messages.map((m) => m.id)
@@ -171,7 +185,7 @@ test("a whole message removed in one index interval stays in history after reope
         const hints = await runtime.runPromise(ledger.recentRecipients);
         expect(hints.slice().sort()).toEqual(messages.flatMap((m) => m.to).sort());
       } finally {
-        await runtime.dispose();
+        await Promise.all([runtime.dispose(), split.dispose()]);
       }
     };
     await check();

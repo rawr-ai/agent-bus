@@ -54,15 +54,14 @@ const open = async (kind = "jsonl", silent = false, ownerRuntime: "claude" | "ot
     /** Mailbox position reads. */
     mailboxReads: number;
     ledgerWrites: number;
-    /** Pinned entry reads (`readAt`), the slice a mailbox read and an observation use. */
+    /** Pinned evidence reads shared by mailbox reads and wake observations. */
     reads: number;
     /** How often each one-shot seam below actually ran. */
-    fired: { before: number; after: number; fail: number; candidates: number };
+    fired: { before: number; after: number; fail: number };
     beforeRead?: () => Effect.Effect<void>;
     afterRead?: () => Effect.Effect<void>;
     failRead?: boolean;
-    /** Runs inside the candidate enumeration that runs concurrently with `readAt`. */
-    holdCandidates?: () => Effect.Effect<void>;
+    /** Refuse a current-state log lookup during observation. */
     failLog?: boolean;
     replacement?: string;
     failPresence?: boolean;
@@ -72,7 +71,7 @@ const open = async (kind = "jsonl", silent = false, ownerRuntime: "claude" | "ot
     mailboxReads: 0,
     ledgerWrites: 0,
     reads: 0,
-    fired: { before: 0, after: 0, fail: 0, candidates: 0 },
+    fired: { before: 0, after: 0, fail: 0 },
   };
   const mailboxWrite = <A, E>(write: Effect.Effect<A, E>) =>
     Effect.suspend(() => {
@@ -99,16 +98,6 @@ const open = async (kind = "jsonl", silent = false, ownerRuntime: "claude" | "ot
         state.mailboxReads++;
         return base.mailboxAt(name, cut);
       }),
-    mailboxCandidatesAt: (from, cut) =>
-      Effect.gen(function* () {
-        const hold = state.holdCandidates;
-        delete state.holdCandidates;
-        if (hold !== undefined) {
-          state.fired.candidates++;
-          yield* hold();
-        }
-        return yield* base.mailboxCandidatesAt(from, cut);
-      }),
     appendCommand: (operation, command) =>
       Effect.suspend(() => {
         state.ledgerWrites++;
@@ -121,7 +110,7 @@ const open = async (kind = "jsonl", silent = false, ownerRuntime: "claude" | "ot
           : base.log(t)
       ),
     // The seams sit on the pinned slice every mailbox read and observation takes.
-    readAt: (from, cut) =>
+    mailboxEvidenceAt: (from, cut) =>
       Effect.gen(function* () {
         state.reads++;
         const before = state.beforeRead;
@@ -134,7 +123,7 @@ const open = async (kind = "jsonl", silent = false, ownerRuntime: "claude" | "ot
           state.fired.fail++;
           return yield* new LedgerError({ message: "Synthetic incomplete read." });
         }
-        const slice = yield* base.readAt(from, cut);
+        const slice = yield* base.mailboxEvidenceAt(from, cut);
         const after = state.afterRead;
         delete state.afterRead;
         if (after !== undefined) {
@@ -242,7 +231,7 @@ const bindingOnly = async (fixture: Awaited<ReturnType<typeof open>>) => {
     read: forbidden,
     readAt: forbidden,
     mailboxAt: forbidden,
-    mailboxCandidatesAt: forbidden,
+    mailboxEvidenceAt: forbidden,
     mailboxReceiptAt: forbidden,
     admitWithStart: forbidden,
     appendMailboxAck: forbidden,
@@ -920,6 +909,7 @@ test("bounded expiry freshly observes cursor-only progress and cancellation rele
           news: true,
           nextCoverage: { rung: [b.id] },
         });
+        const before = yield* Effect.promise(f.durable);
         const gate = Deferred.makeUnsafe<void>();
         f.state.beforeRead = () => Effect.andThen(Deferred.succeed(gate, undefined), Effect.never);
         const cancelled = yield* Effect.forkChild(
@@ -928,6 +918,7 @@ test("bounded expiry freshly observes cursor-only progress and cancellation rele
         yield* Deferred.await(gate);
         expect(f.state.fired.before).toBe(1);
         yield* Fiber.interrupt(cancelled);
+        expect(yield* Effect.promise(f.durable)).toEqual(before);
         expect((yield* f.bus.observeWake({ address, session })).ready).toBe(true);
       })
     )
@@ -1013,36 +1004,6 @@ test("a wait fences its initial same-session run even if its first message slice
       })
     )
   );
-});
-
-test("a slice whose entry read fails while its concurrent candidate read is held fails whole and writes nothing", async () => {
-  const f = await open("jsonl", true);
-  await f.say([address]);
-  const started = Deferred.makeUnsafe<void>();
-  const release = Deferred.makeUnsafe<void>();
-  const interrupted = Deferred.makeUnsafe<void>();
-  // A failing assertion must never leave the held read waiting.
-  cleanups.push(() => Effect.runPromise(Deferred.succeed(release, undefined)).then(() => {}));
-  f.state.holdCandidates = () =>
-    Deferred.succeed(started, undefined).pipe(
-      Effect.andThen(Deferred.await(release)),
-      Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined))
-    );
-  // The entry read fails only once the competing candidate read has demonstrably started.
-  f.state.beforeRead = () => Deferred.await(started);
-  f.state.failRead = true;
-  const before = await f.durable();
-  const error = await f.run(Effect.flip(f.bus.observeWake({ address, session })));
-  delete f.state.failRead;
-  expect(f.state.fired).toMatchObject({ candidates: 1, before: 1, fail: 1 });
-  expect(error._tag).toBe("LedgerError");
-  expect(error.message).toBe("Synthetic incomplete read.");
-  // The held read was abandoned rather than completed, and nothing was written.
-  expect(await Effect.runPromise(Deferred.isDone(interrupted))).toBe(true);
-  expect(await f.durable()).toEqual(before);
-  // Released, the same mail is still there to observe.
-  await Effect.runPromise(Deferred.succeed(release, undefined));
-  expect((await f.observe()).ready).toBe(true);
 });
 
 test("complete input and coverage capacity refusals never truncate or store evidence", async () => {

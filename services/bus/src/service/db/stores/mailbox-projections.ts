@@ -41,3 +41,12 @@ export const candidateEvents = {
     ["query", { selectDistinct: ["?m"], where: messageTypes.where }],
   ],
 };
+
+export const carrierAssertions = { select: ["?m", "?json", "?t"], where: assertions("json") };
+
+// Each branch starts from the range alone. The carrier subquery projects away
+// its local predicate so only candidate rows bind the predicate column.
+export const mailboxEvents = {
+  select: [...candidateEvents.select, "?json"],
+  where: [["union", candidateEvents.where, [["query", carrierAssertions]]]],
+};
