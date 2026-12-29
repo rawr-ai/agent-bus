@@ -71,10 +71,13 @@ Expected: `ok`; a recent `Listening on http://127.0.0.1:8096` line, `state = run
 Use this after an update or recovery of writers configured with [`wakeEvidence`](../architecture/interfaces.md#configuration-and-environment). The [private scan](../architecture/delivery.md#reusing-a-native-mailbox-scan) authenticates the build as well as the pair. A listening socket and a short mailbox read can both pass while the builds disagree.
 
 1. Check both running processes against the selected release and confirm the original `request` and `serve` roles. Record when both became current. For source installations also compare the actual revisions because distinct checkouts can report the same `+source` version.
-2. In [writer traces](operate.md#trace-the-local-writer), select the current requester's `service.instance.id` and `service.version` after that time. Find a successful `Ledger.remoteWakeScan` and check for continuing failures. The requester needs a known native commit and more than 4,000 transactions left to scan. The fresh addresses in the next check usually cannot.
-3. For wake delivery, follow the same trace through `Bus.wakeEntries` and `Bus.deliver`. A successful scan proves the authenticated exchange. Report any later delivery failure separately. A completed sweep can contain failed visits, and none of these spans proves a user read the mail.
+2. In [writer traces](operate.md#trace-the-local-writer), filter by the requester's current `service.version` and `service.instance.id` after both writers switched. Look for `Ledger.remoteWakeScan` on an ordinary pass with a known native commit and more than 4,000 transactions left to scan.
+3. Within one `TraceId`, match each child's `ParentSpanId` to its parent's `SpanId`. Follow `Bus.deliver` → `Bus.wakeEntries` → `Ledger.remoteWakeScan`. Check both the scan and its parent for errors and deadlines. A scan can show `Unset` when the lookup timed out.
+4. Under that same `Bus.deliver`, find a direct child `Ledger.sourceCommitAt` starting at or after the end of `Bus.wakeEntries`. Reaching this check shows the lookup returned a result. The check can still fail or find a different commit. Report the delivery outcome separately. Missing spans leave the affected stage unverified.
 
-Expect a successful exchange on the common build with no recurring scan errors. *Checked read-only 2026-12-28* on a running pair after a rolling update.
+Expect a completed lookup followed by a commit check without a reported error, and no recurring scan failures. These spans cannot establish that anyone read the mail. *Checked read-only 2026-12-29* in HyperDX’s trace store after a rolling update.
+
+For `bus_attention`, the scan and subsequent commit check are children of `Bus.attentionWindow`. Check that window separately. It provides no wake delivery evidence.
 
 If no eligible scan is visible, resume verified functions and state that paired scans remain unverified. Check the next ordinary qualifying pass. Do not generate a backlog or replay work. For persistent failures, check [pairing](operate.md#pair-the-writers-for-long-wake-scans) and [partial activation](deploy-activate.md#release-rollback-and-partial-failure). Wake reconciliation can retry on a later pass. A caller whose `bus_attention` failed can request it again.
 

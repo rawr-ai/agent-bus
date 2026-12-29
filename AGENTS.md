@@ -96,6 +96,8 @@ When a decision, constraint or trap changes, `update` its memory instead of addi
 
 Use the Node version in [`.node-version`](.node-version) and the Bun version in [`package.json`](package.json) on the worktree’s `PATH`. Check both with `bun run nx report` after installation. Habitat’s CLI runs under Bun, so its version banner can show Bun’s Node compatibility version. Nx uses the installed Node executable.
 
+Before `bun run check` or `bun run ci`, confirm that `fluree --version` matches the [reviewed version](docs/platforms/fluree.md#the-transaction-server). The tests start a disposable local server even on machines that normally reach Fluree through a tunnel.
+
 For full contributor checks, stage the [pinned private archive](docs/runbooks/qualify-private-peer.md#before-you-start) in each new worktree, then run `bun --no-env-file install --frozen-lockfile` with the pinned Bun. The trusted `@getgrit/cli` postinstall supplies the executable for Habitat policy checks. The fixture and packaged runtime instructions use `--ignore-scripts` for their narrower tasks. A scripts-disabled install can pass `check:fast` and still fail the full check with `SetupFailed`.
 
 If Habitat reports a missing Grit executable, check for `ignoreScripts = true` under `[install]` in your Bun configuration. Reinstalling with `--force` still honors it. If you allow this repository’s setup scripts, run just the root preparation and trusted dependency’s installer from the worktree root, then verify the policy checks. These commands use the repository’s isolated linker and leave your global settings and dependency trust list unchanged.
