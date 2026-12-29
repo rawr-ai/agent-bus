@@ -42,6 +42,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -1179,8 +1180,8 @@ function inspectMarketplace(
 type ClientInspectionFailure = "timeout" | "signal" | "output-limit" | "failed" | "incomplete";
 
 /**
- * One client's agent-bus plugin registrations, from the client's own
- * `plugin list --json`: installed with its marketplace owners, versions and
+ * One client's agent-bus plugin registrations from its native local listings:
+ * installed with their marketplace owners, versions and
  * whether every installed entry is enabled, absent, excluded (left out of this
  * report on purpose), or unknown (no client could be asked, or it could not
  * answer). Every `agent-bus@...` registration is included so duplicate or
@@ -1316,50 +1317,176 @@ export const marketplaceDir = (named: string | undefined, defaultDir: string): s
   return trimmed;
 };
 
-/** Runs a client's own plugin listing, in the client homes this process names. */
+const incomplete = { failure: "incomplete" } as const;
+const localDirectory = (path: unknown): path is string =>
+  typeof path === "string" && isAbsolute(path) && statSync(path).isDirectory();
+const table = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+type Listing = NonNullable<ReturnType<ClientList>>;
+
+/**
+ * Codex's filtered list can omit a configured plugin whose cache or source is gone.
+ * Check both directions against the selected home, including disabled registrations.
+ * Keep unrelated plugin data and all source paths out of the returned inventory.
+ */
+function localCodexList(
+  home: string,
+  run: (args: string[]) => Listing,
+  maxBuffer: number
+): Listing {
+  const file = join(home, "config.toml");
+  const readConfig = () => {
+    if (!lstatSync(file, { throwIfNoEntry: false })) return "";
+    const stat = statSync(file);
+    if (!stat.isFile() || stat.size > maxBuffer) throw new Error("Invalid Codex configuration");
+    return readFileSync(file, "utf8");
+  };
+  try {
+    if (!localDirectory(home)) return incomplete;
+    const before = readConfig();
+    const config = Bun.TOML.parse(before);
+    if (!table(config)) return incomplete;
+    const sources = config.marketplaces ?? {};
+    const plugins = config.plugins ?? {};
+    if (!table(sources) || !table(plugins)) return incomplete;
+    const pending = new Map<string, boolean>();
+    for (const [id, registration] of Object.entries(plugins)) {
+      if (agentBusMarketplace(id) === null) continue;
+      if (!table(registration) || typeof registration.enabled !== "boolean") return incomplete;
+      pending.set(id, registration.enabled);
+    }
+
+    const discovery = run(["marketplace", "list", "--json"]);
+    if ("failure" in discovery) return discovery;
+    const catalogue: unknown = JSON.parse(discovery.stdout);
+    if (!table(catalogue) || !Array.isArray(catalogue.marketplaces)) return incomplete;
+    const names = new Set<string>();
+    for (const market of catalogue.marketplaces) {
+      if (!table(market)) return incomplete;
+      const { name, root, marketplaceSource } = market;
+      if (
+        typeof name !== "string" ||
+        !name ||
+        name.trim() !== name ||
+        names.has(name) ||
+        !localDirectory(root)
+      )
+        return incomplete;
+      // A built-in marketplace can have no declared source. Check every declared
+      // source even if it came from outside this home's marketplace table.
+      if (marketplaceSource !== undefined || Object.hasOwn(sources, name)) {
+        if (!table(marketplaceSource)) return incomplete;
+        const { source, sourceType } = marketplaceSource;
+        if (
+          typeof source !== "string" ||
+          !source ||
+          (sourceType !== "git" && sourceType !== "local")
+        )
+          return incomplete;
+        if (
+          sourceType === "local" &&
+          (!localDirectory(source) || realpathSync(source) !== realpathSync(root))
+        )
+          return incomplete;
+        if (Object.hasOwn(sources, name)) {
+          const declared = sources[name];
+          if (!table(declared) || declared.source !== source || declared.source_type !== sourceType)
+            return incomplete;
+        }
+      }
+      names.add(name);
+    }
+    if (Object.keys(sources).some((name) => !names.has(name))) return incomplete;
+
+    const installed = [];
+    for (const name of names) {
+      const listed = run(["list", "--marketplace", name, "--json"]);
+      if ("failure" in listed) return listed;
+      const result: unknown = JSON.parse(listed.stdout);
+      if (!table(result) || !Array.isArray(result.installed)) return incomplete;
+      for (const row of result.installed) {
+        if (!table(row) || typeof row.pluginId !== "string") return incomplete;
+        const owner = agentBusMarketplace(row.pluginId);
+        if (owner === null && row.name !== "agent-bus") continue;
+        if (
+          owner !== name ||
+          row.marketplaceName !== name ||
+          row.name !== "agent-bus" ||
+          !table(row.source) ||
+          row.source.source !== "local" ||
+          !localDirectory(row.source.path) ||
+          row.installed !== true ||
+          !pending.has(row.pluginId) ||
+          pending.get(row.pluginId) !== row.enabled
+        )
+          return incomplete;
+        pending.delete(row.pluginId);
+        installed.push({ pluginId: row.pluginId, version: row.version, enabled: row.enabled });
+      }
+    }
+    if (pending.size || readConfig() !== before) return incomplete;
+    return { status: 0, stdout: JSON.stringify({ installed }) };
+  } catch {
+    return incomplete;
+  }
+}
+
+/** Each client has one deadline and one byte allowance per stream across all calls. */
 export const nativeClientList =
   (
     bins: { claude: ClientBin; codex: ClientBin },
-    { timeout = 10_000, maxBuffer = 64 * 1024 * 1024 } = {}
+    { timeout = 10_000, maxBuffer = 64 * 1024 * 1024, environment = process.env } = {}
   ): ClientList =>
   (client) => {
     const bin = bins[client];
     if (bin === null) return null;
-    // Nothing could be asked: unknown, never absent.
     if (bin === undefined || !existsSync(bin)) return { status: 127, stdout: "" };
     const env: Record<string, string> = {
-      HOME: process.env.HOME ?? homedir(),
-      PATH: process.env.PATH ?? "/usr/bin:/bin:/usr/sbin:/sbin",
+      HOME: environment.HOME ?? homedir(),
+      PATH: environment.PATH ?? "/usr/bin:/bin:/usr/sbin:/sbin",
     };
     for (const name of ["CLAUDE_CONFIG_DIR", "CODEX_HOME"])
-      if (process.env[name] !== undefined) env[name] = process.env[name]!;
-    try {
-      const result = Bun.spawnSync([bin, "plugin", "list", "--json"], {
-        cwd: "/",
-        env,
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: client === "codex" ? "pipe" : "ignore",
-        timeout,
-        killSignal: "SIGKILL",
-        maxBuffer,
-      });
-      if (result.exitedDueToTimeout) return { failure: "timeout" };
-      // Bun can report success and exit code zero when the output limit was hit.
-      if (result.exitedDueToMaxBuffer) return { failure: "output-limit" };
-      if (result.signalCode) return { failure: "signal" };
-      if (!result.success) return { failure: "failed" };
-      // Codex can substitute an empty remote listing and still exit zero with valid local JSON.
-      if (
-        client === "codex" &&
-        (!result.stderr ||
-          /^Warning: failed to list remote marketplace plugins:/m.test(result.stderr.toString()))
-      )
-        return { failure: "incomplete" };
-      return { status: 0, stdout: result.stdout.toString() };
-    } catch {
-      return { failure: "failed" };
-    }
+      if (environment[name] !== undefined) env[name] = environment[name]!;
+    const deadline = performance.now() + timeout;
+    let stdout = 0;
+    let stderr = 0;
+    const run = (args: string[]): Listing => {
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining <= 0) return { failure: "timeout" };
+      try {
+        const result = Bun.spawnSync([bin, "plugin", ...args], {
+          cwd: "/",
+          env,
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: client === "codex" ? "pipe" : "ignore",
+          timeout: remaining,
+          killSignal: "SIGKILL",
+          maxBuffer,
+        });
+        if (result.exitedDueToTimeout) return { failure: "timeout" };
+        // Bun can report success and exit code zero when the output limit was hit.
+        stdout += result.stdout.length;
+        stderr += result.stderr?.length ?? 0;
+        if (result.exitedDueToMaxBuffer || stdout > maxBuffer || stderr > maxBuffer)
+          return { failure: "output-limit" };
+        if (result.signalCode) return { failure: "signal" };
+        if (!result.success) return { failure: "failed" };
+        if (
+          client === "codex" &&
+          (!result.stderr ||
+            /^Warning: failed to list remote marketplace plugins:/m.test(result.stderr.toString()))
+        )
+          return incomplete;
+        return { status: 0, stdout: result.stdout.toString() };
+      } catch {
+        return { failure: "failed" };
+      }
+    };
+    if (client === "claude") return run(["list", "--json"]);
+    const result = localCodexList(env.CODEX_HOME ?? join(env.HOME!, ".codex"), run, maxBuffer);
+    return performance.now() >= deadline ? { failure: "timeout" } : result;
   };
 
 /**
