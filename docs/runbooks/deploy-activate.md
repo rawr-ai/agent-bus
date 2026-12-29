@@ -12,7 +12,7 @@ Start with [deploy's prerequisites](deploy.md#before-you-start). For an ordinary
 
 Use this procedure for an established installation with a valid delivery identity. The package carries the application, installer and a pin for the host Bun. Use the version selected by the repository on each machine. With that version active, set `approved_bun=$(bun --no-env-file --config=/dev/null -p process.execPath)`. This resolves a version manager’s shim once. Reuse the executable across application updates and keep it installed while a job uses it. A runtime upgrade can require a new macOS Documents decision. Keep the previous binding and everything still referenced by a live process or a recovery target. Never edit a sealed release.
 
-*Observed live 2026-12-22.* Package verification, binding admission, rolling server restarts, viewer activation and the private version rebind passed. Full client agreement remains *Unverified*. Source and release transitions and rollback were rehearsed on disposable launchd jobs.
+*Observed live 2026-12-22.* Package verification, binding admission, rolling server restarts, viewer activation and the private version rebind passed. Source and release transitions and rollback were rehearsed on disposable launchd jobs.
 
 1. **Pin and bootstrap-check the artifact.** Build from the reviewed commit in a development worktree if needed, using the approved Bun first on `PATH`:
 
@@ -62,7 +62,9 @@ Use this procedure for an established installation with a valid delivery identit
      "$R/app/release.js" viewer "$R" --expect "$D"
    ```
 
-   Expected: an owned viewer keeps its port, environment and logs and runs R's viewer; an absent viewer stays absent.
+   An owned viewer keeps its port, environment and logs. An absent viewer stays absent. If the job restarted, use the [viewer’s 30-second startup window and PID and listener checks](viewer.md#run-as-a-user-launchagent). Confirm the job runs `$R/app/dist/viewer/main.js` on the retained port. A running process alone cannot establish readiness.
+
+   Request `http://127.0.0.1:<retained-port>/` with `curl --connect-timeout 2 --max-time 5`. If the first connection is refused during startup, recheck ownership and repeat only the request within the same window. Do not rerun activation or change ports. Require the owned PID as sole listener, HTTP 200 and a body matching `$R/app/dist/viewer/public/index.html`. On timeout, uncertain ownership or mismatch, stop and inspect [partial failure](#release-rollback-and-partial-failure). *Checked read-only 2026-12-29.* The first connection was refused and the repeat on the same binding matched the packaged page.
 
    - **When `rawr-hq` owns plugin distribution (`agent-bus@rawr-hq`):** skip `release.js plugin`. The hooks already call `~/.local/bin/agent-bus`. A standalone marketplace alongside the managed plugin prevents default status agreement. If one remains, identify its registrations and link targets with the plugin owner before removing anything. A registered directory alone does not show which plugin ran. Compare the admitted skill and installed manifests with the approved native selection, not just the two runtime commits. Follow [Publish the native skill](#publish-the-native-skill) if the source, content or manifests need to change. A native change does not advance `release/hosted`.
    - **When the standalone release marketplace owns plugin distribution (`agent-bus@agent-bus`):** repoint `~/.local/share/agent-bus/marketplace/plugin` and refresh clients:
@@ -93,9 +95,16 @@ Use this procedure for an established installation with a valid delivery identit
 
    Expect the report to identify the installed launcher's release. Keep the original client homes, labels and marketplace scope. Use this copy only for `status` and remove it once the installed tool supersedes it. *Checked read-only 2026-12-27* for launcher and running server identity with both client listings excluded.
 
-   The field `codexRemoteCatalogue: "not-checked"` describes the scope of every report. Use `codexPlugin` for local registration evidence. If the rollout depends on remote availability, verify it separately.
+   Require JSON `agree: true` even if `status` exits 0. The launcher, `serve` and any configured viewer must name R with no pending viewer start. The CLI must report R’s embedded identity. Check that all participating clients follow the same registration pattern in `claudePlugin` and `codexPlugin`.
 
-   Expected: JSON `agree: true`, launcher, `serve` and any configured viewer name R with no pending viewer start, CLI reports R's embedded identity, and Claude/Codex plugins agree under one coherent topology: either `marketplace: "absent"` (or `"excluded"` with `--marketplace none`) with one enabled `agent-bus@rawr-hq` registration per non-excluded client at one shared version, or `marketplace: "release"` naming R with one enabled `agent-bus@agent-bus` registration per non-excluded client at R's id. **Status exit 0 alone is not success, and `status` checks Claude/Codex registration topology only** — it does not verify projected file bytes, the approved `rawr-hq` immutable tag, or Antigravity plugins; compare installed plugin/skill contents or tag selection separately when the native selection, skill or hooks changed ([When the plugin changed](#when-the-plugin-changed)). Missing inspection is unknown, not absence; use `none` only to exclude an intentionally unused client (or `--marketplace none` alongside excluded clients). Repeat health/query/delivery checks, real owned native wake/read and fresh skill discovery, and an existing viewer's pinned real-data check. Installed agreement alone proves none of those. Record results individually, including missing proof. *Checked read-only 2026-11-11* for paired standalone release agreement; `rawr-hq` status agreement is unit-tested in `test/release-status.test.ts` and *Unverified* live until cutover completes.
+   - **Managed** requires one enabled `agent-bus@rawr-hq` registration per client at one shared version. Default status must show `marketplace: "absent"`. Running separately with `--marketplace none` reports `"excluded"` and cannot establish absence.
+   - **Standalone** requires `marketplace: "release"` naming R and one enabled `agent-bus@agent-bus` registration per client at R’s id.
+
+   *Checked read-only 2026-12-29.* On both installations, packaged status with explicit client paths and the default marketplace check confirmed the managed pattern for Claude and Codex. A separate run with `--marketplace none` also returned `agree: true` on both installations. *Checked read-only 2026-11-11* for paired standalone agreement.
+
+   A missing inspection leaves the result unknown. Use `none` only for intentionally unused clients. If both are excluded, also pass `--marketplace none`. Client agreement covers local registrations only. Every report says `codexRemoteCatalogue: "not-checked"`. Verify remote availability and signed-in calls separately when needed. When the native selection, skill or hooks change, [compare the installed bytes with the approved immutable tag](#when-the-plugin-changed). Check Antigravity separately when applicable.
+
+   Repeat the health, query and delivery checks. Verify an owned native wake and read in a real turn, then check fresh skill discovery. For an existing viewer, repeat the [real-data check](viewer.md#verify-the-viewer) pinned to its retained URL. Record each result and any missing proof.
 
    For writers configured with `wakeEvidence`, finish the [paired wake check](deploy-checks.md#check-the-paired-wake-path) on the common build before declaring the pair ready.
 
