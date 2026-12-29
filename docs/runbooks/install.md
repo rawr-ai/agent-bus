@@ -420,7 +420,9 @@ agy plugin list
 ls ~/.gemini/config/plugins/agent-bus/plugin.json ~/.gemini/config/plugins/agent-bus/skills/agent-bus/SKILL.md ~/.gemini/config/plugins/agent-bus/skills/agent-bus/references
 ```
 
-Expected: `agent-bus` listed as installed and enabled, with root `plugin.json`, `SKILL.md` and the six `references/` files present. Antigravity plugins carry no background wake or compact hook ([delivery](../architecture/delivery.md#antigravity-sessions)). *Projected directory installation and `agy plugin list` verified live 2026-11-30; governed Habitat sync of `agent-bus` remains Unverified until the `rawr-hq` channel tag lands.*
+Expected: `agent-bus` listed as installed and enabled, with root `plugin.json`, `SKILL.md` and the six `references/` files present. The Agent Bus plugin for Antigravity ships no background wake or compact hook ([delivery](../architecture/delivery.md#antigravity-sessions)).
+
+*Verified live 2026-11-30:* projected directory installation and `agy plugin list`. *Checked read-only 2026-12-29:* after managed Habitat sync, each of the two Antigravity profiles showed one enabled `agent-bus` skill. All seven skill files matched the published files on both profiles. *Unverified:* pickup by already-running conversations.
 
 ## Add another machine
 
