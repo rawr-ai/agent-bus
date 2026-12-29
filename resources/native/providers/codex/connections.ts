@@ -38,13 +38,18 @@ import {
 import { compareOwner, OWNER_CLEANUP_MS, type OwnerCheck, ownerUnavailable } from "./owner.ts";
 import { readCompatibility } from "./rollout.ts";
 
+// Keep accepting message-only errors. Only a matching code and message can label a refusal.
+const ReplyError = Schema.Struct({
+  message: Schema.String,
+  code: Schema.optionalKey(Schema.Unknown),
+});
 const Reply = Schema.fromJsonString(
   Schema.Struct({
     id: Schema.Number,
     // Requests from the app-server carry their own ids; they are not replies.
     method: Schema.optionalKey(Schema.Unknown),
     result: Schema.optionalKey(Schema.Unknown),
-    error: Schema.optionalKey(Schema.Struct({ message: Schema.String })),
+    error: Schema.optionalKey(ReplyError),
   })
 );
 const decodeReply = Schema.decodeUnknownOption(Reply);
@@ -81,8 +86,25 @@ const whileAdmitted = <A>(
 
 type Resolve = (reply?: {
   readonly result?: unknown;
-  readonly error?: { readonly message: string };
+  readonly error?: typeof ReplyError.Type;
 }) => void;
+
+function queueRefusal(params: unknown, { code, message }: typeof ReplyError.Type) {
+  const thread = field(params, "threadId");
+  if (typeof thread !== "string" || !thread.trim()) return;
+  if (
+    code === -32600 &&
+    message ===
+      `session ${thread} is archived. Run \`codex unarchive ${thread}\` to unarchive it first.`
+  )
+    return "archived";
+  if (
+    code === -32603 &&
+    message ===
+      `failed to read thread: invalid thread-store request: no rollout found for thread id ${thread}`
+  )
+    return "no_rollout";
+}
 
 /** A transport close cannot tell us whether a sent request ran. */
 interface RequestProgress {
@@ -171,10 +193,14 @@ const rpc = (
           progress.answered = true;
         }
         pending.delete(id);
+        if (reply.error === undefined) return resume(Effect.succeed(reply.result));
+        const failure = Effect.fail(new CodexError({ method, message: reply.error.message }));
+        const reason = method === "thread/queue/list" && queueRefusal(params, reply.error);
+        // Run on the waiting fiber, inside listPages, before list can remap a thread/read failure.
         resume(
-          reply.error === undefined
-            ? Effect.succeed(reply.result)
-            : Effect.fail(new CodexError({ method, message: reply.error.message }))
+          reason
+            ? Effect.andThen(Effect.annotateCurrentSpan("codex.queue.refusal", reason), failure)
+            : failure
         );
       });
       try {

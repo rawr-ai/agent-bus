@@ -31,6 +31,7 @@ export function writerTelemetry({ port, host }: WriterTrace = {}): OpenTelemetry
     exportedAttributePaths: [
       ...(placed ? ["host.name"] : []),
       "rpc.method",
+      "codex.queue.refusal",
       "codex.resume.refusal",
       "origin.git",
       "query.stage",
@@ -43,6 +44,7 @@ export function writerTelemetry({ port, host }: WriterTrace = {}): OpenTelemetry
       "mailbox.request_age",
     ],
     exportedAttributeValues: {
+      "codex.queue.refusal": ["archived", "no_rollout"],
       "codex.resume.refusal": ["active_writer"],
       "origin.git": ["deadline", "cooldown", "busy"],
       "query.stage": ["history", "rank", "encodings"],
@@ -109,6 +111,7 @@ export function writerTelemetry({ port, host }: WriterTrace = {}): OpenTelemetry
       "Bus.wakeEntries",
       "Bus.withOwner",
       "Codex.deliverOnce",
+      "Codex.listPages",
       "Codex.resident",
       "Codex.resume",
       "Ledger.ack.inspect",
