@@ -704,20 +704,20 @@ test.skipIf(process.platform !== "darwin")(
   }
 );
 
-test.skipIf(process.platform !== "darwin")(
-  "a conflicting or unknown same-label job refuses before initializing an absent or empty root",
-  async () => {
-    for (const kind of [
-      "launcher",
-      "label",
-      "other-root",
-      "extra-args",
-      "program",
-      "malformed",
-      "directory",
-      "symlink",
-      "broken-link",
-    ]) {
+for (const kind of [
+  "launcher",
+  "label",
+  "other-root",
+  "extra-args",
+  "program",
+  "malformed",
+  "directory",
+  "symlink",
+  "broken-link",
+]) {
+  test.skipIf(process.platform !== "darwin")(
+    `same-label job refuses before initializing an absent or empty root: ${kind}`,
+    async () => {
       const f = await fixture();
       try {
         await writeFile(
@@ -768,8 +768,8 @@ test.skipIf(process.platform !== "darwin")(
         await f.dispose();
       }
     }
-  }
-);
+  );
+}
 
 test.skipIf(process.platform !== "darwin")(
   "an unreadable same-label plist refuses before initializing a missing root",
@@ -1153,39 +1153,112 @@ test("failed launchd activation leaves a coherent binding that the same updater 
   }
 });
 
-test(
-  "held binding requires a valid TCP table before staging, after staging and after the witness copy",
-  async () => {
-    const f = await fixture();
-    try {
-      expect(await f.install()).toMatchObject({ exitCode: 0, stderr: "" });
-      const a = await f.release("1.0.0-aaaaaaaaaaaa");
-      const b = await f.release("1.0.0-bbbbbbbbbbbb", f.bunB);
-      const plist = await readFile(f.plist);
-      const state = await snapshot(f.bus);
-      const bindings = join(f.home, ".local/share/agent-bus/bindings");
-      const checks = join(f.root, "inspections");
-      // Only redirect the absolute inspection commands in this temporary copy.
-      // The release rehearsal uses the unmodified installer and real Darwin sockets.
-      const source = await readFile(installer, "utf8");
-      expect(source.match(/\/bin\/launchctl /g)).toHaveLength(2);
-      expect(source.match(/\/usr\/sbin\/netstat /g)).toHaveLength(1);
-      expect(source.match(/\/usr\/bin\/cmp /g)).toHaveLength(1);
-      const copy = join(f.root, "held.sh");
-      await writeFile(
-        copy,
-        source
-          .replaceAll("/bin/launchctl ", "./held-job ")
-          .replace("/usr/sbin/netstat ", "./tcp ")
-          .replace("/usr/bin/cmp ", "./compare ")
-      );
-      await executable(
-        join(f.root, "compare"),
-        '[ ! -f fail-compare ] || exit 2\nexec /usr/bin/cmp "$@"'
-      );
-      await executable(
-        join(f.root, "held-job"),
-        `case "$1" in
+const header =
+  "Active Internet connections (including servers)\nProto Recv-Q Send-Q  Local Address  Foreign Address  (state)   \n";
+const clear = `${header}tcp46 0 0 *.4789 *.* LISTEN\ntcp4 0 0 127.0.0.1.40000 127.0.0.1.47891 ESTABLISHED\ntcp6 0 0 ::1.47891 ::1.40000 TIME_WAIT\n`;
+
+async function tcpProbe(f: Awaited<ReturnType<typeof fixture>>) {
+  const checks = join(f.root, "inspections");
+  await executable(
+    join(f.root, "tcp"),
+    `[ "$*" = "-anl -p tcp" ] && [ "$LC_ALL" = C ] || exit 93
+echo check >> inspections
+if [ "$(wc -l < inspections)" -eq "$STEP" ]; then
+  printf '%s' "$TABLE"
+  [ -z "$DIAGNOSTIC" ] || echo "$DIAGNOSTIC" >&2
+  exit "$STATUS"
+fi
+printf '%s' "$CLEAR"`
+  );
+  return async (args: string[], step = 0, table = clear, status = 0, diagnostic = "") => {
+    await writeFile(checks, "");
+    const outcome = await command(
+      args,
+      {
+        ...f.env,
+        STEP: String(step),
+        TABLE: table,
+        STATUS: String(status),
+        CLEAR: clear,
+        DIAGNOSTIC: diagnostic,
+      },
+      f.root
+    );
+    if (step) expect(await readFile(checks, "utf8")).toBe("check\n".repeat(step));
+    return outcome;
+  };
+}
+
+test("held_port_state distinguishes clear and busy tables from incomplete or uncertain output", async () => {
+  const f = await fixture();
+  try {
+    const probe = await tcpProbe(f);
+    // Run the installer's whole function, including command substitution and exit handling.
+    const source = await readFile(installer, "utf8");
+    const functions = source.match(/^held_port_state\(\) \{\n[\s\S]*?^\}$/gm);
+    expect(functions).toHaveLength(1);
+    const fn = functions![0]!;
+    expect(fn).toContain("/usr/sbin/netstat ");
+    const script = `${fn.replace("/usr/sbin/netstat ", "./tcp ")}
+bus_port="$AGENT_BUS_PORT"
+held_port_state`;
+    const args = ["/bin/sh", "-eu", "-c", script];
+    expect(await probe(args, 1)).toEqual({ exitCode: 0, stdout: "clear\n", stderr: "" });
+    expect(await probe(args, 1, clear + "tcp46 0 0 *.47891 *.* LISTEN\n")).toEqual({
+      exitCode: 0,
+      stdout: "busy\n",
+      stderr: "",
+    });
+    for (const [reason, table, status] of [
+      ["empty", ""],
+      ["header only", header],
+      ["truncated last line", clear.trimEnd()],
+      ["broken endpoints", header + "tcp4 0 0 broken broken ESTABLISHED\n"],
+      ["invalid host", clear + "tcp6 0 0 bad.12 *.* LISTEN\n"],
+      ["netstat failed", clear, 1],
+      ["unknown state", clear + "tcp4 0 0 *.47891 *.* UNKNOWN\n"],
+      ["invalid port", clear + "tcp6 0 0 ::1.invalid *.* LISTEN\n"],
+    ] as const) {
+      expect(await probe(args, 1, table, status), reason).toEqual({
+        exitCode: 1,
+        stdout: "",
+        stderr: "",
+      });
+    }
+  } finally {
+    await f.dispose();
+  }
+});
+
+async function prepareHeldBinding(f: Awaited<ReturnType<typeof fixture>>) {
+  expect(await f.install()).toMatchObject({ exitCode: 0, stderr: "" });
+  const a = await f.release("1.0.0-aaaaaaaaaaaa");
+  const b = await f.release("1.0.0-bbbbbbbbbbbb", f.bunB);
+  const plist = await readFile(f.plist);
+  const state = await snapshot(f.bus);
+  const bindings = join(f.home, ".local/share/agent-bus/bindings");
+  const probe = await tcpProbe(f);
+  // Only redirect the absolute inspection commands in this temporary copy.
+  // The release rehearsal uses the unmodified installer and real Darwin sockets.
+  const source = await readFile(installer, "utf8");
+  expect(source.match(/\/bin\/launchctl /g)).toHaveLength(2);
+  expect(source.match(/\/usr\/sbin\/netstat /g)).toHaveLength(1);
+  expect(source.match(/\/usr\/bin\/cmp /g)).toHaveLength(1);
+  const copy = join(f.root, "held.sh");
+  await writeFile(
+    copy,
+    source
+      .replaceAll("/bin/launchctl ", "./held-job ")
+      .replace("/usr/sbin/netstat ", "./tcp ")
+      .replace("/usr/bin/cmp ", "./compare ")
+  );
+  await executable(
+    join(f.root, "compare"),
+    '[ ! -f fail-compare ] || exit 2\nexec /usr/bin/cmp "$@"'
+  );
+  await executable(
+    join(f.root, "held-job"),
+    `case "$1" in
   print-disabled)
     if [ -f enable-late ] && [ "$(wc -l < inspections)" -eq 2 ]; then
       echo '"${f.label}" => enabled'
@@ -1195,59 +1268,44 @@ test(
   print) printf 'Bad request.\nCould not find service "%s" in domain for user gui: %s\n' '${f.label}' "$(id -u)" >&2; exit 113 ;;
   *) exit 92 ;;
 esac`
-      );
-      await executable(
-        join(f.root, "tcp"),
-        `[ "$*" = "-anl -p tcp" ] && [ "$LC_ALL" = C ] || exit 93
-echo check >> inspections
-if [ "$(wc -l < inspections)" -eq "$STEP" ]; then
-  printf '%s' "$TABLE"
-  [ -z "$DIAGNOSTIC" ] || echo "$DIAGNOSTIC" >&2
-  exit "$STATUS"
-fi
-printf '%s' "$CLEAR"`
-      );
-      const header =
-        "Active Internet connections (including servers)\nProto Recv-Q Send-Q  Local Address  Foreign Address  (state)   \n";
-      const clear = `${header}tcp46 0 0 *.4789 *.* LISTEN\ntcp4 0 0 127.0.0.1.40000 127.0.0.1.47891 ESTABLISHED\ntcp6 0 0 ::1.47891 ::1.40000 TIME_WAIT\n`;
-      const held = async (
-        target: typeof a,
-        step = 0,
-        table = clear,
-        status = 0,
-        diagnostic = ""
-      ) => {
-        await writeFile(checks, "");
-        const outcome = await command(
-          ["/bin/sh", copy, ...releaseArgs(target), "--bind-only"],
-          {
-            ...f.env,
-            STEP: String(step),
-            TABLE: table,
-            STATUS: String(status),
-            CLEAR: clear,
-            DIAGNOSTIC: diagnostic,
-          },
-          f.root
-        );
-        if (step) expect(await readFile(checks, "utf8")).toBe("check\n".repeat(step));
-        return outcome;
-      };
-      expect(await held(a)).toMatchObject({ exitCode: 0, stderr: "" });
-      // Creating and removing a pending witness can change the directory mtime.
-      const witnesses = async () => (await snapshot(bindings)).slice(1);
-      const before = await witnesses();
-      const directory = await lstat(bindings);
-      const files = await readdir(join(f.home, ".local/bin"));
-      const inode = (await lstat(f.launcher)).ino;
+  );
+  const held = (target: typeof a, step = 0, table = clear, diagnostic = "") =>
+    probe(["/bin/sh", copy, ...releaseArgs(target), "--bind-only"], step, table, 0, diagnostic);
+  expect(await held(a)).toMatchObject({ exitCode: 0, stderr: "" });
+  // Creating and removing a pending witness can change the directory mtime.
+  const witnesses = async () => (await snapshot(bindings)).slice(1);
+  const before = await witnesses();
+  const expectUnchangedState = async () => {
+    expect(await readFile(f.plist)).toEqual(plist);
+    expect(await snapshot(f.bus)).toEqual(state);
+  };
+  const directory = await lstat(bindings);
+  const files = await readdir(join(f.home, ".local/bin"));
+  const inode = (await lstat(f.launcher)).ino;
+  const expectRefusalCleanup = async () => {
+    expect(await witnesses()).toEqual(before);
+    expect((await lstat(bindings)).mode).toBe(directory.mode);
+    expect((await lstat(f.launcher)).ino).toBe(inode);
+    expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(a.dir, a.bun));
+    expect(await readdir(join(f.home, ".local/bin"))).toEqual(files);
+    await expectUnchangedState();
+  };
+  return { a, b, bindings, held, witnesses, before, expectUnchangedState, expectRefusalCleanup };
+}
+
+test(
+  "held binding refuses a failed launcher comparison or an unsafe TCP table at any stage",
+  async () => {
+    const f = await fixture();
+    try {
+      const { a, b, held, expectRefusalCleanup } = await prepareHeldBinding(f);
       const failCompare = join(f.root, "fail-compare");
       await writeFile(failCompare, "");
       expect(await held(a)).toMatchObject({
         exitCode: 1,
         stderr: "Cannot compare the staged launcher during held binding\n",
       });
-      expect((await lstat(f.launcher)).ino).toBe(inode);
-      expect(await witnesses()).toEqual(before);
+      await expectRefusalCleanup();
       unlinkSync(failCompare);
       const busy = "The serve port has a listener";
       const unknown = "Cannot verify the TCP listener table";
@@ -1255,28 +1313,39 @@ printf '%s' "$CLEAR"`
         [1, clear + "tcp4 0 0 127.0.0.1.47891 *.* LISTEN\n", busy],
         [2, clear + "tcp6 0 0 fe80::1%en0.47891 *.* LISTEN\n", busy],
         [3, clear + "tcp46 0 0 *.47891 *.* LISTEN\n", busy],
-        [1, "", unknown],
-        [1, header, unknown],
-        [1, clear.trimEnd(), unknown],
-        [1, header + "tcp4 0 0 broken broken ESTABLISHED\n", unknown],
-        [1, clear + "tcp6 0 0 bad.12 *.* LISTEN\n", unknown],
-        [1, clear, unknown, 1],
-        [2, clear + "tcp4 0 0 *.47891 *.* UNKNOWN\n", unknown],
-        [3, clear + "tcp6 0 0 ::1.invalid *.* LISTEN\n", unknown],
-        [3, clear, unknown, 0, "Some tcp sockets may have been created."],
+        [3, clear, unknown, "Some tcp sockets may have been created."],
       ] as const;
-      for (const [step, table, reason, status, diagnostic] of cases) {
+      for (const [step, table, reason, diagnostic] of cases) {
         const stage = ["preflight", "staging", "replacement"][step - 1];
-        expect(await held(b, step, table, status, diagnostic)).toMatchObject({
+        expect(await held(b, step, table, diagnostic)).toMatchObject({
           exitCode: 1,
           stderr: `${reason} during held binding (${stage})\n`,
         });
-        expect(await witnesses()).toEqual(before);
-        expect((await lstat(bindings)).mode).toBe(directory.mode);
-        expect((await lstat(f.launcher)).ino).toBe(inode);
-        expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(a.dir, a.bun));
-        expect(await readdir(join(f.home, ".local/bin"))).toEqual(files);
+        await expectRefusalCleanup();
       }
+    } finally {
+      await f.dispose();
+    }
+  },
+  RELEASE_TEST_TIMEOUT_MS
+);
+
+test(
+  "held binding recovers from late refusals, replaces the launcher once and restores it",
+  async () => {
+    const f = await fixture();
+    try {
+      const {
+        a,
+        b,
+        bindings,
+        held,
+        witnesses,
+        before,
+        expectUnchangedState,
+        expectRefusalCleanup,
+      } = await prepareHeldBinding(f);
+      const checks = join(f.root, "inspections");
       const enable = join(f.root, "enable-late");
       await writeFile(enable, "");
       expect(await held(b)).toMatchObject({
@@ -1284,8 +1353,7 @@ printf '%s' "$CLEAR"`
         stderr: "The exact serve job is not positively disabled\n",
       });
       expect(await readFile(checks, "utf8")).toBe("check\ncheck\n");
-      expect(await witnesses()).toEqual(before);
-      expect((await lstat(f.launcher)).ino).toBe(inode);
+      await expectRefusalCleanup();
       unlinkSync(enable);
       // Refuse admission only once this target has a pending launcher witness.
       const blocked = await f.release("1.0.0-cccccccccccc");
@@ -1308,8 +1376,7 @@ if (process.argv[2] === "verify-serve-binding") {
       expect(await readFile(checks, "utf8")).toBe("check\ncheck\n");
       expect(denied.exitCode).toBe(1);
       expect(denied.stderr).toContain("could not verify this installation's serving binding");
-      expect(await witnesses()).toEqual(before);
-      expect((await lstat(f.launcher)).ino).toBe(inode);
+      await expectRefusalCleanup();
       expect(await held(b)).toMatchObject({ exitCode: 0, stderr: "" });
       expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(b.dir, b.bun));
       const bound = await witnesses();
@@ -1321,8 +1388,7 @@ if (process.argv[2] === "verify-serve-binding") {
       expect(await held(a)).toMatchObject({ exitCode: 0, stderr: "" });
       expect(await witnesses()).toHaveLength(bound.length + 1);
       expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(a.dir, a.bun));
-      expect(await readFile(f.plist)).toEqual(plist);
-      expect(await snapshot(f.bus)).toEqual(state);
+      await expectUnchangedState();
     } finally {
       await f.dispose();
     }
