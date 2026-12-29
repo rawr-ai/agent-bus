@@ -5,7 +5,7 @@ import { Runtime } from "@agent-bus/protocol/identity";
 import { BUILD } from "@agent-bus/protocol/version";
 import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { Console, Effect, Layer, Logger, Option } from "effect";
-import { Command, Flag } from "effect/cli";
+import { CliOutput, Command, Flag } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
 import type { Commands, OperatorCommands } from "../cli";
 
@@ -40,6 +40,23 @@ const optionalRuntime = runtimeFlag.pipe(
 
 const codexPath = Command.make("codex-path", {}, () => Console.log(defaultCodex())).pipe(
   Command.withDescription("Print the default Codex helper path for this Bus installation")
+);
+
+const checkDesktopRoutes = Command.make(
+  "check-desktop-routes",
+  {
+    routes: Flag.String("routes").pipe(
+      Flag.withDescription("Absolute path to the complete proposed Desktop route file")
+    ),
+  },
+  ({ routes }) =>
+    Effect.gen(function* () {
+      const { checkDesktopFiles } = yield* Effect.promise(() => import("./installation"));
+      yield* checkDesktopFiles(routes);
+      yield* Console.log("Desktop route files are consistent. Live admission was not checked.");
+    })
+).pipe(
+  Command.withDescription("Check Desktop routes against local enrollment without activating them")
 );
 
 const serve = Command.make(
@@ -368,6 +385,7 @@ const cli = Command.make("agent-bus").pipe(
   Command.withSubcommands([
     serve,
     codexPath,
+    checkDesktopRoutes,
     rex,
     verifyServeBinding,
     bindExistingLedger,
@@ -382,6 +400,13 @@ const cli = Command.make("agent-bus").pipe(
 );
 
 Command.run(cli, { version: BUILD }).pipe(
+  // Keep failed checks off stdout and avoid echoing private arguments on parse errors.
+  Effect.provideService(CliOutput.Presenter, {
+    present: (event) =>
+      event._tag === "InvalidInvocation" && event.commandPath.at(-1) === checkDesktopRoutes.name
+        ? Console.error("Usage: agent-bus check-desktop-routes --routes <absolute path>")
+        : CliOutput.defaultPresenter.present(event),
+  }),
   // A refused or failed bus call, a missing store or an incomplete installation is an
   // answer, not a crash:
   // its message alone, and status 1.

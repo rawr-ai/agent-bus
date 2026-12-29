@@ -7,8 +7,13 @@ import {
   SWITCH_PROOF_BYTES,
   type SwitchStore,
 } from "@agent-bus/native/contract";
-import { SwitchRequest as request } from "@agent-bus/protocol/switch";
-import { WakeBinding } from "@agent-bus/protocol/wake";
+import {
+  DesktopId,
+  decodeDesktopRoutes,
+  decodeHomeEnrollment,
+  EnrolledHome,
+  SwitchRequest as request,
+} from "@agent-bus/protocol/switch";
 import { Effect, Schema, Semaphore } from "effect";
 import type { CodexHome, CodexInventory } from "./codex";
 import { inputDigest, matchesAdd, submission, validToken } from "./inventory";
@@ -16,20 +21,11 @@ import { homeId, RecoveryRefused } from "./recovery";
 
 import { clear, counters, marker, nonce, recoveryCase, scopeKey, settle } from "./settlement";
 
-const selector = Schema.String.check(Schema.isPattern(/^(?!(?:local|all)$)[a-z][a-z0-9_-]{0,31}$/));
-const enrolled = Schema.Struct({
-  instanceId: selector,
-  home: Schema.NonEmptyString,
+const key = {
+  instanceId: EnrolledHome.fields.instanceId,
   oldGenerationId: homeId,
-  aliases: Schema.Array(selector),
-});
-const enrollment = Schema.Struct({
-  version: Schema.Literal(1),
-  installation: Schema.String,
-  homes: Schema.NonEmptyArray(enrolled),
-  helperSha256: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
-});
-const key = { instanceId: selector, oldGenerationId: homeId, attemptId: homeId };
+  attemptId: homeId,
+};
 const release = { receipt: homeId, replacementGenerationId: homeId };
 const verification = Schema.Struct({
   ...key,
@@ -81,7 +77,7 @@ const strict = { onExcessProperty: "error" } as const;
 const legacy = Schema.Struct({ ...data.fields, active: Schema.Boolean, unanswered: counters });
 type State = typeof data.Type & typeof marker.Type;
 type Row = State["submissions"][number];
-type Home = typeof enrolled.Type;
+type Home = typeof EnrolledHome.Type;
 type Mode = "switch" | "desktop";
 const invalid = (): never => {
   throw new RecoveryRefused();
@@ -581,13 +577,14 @@ function journalEntries(store: SwitchStore) {
 }
 
 function residentHomes(store: SwitchStore, mode: Mode, saved = journalEntries(store)) {
-  const seed = Schema.decodeUnknownSync(enrollment, strict)(store.enrollment);
-  if (seed.installation !== store.installation) invalid();
+  const seed = decodeHomeEnrollment({
+    installation: store.installation,
+    enrollment: store.enrollment,
+    currentHome: (home) => store.current(home),
+  });
+  if (typeof seed === "string") return invalid();
   const homes = new Map<string, ReturnType<typeof resident>>();
-  const paths = new Set<string>();
-  for (const home of seed.homes) {
-    if (paths.has(home.home) || !store.current(home.home)) invalid();
-    paths.add(home.home);
+  for (const home of seed) {
     const bytes = saved.get(home.instanceId);
     const key = scopeKey(home.instanceId);
     const scope = saved.get(key);
@@ -601,10 +598,7 @@ function residentHomes(store: SwitchStore, mode: Mode, saved = journalEntries(st
     );
     saved.delete(home.instanceId);
     saved.delete(key);
-    for (const name of [home.instanceId, ...home.aliases]) {
-      if (homes.has(name)) invalid();
-      homes.set(name, slot);
-    }
+    for (const name of [home.instanceId, ...home.aliases]) homes.set(name, slot);
   }
   if (saved.size) return invalid();
   return homes;
@@ -657,27 +651,12 @@ export function residentSwitch(store: SwitchStore) {
   return { control, handle };
 }
 
-const canonicalId = Schema.String.check(
-  Schema.isPattern(/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/)
-);
 const reservations = Schema.fromJsonString(
   Schema.Struct({
     addresses: Schema.Array(Schema.NonEmptyString),
-    sessions: Schema.Array(canonicalId),
+    sessions: Schema.Array(DesktopId),
   })
 );
-const routes = Schema.Struct({
-  version: Schema.Literal(1),
-  assignments: Schema.Array(
-    Schema.Struct({
-      instanceId: selector,
-      generationId: homeId,
-      joinId: canonicalId,
-      binding: WakeBinding,
-    })
-  ),
-  held: Schema.Array(Schema.Struct({ address: Schema.NonEmptyString, session: canonicalId })),
-});
 
 /** Fixed desktops share the enrolled journal, never the switch handler or a borrower.
  * Keep grant identity stable across checks, including the one at the native write. */
@@ -693,40 +672,14 @@ export function desktopInventory(
     const previous = saved.get("@desktops");
     saved.delete("@desktops");
     const slots = residentHomes(store, "desktop", saved);
-    const snapshot = Schema.decodeUnknownSync(routes, strict)(desktops.routes);
-    const homes = new Map<string, CodexHome | "held">();
-    const addresses = new Set<string>();
-    const reserve = ({ address, session }: { address: string; session: string }) => {
-      if (
-        !Schema.is(canonicalId)(session) ||
-        homes.has(session) ||
-        address.trim() !== address ||
-        address.startsWith("#") ||
-        address === "*" ||
-        addresses.has(address)
-      )
-        return invalid();
-      addresses.add(address);
-      homes.set(session, "held");
-    };
-    for (const pair of snapshot.held) reserve(pair);
-    const joins = new Set<string>();
-    const checked = snapshot.assignments.map(({ instanceId, generationId, joinId, binding }) => {
+    const checked = decodeDesktopRoutes(desktops.routes, installation, (instanceId) => {
       const slot = slots.get(instanceId);
-      if (
-        !slot ||
-        slot.home.instanceId !== instanceId ||
-        slot.generation() !== generationId ||
-        binding.runtime !== "codex" ||
-        binding.installation !== installation ||
-        !validToken(binding.run) ||
-        joins.has(joinId)
-      )
-        return invalid();
-      joins.add(joinId);
-      reserve(binding);
-      return { slot, instanceId, binding, joinId };
+      return slot?.home.instanceId === instanceId ? slot.generation() : undefined;
     });
+    if (typeof checked === "string") return invalid();
+    const { addresses, sessions } = checked;
+    const homes = new Map<string, CodexHome | "held">();
+    for (const session of sessions) homes.set(session, "held");
     // Withdrawal ends the grant. It must never turn a Desktop into a daemon
     // target, even if it never got mail. Remember only these two exclusions,
     // not the old grants. The current file alone can authorize a new route.
@@ -743,9 +696,10 @@ export function desktopInventory(
 
     // Do not attach any queue until the entire snapshot is known to be unambiguous.
     const used = new Map<string, CodexHome>();
-    const assignments = checked.map(({ slot, instanceId, binding, joinId }) => {
+    const assignments = checked.assignments.map(({ instanceId, binding, joinId }) => {
       let home = used.get(instanceId);
       if (!home) {
+        const slot = slots.get(instanceId) ?? invalid();
         home = {
           kind: "desktop",
           native: desktops.connect(instanceId, slot.home.home, slot.activity()),

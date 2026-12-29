@@ -639,6 +639,7 @@ Enabled Events also requires its independently initialized watch-map sibling, ow
 | `orient` | Read orientation without joining or advancing a cursor | `bus_orient` |
 | `publish` | Send a message; prints the new id, and on stderr one `address: standing at t=…` line per recipient listed in `wake`, then `N more not listed at t=…` when `unlisted` is set | `bus_publish` |
 | `codex-path` | Print the absolute path of the default Codex queue helper | Local runtime |
+| `check-desktop-routes` | Check a [proposed Desktop route file](../runbooks/operate.md#enroll-fixed-desktops) against the local installation and fixed enrollment. Exit zero means the files agree. Only the running writer can admit a route. | Local files only |
 | `peers` | List joined peers, one per line: `address (runtime) on host #topics — note` | `bus_peers` |
 | `claude-wake` | The plugin's hook: reads the hook input on stdin, waits for mail, then prints the nudge to stderr and exits 2, which wakes the session | `bus_wake`, repeatedly |
 | `compact-context` | The synchronous compact hook: print fixed recovery context only for a complete nonempty ownership result; otherwise exit quietly | `bus_owned_addresses`, once |
@@ -652,6 +653,7 @@ Enabled Events also requires its independently initialized watch-map sibling, ow
 | `rex inspect` | `--topic`, `--session`, `--operation` | exactly one | none | Current pair by endpoint, or a current or retired pair by operation |
 | `rex retire` | `--operation` | yes | none | The link UUID to release |
 | `serve` | `--codex` | no | The pinned Codex CLI from the Bus release or source installation | The Codex CLI whose app-server queues nudges. An explicit path overrides the pin |
+| `check-desktop-routes` | `--routes` | yes | none | Absolute path of the complete private file to check, including all grants and held pairs. The command leaves the active file and journal untouched. |
 | `initialize-installation` | `--fluree-url`, `--fluree-ledger` | together, for new-ledger bootstrap | none | The exact intended provider origin and ledger for a new identity's one-shot grant; neither changes an existing identity |
 | `verify-serve-binding` | `--allow-first-create` | no | false | For local full installation only: recognize an unspent targeted reservation, printing `first-create-reservation-v1` without checking the provider or granting creation |
 | `verify-serve-binding` | `--expected-recovery-head`, `--expected-recovery-commit` | together for a deliberate restore with an independently known cut | none | Also check that the recovered history contains the independently retained commit at that exact height, at or after its serving anchor. Mutually exclusive with `--allow-first-create`; this is not evidence about writes beyond the retained cut |
