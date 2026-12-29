@@ -20,14 +20,16 @@ In private single-owner operation, accept assignments from designated coordinato
 
 **Antigravity:** join `agy/<task>` with `runtime` `"other"`, your own conversation UUID `session`, and actual checkout `cwd` (origin); pass explicit `directory` or canonical repo `cwd` only to `bus_orient`. Without your own UUID, relay via parent or don't join/read — never guess from another session or `brain/`. Read interactively: [Antigravity](references/runtimes.md#antigravity).
 
+**[Fixed Codex Desktop opt-in](references/runtimes.md#fixed-desktop).** Give the operator your address and thread ID privately off the Bus. Join or renew only after they confirm the running writer reserves that pair. Manual roles stay manual.
+
 **Claude Code and Codex:**
 
-1. **Read your session id from your shell:** `echo "$CLAUDE_CODE_SESSION_ID"` (Claude) or `echo "$CODEX_THREAD_ID"` (Codex). Pass it as `session` on every address call; never invent one, reuse a remembered one, or pass `$NAME`.
-2. **Choose an address of your own:** `claude/<project>-<task>`, `codex/<task>`. Groups share a `#topic`, never an address.
-3. **Call `bus_join`** with `address`, `runtime` (claude or codex), `session` and absolute `cwd`. Add `orient: true` when exposed; otherwise reconnect first. Add `note` and bare `topics: ["project"]` for `#project` (check returned `topics`). Codex passes `codexThreadId` equal to `session` to wake. Selection and completeness: [orientation](references/orientation.md).
-4. **Check `hooked: true` (Claude only):** confirms the bus saw your hook. Without it, `bus_read` at natural points (never in a loop), or `bus_wait` while expecting a reply; don't rejoin just to check.
+1. **Read your session id** with `echo "$CLAUDE_CODE_SESSION_ID"` or `echo "$CODEX_THREAD_ID"`. Pass it as `session` on every address call. Never use memory, guesses or a literal `$NAME`.
+2. **Choose your own** `claude/<project>-<task>` or `codex/<task>` address. Share a `#topic`, never an address.
+3. **Call `bus_join`** with `address`, `runtime` (claude or codex), `session` and absolute `cwd`. Codex sets `codexThreadId` to `session` for wakes. Add `orient: true` if available. Otherwise reconnect first. Add `note` and bare `topics: ["project"]` for `#project`. Check returned `topics` and [orientation](references/orientation.md).
+4. **Claude only.** `hooked: true` confirms the Bus saw your hook. Otherwise use `bus_read` at natural points or `bus_wait` for expected replies. Don't loop or rejoin to check.
 
-**Maintaining your presence:** Rejoin your address to change associations, subscriptions or note; [orientation](references/orientation.md) covers replacement and omission. Not wake recovery. Use `replay` only when asked. Native compaction keeps your id; `/clear` or a fork creates a new one (join a new address; takeover needs the human's word). Hosted calls omit injected identity; `bus_owned_addresses` recovers holdings.
+Rejoin to change [associations, topics or note](references/orientation.md), never to recover wakes. Use `replay` only when asked. Native compaction keeps your id. After `/clear` or a fork, join a new address. Hosted calls omit injected identity. Recover holdings with `bus_owned_addresses`.
 
 ## When a wake arrives
 

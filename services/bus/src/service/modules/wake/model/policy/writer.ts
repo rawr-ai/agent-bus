@@ -1,4 +1,5 @@
 import type { Ledger } from "@agent-bus/store/contract";
+import { Effect } from "effect";
 import type { makeMailboxAccess, Ownership, WakeAccess } from "../../../../model/policy";
 import { type CodexDestinations, deliverOnce, type Holds } from "./codex";
 import { makeDelivery } from "./delivery";
@@ -18,8 +19,17 @@ export function makeWriterWake(
   const sessionWake = makeSessionWake(ownership, writer.changes, deliverClaude);
   const holds: Holds = new Map();
   const local = { localPeers: ownership.localPeers, deliverWake };
+  let inventoryObserved = false;
   return {
     ...wakeOperations(sessionWake, makeWakeObserver(wake)),
-    reconcile: () => deliverOnce(local, destinations, holds, writer.recentRecipients),
+    reconcile: Effect.fnUntraced(function* () {
+      if (typeof destinations !== "function" && !inventoryObserved) {
+        inventoryObserved = true;
+        yield* destinations.inventory() === undefined
+          ? Effect.logWarning("Codex Desktop inventory unavailable at first reconcile")
+          : Effect.logInfo("Codex Desktop inventory loaded at first reconcile");
+      }
+      return yield* deliverOnce(local, destinations, holds, writer.recentRecipients);
+    }),
   };
 }

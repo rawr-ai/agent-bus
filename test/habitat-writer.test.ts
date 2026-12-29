@@ -8,6 +8,7 @@ import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 import { Message, MessageJson } from "@agent-bus/protocol/messages";
 import { BUILD } from "@agent-bus/protocol/version";
@@ -67,14 +68,28 @@ const cli = [
 async function start(
   env: Record<string, string> & { HOME: string },
   owned: ReturnType<typeof ownership>,
-  codex = "/usr/bin/false"
+  codex = "/usr/bin/false",
+  inventory?: string[]
 ) {
   const server = owned.supervisor(
     spawnSupervised([...cli, "serve", "--codex", codex], {
       cwd: env.HOME,
       env,
-      stdout: "ignore",
-      stderr: "ignore",
+      stdout: inventory ? "pipe" : "ignore",
+      stderr: inventory ? "pipe" : "ignore",
+    })
+  );
+  // Start draining both pipes before polling. Keep only this launch's inventory messages.
+  const drained = Promise.all(
+    [server.stdout, server.stderr].map(async (stream) => {
+      if (!stream || !inventory) return;
+      for await (const line of createInterface({ input: Readable.from(stream) })) {
+        const match =
+          /\b(INFO|WARN)\b.*?(Codex (?:Desktop inventory|enrollment unavailable).*)$/.exec(
+            Bun.stripANSI(line)
+          );
+        if (match) inventory.push(match[1] + " " + match[2]);
+      }
     })
   );
   // Let serve bind port zero, and contact only its own loopback listener.
@@ -87,6 +102,7 @@ async function start(
       if (!writer) continue;
       owned.process(writer);
     }
+    if (inventory?.length === 0) continue;
     const listener = Bun.spawnSync(
       ["lsof", "-nP", "-a", "-p", String(writer.pid), "-iTCP", "-sTCP:LISTEN", "-Fn"],
       { timeout: 2000 }
@@ -108,8 +124,9 @@ async function start(
       if (result.isError || !result.structuredContent) throw new Error(`${name} failed`);
       return result.structuredContent;
     };
-    return { server, writer, call, ok, port, listTools: client.listTools };
+    return { server, writer, call, ok, port, drained, listTools: client.listTools };
   }
+  if (inventory?.length === 0) throw new Error("No Desktop inventory outcome from this writer.");
   throw new Error("The supervised writer did not start listening.");
 }
 
@@ -1048,36 +1065,34 @@ test("the resident writer posts only to the enrolled Desktop with a positive hol
     const left = { address: "fixture/left", session: randomUUID() };
     const right = { address: "fixture/right", session: randomUUID() };
     const sender = { address: "fixture/sender", session: "sender" };
-    const open = () => start(env, owned, bin);
-    const stop = async ({ server }: Awaited<ReturnType<typeof open>>) => {
+    const open = async (expected = "INFO Codex Desktop inventory loaded at first reconcile") => {
+      const inventory: string[] = [];
+      const writer = await start(env, owned, bin, inventory);
+      expect(inventory).toEqual([expected]);
+      return { ...writer, inventory, expected };
+    };
+    const stop = async ({
+      server,
+      drained,
+      inventory,
+      expected,
+    }: Awaited<ReturnType<typeof open>>) => {
       server.kill("SIGTERM");
       expect([0, 130]).toContain(await server.exited);
+      await drained;
+      expect(inventory).toEqual([expected]);
     };
-    // Learn the exact two holdings before granting either one. Missing
-    // enrollment must leave the manual protocol available.
-    const manual = await open();
+    // Missing enrollment fails before the service has an inventory to check.
+    const manual = await open("WARN Codex enrollment unavailable. Native admission disabled.");
     await manual.ok("bus_join", { ...sender, runtime: "other", cwd: home });
-    const enroll = async (instanceId: string, dir: string, peer: typeof left) => {
-      await manual.ok("bus_join", {
-        ...peer,
-        runtime: "codex",
-        codexThreadId: peer.session,
-        cwd: home,
-      });
-      const { binding } = await manual.ok("bus_observe_wake", peer);
-      const { run } = Schema.decodeUnknownSync(Schema.Struct({ run: Schema.NonEmptyString }))(
-        binding
-      );
+    await stop(manual);
+    const slot = async (instanceId: string, dir: string) => {
       const path = join(home, dir);
       await mkdir(path, { recursive: true, mode: 0o700 });
-      return {
-        slot: { instanceId, home: path, oldGenerationId: "one", aliases: [] },
-        grant: { instanceId, generationId: "one", joinId: run, binding },
-      };
+      return { instanceId, home: path, oldGenerationId: "one", aliases: [] };
     };
-    const a = await enroll("main", ".codex", left);
-    const b = await enroll("studio", ".studio", right);
-    await stop(manual);
+    const a = await slot("main", ".codex");
+    const b = await slot("studio", ".studio");
     await mkdir(root, { mode: 0o700 });
     await mkdir(join(home, ".local/bin"), { recursive: true });
     await writeFile(trace, "");
@@ -1122,12 +1137,43 @@ if [ "$2" = studio ] && [ ! -f "$HOME/allow" ]; then echo extra; fi
       writeFile(join(root, name), JSON.stringify({ version: 1, ...fields }), { mode: 0o600 });
     await grant("enrollment.json", {
       installation,
-      homes: [a.slot, b.slot],
+      homes: [a, b],
       helperSha256: createHash("sha256")
         .update(await readFile(bin))
         .digest("hex"),
     });
-    await grant("routes.json", { assignments: [a.grant, b.grant], held: [] });
+    // Require a positive in a quiet writer before either original joins.
+    await grant("routes.json", { assignments: [], held: [left, right] });
+    const held = await open();
+    const enroll = async (instanceId: string, peer: typeof left) => {
+      await held.ok("bus_join", {
+        ...peer,
+        runtime: "codex",
+        codexThreadId: peer.session,
+        cwd: home,
+      });
+      const { binding } = await held.ok("bus_observe_wake", peer);
+      const { run } = Schema.decodeUnknownSync(Schema.Struct({ run: Schema.NonEmptyString }))(
+        binding
+      );
+      return { instanceId, generationId: "one", joinId: run, binding };
+    };
+    const leftGrant = await enroll(a.instanceId, left);
+    const rightGrant = await enroll(b.instanceId, right);
+    await stop(held);
+    expect(await log()).toBe("");
+
+    // One wrong generation rejects the complete view while manual mail still works.
+    await grant("routes.json", {
+      assignments: [leftGrant, { ...rightGrant, generationId: "wrong" }],
+      held: [],
+    });
+    const refused = await open("WARN Codex Desktop inventory unavailable at first reconcile");
+    expect(await refused.ok("bus_read", { ...left, peek: true })).toMatchObject({ messages: [] });
+    await stop(refused);
+    expect(await log()).toBe("");
+
+    await grant("routes.json", { assignments: [leftGrant, rightGrant], held: [] });
     const first = await open();
     const operation = Bun.randomUUIDv7();
     await first.ok("bus_publish", {
@@ -1146,9 +1192,9 @@ if [ "$2" = studio ] && [ ! -f "$HOME/allow" ]; then echo extra; fi
       }
       throw new Error("Missing Desktop request in " + (await log()));
     };
-    const addLeft = "thread/queue/add " + a.slot.home + " " + left.session;
-    const addRight = "thread/queue/add " + b.slot.home + " " + right.session;
-    const checkRight = "desktop-holder studio " + right.session + " " + b.slot.home;
+    const addLeft = "thread/queue/add " + a.home + " " + left.session;
+    const addRight = "thread/queue/add " + b.home + " " + right.session;
+    const checkRight = "desktop-holder studio " + right.session + " " + b.home;
     await wait(addLeft, checkRight);
     expect(await first.ok("bus_read", { ...right, peek: true })).toMatchObject({
       messages: [{ id: operation }],
@@ -1175,7 +1221,7 @@ if [ "$2" = studio ] && [ ! -f "$HOME/allow" ]; then echo extra; fi
       .split("\n")
       .filter((l) => !l.startsWith("thread/queue/list ") && !l.startsWith("history "));
     expect(lines.filter((l) => !l.startsWith("desktop-holder "))).toEqual([addLeft, addRight]);
-    expect(lines).toContain("desktop-holder main " + left.session + " " + a.slot.home);
+    expect(lines).toContain("desktop-holder main " + left.session + " " + a.home);
     expect(lines.filter((l) => l === checkRight)).toHaveLength(2);
     expect(lines.at(-1)).toBe(addRight);
   } finally {
