@@ -110,7 +110,7 @@ How to read a log:
 | `INFO Codex wake attempt for <address>: queue add returned; not borrowing` | Codex answered the add; the bus skipped the borrow. See `Not borrowing` for the recorded reason | See the next lines | Tested with fixtures |
 | `INFO Codex wake reconcile for <address>: …` | A check for the same unread mail: 5 minutes after the first attempt, then 15 and 60 after each next one, then hourly | If repeated, [inspect the owning turn](recover.md#a-codex-thread-isnt-woken) | Tested with fixtures |
 | `WARN Not borrowing <address>'s Codex thread: <reason>.` | The thread isn't eligible to borrow ([delivery rule 9](../architecture/delivery.md#rules)). Logged once per run of joins, and again when the reason changes | Only if you want it woken unloaded: [reasons](recover.md#why-a-thread-isnt-borrowed) | Tested with fixtures |
-| `WARN Codex wake deferred for <address>: …` | The [configured listener check](../architecture/delivery.md#checking-the-codex-listener) withheld a new add or borrow. An earlier item can still run. The same reason can be silent on later attempts | [Check the selection and pending work](recover.md#when-the-listener-check-defers-a-wake) | Tested with fixtures |
+| `WARN Codex wake deferred for <address>: …` | An [ordinary home pause or uncertain status](recover.md#when-the-default-home-is-paused) withheld a new action, or the configured listener check withheld an add or borrow. An earlier item can still run. The same reason can be silent on later attempts | [Check the selection and pending work](recover.md#when-the-listener-check-defers-a-wake) | Tested with fixtures |
 | `WARN Codex wake step failed for <address>: … Next attempt in <delay>.` | A Codex step failed. If preceded by a queue observation, that observation still stands. The delay starts at 30 s and doubles to 5 minutes | Yes, if it repeats: [failures](recover.md#why-a-wake-fails) | Tested with fixtures |
 | `WARN Not waking <address>: its Codex thread takes no direct input (…). No more nudges for this join.` | Codex refused direct input for the thread; the bus stops nudging this join, but the owner can still read | Yes: [launch agents](launch-agents.md#delegates-subagents-and-one-shot-runs) | Checked in code |
 | `WARN <address> still has unread mail observed at least 80 minutes ago at the same read position.` | The same message was eligible and unread at both checks, even if newer mail arrived. This doesn't show whether a nudge ran. A separate `Not borrowing` line gives the reason when a thread can't be borrowed | Yes: [inspect the queue and owning turn](recover.md#a-codex-thread-isnt-woken) | Tested with simulated time; unverified on installed service |
@@ -347,6 +347,14 @@ Use one writer for separate, stable Codex homes on this installation. Each parti
    ```
 
    Require a clean exit and exactly `{"v":1,"holder":"desktop"}` followed by a newline, with no diagnostics. A refusal leaves the original on manual access. Do not start an extra listener.
+
+   If enrolling the canonical `~/.codex`, also verify its instance ID against the operator’s home assignment and check the manager as the writer account.
+
+   ```sh
+   "$HOME/.local/bin/codex-instance-manager" status "$instance"
+   ```
+
+   Expect one JSON line with the same `instance`, a positive integer or null `pid`, and boolean `paused` and `quit` fields. Require a clean exit and no diagnostics. A true `paused` defers new [ordinary actions](../architecture/delivery.md#pausing-ordinary-dispatch) in that home. A true `quit` alone does not. *Checked read-only 2026-12-29* for running and normally quit instances.
 
 2. For a new enrollment, create a private directory once. If one already exists, inspect the current enrollment and skip creation. Never replace an existing seed or journal.
 

@@ -683,8 +683,7 @@ const routes = Schema.Struct({
  * Keep grant identity stable across checks, including the one at the native write. */
 export function desktopInventory(
   desktops: DesktopWakes | "disabled",
-  installation: string,
-  ordinary: CodexConnections
+  installation: string
 ): () => CodexInventory | undefined {
   if (desktops === "disabled") return () => undefined;
   try {
@@ -756,6 +755,8 @@ export function desktopInventory(
       homes.set(binding.session, home);
       return { home, binding, joinId };
     });
+    const primary = [...slots.values()].find((slot) => slot.home.home === store.defaultHome);
+    const ordinary = desktops.ordinary(primary?.home.instanceId);
     const view: CodexInventory = {
       homes,
       assignments,

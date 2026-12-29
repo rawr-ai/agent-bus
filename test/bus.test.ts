@@ -4633,6 +4633,215 @@ ${script}
     8_000
   );
 
+  const clear = { instance: "example", pid: null, paused: false, quit: true };
+  const paused = { ...clear, paused: true };
+  const statusFixture = () => {
+    const dir = tempDir();
+    const executable = join(dir, "codex-instance-manager");
+    const log = join(dir, "calls");
+    writeFileSync(log, "");
+    const answer = (row: Partial<typeof clear>, pauseAfter?: string) =>
+      writeFileSync(
+        executable,
+        `#!${process.execPath}
+import { appendFileSync, existsSync } from "node:fs";
+appendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(" ") + "\\n");
+const posted = ${JSON.stringify(pauseAfter)};
+console.log(JSON.stringify(posted && existsSync(posted) ? ${JSON.stringify(paused)} : ${JSON.stringify(row)}));
+`,
+        { mode: 0o700 }
+      );
+    return {
+      status: { instance: "example", executable },
+      answer,
+      calls: () => readFileSync(log, "utf8").split("\n").filter(Boolean),
+    };
+  };
+
+  test("ordinary connections reject a default home redirected to a sibling after selection", async () => {
+    const codex = fakeCodex("answers");
+    const root = dirname(codex.bin);
+    const alias = join(root, ".codex");
+    symlinkSync(tempDir(), alias);
+    const captured = realpathSync.native(alias);
+    rmSync(alias);
+    symlinkSync(home, alias);
+    const control = join(home, "app-server-control");
+    mkdirSync(control);
+    const server = standIn(ok, join(control, "app-server-control.sock"));
+    onTestFinished(() => server.stop());
+
+    // The child's HOME and socket are private. No inherited CODEX_HOME can
+    // accidentally trigger the unrelated environment mismatch refusal.
+    const probe = async (expected: string, mode = "ordinary-home") => {
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          "--no-env-file",
+          join(import.meta.dir, "codex-home-writer.ts"),
+          root,
+          mode,
+          expected,
+        ],
+        {
+          env: { HOME: root, PATH: "/usr/bin:/bin" },
+          stdout: "pipe",
+          stderr: "inherit",
+          timeout: 4000,
+        }
+      );
+      const output = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      return JSON.parse(output);
+    };
+    expect(await probe(captured)).toEqual(["connect", "connect"]);
+    expect(await probe(captured, "ordinary-with-status")).toEqual(["connect", "connect"]);
+    expect(existsSync(join(root, "pid"))).toBe(false);
+    expect(server.requests).toEqual([]);
+    // A fresh selection of the actual target reaches these same two peers.
+    expect(await probe(home)).toEqual(["open", "loaded"]);
+  });
+
+  test("ordinary pause defers the add and can intervene again between acceptance and resume", async () => {
+    const { status, answer, calls } = statusFixture();
+    const codex = fakeCodex("receipt-ok");
+    const posted = join(dirname(codex.bin), "posted");
+    const server = standIn(ok);
+    onTestFinished(() => server.stop());
+    const writes = (method: string) => codex.requests().filter((r) => r.method === method);
+    const resumes = () => server.requests.filter((r) => r.method === "thread/resume");
+    writeFileSync(
+      codex.rollout,
+      [{ type: "session_meta", payload: { id: thread } }, snapshot(thread, "never")]
+        .map((line) => JSON.stringify(line))
+        .join("\n") + "\n"
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const bus = yield* BusFixture;
+        const address = "codex/a";
+        const cwd = process.cwd();
+        yield* bus.join({ address, session: thread, cwd, runtime: "codex", codexThreadId: thread });
+        yield* bus.join({ address: "claude/b", session: "sender", cwd, runtime: "claude" });
+        const gate = makeAdmission();
+        const native = {
+          admission: gate.admission,
+          openQueue: appServerQueue(codex.bin, home, Duration.seconds(2), gate, {
+            status: true,
+            ...status,
+          }),
+          daemon: daemonBorrower({
+            home,
+            socket: server.socket,
+            gate,
+            scope: yield* Effect.scope,
+            status,
+            start: notStarted,
+          }),
+        };
+        const sweep = sweepHomes(bus, () => native, new Map());
+        answer(paused);
+        yield* sweep;
+        expect(calls()).toEqual([]);
+        yield* bus.publish({ from: "claude/b", session: "sender", to: [address], body: "hi" });
+        yield* sweep;
+        expect(calls()).toEqual(["status example"]);
+        expect(writes("thread/queue/add")).toHaveLength(0);
+
+        // The helper persists the exact acceptance before the first borrow.
+        answer(clear, posted);
+        yield* TestClock.adjust("15 seconds");
+        yield* sweep;
+        expect(writes("thread/queue/add")).toHaveLength(1);
+        expect(resumes()).toHaveLength(0);
+        expect(writes("thread/queue/delete")).toHaveLength(0);
+
+        // The same queued item needs a fresh decision even without new mail.
+        const beforeRetry = calls();
+        answer({ ...clear, instance: "sibling" });
+        yield* TestClock.adjust("30 seconds");
+        yield* sweep;
+        expect(calls()).toEqual([...beforeRetry, "status example"]);
+        expect(resumes()).toHaveLength(0);
+        answer(clear);
+        yield* TestClock.adjust("60 seconds");
+        yield* sweep;
+        expect(resumes()).toHaveLength(1);
+        expect(server.requests.filter((r) => r.method === "thread/unsubscribe")).toHaveLength(1);
+        expect(writes("thread/queue/add")).toHaveLength(1);
+
+        // A listener can take an accepted input during pause. Its disappearance
+        // proves no read, and even a due reminder needs a fresh clear status.
+        answer(paused);
+        rmSync(posted);
+        const beforeReminder = calls();
+        yield* TestClock.adjust("5 minutes");
+        yield* sweep;
+        expect(calls()).toEqual([...beforeReminder, "status example"]);
+        expect(writes("thread/queue/add")).toHaveLength(1);
+        answer(clear);
+        yield* TestClock.adjust("15 seconds");
+        yield* sweep;
+        expect(writes("thread/queue/add")).toHaveLength(2);
+
+        // A consuming read still allows exact cleanup during a pause.
+        answer(paused);
+        const before = calls();
+        expect(bodies(yield* takeMail(bus, address, thread))).toEqual(["hi"]);
+        yield* sweep;
+        expect(calls()).toEqual(before);
+        expect(writes("thread/queue/delete").map((r) => r.params)).toEqual([
+          { threadId: thread, queuedSubmissionId: "q1" },
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(jsonl().layer, TestClock.layer())))
+    );
+  });
+
+  test("ordinary pause is checked before daemon start, after start and on a closing retry", async () => {
+    const { status, answer } = statusFixture();
+    const socket = socketPath();
+    let starts = 0;
+    let resumes = 0;
+    let server: ReturnType<typeof standIn> | undefined;
+    onTestFinished(() => server?.stop());
+    const start = Effect.sync(() => {
+      starts++;
+      server = standIn((method, count, id) => {
+        if (method !== "thread/resume") return ok(method, count, id);
+        resumes++;
+        answer(paused);
+        return refuse("thread is closing");
+      }, socket);
+      answer(paused);
+    });
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const daemon = daemonBorrower({
+            home,
+            socket,
+            start,
+            status,
+            scope: yield* Effect.scope,
+          });
+          const attempt = Effect.result(daemon.borrow(thread));
+          // An incomplete response is inconclusive even with paused=false.
+          for (const row of [paused, { instance: "example", pid: null, paused: false }]) {
+            answer(row);
+            expect(yield* attempt).toMatchObject({ failure: { method: "status" } });
+            expect(starts).toBe(0);
+          }
+          answer(clear);
+          expect(yield* attempt).toMatchObject({ failure: { method: "status" } });
+          expect([starts, resumes]).toEqual([1, 0]);
+          answer(clear);
+          expect(yield* attempt).toMatchObject({ failure: { method: "status" } });
+          expect([starts, resumes]).toEqual([1, 1]);
+        })
+      )
+    );
+  });
+
   test.each(["corrected", "read"] as const)(
     "owner check defers a contradictory resume without losing the queued item (%s)",
     async (next) => {

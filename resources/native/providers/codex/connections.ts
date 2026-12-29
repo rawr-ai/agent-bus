@@ -2,7 +2,7 @@ import { closeSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { VERSION } from "@agent-bus/protocol/version";
-import { Deferred, Duration, Effect, Exit, Fiber, Option, Schema, type Scope } from "effect";
+import { Clock, Deferred, Duration, Effect, Exit, Fiber, Option, Schema, type Scope } from "effect";
 import {
   type Borrowed,
   type CodexConnections,
@@ -36,11 +36,14 @@ import {
   UNSUBSCRIBE_TIMEOUT,
 } from "./limits.ts";
 import {
+  checkStatus,
   compareOwner,
   desktopHolder,
   OWNER_CLEANUP_MS,
   type OwnerCheck,
   ownerUnavailable,
+  type StatusCheck,
+  statusUnavailable,
 } from "./owner.ts";
 import { readCompatibility } from "./rollout.ts";
 
@@ -608,6 +611,36 @@ function checkedPeer(
   });
 }
 
+/** The manager check and cleanup share the original dispatch deadline. Keep the
+ * synchronous guard for late replies that beat the timeout callback. */
+const checkDispatch = Effect.fnUntraced(function* (
+  owner: StatusCheck,
+  gate: Admission,
+  deadlineNanos?: bigint,
+  desktop?: { readonly thread: string; readonly home: string }
+) {
+  const clock = yield* Clock.Clock;
+  const current = yield* CodexRouteCurrent;
+  const limit = clock.monotonicTimeNanosUnsafe() + Duration.toNanosUnsafe(Duration.seconds(2));
+  const expires = deadlineNanos !== undefined && deadlineNanos < limit ? deadlineNanos : limit;
+  const remaining = () => Number((expires - clock.monotonicTimeNanosUnsafe()) / 1_000_000n);
+  const valid = () =>
+    current() &&
+    !gate.admission.isClosed() &&
+    owner.current?.() !== false &&
+    clock.monotonicTimeNanosUnsafe() < expires;
+  const mayStart = () => valid() && remaining() > OWNER_CLEANUP_MS;
+  const budget = remaining() - OWNER_CLEANUP_MS;
+  const refused = desktop ? gate.refused : statusUnavailable();
+  if (budget <= 0) return yield* refused;
+  const check: Effect.Effect<unknown, CodexError> = desktop
+    ? desktopHolder(owner, desktop.thread, desktop.home, remaining, mayStart)
+    : checkStatus(owner, remaining, mayStart);
+  yield* check.pipe(timeLimit(desktop ? "desktop-holder" : "status", Duration.millis(budget)));
+  if (!valid()) return yield* refused;
+  return valid;
+});
+
 /**
  * The delivery deadline cannot cancel daemon work. Give the sent request a
  * short grace, then unsubscribe on its own connection even if its reply was
@@ -623,6 +656,7 @@ export const daemonBorrower = (options: {
   readonly scope: Scope.Scope;
   readonly gate?: Admission;
   readonly owner?: OwnerCheck;
+  readonly status?: StatusCheck;
 }): Daemon => {
   const gate = options.gate ?? makeAdmission();
   const timeout = options.timeout ?? BORROW_TIMEOUT;
@@ -676,6 +710,8 @@ export const daemonBorrower = (options: {
         if (checked ? checked.loaded : yield* resident(daemon, threadId))
           return "resident" as const;
         if (checked) progress.ownerCurrent = checked.current;
+        if (options.status)
+          progress.ownerCurrent = yield* checkDispatch(options.status, gate, deadlineNanos);
         // A reply can still arrive during unsubscribe. Observe it until the socket closes.
         const reply = yield* daemon
           .request(
@@ -756,26 +792,36 @@ export const daemonBorrower = (options: {
     borrow: (threadId) =>
       Effect.clockWith((clock) => {
         const state = { sent: false, loaded: false };
-        // A closing retry starts a new comparison within the original borrow.
-        const limit = Duration.min(timeout, deadline);
-        const expires =
-          options.owner && Duration.isFinite(limit)
-            ? clock.monotonicTimeNanosUnsafe() + Duration.toNanosUnsafe(limit)
+        const expires = (duration: Duration.Duration) =>
+          Duration.isFinite(duration)
+            ? clock.monotonicTimeNanosUnsafe() + Duration.toNanosUnsafe(duration)
             : undefined;
-        const load = resume(threadId, state, expires);
-        const attempt = load.pipe(
-          Effect.catchIf(closing, () => Effect.andThen(Effect.sleep(CLOSING_RETRY), load)),
-          timeLimit("thread/resume", timeout)
-        );
+        const outer = expires(deadline);
+        const attempt = Effect.suspend(() => {
+          // A closing retry repeats the check within this attempt. A daemon
+          // start permits a new attempt but cannot extend the whole borrow.
+          const end = expires(timeout);
+          const load = resume(
+            threadId,
+            state,
+            outer !== undefined && (end === undefined || outer < end) ? outer : end
+          );
+          return load.pipe(
+            Effect.catchIf(closing, () => Effect.andThen(Effect.sleep(CLOSING_RETRY), load)),
+            timeLimit("thread/resume", timeout)
+          );
+        });
+        const start = Effect.gen(function* () {
+          const current = yield* CodexRouteCurrent;
+          if (!current()) return yield* gate.refused;
+          if (!options.status) return yield* options.start;
+          const valid = yield* checkDispatch(options.status, gate, outer);
+          return yield* Effect.provideService(options.start, CodexRouteCurrent, valid);
+        });
         return attempt.pipe(
           Effect.catchIf(
             (error) => !gate.enrolled && !options.owner && notListening(error),
-            () =>
-              CodexRouteCurrent.use((current) =>
-                current()
-                  ? Effect.andThen(gate.use(options.start), attempt)
-                  : Effect.fail(gate.refused)
-              )
+            () => Effect.andThen(gate.use(start), attempt)
           ),
           timeLimit("borrow", deadline),
           // An outer deadline can expire first during a comparison on the closing retry.
@@ -946,7 +992,9 @@ export const appServerQueue = (
   home: string,
   timeout: Duration.Duration = QUEUE_TIMEOUT,
   gate = makeAdmission(),
-  owner?: OwnerCheck & ({ readonly socket: string } | { readonly desktop: true })
+  owner?:
+    | (OwnerCheck & ({ readonly socket: string } | { readonly desktop: true }))
+    | (StatusCheck & { readonly status: true })
 ) =>
   Effect.map(Effect.andThen(gate.acquire, appServer(codex, home, timeout, gate)), (server) => {
     const add = (
@@ -1010,31 +1058,18 @@ export const appServerQueue = (
             )
           );
         if (!owner) return send;
-        if ("desktop" in owner) {
-          if (!gate.enrolled || reservation || deadlineNanos === undefined)
+        if ("desktop" in owner || "status" in owner) {
+          if ("desktop" in owner && (!gate.enrolled || reservation || deadlineNanos === undefined))
             return Effect.fail(gate.refused);
-          // CIM allows two seconds including cleanup. Never extend the posting deadline.
-          // The helper was already initialized against this exact home.
-          const limit =
-            clock.monotonicTimeNanosUnsafe() + Duration.toNanosUnsafe(Duration.seconds(2));
-          const expires = deadlineNanos < limit ? deadlineNanos : limit;
-          const remaining = () => Number((expires - clock.monotonicTimeNanosUnsafe()) / 1_000_000n);
-          return CodexRouteCurrent.use((current) =>
-            Effect.gen(function* () {
-              const budget = remaining() - OWNER_CLEANUP_MS;
-              if (budget <= 0) return yield* gate.refused;
-              yield* desktopHolder(
-                owner,
-                threadId,
-                home,
-                remaining,
-                () => current() && !gate.admission.isClosed() && remaining() > OWNER_CLEANUP_MS
-              ).pipe(timeLimit("desktop-holder", Duration.millis(budget)));
-              // A late reply may beat the timer, or the journal sync may use up the budget.
-              progress.ownerCurrent = () => clock.monotonicTimeNanosUnsafe() < expires;
-              return yield* send;
-            })
-          );
+          return Effect.gen(function* () {
+            progress.ownerCurrent = yield* checkDispatch(
+              owner,
+              gate,
+              deadlineNanos,
+              "desktop" in owner ? { thread: threadId, home } : undefined
+            );
+            return yield* send;
+          });
         }
         if (reservation) return send;
         return Effect.scoped(
@@ -1154,12 +1189,18 @@ export const appServerQueue = (
 export const codexConnections = (
   codex: string | undefined,
   scope: Scope.Scope,
-  ownerInstance?: string,
+  guard?: string | { readonly defaultHome: string; readonly status: StatusCheck | undefined },
   activity?: HomeActivity
 ): CodexConnections => {
   const home = canonicalHome(join(homedir(), ".codex"));
   const configured = process.env.CODEX_HOME;
-  if (!home || (configured !== undefined && canonicalHome(configured) !== home)) {
+  // Pin the inventory's default home even when it had no CIM entry. A retargeted
+  // ~/.codex could now point at a managed sibling.
+  if (
+    !home ||
+    (typeof guard === "object" && guard.defaultHome !== home) ||
+    (configured !== undefined && canonicalHome(configured) !== home)
+  ) {
     // Refuse only native wakes. Starting the writer and reading mail do not require Codex.
     const failure = Effect.fail(
       new CodexError({ method: "connect", message: "cannot verify CODEX_HOME as ~/.codex" })
@@ -1168,11 +1209,12 @@ export const codexConnections = (
   }
   const socket = join(home, "app-server-control", "app-server-control.sock");
   const gate = makeAdmission(activity);
+  const status = typeof guard === "object" ? guard.status : undefined;
   const owner =
-    ownerInstance === undefined
+    typeof guard !== "string"
       ? undefined
       : {
-          instance: ownerInstance,
+          instance: guard,
           executable: join(homedir(), ".local/bin/codex-instance-manager"),
           socket,
         };
@@ -1194,7 +1236,14 @@ export const codexConnections = (
       scope,
       gate,
       ...(owner && { owner }),
+      ...(status && { status }),
     }),
-    openQueue: appServerQueue(codex, home, QUEUE_TIMEOUT, gate, owner),
+    openQueue: appServerQueue(
+      codex,
+      home,
+      QUEUE_TIMEOUT,
+      gate,
+      status ? { ...status, status: true } : owner
+    ),
   };
 };

@@ -313,7 +313,7 @@ Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). For [
    | `Codex wake attempt …: …; daemon accepted thread/resume` | The daemon accepted the borrow; no turn was observed | Check the queue and owner history |
    | `…; daemon reported an active writer` | The daemon reported a writer conflict; the log doesn't identify the writer or its turn | Step 3 |
    | `Not borrowing …: <reason>` | The bus skipped the borrow; this doesn't say what another writer did | The [reasons](#why-a-thread-isnt-borrowed) |
-   | `Codex wake deferred …` | The selected listener check withheld a new add or borrow. A preceding queue observation still stands | [Check the selection and pending work](#when-the-listener-check-defers-a-wake) |
+   | `Codex wake deferred …` | The [default home check](#when-the-default-home-is-paused) or selected listener check withheld a new action. A preceding queue observation still stands | [Check the selection and pending work](#when-the-listener-check-defers-a-wake) |
    | `Codex wake step failed …: <method>: <reason>. Next attempt in …` | A Codex step failed; a preceding queue observation still stands | The [failures](#why-a-wake-fails) |
    | `still has unread mail observed at least 80 minutes ago at the same read position` | The same eligible mail remains unread. This doesn't say whether a nudge ran or why the owner hasn't advanced | Step 2 for the queue, then step 3 or 4 for the owning thread |
    | `Not waking …: its Codex thread takes no direct input` | A subagent joined | [Launch agents](launch-agents.md#delegates-subagents-and-one-shot-runs) |
@@ -357,6 +357,12 @@ Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). For [
 1. Confirm the current grant against the exact join, session and home. Recheck `desktop-holder` using the enrollment procedure. Missing evidence, an edited route file, a renewed join or an unavailable manager can defer posting. Keep the local journal and seed intact.
 2. Look for `Desktop queue accepted a nudge for <address>`. This shows acceptance only. An interrupted original may hold the notification until its owner chooses to continue. If the original stopped after pickup, the same notification can be spent while the message remains unread. A later notification can wait in the queue until voluntary activity. Never start, remove or repost an item to test that theory.
 3. Check the original's own receipt against the intended message ID and read position. If a reply was lost, repeat that owner's identical keyed read. A working sibling establishes only its own route. If the holder changed, settle the old input with its owner before approving a replacement.
+
+### When the default home is paused
+
+For `Codex instance paused` or `Codex instance status could not be confirmed`, repeat the read-only [status check](operate.md#enroll-fixed-desktops) for the enrolled default home. *Checked read-only 2026-12-29* on the installed manager. A pending switch also reports a pause. Ask the instance manager owner to reconcile an unexpected pause or an uncertain result. Keep the enrollment intact.
+
+If a nudge already reached the queue, it may run while the borrow waits. Check the [original queue, turn and receipt](#record-a-codex-wake-diagnosis-without-acting) before taking action. Let normal dispatch retry when the pause clears. Leave a stopped original for its owner. *Rehearsed 2026-12-29* with disposable homes and a simulated pause.
 
 ### When the listener check defers a wake
 
