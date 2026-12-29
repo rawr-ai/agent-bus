@@ -1,6 +1,6 @@
 # Release Operations Steward
 
-This frame records the research and design of a permanent release-operations steward. The maintained role is in [its canonical definition](../../.codex/agents/agent_bus_release_operations_steward.toml); [stewards](../runbooks/stewards.md) owns invocation and maintenance, and [deploy](../runbooks/deploy.md) owns activation procedures.
+This frame records the research and design of a permanent release-operations steward. The maintained role is in [its canonical definition](../../.codex/agents/agent-bus-release-operations-steward.toml); [stewards](../runbooks/stewards.md) owns invocation and maintenance, and [deploy](../runbooks/deploy.md) owns activation procedures.
 
 ## Objective and selection
 

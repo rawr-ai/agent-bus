@@ -214,14 +214,15 @@ describe("native steward translation", () => {
     const roles = await Promise.all(
       sources
         .filter((file) => file.endsWith(".toml"))
-        .map(
-          async (file) =>
-            Bun.TOML.parse(await Bun.file(join(repo, ".codex/agents", file)).text()) as {
-              name: string;
-              description: string;
-              developer_instructions: string;
-            }
-        )
+        .map(async (file) => {
+          const role = Bun.TOML.parse(await Bun.file(join(repo, ".codex/agents", file)).text()) as {
+            name: string;
+            description: string;
+            developer_instructions: string;
+          };
+          expect(file).toBe(`${role.name}.toml`);
+          return role;
+        })
     );
     expect(roles.map((role) => role.name).sort()).toEqual(approved);
     expect((await readdir(join(repo, ".claude/agents"))).sort()).toEqual(
