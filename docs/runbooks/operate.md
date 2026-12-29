@@ -255,6 +255,8 @@ Use a trusted loopback collector. It can see operation timing and failures. Keep
 
 7. In HyperDX, filter the current writer's `Codex.resume` spans to errors. Count only those marked [`codex.resume.refusal=active_writer`](../architecture/interfaces.md#configuration-and-environment) as confirmed active-writer replies. Leave other errors unclassified. A change in daemon wording can hide a refusal, and a retry can succeed. The parent `Codex.deliverOnce` can cover many visits, so use [independent evidence](recover.md#record-a-codex-wake-diagnosis-without-acting) to check who ran a particular input. *Checked read-only 2026-12-29* in HyperDX’s trace store.
 
+8. Within a failed `Bus.deliver` visit, inspect its `Codex.listPages` spans. Group failed listings by [`codex.queue.refusal`](../architecture/interfaces.md#configuration-and-environment). For `archived` or `no_rollout`, [check the thread and host](recover.md#record-a-codex-wake-diagnosis-without-acting). A missing rollout can be temporary. Leave unmarked errors unclassified and check `mailbox.deadline` separately for a lookup timeout. *Rehearsed 2026-12-29* for listing spans and refusal labels by calling `queue.list` against a disposable app-server stand-in through the writer’s trace exporter. *Unverified* within a live `Bus.deliver` visit.
+
 ### Check missing Git fields
 
 *Rehearsed 2026-12-26* with disposable repositories under a GUI LaunchAgent. Use the [stored origin](../architecture/messaging.md#how-an-entry-is-stored) to distinguish a missing field from a projection that omits it.

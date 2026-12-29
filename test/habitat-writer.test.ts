@@ -21,14 +21,26 @@ import {
   defineOpenTelemetryNodeRuntimeProvider,
   TelemetryRuntimeResource,
 } from "@habitat-ai/sdk/telemetry";
-import { Cause, Effect, Exit, Fiber, FileSystem, Layer, Queue, Schema, Scope } from "effect";
+import {
+  Cause,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Layer,
+  Queue,
+  Schema,
+  Scope,
+} from "effect";
 import { FetchHttpClient } from "effect/http";
 import { writerTelemetry } from "../apps/agent-bus/runtime/telemetry.ts";
 import { serveInputs } from "../apps/agent-bus/src/installation.ts";
 import { switchSocket } from "../apps/agent-bus/src/switch-socket.ts";
 import type { ServeBinding } from "../resources/installation/contract.ts";
 import { CodexError } from "../resources/native/contract.ts";
-import { daemonBorrower } from "../resources/native/providers/codex/connections.ts";
+import { makeAdmission } from "../resources/native/providers/codex/admission.ts";
+import { appServerQueue, daemonBorrower } from "../resources/native/providers/codex/connections.ts";
 import { openFluree } from "../resources/store/providers/fluree/adapter.ts";
 import { flureeProvider } from "../resources/store/providers/fluree/index.ts";
 import { storeResource } from "../resources/store/runtime.ts";
@@ -42,6 +54,8 @@ import { verifyServeHistory } from "./installation-fixture.ts";
 import { alive, childrenOf, exitsWithin, killOwned, ownership } from "./processes.ts";
 import { createFixtureLedger, fixtureAttach } from "./serve-binding-fixture.ts";
 import { KILL_AFTER_MS, spawnSupervised } from "./supervised.ts";
+
+import { testDirectory } from "./temporary.ts";
 
 const cli = [
   process.execPath,
@@ -202,14 +216,14 @@ test("only configured writer aliases can label telemetry, and only with a valid 
   expect(writerTelemetry({ host: "mini" }).enabled).toBe(false);
 });
 
-// Run the actual borrower under Habitat's writer exporter without starting a delivery loop.
-async function traceBorrows(port: number, run: Effect.Effect<void, CodexError>) {
+// Run the native provider under Habitat's writer exporter without starting a delivery loop.
+async function traceNative(port: number, run: Effect.Effect<void, CodexError>) {
   const checked = Promise.withResolvers<Exit.Exit<void, unknown>>();
   const local = defineServerLocalPlugin({
-    capability: "resume-trace-test",
+    capability: "native-trace-test",
     services: {},
     resourceRequirements: [
-      requireResource({ resource: TelemetryRuntimeResource, reason: "Trace resume attempts" }),
+      requireResource({ resource: TelemetryRuntimeResource, reason: "Trace native operations" }),
     ],
     subscribe: () => Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown),
     run: () =>
@@ -264,10 +278,7 @@ async function traceBorrows(port: number, run: Effect.Effect<void, CodexError>) 
   }
 }
 
-test("the writer exports only an observed active-writer refusal on Codex.resume", async () => {
-  const key = "codex.resume.refusal";
-  const thread = randomUUID();
-  const marker = "private-refusal-marker";
+function nativeCollector() {
   const wire: string[] = [];
   const batches: string[] = [];
   const collector = Bun.serve({
@@ -280,6 +291,14 @@ test("the writer exports only an observed active-writer refusal on Codex.resume"
       return Response.json({});
     },
   });
+  return { collector, wire, batches };
+}
+
+test("the writer exports only an observed active-writer refusal on Codex.resume", async () => {
+  const key = "codex.resume.refusal";
+  const thread = randomUUID();
+  const marker = "private-refusal-marker";
+  const { collector, wire, batches } = nativeCollector();
   try {
     if (!collector.port) throw new Error("The trace collector did not bind a TCP port");
     const home = await realpath(await mkdtemp("/tmp/ab-resume-"));
@@ -337,7 +356,7 @@ test("the writer exports only an observed active-writer refusal on Codex.resume"
         expect(listing.requests.some((r) => r.method === "thread/resume")).toBe(false);
         yield* Effect.annotateCurrentSpan(key, marker).pipe(Effect.withSpan("Bus.originFor"));
       });
-      await traceBorrows(collector.port, Effect.scoped(run));
+      await traceNative(collector.port, Effect.scoped(run));
 
       const raw = wire.join("\n");
       for (const privateValue of [
@@ -363,6 +382,91 @@ test("the writer exports only an observed active-writer refusal on Codex.resume"
     } finally {
       await rm(home, { recursive: true, force: true });
     }
+  } finally {
+    await collector.stop(true);
+  }
+}, 20_000);
+
+test("only confirmed list replies mark Codex.listPages, even when thread/read looks identical", async () => {
+  const home = await realpath(testDirectory("queue-trace-"));
+  const bin = join(home, "codex");
+  const thread = randomUUID();
+  const cursor = "private-page-cursor";
+  const key = "codex.queue.refusal";
+  const archived = `session ${thread} is archived. Run \`codex unarchive ${thread}\` to unarchive it first.`;
+  const short = `no rollout found for thread id ${thread}`;
+  const missing = `failed to read thread: invalid thread-store request: ${short}`;
+  const wrong = archived.replace("unarchive " + thread, "unarchive another-thread");
+  const list = "thread/queue/list";
+  const replies = [
+    [list, null, { error: { code: -32600, message: archived } }],
+    [list, null, { result: { data: [], nextCursor: cursor } }],
+    [list, cursor, { error: { code: -32603, message: missing } }],
+    [list, null, { error: { code: -32600, message: wrong } }],
+    [list, null, { error: { code: -32603, message: archived } }],
+    [list, null, { error: { code: -32603, message: short } }],
+    [list, null, { error: { message: missing } }],
+    [list, null, { result: { data: [] } }],
+    ["thread/read", null, { error: { code: -32603, message: missing } }],
+  ];
+  await writeFile(
+    bin,
+    `#!${process.execPath}
+const replies = ${JSON.stringify(replies)};
+for await (const line of console) {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) continue;
+  if (method === "initialize") {
+    console.log(JSON.stringify({id, result: {codexHome: process.env.CODEX_HOME}}));
+    continue;
+  }
+  const [expected, cursor, reply] = replies.shift();
+  if (method !== expected || params.threadId !== ${JSON.stringify(thread)} || (params.cursor ?? null) !== cursor) process.exit(1);
+  console.log(JSON.stringify({id, ...reply}));
+}
+`,
+    { mode: 0o700 }
+  );
+  const gate = makeAdmission({
+    current: () => true,
+    enter: () => true,
+    leave: () => {},
+    reserve: () => false,
+    accepted: () => {},
+    refused: () => {},
+    removed: () => {},
+    needsHistory: () => true,
+  });
+  const run = Effect.gen(function* () {
+    const queue = yield* appServerQueue(bin, home, Duration.seconds(2), gate);
+    for (const message of [archived, missing, wrong, archived, short, missing, missing]) {
+      expect(yield* Effect.result(queue.list(thread))).toMatchObject({
+        _tag: "Failure",
+        failure: { method: list, message },
+      });
+    }
+    yield* Effect.annotateCurrentSpan(key, cursor).pipe(Effect.withSpan("Bus.originFor"));
+  });
+  const { collector, wire, batches } = nativeCollector();
+  try {
+    if (!collector.port) throw new Error("The trace collector did not bind a TCP port");
+    await traceNative(collector.port, Effect.scoped(run));
+    const raw = wire.join("\n");
+    for (const value of [home, thread, cursor, "another-thread", "is archived", "no rollout found"])
+      expect(raw.includes(value)).toBe(false);
+    const spans = orderedSpans(batches);
+    const pages = spans.filter((span) => span.name === "Codex.listPages");
+    // The last listing succeeds. Only its subsequent history read fails.
+    expect(pages.map((span) => span.status.code)).toEqual([2, 2, 2, 2, 2, 2, 0]);
+    expect(spans.some((span) => span.name === "Bus.originFor")).toBe(true);
+    expect(
+      spans.flatMap((span) =>
+        span.attributes.filter((a) => a.key === key).map((a) => [span.spanId, a.value.stringValue])
+      )
+    ).toEqual([
+      [pages[0]!.spanId, "archived"],
+      [pages[1]!.spanId, "no_rollout"],
+    ]);
   } finally {
     await collector.stop(true);
   }

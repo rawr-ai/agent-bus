@@ -145,6 +145,8 @@ Each thread has a queue of input in `queue_1.sqlite`, reached through the experi
 - **An unknown thread,** or a new one with no rollout yet, fails with "no rollout found"; an archived one with "session is archived" (verified live).
 - **A spawned subagent's queue refuses the add:** "direct app-server input is not allowed for unloaded spawned sub-agents" (verified live on the daemon; for desktop subagents, inferred from the same check). The daemon's `turn/start` refuses a subagent with "direct app-server input is not allowed for multi-agent v2 sub-agents" (verified live, [codex-wake](../frames/codex-wake.md)).
 
+**Verified with packaged Codex 0.180.0 in a disposable home on 2026-12-29.** After an empty listing succeeded, archiving the same thread made `thread/queue/list` return `-32600` with the message ``session <id> is archived. Run `codex unarchive <id>` to unarchive it first.`` An unknown thread returned `-32603` with `failed to read thread: invalid thread-store request: no rollout found for thread id <id>`.
+
 **How fast a queued item runs** (verified live, healthy path; this is the one place these numbers are kept):
 
 | Where the thread is loaded | From add to turn start |
