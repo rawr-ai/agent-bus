@@ -396,20 +396,23 @@ Use [packaged status](#deploy-a-packaged-release) for release agreement. Check t
 
 For Codex, compare every configured marketplace with `plugin marketplace list --json`. Run `plugin list --marketplace NAME --json` for each local name (never the [reserved remote filter](../platforms/codex.md#what-a-codex-plugin-can-carry)). Compare the combined results with all `agent-bus@…` entries in `config.toml`, including disabled ones. Check roots, source directories and cache. For Claude, check `plugin list --json`. Keep listings and paths private.
 
-**Optional read-only comparison.** Set `HABITAT_BIN` to the absolute path of a verified Habitat CLI with `agent plugins list`. The project pin may lack it. Use the same home as status and confirm the first `codex` or `claude` on the command's `PATH` is the exact native executable used above.
+**Optional read-only comparison.** Set `HABITAT_BIN` to the absolute path of a verified Habitat CLI with `agent plugins list`. The project pin may lack it. Use the same home as status and confirm the first `codex` or `claude` on the command's `PATH` is the exact native executable used above. Run each affected client's command independently so exit 1 from one cannot prevent the other check.
 
 ```sh
 PATH="$(dirname "$CODEX_BIN"):$PATH" "$HABITAT_BIN" agent plugins list \
   --target "codex=${CODEX_HOME:-$HOME/.codex}" --json
+```
+
+```sh
 PATH="$(dirname "$CLAUDE_BIN"):$PATH" "$HABITAT_BIN" agent plugins list \
   --target "claude=${CLAUDE_CONFIG_DIR:-$HOME/.claude}" --json
 ```
 
 Read `result.coverage` and `result.issues` even on exit 1. Keep `partial` rows; `unavailable` gives no usable observation. Neither proves absence. Exit 2 means incorrect usage.
 
-- A lone `ConfigurationOnly` naming an unrelated plugin in a successfully read marketplace can explain partial coverage alongside Bus agreement. Compare native `enabled` separately from `codex.preference`.
+- Partial coverage can coexist with Bus agreement if every issue is `ConfigurationOnly` and names an unrelated plugin in a successfully read marketplace. Compare native `enabled` separately from `codex.preference`.
 - One matching row cannot rule out a missing second Bus registration. If a marketplace is unreadable or the gap could affect Bus, resolve it and rerun status.
 
-Even with `complete` (exit 0), verify [installed files](#when-the-plugin-changed) and fresh skill loading separately.
+Even with `complete` (exit 0), treat a null scope as unknown. Verify [installed files](#when-the-plugin-changed) and fresh skill loading separately.
 
-*Checked read-only 2026-12-29.* Both Codex executables reported the same enabled Bus registration despite one unrelated configured choice without a row. Claude agreed on Bus; Habitat returned null for two unrelated scopes.
+*Checked read-only 2026-12-29.* On both installations, Codex and Claude reported the same enabled Bus registration despite unrelated Codex preferences without installed rows.
