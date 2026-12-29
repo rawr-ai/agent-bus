@@ -474,7 +474,14 @@ load_agent() {
   # bootout returns before the old job is gone, and bootstrapping over it fails (error 5).
   launchctl bootout "$domain/$label" 2>/dev/null || true
   attempt=0
-  while launchctl print "$domain/$label" >/dev/null 2>&1 && [ "$attempt" -lt 50 ]; do
+  while :; do
+    launchctl print "$domain/$label" >/dev/null 2>&1 || {
+      print_status=$?
+      # Only 113 (service not found) confirms the label is unloaded.
+      [ "$print_status" -eq 113 ] && break
+      fail "Cannot inspect $label with launchctl print (exit $print_status)"
+    }
+    [ "$attempt" -lt 50 ] || fail "launchd did not unload $label before the timeout"
     attempt=$((attempt + 1))
     sleep 0.2
   done

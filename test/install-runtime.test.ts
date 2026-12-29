@@ -1136,6 +1136,56 @@ test("a source that cannot run refuses before touching an existing launcher or j
   }
 });
 
+test.each([
+  ["absent on first install", 0, 113],
+  ["unloaded on the final poll", 50, 113],
+  ["inspection failed during replacement", 1, 5],
+  ["still loaded at the deadline", 50, 0],
+] as const)("launchd replacement — %s", async (_scenario, loaded, last) => {
+  const f = await fixture();
+  try {
+    // Advance the simulated job only when the installer waits. Bootstrap and
+    // the fixture's health probe would both succeed even over the old job.
+    const waits = join(f.root, "waits");
+    await writeFile(waits, "");
+    await executable(join(f.tools, "sleep"), `echo wait >> ${quote(waits)}`);
+    await executable(
+      join(f.tools, "launchctl"),
+      `printf 'launchctl %s\\n' "$*" >> ${quote(f.toolLog)}
+case "$1" in
+  bootout) exit ${loaded === 0 ? 113 : 0} ;;
+  print)
+    [ "$(wc -l < ${quote(waits)})" -ge ${loaded} ] || exit 0
+    exit ${last} ;;
+  bootstrap) exit 0 ;;
+  *) exit 91 ;;
+esac`
+    );
+    const result = await f.install();
+    const calls = (await readFile(f.toolLog, "utf8")).trim().split("\n");
+    const domain = `gui/${process.getuid?.()}`;
+    const job = `${domain}/${f.label}`;
+    expect(calls.shift()).toBe(`launchctl bootout ${job}`);
+    expect(calls.splice(0, loaded + 1)).toEqual(
+      Array.from({ length: loaded + 1 }, () => `launchctl print ${job}`)
+    );
+    if (last === 113) {
+      expect(result).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(calls).toEqual([
+        `launchctl bootstrap ${domain} ${f.plist}`,
+        "curl -fsS http://127.0.0.1:47891/health",
+      ]);
+    } else {
+      expect(calls).toEqual([]);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain(f.label);
+      expect(result.stderr).toContain(last === 0 ? "timeout" : "exit 5");
+    }
+  } finally {
+    await f.dispose();
+  }
+});
+
 test("failed launchd activation leaves a coherent binding that the same updater can recover", async () => {
   const f = await fixture();
   try {
