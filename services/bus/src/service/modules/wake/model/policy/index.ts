@@ -25,5 +25,5 @@ export {
   type SendNudge,
 } from "./sender";
 export { commitMarks, type Mark, type Moved, makeSessionWake, restoreMarks } from "./session";
-export { residentSwitch } from "./switch";
+export { desktopInventory, residentSwitch } from "./switch";
 export { makeWriterWake } from "./writer";

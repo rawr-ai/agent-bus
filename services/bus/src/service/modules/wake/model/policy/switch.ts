@@ -1,13 +1,16 @@
 import {
   type CodexConnections,
   CodexError,
+  type DesktopWakes,
   type HomeActivity,
   type HomeControl,
   SWITCH_PROOF_BYTES,
   type SwitchStore,
 } from "@agent-bus/native/contract";
 import { SwitchRequest as request } from "@agent-bus/protocol/switch";
+import { WakeBinding } from "@agent-bus/protocol/wake";
 import { Effect, Schema, Semaphore } from "effect";
+import type { CodexHome, CodexInventory } from "./codex";
 import { inputDigest, matchesAdd, submission, validToken } from "./inventory";
 import { homeId, RecoveryRefused } from "./recovery";
 
@@ -63,7 +66,14 @@ const data = Schema.Struct({
   submissions: Schema.Array(
     Schema.Struct({
       ...submission.fields,
-      disposition: Schema.Literals(["reserved", "pending", "missing", "removed", "completed"]),
+      disposition: Schema.Literals([
+        "reserved",
+        "pending",
+        "missing",
+        "removed",
+        "completed",
+        "consumed",
+      ]),
     })
   ),
 });
@@ -72,6 +82,7 @@ const legacy = Schema.Struct({ ...data.fields, active: Schema.Boolean, unanswere
 type State = typeof data.Type & typeof marker.Type;
 type Row = State["submissions"][number];
 type Home = typeof enrolled.Type;
+type Mode = "switch" | "desktop";
 const invalid = (): never => {
   throw new RecoveryRefused();
 };
@@ -85,7 +96,8 @@ const fresh = (): State => ({
   history: [],
   submissions: [],
 });
-const unsettled = (r: Row) => r.disposition !== "removed" && r.disposition !== "completed";
+const unsettled = (r: Row) =>
+  r.disposition === "reserved" || r.disposition === "pending" || r.disposition === "missing";
 const unanswered = (s: State) =>
   s.comparisons !== 0 ||
   Object.values(s.unanswered).some((n) => n !== 0) ||
@@ -106,7 +118,7 @@ function inventory(s: State) {
   };
 }
 
-function restore(home: Home, bytes: string, scope: string | undefined) {
+function restore(home: Home, bytes: string, scope: string | undefined, mode: Mode) {
   const s: State =
     scope === undefined
       ? { ...fresh(), ...Schema.decodeUnknownSync(Schema.fromJsonString(legacy), strict)(bytes) }
@@ -127,7 +139,9 @@ function restore(home: Home, bytes: string, scope: string | undefined) {
     if (
       (r.queueId === null) !== (r.disposition === "reserved") ||
       (r.execution?.completed === true) !== (r.disposition === "completed") ||
-      (r.execution && !r.execution.completed && r.disposition !== "missing") ||
+      (r.disposition === "consumed"
+        ? mode !== "desktop" || scope === undefined || r.execution?.completed !== false
+        : r.execution && !r.execution.completed && r.disposition !== "missing") ||
       !r.wake?.length
     )
       return invalid();
@@ -143,7 +157,7 @@ function restore(home: Home, bytes: string, scope: string | undefined) {
 
 /** A crash while a native scope is open leaves the durable marker set. Only the same
  * live generation may record its finalizer. A new empty provider has no such evidence. */
-function resident(store: SwitchStore, home: Home, initial: State, split: boolean) {
+function resident(store: SwitchStore, home: Home, initial: State, split: boolean, mode: Mode) {
   let s = initial;
   let failed = false;
   let local = false;
@@ -329,21 +343,22 @@ function resident(store: SwitchStore, home: Home, initial: State, split: boolean
         )
           invalid();
         const completed = turn.status === "completed";
-        if (!completed && turn.status !== "inProgress") return;
-        if (
-          completed
-            ? !turn.completedAt || !Number.isSafeInteger(turn.completedAt) || turn.completedAt < 0
-            : turn.completedAt !== null
-        )
+        // A stopped Desktop turn spent the nudge, even if it never read the mail.
+        // A projected interruption without a terminal time may still be live.
+        const consumed =
+          mode === "desktop" && (turn.status === "interrupted" || turn.status === "failed");
+        if (completed || consumed) {
+          if (!turn.completedAt || !Number.isSafeInteger(turn.completedAt) || turn.completedAt < 0)
+            return;
+        } else if (turn.status !== "inProgress" || turn.completedAt !== null || row.execution)
           return;
-        if (!completed && row.execution) return;
         save({
           submissions: s.submissions.map((r) =>
             r !== row
               ? r
               : {
                   ...r,
-                  disposition: completed ? "completed" : "missing",
+                  disposition: completed ? "completed" : consumed ? "consumed" : "missing",
                   execution: { turnId: turn.turnId, itemId: user.itemId, completed },
                 }
           ),
@@ -544,7 +559,13 @@ function resident(store: SwitchStore, home: Home, initial: State, split: boolean
       rotate();
       return { ...k, phase: "released", replacementGenerationId };
     });
-  return { home, activity, decide, serial: Semaphore.makeUnsafe(1) };
+  return {
+    home,
+    generation: () => generation(home, s),
+    activity,
+    decide,
+    serial: Semaphore.makeUnsafe(1),
+  };
 }
 
 const closed = Effect.fail(
@@ -555,11 +576,13 @@ const disabledHome: CodexConnections = {
   daemon: { borrow: () => closed },
 };
 
-/** A selector never grants a route. Only the already installed default connection is attached. */
-export function residentSwitch(store: SwitchStore) {
+function journalEntries(store: SwitchStore) {
+  return new Map(store.read().map(({ key, value }) => [key, value]));
+}
+
+function residentHomes(store: SwitchStore, mode: Mode, saved = journalEntries(store)) {
   const seed = Schema.decodeUnknownSync(enrollment, strict)(store.enrollment);
   if (seed.installation !== store.installation) invalid();
-  const saved = new Map(store.read().map(({ key, value }) => [key, value]));
   const homes = new Map<string, ReturnType<typeof resident>>();
   const paths = new Set<string>();
   for (const home of seed.homes) {
@@ -572,8 +595,9 @@ export function residentSwitch(store: SwitchStore) {
     const slot = resident(
       store,
       home,
-      bytes === undefined ? fresh() : restore(home, bytes, scope),
-      scope !== undefined
+      bytes === undefined ? fresh() : restore(home, bytes, scope, mode),
+      scope !== undefined,
+      mode
     );
     saved.delete(home.instanceId);
     saved.delete(key);
@@ -582,8 +606,15 @@ export function residentSwitch(store: SwitchStore) {
       homes.set(name, slot);
     }
   }
+  if (saved.size) return invalid();
+  return homes;
+}
+
+/** A selector never grants a route. Only the already installed default connection is attached. */
+export function residentSwitch(store: SwitchStore) {
+  const homes = residentHomes(store, "switch");
   const primary = [...homes.values()].find((h) => h.home.home === store.defaultHome);
-  if (!primary || saved.size) return invalid();
+  if (!primary) return invalid();
   let connect: Parameters<HomeControl["attach"]>[0] | undefined;
   let native = disabledHome;
   const rotate = () => {
@@ -624,4 +655,115 @@ export function residentSwitch(store: SwitchStore) {
       return input.action === "status" ? decision : slot.serial.withPermit(decision);
     });
   return { control, handle };
+}
+
+const canonicalId = Schema.String.check(
+  Schema.isPattern(/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/)
+);
+const reservations = Schema.fromJsonString(
+  Schema.Struct({
+    addresses: Schema.Array(Schema.NonEmptyString),
+    sessions: Schema.Array(canonicalId),
+  })
+);
+const routes = Schema.Struct({
+  version: Schema.Literal(1),
+  assignments: Schema.Array(
+    Schema.Struct({
+      instanceId: selector,
+      generationId: homeId,
+      joinId: canonicalId,
+      binding: WakeBinding,
+    })
+  ),
+  held: Schema.Array(Schema.Struct({ address: Schema.NonEmptyString, session: canonicalId })),
+});
+
+/** Fixed desktops share the enrolled journal, never the switch handler or a borrower.
+ * Keep grant identity stable across checks, including the one at the native write. */
+export function desktopInventory(
+  desktops: DesktopWakes | "disabled",
+  installation: string,
+  ordinary: CodexConnections
+): () => CodexInventory | undefined {
+  if (desktops === "disabled") return () => undefined;
+  try {
+    const { store } = desktops;
+    if (installation !== store.installation || !desktops.current()) return invalid();
+    const saved = journalEntries(store);
+    const previous = saved.get("@desktops");
+    saved.delete("@desktops");
+    const slots = residentHomes(store, "desktop", saved);
+    const snapshot = Schema.decodeUnknownSync(routes, strict)(desktops.routes);
+    const homes = new Map<string, CodexHome | "held">();
+    const addresses = new Set<string>();
+    const reserve = ({ address, session }: { address: string; session: string }) => {
+      if (
+        !Schema.is(canonicalId)(session) ||
+        homes.has(session) ||
+        address.trim() !== address ||
+        address.startsWith("#") ||
+        address === "*" ||
+        addresses.has(address)
+      )
+        return invalid();
+      addresses.add(address);
+      homes.set(session, "held");
+    };
+    for (const pair of snapshot.held) reserve(pair);
+    const joins = new Set<string>();
+    const checked = snapshot.assignments.map(({ instanceId, generationId, joinId, binding }) => {
+      const slot = slots.get(instanceId);
+      if (
+        !slot ||
+        slot.home.instanceId !== instanceId ||
+        slot.generation() !== generationId ||
+        binding.runtime !== "codex" ||
+        binding.installation !== installation ||
+        !validToken(binding.run) ||
+        joins.has(joinId)
+      )
+        return invalid();
+      joins.add(joinId);
+      reserve(binding);
+      return { slot, instanceId, binding, joinId };
+    });
+    // Withdrawal ends the grant. It must never turn a Desktop into a daemon
+    // target, even if it never got mail. Remember only these two exclusions,
+    // not the old grants. The current file alone can authorize a new route.
+    if (previous !== undefined) {
+      const prior = Schema.decodeUnknownSync(reservations, strict)(previous);
+      for (const address of prior.addresses) addresses.add(address);
+      for (const session of prior.sessions) if (!homes.has(session)) homes.set(session, "held");
+    }
+    const next = JSON.stringify({
+      addresses: [...addresses].sort(),
+      sessions: [...homes.keys()].sort(),
+    });
+    if (previous !== next) store.commit(new Map([["@desktops", next]]), desktops.current);
+
+    // Do not attach any queue until the entire snapshot is known to be unambiguous.
+    const used = new Map<string, CodexHome>();
+    const assignments = checked.map(({ slot, instanceId, binding, joinId }) => {
+      let home = used.get(instanceId);
+      if (!home) {
+        home = {
+          kind: "desktop",
+          native: desktops.connect(instanceId, slot.home.home, slot.activity()),
+        };
+        used.set(instanceId, home);
+      }
+      homes.set(binding.session, home);
+      return { home, binding, joinId };
+    });
+    const view: CodexInventory = {
+      homes,
+      assignments,
+      ordinary: { home: { kind: "default", native: ordinary }, reservedAddresses: addresses },
+    };
+    return () => (desktops.current() ? view : undefined);
+  } catch {
+    // A malformed snapshot cannot tell us which originals need protection.
+    return () => undefined;
+  }
 }

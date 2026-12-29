@@ -50,7 +50,11 @@ export const wakeBinding = (subscriber: Subscriber, cut: Pin): WakeBinding => ({
 
 export interface DeliveryOptions<E> {
   readonly accepts?: (subscriber: Subscriber) => boolean;
-  readonly idle?: (subscriber: Subscriber, binding: WakeBinding) => Effect.Effect<void, E>;
+  readonly idle?: (
+    subscriber: Subscriber,
+    binding: WakeBinding,
+    unchanged: () => boolean
+  ) => Effect.Effect<void, E>;
 }
 
 const optional = <K extends string, V>(key: K, value: V | undefined) =>
@@ -188,7 +192,8 @@ export function makeDelivery(
         }
         yield* confirm(cut);
         if (shareEmpty) yield* rememberEmpty(basis);
-        if (idle !== undefined) yield* idle(subscriber, wakeBinding(subscriber, cut));
+        if (idle !== undefined)
+          yield* idle(subscriber, wakeBinding(subscriber, cut), watchHolding(address));
         return undefined;
       }).pipe(permits.exclusive(address), Effect.withSpan("Bus.deliver"));
   const deliver = deliverWith(wholeRead);

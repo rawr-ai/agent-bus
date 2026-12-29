@@ -17,6 +17,7 @@ import {
   type CodexConnections,
   CodexError,
   type CodexTurn,
+  type DesktopWakes,
   type HomeActivity,
   SWITCH_PROOF_BYTES,
   type SwitchStore,
@@ -26,7 +27,10 @@ import {
   type HomeObservation,
   retireHome,
 } from "../services/bus/src/service/modules/wake/model/policy";
-import { residentSwitch } from "../services/bus/src/service/modules/wake/model/policy/switch.ts";
+import {
+  desktopInventory,
+  residentSwitch,
+} from "../services/bus/src/service/modules/wake/model/policy/switch.ts";
 import { installation, openWriter } from "./codex-home-writer.ts";
 import { ownership } from "./processes.ts";
 
@@ -328,9 +332,125 @@ function residentFixture(options?: {
   };
 }
 
-function accept(activity: HomeActivity, id: string) {
+function desktopFixture(fixture = residentFixture()) {
+  const { store, invalidate, writes } = fixture;
+  const denied = Effect.fail(new CodexError({ method: "fixture", message: "No native calls" }));
+  const ordinary = { openQueue: denied, daemon: { borrow: () => denied } };
+  const activities: HomeActivity[] = [];
+  const connect: DesktopWakes["connect"] = (instance, home, activity) => {
+    expect([instance, home]).toEqual(["desk", enrolled.home]);
+    activities.push(activity);
+    return { enrolled: true, admission: makeAdmission(activity).admission, openQueue: denied };
+  };
+  const binding = {
+    address: "codex/a",
+    session: Bun.randomUUIDv7(),
+    runtime: "codex",
+    installation,
+    run: Bun.randomUUIDv7(),
+    incarnation: "ledger",
+  };
+  const route = { instanceId: "desk", generationId: "g1", joinId: Bun.randomUUIDv7(), binding };
+  const held = { address: "codex/b", session: Bun.randomUUIDv7() };
+  const snapshot = { version: 1, assignments: [route], held: [held] };
+  const open = (routes: unknown) =>
+    desktopInventory(
+      { store, current: () => store.current(enrolled.home), connect, routes },
+      installation,
+      ordinary
+    );
+  return { open, ordinary, activities, route, binding, held, snapshot, invalidate, writes };
+}
+
+test("fixed Desktop refuses the whole snapshot before connecting a queue on ambiguous or invalid input", () => {
+  const { open, ordinary, activities, route, binding, held, snapshot, writes } = desktopFixture();
+  const distinct = {
+    ...route,
+    joinId: Bun.randomUUIDv7(),
+    binding: { ...binding, session: Bun.randomUUIDv7(), address: "codex/c" },
+  };
+  for (const invalid of [
+    undefined,
+    { ...snapshot, extra: true },
+    { ...snapshot, version: 2 },
+    { ...snapshot, held: [held.session] },
+    { ...snapshot, held: [held, held] },
+    { ...snapshot, held: [{ ...held, address: binding.address }] },
+    { ...snapshot, held: [{ ...held, session: binding.session }] },
+    ...[
+      { ...distinct, instanceId: "alias" },
+      { ...distinct, generationId: "g2" },
+      { ...distinct, joinId: "invalid" },
+      { ...distinct, joinId: route.joinId },
+      ...[
+        { runtime: "other" },
+        { installation: "other" },
+        { extra: true },
+        { session: "alias" },
+        { address: binding.address },
+        { session: binding.session },
+      ].map((change) => ({ ...distinct, binding: { ...distinct.binding, ...change } })),
+    ].map((second) => ({ ...snapshot, assignments: [route, second] })),
+  ])
+    expect(open(invalid)()).toBeUndefined();
+  expect(desktopInventory("disabled", installation, ordinary)()).toBeUndefined();
+  expect(activities).toHaveLength(0);
+  expect(writes).toHaveLength(0);
+});
+
+test("withdrawing a Desktop before any post keeps both identities out of the ordinary route", () => {
+  const { open, activities, route, binding, held, snapshot, writes } = desktopFixture();
+  expect(open(snapshot)()?.assignments).toHaveLength(1);
+  const withdrawn = open({ version: 1, assignments: [], held: [] })();
+  expect(withdrawn?.assignments).toEqual([]);
+  for (const { address, session } of [binding, held]) {
+    expect(withdrawn?.homes.get(session)).toBe("held");
+    expect(withdrawn?.ordinary?.reservedAddresses.has(address)).toBe(true);
+  }
+  expect(activities).toHaveLength(1);
+  const renewed = { ...route, joinId: Bun.randomUUIDv7() };
+  const next = open({ version: 1, assignments: [renewed], held: [] })();
+  expect(next?.assignments.map((grant) => grant.joinId)).toEqual([renewed.joinId]);
+  expect(next?.homes.get(held.session)).toBe("held");
+  expect(activities).toHaveLength(2);
+  expect(writes).toHaveLength(1);
+});
+
+test("fixed Desktop shares one admission per slot and keeps uncertain writes fenced across restart", () => {
+  const { open, activities, route, binding, held, snapshot, invalidate } = desktopFixture();
+  const second = {
+    ...route,
+    joinId: Bun.randomUUIDv7(),
+    binding: {
+      ...binding,
+      address: "codex/c",
+      session: Bun.randomUUIDv7(),
+      run: Bun.randomUUIDv7(),
+    },
+  };
+  const routes = { ...snapshot, assignments: [route, second] };
+  const read = open(routes);
+  const view = read();
+  expect(view?.homes.get(held.session)).toBe("held");
+  expect(view?.ordinary?.reservedAddresses.has(held.address)).toBe(true);
+  expect(view?.homes.get(second.binding.session)).toBe(view?.homes.get(binding.session));
+  expect(activities).toHaveLength(1);
+  const activity = activities[0];
+  if (!activity) throw new Error("missing activity");
+  expect(activity.enter()).toBe(true);
+  expect(activity.reserve(binding.session, "client", "notice", [digest("mail")])).toBe(true);
+  activity.leave({ ...settled, adds: 1 });
+  const resumed = open(routes)()?.homes.get(binding.session);
+  if (!resumed || resumed === "held" || resumed.kind !== "desktop")
+    throw new Error("missing desktop");
+  expect(resumed.native.admission.isClosed()).toBe(true);
+  invalidate();
+  expect(read()).toBeUndefined();
+});
+
+function accept(activity: HomeActivity, id: string, threadId = "thread-" + id) {
   const row = {
-    threadId: "thread-" + id,
+    threadId,
     clientUserMessageId: "client-" + id,
     queueId: "q-" + id,
     input: digest("nudge"),
@@ -667,6 +787,90 @@ test("an interrupted helper without a queue reservation is still outstanding aft
   expect(await f.start().act(status)).toEqual(result);
 });
 
+function desktopAttempt() {
+  const fixture = residentFixture();
+  const { open, activities, snapshot, binding } = desktopFixture(fixture);
+  const restart = () => {
+    const before = activities.length;
+    expect(open(snapshot)()?.homes.get(binding.session)).toMatchObject({ kind: "desktop" });
+    const activity = activities[before];
+    if (!activity) throw new Error("missing Desktop activity");
+    expect(activity.enter()).toBe(true);
+    return activity;
+  };
+  const a = restart();
+  const { threadId, clientUserMessageId, turnId, itemId } = accept(a, "first", binding.session);
+  const user = { itemId, clientId: clientUserMessageId, plainText: true, text: "nudge" };
+  const turn = { turnId, status: "interrupted", completedAt: 100, users: [user] } as const;
+  return { fixture, a, threadId, turn, user, restart };
+}
+
+for (const status of ["interrupted", "failed"] as const) {
+  test(`fixed Desktop retains a spent ${status} nudge across restart and admits fresh mail`, () => {
+    const { fixture, a, threadId, turn, restart } = desktopAttempt();
+    const terminal = { ...turn, status };
+    // History alone cannot retire an item that is still pending.
+    a.observed?.(threadId, [terminal]);
+    expect(a.reserve(threadId, "new", "nudge", [digest("second")])).toBe(false);
+    a.listed?.(threadId, []);
+    a.observed?.(threadId, [terminal]);
+    expect(a.needsHistory?.(threadId)).toBe(false);
+    a.leave(settled);
+    const bytes = fixture.journal.get(enrolled.instanceId);
+    if (!bytes) throw new Error("missing Desktop journal");
+    expect(JSON.parse(bytes)).toMatchObject({
+      submissions: [
+        {
+          disposition: "consumed",
+          execution: { turnId: turn.turnId, completed: false },
+          wake: [digest("first")],
+        },
+      ],
+    });
+    const b = restart();
+    expect(b.covered?.([digest("first")])).toBe(true);
+    expect(b.reserve(threadId, "retry", "nudge", [digest("first")])).toBe(false);
+    expect(b.reserve(threadId, "new", "nudge", [digest("first"), digest("second")])).toBe(true);
+    b.refused(threadId, "new");
+    b.leave(settled);
+    // Even without the separate Desktop exclusions, switch recovery must refuse this state.
+    fixture.journal.delete("@desktops");
+    expect(fixture.start).toThrow();
+  });
+}
+
+test("fixed Desktop blocks fresh mail while an interruption could still be live or ambiguous", () => {
+  const { a, threadId, turn, user, restart } = desktopAttempt();
+  a.listed?.(threadId, []);
+  const projected = { ...turn, completedAt: null };
+  const live = { ...projected, status: "inProgress" } as const;
+  for (const turns of [
+    [],
+    [projected],
+    [live],
+    [{ ...turn, completedAt: 0 }],
+    [{ ...turn, completedAt: 0.5 }],
+    [{ ...turn, users: [{ ...user, clientId: "another" }] }],
+  ]) {
+    a.observed?.(threadId, turns);
+    expect(a.needsHistory?.(threadId)).toBe(true);
+    expect(a.reserve(threadId, "new", "nudge", [digest("second")])).toBe(false);
+  }
+  a.leave(settled);
+  const b = restart();
+  for (const turns of [
+    [turn, live],
+    [{ ...turn, turnId: "other" }],
+    [{ ...turn, users: [{ ...user, text: "edit" }] }],
+  ]) {
+    expect(() => b.observed?.(threadId, turns)).toThrow();
+    expect(b.reserve(threadId, "new", "nudge", [digest("second")])).toBe(false);
+  }
+  b.observed?.(threadId, [turn]);
+  expect(b.needsHistory?.(threadId)).toBe(false);
+  b.leave(settled);
+});
+
 test("ordinary observation settles the original input once and frees its thread for new mail", async () => {
   const f = residentFixture();
   const a = f.start().activity();
@@ -701,6 +905,8 @@ test("ordinary observation settles the original input once and frees its thread 
   for (const turns of [
     [],
     [{ ...live, status: "interrupted" as const }],
+    [{ ...done, status: "interrupted" as const }],
+    [{ ...done, status: "failed" as const }],
     [{ ...done, completedAt: null }],
   ]) {
     observe(turns);

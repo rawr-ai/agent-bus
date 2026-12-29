@@ -4,7 +4,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { closeSync, constants, existsSync, openSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { createServer, type Socket } from "node:net";
+import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -49,6 +49,7 @@ import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { makeLedger } from "../services/bus/src/service/middleware/stores.ts";
 import { scanWake } from "../services/bus/src/service/model/policy/wake-scan.ts";
 import { daemonFixture } from "./delivery.ts";
+import { boundary } from "./fluree-boundary.ts";
 import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
 import { verifyServeHistory } from "./installation-fixture.ts";
 import { alive, childrenOf, exitsWithin, killOwned, ownership } from "./processes.ts";
@@ -544,12 +545,12 @@ function checkTraces(batches: string[], expected: string[], read: "peek" | "cons
   }
   expect(previous).toBeLessThanOrEqual(BigInt(root.endTimeUnixNano));
   if (expected.includes("messaging.publish 0"))
-    expect([...publications].some((id) => admissions.has(id))).toBe(true);
+    expect([...publications].filter((id) => admissions.has(id))).toHaveLength(2);
   expect(instances.size).toBe(1);
   return [...instances][0];
 }
 
-test("serve ends a subscribed wait with an empty batch and preserves unrelated mail on restart", async () => {
+test("serve ends a subscribed wait, drains a publish with a silent client and preserves mail on restart", async () => {
   const ledger = await freshLedger("writer-stop");
   const pin = await createFixtureLedger(ledger);
   const home = await mkdtemp(join(tmpdir(), "agent-bus-writer-"));
@@ -557,6 +558,18 @@ test("serve ends a subscribed wait with an empty batch and preserves unrelated m
   const batches: string[] = [];
   const headers: string[] = [];
   let stall = false;
+  let idle: Socket | undefined;
+  const arrived = Promise.withResolvers<void>();
+  const commit = Promise.withResolvers<void>();
+  let hold = false;
+  const relay = boundary(ledger.url, {
+    beforeUpdate: async () => {
+      if (!hold) return;
+      hold = false;
+      arrived.resolve();
+      await commit.promise;
+    },
+  });
   const release = Promise.withResolvers<void>();
   const collector = Bun.serve({
     hostname: "127.0.0.1",
@@ -573,24 +586,25 @@ test("serve ends a subscribed wait with an empty batch and preserves unrelated m
   try {
     const bus = join(home, "bus");
     const env = { HOME: home, PATH: "/usr/bin:/bin", AGENT_BUS_DIR: bus, AGENT_BUS_PORT: "0" };
+    // Keep the event loop available to forward the binding checks through the relay.
     const run = (args: string[]) =>
-      Bun.spawnSync([...cli, ...args], { cwd: home, env, timeout: 5000 }).exitCode;
-    expect(run(["initialize-installation"])).toBe(0);
+      Bun.spawn([...cli, ...args], { cwd: home, env, timeout: 10_000, stdout: "ignore" }).exited;
+    expect(await run(["initialize-installation"])).toBe(0);
     const id = await readFile(join(bus, "installation-id"), "utf8");
-    const { url, ledger: name, token } = ledger;
+    const { ledger: name, token } = ledger;
     await writeFile(
       join(bus, "config.json"),
       JSON.stringify({
         writerTracePort: collector.port,
         writerTraceHost: "mini",
         batchUnfilteredMailboxHistory: true,
-        fluree: { url, ledger: name },
+        fluree: { url: relay.url, ledger: name },
       })
     );
     await writeFile(join(bus, "fluree-token"), token, { mode: 0o600 });
-    expect(run(fixtureAttach(id, pin))).toBe(0);
+    expect(await run(fixtureAttach(id, pin))).toBe(0);
 
-    const { server, call, ok } = await start(env, owned);
+    const { server, call, ok, port } = await start(env, owned);
     const reader = { address: "fixture/wait", session: "synthetic-waiting-session" };
     const neighbor = { address: "fixture/other", session: "other" };
     const sender = { address: "fixture/sender", session: "sender" };
@@ -657,14 +671,43 @@ test("serve ends a subscribed wait with an empty batch and preserves unrelated m
     expect(await ok("bus_read", { ...neighbor, peek: true })).toMatchObject({
       messages: [{ id: operation, body: "private-pending-message" }],
     });
+    // Leave a connected client silent through shutdown. A completed HTTP
+    // keep-alive alone closes immediately and would miss the drain timeout.
+    idle = createConnection(Number(port), "127.0.0.1");
+    await once(idle, "connect");
     await observe(first);
-    expect(settled).toBe(false);
 
+    // Hold the publish after the writer has submitted its transaction. The
+    // empty wait response tells us shutdown has begun before we let it commit.
+    const send = {
+      from: sender.address,
+      session: sender.session,
+      operation: Bun.randomUUIDv7(),
+      to: [neighbor.address],
+      body: "private-draining-message",
+    };
+    hold = true;
+    const publishing = ok("bus_publish", send);
+    await Promise.race([
+      arrived.promise,
+      publishing.then(() => {
+        throw new Error("Publish bypassed the held update");
+      }),
+      Bun.sleep(4000).then(() => {
+        throw new Error("Publish did not reach Fluree");
+      }),
+    ]);
+    expect(idle.destroyed).toBe(false);
+    expect(settled).toBe(false);
+    const closedByWriter = once(idle, "close");
     const stopping = performance.now();
     server.kill("SIGTERM");
-    const [result, code] = await Promise.all([waiting, server.exited]);
+    const result = await waiting;
+    commit.resolve();
+    const [published, code] = await Promise.all([publishing, server.exited, closedByWriter]);
     expect(performance.now() - stopping).toBeLessThan(KILL_AFTER_MS);
     expect([0, 130]).toContain(code); // BunRuntime maps interruption-only exits to 130.
+    expect(published.id).toBe(send.operation);
     expect(result).toMatchObject({
       status: "fulfilled",
       value: { messages: [], nextReadId: expect.any(String) },
@@ -687,8 +730,18 @@ test("serve ends a subscribed wait with an empty batch and preserves unrelated m
     stall = true;
     const reopened = await start(env, owned);
     expect(await reopened.ok("bus_read", neighbor)).toMatchObject({
-      messages: [{ id: operation, body: "private-pending-message" }],
+      messages: [
+        { id: operation, body: "private-pending-message" },
+        { id: send.operation, body: send.body },
+      ],
     });
+    const updates = relay.updates();
+    expect(await reopened.ok("bus_publish", send)).toMatchObject({
+      id: send.operation,
+      ts: published.ts,
+      replayed: true,
+    });
+    expect(relay.updates()).toBe(updates);
     const closeAt = performance.now();
     reopened.server.kill("SIGTERM");
     expect([0, 130]).toContain(await reopened.server.exited);
@@ -707,13 +760,18 @@ test("serve ends a subscribed wait with an empty batch and preserves unrelated m
       home,
       token,
       operation,
+      send.operation,
+      send.body,
       "private-pending-message",
       "last call ",
       "authorization",
     ])
       expect(wire.includes(marker)).toBe(false);
   } finally {
+    commit.resolve();
+    idle?.destroy();
     release.resolve();
+    await relay.stop();
     await collector.stop(true);
     try {
       await owned.stop();
@@ -954,28 +1012,188 @@ test(
   45_000
 );
 
+async function nativeInstallation(
+  home: string,
+  settings: { codexSwitch: true } | { codexDesktops: true }
+) {
+  const ledger = await freshLedger("writer-native");
+  const pin = await createFixtureLedger(ledger);
+  const bus = join(home, "bus");
+  const env = { HOME: home, PATH: "/usr/bin:/bin", AGENT_BUS_DIR: bus, AGENT_BUS_PORT: "0" };
+  const run = (args: string[]) =>
+    Bun.spawnSync([...cli, ...args], { cwd: home, env, timeout: 5000 }).exitCode;
+  expect(run(["initialize-installation"])).toBe(0);
+  const installation = (await readFile(join(bus, "installation-id"), "utf8")).trim();
+  const { url, ledger: name, token } = ledger;
+  await writeFile(
+    join(bus, "config.json"),
+    JSON.stringify({ fluree: { url, ledger: name }, ...settings })
+  );
+  await writeFile(join(bus, "fluree-token"), token, { mode: 0o600 });
+  expect(run(fixtureAttach(installation, pin))).toBe(0);
+
+  return { env, bus, installation };
+}
+
+test("the resident writer posts only to the enrolled Desktop with a positive holder check", async () => {
+  const home = await realpath(await mkdtemp("/tmp/bus-desktops-"));
+  const owned = ownership();
+  try {
+    const { bus, env, installation } = await nativeInstallation(home, { codexDesktops: true });
+    const root = join(bus, "codex-desktops");
+    const bin = join(home, "codex");
+    const manager = join(home, ".local/bin/codex-instance-manager");
+    const trace = join(home, "requests");
+    const log = () => readFile(trace, "utf8");
+    const left = { address: "fixture/left", session: randomUUID() };
+    const right = { address: "fixture/right", session: randomUUID() };
+    const sender = { address: "fixture/sender", session: "sender" };
+    const open = () => start(env, owned, bin);
+    const stop = async ({ server }: Awaited<ReturnType<typeof open>>) => {
+      server.kill("SIGTERM");
+      expect([0, 130]).toContain(await server.exited);
+    };
+    // Learn the exact two holdings before granting either one. Missing
+    // enrollment must leave the manual protocol available.
+    const manual = await open();
+    await manual.ok("bus_join", { ...sender, runtime: "other", cwd: home });
+    const enroll = async (instanceId: string, dir: string, peer: typeof left) => {
+      await manual.ok("bus_join", {
+        ...peer,
+        runtime: "codex",
+        codexThreadId: peer.session,
+        cwd: home,
+      });
+      const { binding } = await manual.ok("bus_observe_wake", peer);
+      const { run } = Schema.decodeUnknownSync(Schema.Struct({ run: Schema.NonEmptyString }))(
+        binding
+      );
+      const path = join(home, dir);
+      await mkdir(path, { recursive: true, mode: 0o700 });
+      return {
+        slot: { instanceId, home: path, oldGenerationId: "one", aliases: [] },
+        grant: { instanceId, generationId: "one", joinId: run, binding },
+      };
+    };
+    const a = await enroll("main", ".codex", left);
+    const b = await enroll("studio", ".studio", right);
+    await stop(manual);
+    await mkdir(root, { mode: 0o700 });
+    await mkdir(join(home, ".local/bin"), { recursive: true });
+    await writeFile(trace, "");
+    // Echo the helper's real destination separately from the controller's.
+    await writeFile(
+      bin,
+      `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const file=${JSON.stringify(trace)};
+if(process.argv[2]!=="app-server") {appendFileSync(file,"unexpected launch\\n"); process.exit(1)}
+for await (const line of createInterface({input:process.stdin})) {
+  const {id,method,params}=JSON.parse(line);
+  if(id===undefined) continue;
+  let result;
+  if(method==="initialize") result={codexHome:process.env.CODEX_HOME};
+  else {
+    // A lost queue row needs completion evidence. A rollout lookup without
+    // turns would instead mean the writer had entered its borrow path.
+    const op=method==="thread/read" && params.includeTurns===true ? "history" : method;
+    appendFileSync(file,[op,process.env.CODEX_HOME,params.threadId].join(" ")+"\\n");
+    if(method==="thread/queue/list") result={data:[]};
+    else if(method==="thread/queue/add") result={queuedSubmission:{id:"queue",...params}};
+    else if(op==="history") result={thread:{id:params.threadId,turns:[]}};
+    else process.exit(2);
+  }
+  console.log(JSON.stringify({jsonrpc:"2.0",id,result}));
+}
+`,
+      { mode: 0o700 }
+    );
+    await writeFile(
+      manager,
+      `#!/bin/sh
+echo "$1 $2 $3 $CODEX_HOME" >> "$HOME/requests"
+echo '{"v":1,"holder":"desktop"}'
+if [ "$2" = studio ] && [ ! -f "$HOME/allow" ]; then echo extra; fi
+`,
+      { mode: 0o700 }
+    );
+    const grant = (name: string, fields: object) =>
+      writeFile(join(root, name), JSON.stringify({ version: 1, ...fields }), { mode: 0o600 });
+    await grant("enrollment.json", {
+      installation,
+      homes: [a.slot, b.slot],
+      helperSha256: createHash("sha256")
+        .update(await readFile(bin))
+        .digest("hex"),
+    });
+    await grant("routes.json", { assignments: [a.grant, b.grant], held: [] });
+    const first = await open();
+    const operation = Bun.randomUUIDv7();
+    await first.ok("bus_publish", {
+      from: sender.address,
+      session: sender.session,
+      operation,
+      to: [left.address, right.address],
+      body: "two homes",
+    });
+    const wait = async (...rows: string[]) => {
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        const lines = (await log()).split("\n");
+        if (rows.every((row) => lines.includes(row))) return;
+        await Bun.sleep(25);
+      }
+      throw new Error("Missing Desktop request in " + (await log()));
+    };
+    const addLeft = "thread/queue/add " + a.slot.home + " " + left.session;
+    const addRight = "thread/queue/add " + b.slot.home + " " + right.session;
+    const checkRight = "desktop-holder studio " + right.session + " " + b.slot.home;
+    await wait(addLeft, checkRight);
+    expect(await first.ok("bus_read", { ...right, peek: true })).toMatchObject({
+      messages: [{ id: operation }],
+    });
+    await stop(first);
+    expect(await log()).not.toContain(addRight);
+    // An empty listing on restart is deliberate. The first home already spent
+    // this message, while the refused probe in the second spent nothing.
+    await writeFile(join(home, "allow"), "");
+    const second = await open();
+    await wait(addRight);
+    for (const peer of [left, right]) {
+      const request = { ...peer, readId: Bun.randomUUIDv7() };
+      for (const replayed of [false, true]) {
+        expect(await second.ok("bus_read", request)).toMatchObject({
+          messages: [{ id: operation }],
+          receipt: { replayed },
+        });
+      }
+    }
+    await stop(second);
+    const lines = (await log())
+      .trim()
+      .split("\n")
+      .filter((l) => !l.startsWith("thread/queue/list ") && !l.startsWith("history "));
+    expect(lines.filter((l) => !l.startsWith("desktop-holder "))).toEqual([addLeft, addRight]);
+    expect(lines).toContain("desktop-holder main " + left.session + " " + a.slot.home);
+    expect(lines.filter((l) => l === checkRight)).toHaveLength(2);
+    expect(lines.at(-1)).toBe(addRight);
+  } finally {
+    try {
+      await owned.stop();
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  }
+}, 45_000);
+
 async function checkResidentSwitch(
   outcome: "pending" | "completed" | "ordinary" | "interrupted" | "lost"
 ) {
-  const ledger = await freshLedger("writer-switch");
-  const pin = await createFixtureLedger(ledger);
   const home = await realpath(await mkdtemp("/tmp/bus-switch-"));
   const owned = ownership();
   try {
-    const bus = join(home, "bus");
-    const env = { HOME: home, PATH: "/usr/bin:/bin", AGENT_BUS_DIR: bus, AGENT_BUS_PORT: "0" };
-    const run = (args: string[]) =>
-      Bun.spawnSync([...cli, ...args], { cwd: home, env, timeout: 5000 }).exitCode;
-    expect(run(["initialize-installation"])).toBe(0);
-    const installation = (await readFile(join(bus, "installation-id"), "utf8")).trim();
-    const { url, ledger: name, token } = ledger;
-    await writeFile(
-      join(bus, "config.json"),
-      JSON.stringify({ fluree: { url, ledger: name }, codexSwitch: true })
-    );
-    await writeFile(join(bus, "fluree-token"), token, { mode: 0o600 });
-    expect(run(fixtureAttach(installation, pin))).toBe(0);
-
+    const { bus, env, installation } = await nativeInstallation(home, { codexSwitch: true });
     const root = join(bus, "codex-switch");
     const unix = join(root, "control.sock");
     const recovery = outcome === "interrupted" || outcome === "lost";

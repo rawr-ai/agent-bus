@@ -1966,6 +1966,160 @@ describe("codex delivery", () => {
       return { binding, joinId: peer.joinId };
     });
 
+  const desktopFixture = Effect.gen(function* () {
+    const { bus, join, holds } = yield* setup;
+    const fixed = fakeQueue();
+    fixed.queueState.rollout = () => {
+      throw new Error("Desktop must stop before rollout");
+    };
+    const ordinary = { ...fakeQueue(), ...fakeDaemon() };
+    let enabled = true;
+    let withdrawOnList = false;
+    const home: CodexHome = {
+      kind: "desktop",
+      native: {
+        enrolled: true,
+        admission: makeAdmission().admission,
+        openQueue: Effect.map(fixed.openQueue, (queue) => ({
+          ...queue,
+          list: (threadId: string) =>
+            queue.list(threadId).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  if (withdrawOnList) enabled = false;
+                })
+              )
+            ),
+        })),
+      },
+    };
+    const held = Bun.randomUUIDv7();
+    const homes = new Map<string, CodexHome | "held">([
+      ["t-1", home],
+      [held, "held"],
+    ]);
+    const snapshot = (active: {
+      binding: CodexAssignment["binding"];
+      joinId: string;
+    }): CodexInventory => ({
+      homes,
+      assignments: [{ ...active, home }],
+      ordinary: {
+        home: { kind: "default", native: ordinary },
+        reservedAddresses: new Set(["codex/a", "codex/withdrawn"]),
+      },
+    });
+    let view = snapshot(yield* holding(bus));
+    return {
+      bus,
+      fixed,
+      ordinary,
+      join,
+      held,
+      grant: () =>
+        holding(bus).pipe(
+          Effect.map((active) => {
+            view = snapshot(active);
+          })
+        ),
+      enable: (value: boolean) => {
+        enabled = value;
+      },
+      withdraw: () => {
+        withdrawOnList = true;
+      },
+      sweep: sweepHomes(bus, { inventory: () => (enabled ? view : undefined) }, holds),
+    };
+  });
+
+  test("fixed Desktop reserves both identities across renewal and withdrawal while unrelated peers still wake", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, join, fixed, ordinary, held, enable, grant, sweep } = yield* desktopFixture;
+        for (const [address, session] of [
+          ["codex/alias", "t-1"],
+          ["codex/withdrawn", "t-3"],
+          ["codex/moved", held],
+          ["codex/compact", held.replaceAll("-", "").toUpperCase()],
+          ["codex/b", "t-2"],
+        ] as const) {
+          yield* bus.join({
+            address,
+            session,
+            runtime: "codex",
+            cwd: process.cwd(),
+            codexThreadId: session,
+          });
+          yield* bus.publish({
+            from: "claude/b",
+            session: sid("claude/b"),
+            to: [address],
+            body: "mail",
+          });
+        }
+        enable(false);
+        yield* sweep;
+        expect(ordinary.queueState.opened).toBe(0);
+        expect(fixed.queueState.opened).toBe(0);
+        yield* join;
+        enable(true);
+        yield* sweep;
+        expect(fixed.queueState.opened).toBe(0);
+        expect(ordinary.daemonState.borrows).toEqual(["t-2"]);
+        expect(ordinary.queueState.opened).toBe(1);
+        yield* grant();
+        yield* sweep;
+        expect(fixed.waiting("t-1")).toEqual([formatNudge("codex/a")]);
+        expect(ordinary.daemonState.borrows).toEqual(["t-2"]);
+        yield* takeMail(bus, "codex/a", "t-1");
+        yield* sweep;
+        expect(fixed.queueState.removed).toEqual(["q1"]);
+      })
+    ));
+
+  test("fixed Desktop rechecks authority after listing before posting", () =>
+    run(
+      Effect.gen(function* () {
+        const { fixed, ordinary, withdraw, sweep } = yield* desktopFixture;
+        withdraw();
+        yield* sweep;
+        expect(fixed.waiting("t-1")).toEqual([]);
+        expect(fixed.queueState.opened).toBe(1);
+        expect(ordinary.queueState.opened).toBe(0);
+      })
+    ));
+
+  test("fixed Desktop preserves a pending item when its route is revoked during cleanup", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, fixed, ordinary, withdraw, sweep } = yield* desktopFixture;
+        yield* sweep;
+        yield* takeMail(bus, "codex/a", "t-1");
+        withdraw();
+        yield* sweep;
+        expect(fixed.queueState.opened).toBe(2);
+        expect(fixed.waiting("t-1")).toEqual([formatNudge("codex/a")]);
+        expect(fixed.queueState.removed).toEqual([]);
+        expect(ordinary.queueState.opened).toBe(0);
+      })
+    ));
+
+  test("fixed Desktop cleanup leaves an edited nudge and an identical owner copy alone", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, fixed, sweep } = yield* desktopFixture;
+        yield* sweep;
+        const ours = formatNudge("codex/a");
+        fixed.edit("t-1", "q1", "owner edit");
+        fixed.put("t-1", ours);
+        yield* takeMail(bus, "codex/a", "t-1");
+        yield* sweep;
+        expect(fixed.queueState.opened).toBe(2);
+        expect(fixed.queueState.removed).toEqual([]);
+        expect(fixed.waiting("t-1")).toEqual(["owner edit", ours]);
+      })
+    ));
+
   test("one assigned sweep excludes absent, conflicting and stale homes while a default sibling runs", () =>
     run(
       Effect.gen(function* () {
