@@ -1,4 +1,4 @@
-import { busService } from "@agent-bus/bus/client";
+import { reconcileService } from "@agent-bus/bus/client";
 import { storeChanges } from "@agent-bus/store/runtime";
 import { defineServerLocalPlugin, useService } from "@habitat-ai/sdk/plugins/server/local";
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
@@ -9,7 +9,7 @@ const feed = requireResource({ resource: storeChanges, reason: "Listen for ledge
 
 export const reconcile = defineServerLocalPlugin({
   capability: "reconcile",
-  services: { bus: useService(busService) },
+  services: { bus: useService(reconcileService) },
   resourceRequirements: [feed],
   subscribe: ({ resources }) =>
     Effect.gen(function* () {

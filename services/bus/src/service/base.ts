@@ -30,8 +30,7 @@ const invocation = Type.Object(
   { additionalProperties: false }
 );
 
-export const definition = defineService({
-  id: "bus",
+const writer = {
   invocation: RuntimeSchema.fromTypeBox(invocation),
   deps: {
     telemetry: resourceDep(TelemetryRuntimeResource),
@@ -39,7 +38,12 @@ export const definition = defineService({
     native: resourceDep(nativeResource),
     store: resourceDep(storeResource),
   },
-});
+};
+
+export const definition = defineService({ id: "bus", ...writer });
+export const pairedDefinition = defineService({ id: "bus.paired", ...writer });
+export const reconcileDefinition = defineService({ id: "bus.reconcile", ...writer });
+export const switchDefinition = defineService({ id: "bus.switch", ...writer });
 
 type Empty = Readonly<Record<PropertyKey, never>>;
 export type Context = {

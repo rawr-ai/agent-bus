@@ -1,4 +1,4 @@
-import { busService } from "@agent-bus/bus/client";
+import { switchService } from "@agent-bus/bus/client";
 import { SwitchRequest, SwitchResult } from "@agent-bus/protocol/switch";
 import { wire } from "@agent-bus/protocol/wire";
 import {
@@ -10,7 +10,7 @@ import { standard } from "@habitat-ai/sdk/service/schema";
 import { os } from "@orpc/server";
 import { Effect, Exit } from "effect";
 
-const services = { bus: useService(busService) };
+const services = { bus: useService(switchService) };
 const switchHome = os
   .$context<ServerPluginContext<typeof services>>()
   .input(standard(wire(SwitchRequest)))

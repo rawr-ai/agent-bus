@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
 
 const thread = "00000000-0000-4000-8000-000000000001";
 const turn = "00000000-0000-4000-8000-000000000002";
@@ -25,7 +26,7 @@ const inspect = (input: unknown, ...args: ReadonlyArray<string>): unknown => {
     [
       process.execPath,
       "--no-env-file",
-      new URL("../scripts/inspect-codex-wake.ts", import.meta.url).pathname,
+      join(import.meta.dir, "../scripts/inspect-codex-wake.ts"),
       "--thread",
       thread,
       "--synthetic",

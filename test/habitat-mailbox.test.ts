@@ -3,14 +3,13 @@ import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { run as runWriter } from "@agent-bus/app/server";
-import { busService } from "@agent-bus/bus/client";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { AckInput, AckResult, ReadResult } from "@agent-bus/protocol/mailbox";
 import { Ledger, StoreOpening } from "@agent-bus/store/contract";
 import { RequestOrigin } from "@agent-bus/store/observation";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "@habitat-ai/sdk/app";
-import { defineServerLocalPlugin, useService } from "@habitat-ai/sdk/plugins/server/local";
+import { defineServerLocalPlugin } from "@habitat-ai/sdk/plugins/server/local";
 import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
 import { createMcpHarness } from "@habitat-ai/sdk/runtime/harnesses/mcp";
 import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
@@ -23,6 +22,7 @@ import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import { writerTelemetry } from "../apps/agent-bus/runtime/telemetry.ts";
 import { localHost } from "../apps/agent-bus/src/local-host.ts";
 import { pairedApi } from "../plugins/server/api/paired/src/index.ts";
+import { switchApi } from "../plugins/server/api/switch/src/index.ts";
 import { reconcile } from "../plugins/server/local/reconcile/src/index.ts";
 import { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
 import { memoryProvider } from "../resources/coordination/providers/memory/index.ts";
@@ -81,6 +81,20 @@ test("Bus callers see only refusals available to their procedure", () => {
 });
 
 const inactiveCodex = { executable: "/usr/bin/false", ownerInstance: undefined };
+
+// oRPC clients are lazy proxies. Probe the actual paths, since enumerating a proxy
+// can return no keys even when a caller received the entire router.
+function grantedOperations(client: object) {
+  const granted: Record<string, string[]> = {};
+  for (const [name, procedures] of Object.entries(contract)) {
+    const group: object | undefined = Reflect.get(client, name);
+    if (!group) continue;
+    granted[name] = Object.keys(procedures)
+      .filter((key) => typeof Reflect.get(group, key) === "function")
+      .sort();
+  }
+  return granted;
+}
 
 const inbox = "fixture/inbox";
 const neighbor = "fixture/neighbor";
@@ -296,7 +310,13 @@ async function fixture(scenario?: Scenario) {
   const provider = query ? query.layer.pipe(Layer.provideMerge(instrumented)) : instrumented;
   const local = defineServerLocalPlugin({
     capability: "mailbox",
-    services: { bus: useService(busService) },
+    // Reuse the production selections so that an overbroad plugin binding fails here too.
+    services: {
+      bus: busMcp.services.bus,
+      resident: reconcile.services.bus,
+      paired: pairedApi.services.bus,
+      control: switchApi.services.bus,
+    },
     resourceRequirements: [writer, store, feed],
     subscribe: () => Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown),
     run: ({ clients, resources }) =>
@@ -311,8 +331,25 @@ async function fixture(scenario?: Scenario) {
         if (serving) {
           expect(resources.get(feed)).toBe(opening.changes);
           expect(lstatSync(join(serving.root, "scan.sock")).isSocket()).toBe(true);
+          const resident = clients.resident.withInvocation({ invocation: { actor: "reconcile" } });
+          const peer = clients.paired.withInvocation({ invocation: { actor: "peer" } });
+          const control = clients.control.withInvocation({ invocation: { actor: "switch" } });
+          expect(grantedOperations(owner)).toEqual({
+            membership: ["join", "leave", "ownedAddresses", "takeover"],
+            messaging: ["activity", "publish"],
+            orientation: ["bulletin", "directory", "orient"],
+            mailbox: ["ack", "attention", "read", "wait"],
+            queries: ["history", "list", "peers", "run", "sparql"],
+            wake: ["checkWakeBinding", "observeWake", "wake"],
+          });
+          expect(grantedOperations(resident)).toEqual({ wake: ["reconcile"] });
+          expect(grantedOperations(peer)).toEqual({ wake: ["scan"] });
+          expect(grantedOperations(control)).toEqual({ wake: ["switchHome"] });
+
+          // A reachable operation still has to authorize the invocation actor.
+          const wrongPeer = clients.paired.withInvocation({ invocation: { actor: "interactive" } });
           const denied = yield* Effect.flip(
-            owner.wake.scan({
+            wrongPeer.wake.scan({
               from: 0,
               cut: { incarnation: pin.incarnation, head: pin.head },
               address: inbox,
@@ -323,7 +360,7 @@ async function fixture(scenario?: Scenario) {
           expect(isDefinedError(denied)).toBe(true);
           expect(denied).toMatchObject({ code: "FORBIDDEN" });
           for (const actor of ["interactive", "peer", "reconcile"] as const) {
-            const caller = clients.bus.withInvocation({ invocation: { actor } });
+            const caller = clients.control.withInvocation({ invocation: { actor } });
             const refusal = yield* Effect.flip(
               caller.wake.switchHome({
                 action: "hold",
@@ -343,7 +380,7 @@ async function fixture(scenario?: Scenario) {
           return;
         }
         if (scenario === "position") {
-          const resident = clients.bus.withInvocation({ invocation: { actor: "reconcile" } });
+          const resident = clients.resident.withInvocation({ invocation: { actor: "reconcile" } });
           const refused = Effect.fail(new LedgerError({ message: "retryable" }));
           presenceCheck = refused;
           const retry = yield* Effect.flip(resident.wake.reconcile({}));
@@ -801,7 +838,10 @@ async function fixture(scenario?: Scenario) {
           });
         const first = yield* publish("first");
         if (!first.id) throw new Error("Missing first publish id");
-        const forbidden = yield* Effect.flip(owner.wake.reconcile({}));
+        const wrongResident = clients.resident.withInvocation({
+          invocation: { actor: "interactive" },
+        });
+        const forbidden = yield* Effect.flip(wrongResident.wake.reconcile({}));
         expect(isDefinedError(forbidden)).toBe(true);
         expect(forbidden).toMatchObject({ code: "FORBIDDEN" });
         const input = { address: inbox, session: sessionFor(inbox), readId: Bun.randomUUIDv7() };
@@ -977,7 +1017,7 @@ async function fixture(scenario?: Scenario) {
   const host = localHost(0, Deferred.makeUnsafe<void>());
   const app = defineApp({
     id: "agent-bus",
-    plugins: [local, reconcile, busMcp, ...(serving ? [pairedApi] : [])],
+    plugins: [local, reconcile, busMcp, ...(serving ? [pairedApi, switchApi] : [])],
   });
   const { writer: processDefinition } = defineProcessCatalog({
     writer: {
@@ -987,7 +1027,7 @@ async function fixture(scenario?: Scenario) {
         { pluginId: local.id },
         { pluginId: reconcile.id },
         { pluginId: busMcp.id },
-        ...(serving ? [{ pluginId: pairedApi.id }] : []),
+        ...(serving ? [{ pluginId: pairedApi.id }, { pluginId: switchApi.id }] : []),
       ],
     },
   });
