@@ -7,13 +7,16 @@ import type {
 import type { McpMountRecord } from "@habitat-ai/sdk/runtime/harnesses/mcp";
 import { Deferred, Effect, Layer } from "effect";
 import { pairedApi } from "../../../plugins/server/api/paired/src/index.ts";
+import { switchApi } from "../../../plugins/server/api/switch/src/index.ts";
 import { busMcp } from "../../../plugins/server/mcp/bus/src/index.ts";
 import { listener } from "./listener";
+import type { SwitchMount } from "./switch-socket";
 
 /** The installer and MCP share one guarded port. The stock MCP listener only serves /mcp. */
 export function localHost(
   port: number,
-  drain: Deferred.Deferred<void>
+  drain: Deferred.Deferred<void>,
+  mountSwitch?: SwitchMount
 ): NativeIntegrationHarness<McpMountRecord | ServerMountRecord> {
   return {
     id: "mcp",
@@ -21,11 +24,23 @@ export function localHost(
     surfaces: ["server/mcp", "server/api"],
     async mount({ processAccess, requiredResources, mountReadyPayloads, launchIdentity }) {
       const record = mountReadyPayloads.find((r) => r.payload.kind === "server/mcp");
-      const peer = mountReadyPayloads.find((r) => r.payload.kind === "server/api");
+      const peer = mountReadyPayloads.find((r) => r.capability === pairedApi.capability);
+      const control = mountReadyPayloads.find((r) => r.capability === switchApi.capability);
+      if (
+        control &&
+        (control.harnessId !== "mcp" ||
+          control.instance !== switchApi.instance ||
+          control.payload.kind !== "server/api" ||
+          control.payload.routeBase !== "/")
+      )
+        throw new Error("Unexpected local switch plugin.");
+      const switchHandler = control?.payload;
+      if (mountSwitch && switchHandler?.kind !== "server/api")
+        throw new Error("Missing local switch plugin.");
       if (
         !requiredResources.ready ||
         !record ||
-        mountReadyPayloads.length !== 2 ||
+        mountReadyPayloads.length !== (control ? 3 : 2) ||
         !peer ||
         peer.payload.kind !== "server/api" ||
         peer.harnessId !== "mcp" ||
@@ -62,6 +77,12 @@ export function localHost(
                     )
                   )
                 );
+              }
+              if (mountSwitch && switchHandler?.kind === "server/api") {
+                yield* mountSwitch(async (request) => {
+                  const result = await switchHandler.handle(request);
+                  return result.matched ? result.response : undefined;
+                });
               }
               ready.resolve();
               return yield* Effect.never;

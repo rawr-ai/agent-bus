@@ -14,7 +14,7 @@ import {
   orientationReader,
 } from "./service/model/policy";
 import { makeQueryExecution } from "./service/model/policy/query-execution.ts";
-import { makeWriterWake } from "./service/modules/wake/model/policy";
+import { makeWriterWake, residentSwitch } from "./service/modules/wake/model/policy";
 import { router } from "./service/router";
 
 export type Client = RouterContractClient<Contract>;
@@ -22,6 +22,7 @@ type CreateClientOptions = Pick<Context, "deps" | "scope" | "invocation">;
 
 // Bind once per writer, outside both the invocation and request context factories.
 function writerScope({ store, coordination, native }: Context["deps"]): Context["scope"] {
+  const switchHome = native.bindSwitch?.(residentSwitch);
   const { opening, gateway } = store;
   const ledger = makeLedger(opening);
   // Stop new notifications during drain. An in-flight acknowledgement still settles.
@@ -38,8 +39,9 @@ function writerScope({ store, coordination, native }: Context["deps"]): Context[
     ownership,
     standing,
     mailbox,
+    switchHome,
     // The installed writer still uses its one verified home for all local joins.
-    wake: makeWriterWake(ownership, wake, writer, delivery, () => native),
+    wake: makeWriterWake(ownership, wake, writer, delivery, native.currentCodex ?? (() => native)),
     timedOrient: orientationReader(gateway, coordination.pool, records),
     queries: makeQueryExecution(gateway, coordination.pool, records),
   };

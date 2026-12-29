@@ -8,7 +8,7 @@ const validClose = Schema.is(homeId);
 const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 export const seal = "@close";
 export const conflict = "@conflict";
-const submission = Schema.Struct({
+export const submission = Schema.Struct({
   threadId: opaque,
   clientUserMessageId: opaque,
   input: digest,
@@ -26,6 +26,25 @@ const decode = Schema.decodeUnknownOption(Schema.fromJsonString(submission), {
 
 export const inputDigest = (text: string) =>
   new Bun.CryptoHasher("sha256").update(text).digest("hex");
+
+/** A renewal keeps the same run. Only the eligible message set and read position spend marks. */
+export function wakeMarks(
+  {
+    address,
+    session,
+    runtime,
+    installation,
+    incarnation,
+    run,
+  }: import("@agent-bus/protocol/wake").WakeBinding,
+  cursor: number,
+  messages: readonly { readonly id: string }[]
+) {
+  const scope = inputDigest(
+    JSON.stringify([address, session, runtime, installation, incarnation, run, cursor])
+  );
+  return messages.map(({ id }) => inputDigest(scope + id));
+}
 
 /** Bind a queue observation as one unit. An edit can keep both IDs. */
 export const matchesAdd = (sent: Submission, item: Queued): item is Queued & { id: string } =>

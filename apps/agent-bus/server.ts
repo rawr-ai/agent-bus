@@ -13,6 +13,7 @@ import { processes } from "./runtime/processes";
 import { type WriterCodex, type WriterStore, writerProfile } from "./runtime/profiles/writer";
 import { type WriterTrace, writerTelemetry } from "./runtime/telemetry";
 import { localHost } from "./src/local-host";
+import type { SwitchMount } from "./src/switch-socket";
 
 export const HEALTH_INTERVAL = Duration.seconds(15);
 
@@ -35,7 +36,13 @@ const supervise = (started: StartedProcess) =>
 
 // Habitat owns cancellation until activation. Keep the original promise
 // so a late handle still has an owner to stop it.
-const launch = (port: number, codex: WriterCodex, store: WriterStore, trace?: WriterTrace) => {
+const launch = (
+  port: number,
+  codex: WriterCodex,
+  store: WriterStore,
+  trace?: WriterTrace,
+  mount?: SwitchMount
+) => {
   const drain = Deferred.makeUnsafe<void>();
   const entrypoint = defineEntrypoint({
     id: "server",
@@ -51,7 +58,7 @@ const launch = (port: number, codex: WriterCodex, store: WriterStore, trace?: Wr
     },
   });
   const owner = new AbortController();
-  const host = localHost(port, drain);
+  const host = localHost(port, drain, mount);
   const pending = startApp(entrypoint, {
     signal: owner.signal,
     sources: { appRoot: import.meta.dir, memory: { telemetry: writerTelemetry(trace) } },
@@ -65,9 +72,15 @@ const launch = (port: number, codex: WriterCodex, store: WriterStore, trace?: Wr
   return { pending, drain, owner };
 };
 
-export const run = (port: number, codex: WriterCodex, store: WriterStore, trace?: WriterTrace) =>
+export const run = (
+  port: number,
+  codex: WriterCodex,
+  store: WriterStore,
+  trace?: WriterTrace,
+  mount?: SwitchMount
+) =>
   Effect.acquireUseRelease(
-    Effect.sync(() => launch(port, codex, store, trace)),
+    Effect.sync(() => launch(port, codex, store, trace, mount)),
     ({ pending }) => Effect.tryPromise(() => pending).pipe(Effect.flatMap(supervise)),
     ({ pending, drain, owner }, exit) =>
       Effect.promise(async () => {

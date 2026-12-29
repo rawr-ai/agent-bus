@@ -359,6 +359,16 @@ Use this for an installation with [`codexOwnerInstance`](../architecture/interfa
 3. Have the runtime owner verify the original instance, current writer and pending recovery. Preserve an active writer. Correct a confirmed stale selection with that owner. Never remove the setting to bypass a deferral. When evidence is consistent again, let the next [eligible pass](../architecture/delivery.md#checking-the-codex-listener) reconcile existing input.
 4. Confirm the original owner can consume the expected mail and a retry with the same read ID returns the original batch. Use the existing receipt if available. An accepted add, a completed turn and a consuming read are three different observations.
 
+### When a Codex home is held
+
+For the [private switch control](../architecture/interfaces.md#configuration-and-environment) only. *Rehearsed 2026-12-28* on a disposable writer with a simulated native peer and terminal evidence. Signed-in Desktop recovery remains *Unverified*.
+
+1. Keep the original instance, generation and attempt. Preserve independent launch exclusion. Ask the owner for the original key if missing. Do not change the login, recreate the journal, remove the setting or run a second writer.
+2. Use the enrolled writer’s existing socket. With `root` set to its private `codex-switch` directory and `status` containing the original three identifiers and `"action":"status"` as JSON, run `curl --unix-socket "$root/control.sock" --json "$status" http://localhost/switch`. Verify the echoed canonical key. A historical `released` answers the old request only. Reconcile the named successor with CIM before further action.
+3. For `draining`, have the original controller repeat the identical hold after cleanup. For `unknown`, missing evidence or unavailable control, keep native dispatch closed. Locate the outstanding scope, unanswered effect or identity mismatch with the installation owner. Never infer settlement from elapsed time, an empty queue or a new process. This control cannot clear a dead writer's active marker, an unanswered dispatch, an unconfirmed handback or conflicting native identities. Preserve the original attempt and journal for independent operator recovery. The receipt and release paths remain unavailable in those cases.
+4. For `held`, recover the same receipt and full `pending` array. Compare each saved queue ID, client ID and digest before any successor resumes a thread. Have CIM verify the executor and each retained input under exclusion. Preserve all IDs. Only after terminal verification may it publish the final immutable proof and submit the matching release. If a reply is lost, check status before any further action.
+5. Verify mailbox delivery separately with the original owner's consuming read and keyed replay. Manual reads remain available throughout the hold.
+
 ### Record a Codex wake diagnosis without acting
 
 Start here for a read-only diagnosis; do not start the parent recovery procedure or its verification. Do not publish a test message, call `bus_read`, resume the thread, submit input, send a nudge, restart a process or change accounts. Record the host, address, exact original thread and the source and time of each observation privately; share only the findings and safe error categories.

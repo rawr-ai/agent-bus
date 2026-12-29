@@ -17,6 +17,7 @@
     "./paired": "./src/paired.ts",
     "./participant": "./src/participant.ts",
     "./query": "./src/query.ts",
+    "./switch": "./src/switch.ts",
     "./version": "./src/version.ts",
     "./wake": "./src/wake.ts",
     "./wire": "./src/wire.ts"

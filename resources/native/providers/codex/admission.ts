@@ -1,10 +1,14 @@
 import { Effect, Exit, Latch, Scope } from "effect";
-import { CodexError, type HomeAdmission } from "../../contract.ts";
+import { CodexError, type HomeActivity, type HomeAdmission } from "../../contract.ts";
 
 /** One lifetime per verified home. Only the owner can close it. Never reopen a retired provider. */
-export function makeAdmission() {
-  let closed = false;
+export function makeAdmission(activity?: HomeActivity) {
+  // A restored fence must be closed before the first sweep. A fresh gate
+  // cannot resolve a predecessor's outstanding journal marker.
+  let closed = activity !== undefined && !activity.current();
   let active = 0;
+  let helpers = 0;
+  let lost = false;
   const idle = Latch.makeUnsafe();
   const unanswered = { adds: 0, removals: 0, resumes: 0 };
   const refused = new CodexError({ method: "admission", message: "Codex home closed to new work" });
@@ -12,27 +16,50 @@ export function makeAdmission() {
     if (closed && active === 0) idle.openUnsafe();
   };
   const admission: HomeAdmission = {
-    isClosed: () => closed,
+    isClosed: () => closed || !record((journal) => journal.current()),
     isDrained: () => closed && active === 0,
+    lostEvidence: () => lost,
     close: Effect.sync(() => {
       closed = true;
       settle();
     }),
     drained: Effect.map(idle.await, () => ({ ...unanswered })),
   };
+  // A failed journal operation retires this gate. Leave the durable activity
+  // marker in place rather than attesting to a batch with missing observations.
+  settle();
+  const record = (update: (activity: HomeActivity) => boolean | void) => {
+    if (!activity) return true;
+    if (lost) return false;
+    try {
+      return update(activity) !== false;
+    } catch {
+      lost = true;
+      closed = true;
+      settle();
+      return false;
+    }
+  };
   const enter = Effect.suspend(() => {
-    if (closed) return Effect.fail(refused);
+    if (admission.isClosed()) return Effect.fail(refused);
+    if (active === 0 && !record((journal) => journal.enter())) return Effect.fail(refused);
     active++;
     return Effect.void;
   });
   const leave = () =>
     Effect.sync(() => {
       active--;
+      if (active === 0 && activity) record((journal) => journal.leave({ ...unanswered, helpers }));
       settle();
     });
   return {
     admission,
     unanswered,
+    enrolled: activity !== undefined,
+    record,
+    uncertainHelper: () => {
+      helpers++;
+    },
     /** Register before allocating the helper so its finalizer runs before leave. */
     acquire: Effect.acquireRelease(enter, leave),
     use: <A, E, R>(work: Effect.Effect<A, E, R>) =>

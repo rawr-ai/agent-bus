@@ -20,6 +20,7 @@ import {
   type Submission,
   seal,
   validToken,
+  wakeMarks,
 } from "./inventory";
 import {
   type Attempt,
@@ -399,13 +400,9 @@ export function openSender(
               !assigned()
             )
               return Effect.fail(refuse());
-            const { address, session, runtime, installation, incarnation, run } = binding;
-            const scope = inputDigest(
-              JSON.stringify([address, session, runtime, installation, incarnation, run, cursor])
-            );
+            const { address, session } = binding;
             const fresh = new Set<string>();
-            for (const { id } of messages) {
-              const mark = inputDigest(scope + id);
+            for (const mark of wakeMarks(binding, cursor, messages)) {
               if (!covered.has(mark)) fresh.add(mark);
             }
             const [first, ...rest] = fresh;

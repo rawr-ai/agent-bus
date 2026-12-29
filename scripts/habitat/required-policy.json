@@ -195,6 +195,17 @@
       }
     },
     {
+      "owner": "@agent-bus/plugin-switch",
+      "root": "plugins/server/api/switch",
+      "instance": {
+        "id": "server.api.switch",
+        "blueprint": "plugin",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "0222353d2d2ef3464938b5a3fc6de61fe73067a2f58f7f5d7e6c16337e4f9ba4"
+      }
+    },
+    {
       "owner": "@agent-bus/plugin-viewer-server",
       "root": "plugins/server/internal/viewer",
       "instance": {

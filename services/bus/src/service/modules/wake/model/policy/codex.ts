@@ -3,6 +3,7 @@ import {
   type CodexError,
   CodexRouteCurrent,
   noAnswerWithin,
+  notListening,
   type Queued,
   timedOut,
   timeLimit,
@@ -14,6 +15,7 @@ import type { Ownership } from "../../../../model/policy";
 import { NativePresenceRead } from "../../../../model/policy/native-activity.ts";
 import { runOf, type Subscriber } from "../../../../model/policy/subscriptions";
 import type { Coverage, CoverageSince, NativeDelivery, WakePending } from "./delivery";
+import { wakeMarks } from "./inventory";
 import type { Enrollment, openSender } from "./sender";
 import {
   FIRST_RETRY,
@@ -88,6 +90,8 @@ interface Hold {
   /** Consecutive failures, and when to try again. */
   readonly failures: number;
   readonly until: number;
+  /** A missing enrolled daemon delays the next borrow, even across a read and fresh post. */
+  readonly listener?: { readonly failures: number; readonly until: number } | undefined;
   /**
    * The unread mail the last attempt covered: a bus nudge waits in the
    * thread's queue, and the daemon has loaded the thread, or another process
@@ -353,6 +357,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           refused: joined()?.refused ?? false,
           failures: joined()?.failures ?? 0,
           until: joined()?.until ?? 0,
+          listener: joined()?.listener,
           covered: known?.covered,
           queued: known?.queued,
           backlog: known?.backlog,
@@ -443,6 +448,25 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
                 return undefined;
               }
               if (!waiting) {
+                const marks = native.enrolled
+                  ? wakeMarks(binding, found.cursor, found.messages)
+                  : undefined;
+                if (marks && queue.covered?.(marks)) {
+                  // A completed nudge can leave its original mail unread. Keep the ordinary
+                  // coverage clock without penalizing the next genuinely new message.
+                  hold({
+                    covered: { coverage, at: now, reconciles },
+                    queued: undefined,
+                    posted: undefined,
+                  });
+                  return undefined;
+                }
+                if (queue.awaitingCompletion?.(threadId)) {
+                  // Leave this new mail uncovered. The next sweep must check the earlier
+                  // acceptance again, without treating a running turn as a failed add.
+                  hold({ queued: undefined, posted: undefined });
+                  return undefined;
+                }
                 // A resident may have taken our hint and be waiting on this very
                 // permit to read the burst. Absence proves neither a read nor a start.
                 const submittedAt = yield* Clock.currentTimeMillis;
@@ -472,7 +496,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
                     },
                   });
                 update({
-                  posted: postedOf(yield* queue.add(threadId, ours, unanswered, deadline)),
+                  posted: postedOf(yield* queue.add(threadId, ours, unanswered, deadline, marks)),
                 });
               }
               const posted = current()?.posted;
@@ -528,6 +552,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
             `Codex nudge cleanup for ${peer.address}: ${observation} (no unread mail at this check)`
           );
         });
+      let missingListener = false;
       const waking = Effect.gen(function* () {
         const visit = deliverWake(peer.address, post, {
           accepts,
@@ -547,11 +572,19 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         const resume = yield* posted.inspect;
         if (!authorized() || admission?.isClosed()) return undefined;
         if (!resume.compatible) return { ...posted, resume, borrowed: undefined };
+        const listener = joined()?.listener;
+        const pending = current()?.queued;
+        if (listener && pending && listener.until > now) {
+          update({ queued: { ...pending, recheckAt: listener.until, deferred: true } });
+          return undefined;
+        }
         const borrowed = stalled.has(daemon)
           ? "skipped"
           : yield* daemon.borrow(posted.threadId).pipe(
               Effect.tapError((error) =>
                 Effect.sync(() => {
+                  missingListener =
+                    !!posted.native.enrolled && !!pending?.ours && notListening(error);
                   if (error.method !== "compare-owner" && timedOut(error)) stalled.add(daemon);
                 })
               )
@@ -594,6 +627,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
               : undefined,
           covered: { coverage: woken.coverage, at, reconciles: woken.reconciles },
           warned: ineligible,
+          listener: undefined,
         });
         const doing = woken.reconciles > 0 ? "Codex wake reconcile" : "Codex wake attempt";
         if (ineligible !== undefined) {
@@ -641,11 +675,25 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       // A failed comparison is local to this peer. Try again after one poll,
       // then back off repeated failures without losing cleanup or reminder state.
       const deferred = error.method === "compare-owner";
-      const failures = (joined()?.failures ?? 0) + 1;
+      const previous = missingListener ? joined()?.listener?.failures : joined()?.failures;
+      const failures = (previous ?? 0) + 1;
       const first = deferred ? POLL_INTERVAL : FIRST_RETRY;
       const delay = Duration.min(Duration.times(first, 2 ** (failures - 1)), LAST_RETRY);
       const until = (yield* Clock.currentTimeMillis) + Duration.toMillis(delay);
       const queued = queueObservation === undefined ? "" : `${queueObservation}; `;
+      const pending = current()?.queued;
+      if (missingListener && pending) {
+        // The queue accepted this nudge. Preserve its retry deadline without blocking
+        // new mail or terminal reconciliation behind the daemon socket.
+        hold({
+          listener: { failures, until },
+          queued: { ...pending, recheckAt: until, deferred: true },
+        });
+        yield* Effect.logWarning(
+          `Codex borrow deferred for ${peer.address}: ${queued}${reason}. Next borrow in ${Duration.format(delay)}.`
+        );
+        continue;
+      }
       if (deferred) {
         const warned = current()?.warned === reason;
         update({ failures, until, warned: reason });

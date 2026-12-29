@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import type { ReadableStreamDefaultReader } from "node:stream/web";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Exit, Option, Schema } from "effect";
 import { CodexError } from "../../contract.ts";
 
 // CIM allows 60 ms each for its reader and two lock helpers. Keep room for
@@ -95,7 +95,9 @@ export function compareOwner(
   owner: OwnerCheck,
   thread: string,
   pid: number,
-  remainingMs: () => number
+  remainingMs: () => number,
+  current: () => boolean,
+  uncertainHelper: () => void
 ) {
   return Effect.acquireUseRelease(
     Effect.try({
@@ -105,6 +107,7 @@ export function compareOwner(
           !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(thread)
         )
           throw ownerUnavailable();
+        if (!current()) throw ownerUnavailable();
         const child = Bun.spawn(
           [owner.executable, "compare-owner", owner.instance, thread, String(pid)],
           {
@@ -132,8 +135,12 @@ export function compareOwner(
         },
         catch: ownerUnavailable,
       }),
-    ({ child, out, err }) =>
+    ({ child, out, err }, exit) =>
       Effect.promise(async () => {
+        // Reaping CIM after interruption does not establish that it released
+        // all of its own helpers before a replacement executor can start.
+        if (Exit.hasInterrupts(exit) || child.signalCode || child.exitCode === null)
+          uncertainHelper();
         try {
           await stopComparison(child, remainingMs);
         } finally {

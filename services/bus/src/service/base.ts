@@ -1,4 +1,5 @@
 import { coordinationResource } from "@agent-bus/coordination/runtime";
+import type { SwitchHandler } from "@agent-bus/native/contract";
 import { nativeResource } from "@agent-bus/native/runtime";
 import type { Ledger } from "@agent-bus/store/contract";
 import { storeResource } from "@agent-bus/store/runtime";
@@ -24,6 +25,7 @@ const invocation = Type.Object(
       Type.Literal("interactive"),
       Type.Literal("reconcile"),
       Type.Literal("peer"),
+      Type.Literal("switch"),
     ]),
   },
   { additionalProperties: false }
@@ -50,6 +52,7 @@ export type Context = {
     readonly ownership: Ownership;
     readonly standing: StandingPolicy;
     readonly mailbox: ReturnType<typeof makeMailboxAccess>["mailbox"];
+    readonly switchHome?: SwitchHandler | undefined;
     readonly wake: ReturnType<typeof makeWriterWake>;
     readonly timedOrient: ReturnType<typeof orientationReader>;
     readonly queries: ReturnType<typeof makeQueryExecution>;

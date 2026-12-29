@@ -69,7 +69,9 @@ test("Bus callers see only refusals available to their procedure", () => {
     for (const procedure of Object.values(group)) {
       const codes = procedure["~orpc"].errorMap;
       expect(Object.hasOwn(codes, "FORBIDDEN")).toBe(
-        procedure === contract.wake.reconcile || procedure === contract.wake.scan
+        procedure === contract.wake.reconcile ||
+          procedure === contract.wake.scan ||
+          procedure === contract.wake.switchHome
       );
       expect(Object.hasOwn(codes, "QUERY_CAPACITY")).toBe(
         procedure === contract.queries.history || procedure === contract.queries.run
@@ -320,6 +322,19 @@ async function fixture(scenario?: Scenario) {
           );
           expect(isDefinedError(denied)).toBe(true);
           expect(denied).toMatchObject({ code: "FORBIDDEN" });
+          for (const actor of ["interactive", "peer", "reconcile"] as const) {
+            const caller = clients.bus.withInvocation({ invocation: { actor } });
+            const refusal = yield* Effect.flip(
+              caller.wake.switchHome({
+                action: "hold",
+                instanceId: "main",
+                oldGenerationId: "g1",
+                attemptId: "first",
+              })
+            );
+            expect(isDefinedError(refusal)).toBe(true);
+            expect(refusal).toMatchObject({ code: "FORBIDDEN" });
+          }
           expect(proof.reads).toBe(0);
           expect(yield* gateway.pin).toEqual({
             head: yield* ledger.end,
