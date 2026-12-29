@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, onTestFinished, spyOn, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -3500,21 +3501,32 @@ describe("codex app-server queue", () => {
     "receipt-metadata",
     "receipt-corrected",
   ] as const)(
-    "only an unchanged confirmed add permits deletion after a read (%s)",
+    "an add needs confirmation for a nudge reference and unchanged input for deletion (%s)",
     async (mode) => {
       const codex = fakeCodex(mode);
       const ledger = jsonl();
       const gate = makeAdmission();
+      const logs: string[] = [];
+      const capture = Logger.make(({ logLevel, message }) => {
+        logs.push(`${logLevel}: ${String(message)}`);
+      });
       try {
         await Effect.runPromise(
           Effect.gen(function* () {
             const bus = yield* BusFixture;
             const address = "codex/a";
-            const session = "t-1";
+            const session = Bun.randomUUIDv7();
             const cwd = process.cwd();
             yield* bus.join({ address, session, cwd, runtime: "codex", codexThreadId: session });
             yield* bus.join({ address: "claude/b", session: "sender", cwd, runtime: "claude" });
             yield* bus.publish({ from: "claude/b", session: "sender", to: [address], body: "hi" });
+            if (mode === "receipt-ok")
+              writeFileSync(
+                codex.rollout,
+                [{ type: "session_meta", payload: { id: session } }, snapshot(session, "never")]
+                  .map((line) => JSON.stringify(line))
+                  .join("\n") + "\n"
+              );
             const queue = appServerQueue(
               codex.bin,
               realpathSync(dirname(codex.bin)),
@@ -3523,7 +3535,37 @@ describe("codex app-server queue", () => {
             );
             const sweep = deliverOnce(queue, { borrow: () => Effect.succeed("held") }, new Map());
             yield* sweep;
-            expect(yield* takeMail(bus, address, session)).toHaveLength(1);
+            if (mode === "receipt-foreign" || mode === "receipt-changed")
+              expect(logs.join(" ")).not.toContain("nudgeRef=");
+            if (mode === "receipt-ok") {
+              const add = codex.requests().find((r) => r.method === "thread/queue/add")?.params;
+              const text = formatNudge(address);
+              expect(add?.input).toEqual([{ type: "text", text, text_elements: [] }]);
+              const client = add?.clientUserMessageId;
+              if (typeof client !== "string") throw new Error("missing add client ID");
+              const ref = createHash("sha256")
+                .update(JSON.stringify(["agent-bus.codex.add.v1", session, client, text]))
+                .digest("hex");
+              expect(logs).toContainEqual(
+                expect.stringMatching(new RegExp(`^Info: .*nudgeRef=${ref}\\b`))
+              );
+              for (const raw of [session, client, text]) expect(logs.join(" ")).not.toContain(raw);
+
+              // The same input still covers new mail, but a listing cannot attest another add.
+              logs.length = 0;
+              yield* bus.publish({
+                from: "claude/b",
+                session: "sender",
+                to: [address],
+                body: "again",
+              });
+              yield* sweep;
+              expect(logs.join(" ")).toContain("matching nudge listed");
+              expect(logs.join(" ")).not.toContain("nudgeRef=");
+            }
+            expect(yield* takeMail(bus, address, session)).toHaveLength(
+              mode === "receipt-ok" ? 2 : 1
+            );
             yield* sweep;
             yield* gate.admission.close;
             const drained = yield* gate.admission.drained;
@@ -3538,7 +3580,7 @@ describe("codex app-server queue", () => {
             expect(drained.adds).toBe(
               mode === "receipt-foreign" || mode === "receipt-changed" ? 1 : 0
             );
-          }).pipe(Effect.provide(ledger.layer))
+          }).pipe(Effect.provide(Layer.merge(ledger.layer, Logger.layer([capture]))))
         );
       } finally {
         codex.cleanup();

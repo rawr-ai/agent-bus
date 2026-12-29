@@ -49,6 +49,58 @@ const terminalTurn = Schema.decodeUnknownOption(
   })
 );
 
+// Older captures omit timing fields. Check their event-specific shape when
+// present, but only the submitted input contributes to the reference.
+const timestamp = Schema.optionalKey(Schema.Int);
+const envelope = {
+  jsonrpc: Schema.optionalKey(Schema.Literal("2.0")),
+  emittedAtMs: timestamp,
+};
+const itemScope = { threadId: Schema.NonEmptyString, turnId: Schema.NonEmptyString };
+const userMessage = {
+  type: Schema.Literal("userMessage"),
+  id: Schema.optionalKey(Schema.NonEmptyString),
+  clientId: Schema.String.check(Schema.isUUID(7), Schema.isLowercased()),
+  startedAtMs: timestamp,
+  content: Schema.Tuple([
+    Schema.Struct({
+      type: Schema.Literal("text"),
+      text: Schema.NonEmptyString,
+      text_elements: Schema.Tuple([]),
+    }),
+  ]),
+};
+const userItem = Schema.decodeUnknownOption(
+  Schema.Union([
+    Schema.Struct({
+      ...envelope,
+      method: Schema.Literal("item/started"),
+      params: Schema.Struct({
+        ...itemScope,
+        startedAtMs: timestamp,
+        item: Schema.Struct({ ...userMessage, completedAtMs: Schema.optionalKey(Schema.Null) }),
+      }),
+    }),
+    Schema.Struct({
+      ...envelope,
+      method: Schema.Literal("item/completed"),
+      params: Schema.Struct({
+        ...itemScope,
+        completedAtMs: timestamp,
+        contentTokenCount: Schema.optionalKey(
+          Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))
+        ),
+        item: Schema.Struct({ ...userMessage, completedAtMs: timestamp }),
+      }),
+    }),
+  ]),
+  { onExcessProperty: "error" }
+);
+
+// In valid JSON each colon outside a string marks one member. A duplicate
+// (even an escaped spelling) disappears when JSON.parse keeps the last value.
+const members = (json: string) => json.replace(/"(?:[^"\\]|\\.)*"/g, "").split(":").length - 1;
+
 const waitingFlags = new Set(["waitingOnApproval", "waitingOnUserInput"]);
 const refusalCodes = new Set([
   "cyberPolicy",
@@ -73,23 +125,42 @@ const errorClass = (code: unknown) => {
   return "unverified";
 };
 
-const { values } = parseArgs({
-  options: {
-    thread: { type: "string" },
-    turn: { type: "string" },
-    owner: { type: "boolean" },
-    synthetic: { type: "boolean" },
-  },
-});
+function options() {
+  try {
+    return parseArgs({
+      tokens: true,
+      options: {
+        thread: { type: "string" },
+        turn: { type: "string" },
+        owner: { type: "boolean" },
+        synthetic: { type: "boolean" },
+        match: { type: "string" },
+      },
+    });
+  } catch {
+    // Parser errors can include private arguments.
+    return undefined;
+  }
+}
 
-if (!values.thread) {
+const args = options();
+const argv = process.argv.slice(2);
+const comparing = argv.some((arg) => arg === "--match" || arg.startsWith("--match="));
+if (!comparing && !args?.values.thread) {
   console.error(
-    "Usage: bun scripts/inspect-codex-wake.ts --thread ID [--turn ID] [--owner] [--synthetic]"
+    "Usage: bun scripts/inspect-codex-wake.ts --thread ID [--turn ID] [--owner] [--synthetic] [--match HEX]"
   );
   process.exit(2);
 }
 
 // The operator, not this parser, binds the answering connection to the owner.
+const values = args?.values ?? {
+  owner: argv.includes("--owner"),
+  synthetic: argv.includes("--synthetic"),
+  thread: undefined,
+  turn: undefined,
+  match: undefined,
+};
 const scope = {
   observer: values.owner ? "owner-confirmed-by-operator" : "independent",
   synthetic: values.synthetic === true,
@@ -97,10 +168,33 @@ const scope = {
 const emit = (result: Record<string, unknown>) =>
   console.log(JSON.stringify({ ...scope, ...result }));
 
+function matchesInput(input: string, value: unknown) {
+  if (
+    !values.owner ||
+    !values.match ||
+    !/^[0-9a-f]{64}$/.test(values.match) ||
+    args?.tokens.length !== Object.keys(values).length
+  )
+    return false;
+  const found = userItem(value);
+  if (Option.isNone(found) || members(input) !== members(JSON.stringify(value))) return false;
+  const { threadId, turnId, item } = found.value.params;
+  if (threadId !== values.thread || turnId !== values.turn) return false;
+  const bytes = JSON.stringify([
+    "agent-bus.codex.add.v1",
+    threadId,
+    item.clientId,
+    item.content[0].text,
+  ]);
+  return new Bun.CryptoHasher("sha256").update(bytes).digest("hex") === values.match;
+}
+
 try {
   const input = await readInput();
   const value: unknown = input.trim() === "" ? undefined : JSON.parse(input);
-  if (values.turn !== undefined) {
+  if (comparing) {
+    emit({ nudgeInput: matchesInput(input, value) ? "matched" : "unverified" });
+  } else if (values.turn !== undefined) {
     const found = terminalTurn(value);
     if (
       !values.owner ||
@@ -142,5 +236,6 @@ try {
   }
 } catch {
   // Never print malformed input, Codex error text or schema diagnostics.
-  emit(values.turn === undefined ? { runtime: "unverified" } : { turn: "unverified" });
+  if (comparing) emit({ nudgeInput: "unverified" });
+  else emit(values.turn === undefined ? { runtime: "unverified" } : { turn: "unverified" });
 }
