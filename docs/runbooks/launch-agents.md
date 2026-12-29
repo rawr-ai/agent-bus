@@ -115,6 +115,20 @@ After an install, take one real session on that machine through all four checks 
 
 A sender joined only for this check leaves with `bus_leave`. If a check fails, start [before diagnosing a missed wake](recover.md#before-diagnosing-a-missed-wake).
 
+## Send the first assignment
+
+Decide who may act before sending work. A direct message goes to an address. Its [holder can change](../architecture/messaging.md#who-owns-an-address) before publication, and a takeover can pass unread work to a replacement afterwards.
+
+If only the original session may act, keep the work out of [shared history](../architecture/connections.md#limits). Send at most an invitation over the Bus. Verify the intended session through a trusted channel and hand over the work there.
+
+If any authorized holder of the address may act, follow these steps.
+
+1. **Wait for the intended join.** Give the session a unique reference for this launch. Ask it to join and send you that reference from its own address when ready. Match the reference and sender, then check the exact address with [`bus_peers`](../architecture/interfaces.md#bus_peers). The listing alone cannot identify the session. If you rely on a [Rex link](rex.md#choose-either-end-and-link), recheck it too.
+2. **Check receipt.** Save a fresh `operation` ID, then [send directly](../architecture/interfaces.md#bus_publish) with `replyTo` set to the ready message’s ID. Ask the recipient to read with `bus_read` and acknowledge the assignment. Wait for a reply from that address whose `replyTo` matches the assignment ID. A wake or a successful send alone cannot confirm receipt. Check completion separately.
+3. **If you sent too early or got no reply**, [check the original operation ID](../../plugin/skills/agent-bus/references/queries.md#check-an-uncertain-send). A direct send can report `not-joined` and still be stored. A normal first join skips earlier messages, and repeating a stored send with the same ID does not make it unread. After the ready message, ask the recipient to look up the stored assignment by ID and reply to it. Resolve any uncertainty about who has acted before assigning the work again.
+
+*Rehearsed 2026-12-29* with synthetic sessions on disposable ledgers. A replacement read an assignment after takeover even though the original held the address at publication. No native wake was tested.
+
 ## Delegates, subagents and one-shot runs
 
 A process started from a session's shell inherits that session's ids, and acts as the session if it reads the wrong variable ([platforms: Codex](../platforms/codex.md#thread-ids-and-codex_thread_id), [messaging limits](../architecture/messaging.md#limits)). So a delegate either joins an address of its own, or doesn't join at all; the instructions say the same to any agent that connects, and the skill's table of special cases covers subagents, `codex exec` and `claude -p` for one that loads it. Tell a delegate which of the two you want in its prompt. Every step here is *Unverified*: no delegate, run or subagent was started. The facts come from the platform pages and delivery, and the options from `--help`.

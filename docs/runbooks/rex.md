@@ -64,6 +64,8 @@ agent-bus rex inspect --operation "$request"
 
 A new link reports `current`, `verified` and `observed`. Inspect by either end again. All three lookups must report the same operation, topic and full ID. Inspection uses the recorded history even if the ledger is reachable. You still join and read at your own Bus address as usual.
 
+Before [sending the first assignment](launch-agents.md#send-the-first-assignment), confirm the launch succeeded and repeat the inspections above. Hold the work if the launch result is unknown or the link has changed. [Retiring the link](../architecture/messaging.md#local-rex-links) after inspection cannot block an ordinary Bus send. *Rehearsed 2026-12-29* with a synthetic worker in a disposable Rex session. The worker read and replied to a message published after retirement.
+
 ## Release exactly this link
 
 ```sh
@@ -76,6 +78,7 @@ Both report `retired`. The topic and session lookups are free to name a new pair
 ## If it fails
 
 - **No answer after creating a Rex session.** Do not repeat creation. The Bus has no record of the native request. Leave the topic unlinked until you can choose an intended session by full ID. Neither a label nor a single new entry in the list identifies the creator.
+- **Uncertain program start in Rex.** Check the intended session for evidence from the program tied to the original attempt. If the outcome remains unknown, hold the work. Before authorizing another launch, account for the [risk of a duplicate start after restart](../platforms/rex.md#repeating-a-program-launch).
 - **No answer after linking.** Inspect the original operation. Repeat only the identical link with that same ID. A replay reports the recorded outcome. A different operation could compete with an earlier request.
 - **Enrollment was interrupted.** Run `agent-bus rex inspect --topic '#Review'`. Either a link or an explicit `absent` establishes a usable local directory. An error establishes neither. Preserve the original directory, database and any journal. Do not remove the directory or replace it with a copy to get past a refusal.
 - **Current link, availability unverified.** Check the enrolled server and full ID. A restart can leave the session ID intact on a different instance. If the server or session has ended, retire the precise operation before deliberately linking a replacement.

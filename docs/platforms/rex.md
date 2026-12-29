@@ -15,3 +15,9 @@ This page records the native observations behind [local Rex links](../architectu
 **Verified on the same disposable build.** After an orderly restart with restoration enabled, the host ID and two full session IDs persisted. The server instance changed. A label or an attached view therefore cannot prove continuity of the original server run.
 
 **Limit of the evidence.** In an interrupted creation trial, an unanswered call left the caller with no durable native ID. A new observation can identify an existing session by ID. The checked interfaces did not establish which earlier request created an arbitrary unlabeled session. The [decision record](../frames/rex-links.md) explains why creation remains separate.
+
+### Repeating a program launch
+
+**Verified on disposable Rex 1.0.1, API revision 31, 2026-12-29.** The caller discarded the successful response to `session.new_window`. An immediate repeat by the same principal with the same request and idempotency key returned the original window and block IDs. The test program recorded only one start.
+
+After an orderly server restart with restoration enabled, the original window and block IDs were still present. No test process was live at the 350 ms check. Repeating the same request with the same key on the new instance created a different window and block and started the program a second time. A restored block alone cannot establish that the program is running.
