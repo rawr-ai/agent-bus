@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 
 const thread = "00000000-0000-4000-8000-000000000001";
@@ -116,5 +117,68 @@ test("an exact policy-refusal record is distinct from a limit or a model access 
   expect(inspect(ended("failed", "modelNotFound"), "--turn", turn, "--owner")).toMatchObject({
     turn: "failed",
     error: "model-not-found",
+  });
+});
+
+test("only an owner's exact user input matches one of two identical reminders", () => {
+  const text = 'private error text — "read"';
+  const part = { type: "text", text, text_elements: [] };
+  const item = { type: "userMessage", id: other, clientId: Bun.randomUUIDv7(), content: [part] };
+  const params = { threadId: thread, turnId: turn, item };
+  const event = { method: "item/started", params };
+  const reference = (client: string, id = thread) =>
+    createHash("sha256")
+      .update(JSON.stringify(["agent-bus.codex.add.v1", id, client, text]))
+      .digest("hex");
+  const args = ["--turn", turn, "--match"];
+  const first = reference(item.clientId);
+  const match = (input: unknown, ref = first) => inspect(input, "--owner", ...args, ref);
+  const owner = { observer: "owner-confirmed-by-operator", synthetic: true };
+  const matched = { ...owner, nudgeInput: "matched" };
+  expect(match(event)).toEqual(matched);
+  const startedAtMs = 1_790_000_000_000;
+  const completedAtMs = startedAtMs + 1;
+  const started = {
+    method: "item/started",
+    emittedAtMs: startedAtMs,
+    params: { ...params, startedAtMs, item: { ...item, startedAtMs, completedAtMs: null } },
+  };
+  const completed = {
+    method: "item/completed",
+    emittedAtMs: completedAtMs,
+    params: {
+      ...params,
+      completedAtMs,
+      contentTokenCount: null,
+      item: { ...item, startedAtMs, completedAtMs },
+    },
+  };
+  expect([match(started), match(completed)]).toEqual([matched, matched]);
+
+  const second = { ...item, clientId: Bun.randomUUIDv7() };
+  const reminder = { ...event, params: { ...params, item: second } };
+  expect(match(reminder, reference(second.clientId))).toEqual(matched);
+  const unverified = { ...owner, nudgeInput: "unverified" };
+  const sibling = { ...event, params: { ...params, threadId: other } };
+  expect(match(sibling, reference(item.clientId, other))).toEqual(unverified);
+  for (const input of [
+    reminder,
+    { ...event, params: { ...params, turnId: other } },
+    {
+      ...event,
+      params: { ...params, item: { ...item, content: [{ ...part, text: text + " " }] } },
+    },
+    { ...event, params: { ...params, item: { ...item, content: [part, part] } } },
+    {
+      ...event,
+      params: { ...params, item: { ...item, content: [{ ...part, text_elements: [{}] }] } },
+    },
+    { ...event, method: "turn/completed" },
+  ])
+    expect(match(input)).toEqual(unverified);
+  expect(inspect(event, ...args, first)).toEqual({
+    observer: "independent",
+    synthetic: true,
+    nudgeInput: "unverified",
   });
 });

@@ -13,10 +13,11 @@ import { sameWakeBinding, type WakeBinding } from "@agent-bus/protocol/wake";
 import { type Ledger, POLL_INTERVAL } from "@agent-bus/store/contract";
 import { Clock, Duration, Effect } from "effect";
 import type { Ownership } from "../../../../model/policy";
+import { validEntryId } from "../../../../model/policy/entry-identity.ts";
 import { NativePresenceRead } from "../../../../model/policy/native-activity.ts";
 import { runOf, type Subscriber } from "../../../../model/policy/subscriptions";
 import type { Coverage, CoverageSince, NativeDelivery, WakePending } from "./delivery";
-import { wakeMarks } from "./inventory";
+import { inputDigest, validToken, wakeMarks } from "./inventory";
 import type { Enrollment, openSender } from "./sender";
 import {
   FIRST_RETRY,
@@ -76,6 +77,37 @@ const matchesPost = (item: Queued, posted: Posted) =>
   item.id === posted.id &&
   item.clientUserMessageId === posted.clientUserMessageId &&
   item.text === posted.text;
+
+// The native add checks the echo of its generated client ID. Only this reply
+// can identify a fresh input. A matching listing or cleanup receipt cannot.
+function addObservation(
+  threadId: string,
+  expected: string,
+  { id, clientUserMessageId, plainText, text }: Queued,
+  previous: Posted | undefined,
+  listed: readonly Queued[]
+) {
+  const observation = "queue add returned";
+  if (
+    plainText !== true ||
+    text !== expected ||
+    !validToken(id) ||
+    !clientUserMessageId ||
+    !validEntryId(clientUserMessageId) ||
+    id === clientUserMessageId
+  )
+    return observation;
+  const overlaps = (item: Posted | Queued) =>
+    item.id === id ||
+    item.id === clientUserMessageId ||
+    item.clientUserMessageId === id ||
+    item.clientUserMessageId === clientUserMessageId;
+  if ((previous && overlaps(previous)) || listed.some(overlaps)) return observation;
+  const ref = inputDigest(
+    JSON.stringify(["agent-bus.codex.add.v1", threadId, clientUserMessageId, text])
+  );
+  return `${observation} nudgeRef=${ref}`;
+}
 
 /** What the deliverer has learned about a peer's thread. */
 interface Hold {
@@ -475,9 +507,11 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
               const ours = formatNudge(subscriber.address);
               // Any nudge of ours covers the mail, but only one this deliverer added is ever removed:
               // the owner can queue our text too.
-              const waiting = (yield* queue.list(threadId)).find(({ text }) =>
+              const listed = yield* queue.list(threadId);
+              const waiting = listed.find(({ text }) =>
                 text.startsWith(nudgeHead(subscriber.address))
               );
+              let observation = "matching nudge listed";
               if (!waiting && early) {
                 // A client may have taken it during a failed or deferred borrow.
                 // Reconcile at the original deadline. This isn't evidence of a read.
@@ -533,9 +567,11 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
                     },
                   });
                 if (!authorized()) return undefined;
-                update({
-                  posted: postedOf(yield* queue.add(threadId, ours, unanswered, deadline, marks)),
-                });
+                const item = yield* queue.add(threadId, ours, unanswered, deadline, marks);
+                const previous = current()?.posted;
+                update({ posted: postedOf(item) });
+                if (target.kind === "default")
+                  observation = addObservation(threadId, ours, item, previous, listed);
               }
               // The resident Desktop alone decides when to consume the item, including after Stop.
               if (target.kind === "desktop") {
@@ -555,7 +591,6 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
                   reconciles,
                 },
               });
-              const observation = waiting ? "matching nudge listed" : "queue add returned";
               queueObservation = observation;
               const { inspect } = yield* queue.rollout(threadId);
               return { added: !waiting, observation, inspect };
