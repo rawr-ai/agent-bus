@@ -315,7 +315,10 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
     targets.sort((a, b) => priority(a) - priority(b));
     const local = new Map(targets.map((peer) => [peer.address, peer]));
     const remaining = new Set(targets);
-    const urgent = new Set<Subscriber>();
+    // The ordinary sweep will reach every unvisited peer. Prioritize revisits
+    // and keep the order of first hints within each set.
+    const revisits = new Set<Subscriber>();
+    const pendingHints = new Set<Subscriber>();
     let promoted = false;
     while (remaining.size > 0) {
       // A direct message can arrive just after its peer was visited. At most one extra visit
@@ -330,16 +333,21 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           );
           for (const address of hints) {
             const target = local.get(address);
-            if (target !== undefined) urgent.add(target);
+            if (target === undefined) continue;
+            if (remaining.has(target)) pendingHints.add(target);
+            else revisits.add(target);
           }
         }
       }
-      const next: Subscriber | undefined = !promoted ? urgent.values().next().value : undefined;
+      const next: Subscriber | undefined = promoted
+        ? undefined
+        : (revisits.values().next().value ?? pendingHints.values().next().value);
       promoted = next !== undefined;
       const peer = next ?? remaining.values().next().value;
       if (peer === undefined) break;
       remaining.delete(peer);
-      urgent.delete(peer);
+      revisits.delete(peer);
+      pendingHints.delete(peer);
       const now = yield* Clock.currentTimeMillis;
       // A hint can revisit a stale discovery after a rejoin. Respect the actual holder's
       // refusal and back-off, allowing removal of an unchanged nudge during back-off.

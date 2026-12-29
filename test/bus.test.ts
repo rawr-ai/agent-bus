@@ -1279,6 +1279,48 @@ describe("codex delivery", () => {
       })
     ));
 
+  test("slow delivery revisits hinted peers in order ahead of pending hints and still advances", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, send, visits, gate, blocked, sweep, waiting, daemonState, control } =
+          yield* slowSweep;
+        yield* bus.join({
+          address: "codex/e",
+          runtime: "codex",
+          session: "e",
+          cwd: process.cwd(),
+          codexThreadId: "e",
+        });
+        control.slow = true;
+        const samples = [
+          ["codex/c", "codex/d", "codex/e"],
+          ["codex/c", "codex/a", "codex/c"],
+        ];
+        const fiber = yield* Effect.forkChild(sweep(Effect.sync(() => samples.shift() ?? [])));
+        yield* Deferred.await(blocked);
+        // C has already had its early visit. The two new hints for C must keep its place ahead of A.
+        const sendC = (body: string) =>
+          bus.publish({ from: "claude/b", session: sid("claude/b"), to: ["codex/c"], body });
+        yield* sendC("first");
+        yield* send("also waiting");
+        yield* sendC("second");
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(fiber);
+        expect(bodies(yield* takeMail(bus, "codex/c", "c"))).toEqual(["first", "second"]);
+        expect({
+          visits,
+          borrows: daemonState.borrows,
+          c: waiting("c"),
+          a: waiting("t-1"),
+        }).toEqual({
+          visits: ["codex/a", "codex/c", "codex/b", "codex/c", "codex/d", "codex/a", "codex/e"],
+          borrows: ["c", "t-1"],
+          c: [formatNudge("codex/c")],
+          a: [formatNudge("codex/a")],
+        });
+      })
+    ));
+
   test("a stale address hint cannot post after the owner reads", () =>
     run(
       Effect.gen(function* () {
