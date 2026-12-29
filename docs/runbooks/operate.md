@@ -237,7 +237,7 @@ This optional path is for two trusted installations with [unrestricted mailbox h
 
    Check the local socket and its owner from another shell. A listening forward alone cannot prove the destination. Verify a signed scan against a known direct answer on the disposable pair. Interrupt an in-flight scan and verify the next request can complete.
 
-4. Set the requester's role and peer, restart its writer and [trace](#trace-the-local-writer) a qualifying long pass. Look for a successful `Ledger.remoteWakeScan`, final confirmation and progress through the previously stalled addresses. Check that ordinary reads and unrelated deliveries continue. To retire the pair, remove the requester setting and restart it first, then retire only the dedicated forward and serving setting and restart the serving writer.
+4. Set the requester's role and peer, restart its writer and [check the paired wake path](deploy-checks.md#check-the-paired-wake-path) on a qualifying long pass. Confirm progress through the previously stalled addresses. Check that ordinary reads and unrelated deliveries continue. To retire the pair, remove the requester setting and restart it first, then retire only the dedicated forward and serving setting and restart the serving writer.
 
 ## Trace the local writer
 
@@ -253,7 +253,7 @@ Use a trusted loopback collector. It can see operation timing and failures. Keep
 
 6. For a slow consuming read, follow the direct children of the same `Bus.read` from the end of `Bus.pending` to the reply. Compare the [acknowledgement spans](../architecture/interfaces.md) with the intervening gaps. The gap between inspection and update can include checking the original mailbox and revalidating ownership. Look for a second `Ledger.presenceAt` in that gap. A presence check after settlement can instead be recovery. Count overlapping intervals once. A missing span can also mean the export was incomplete. *Rehearsed 2026-12-28* with a preview and a consuming read on a disposable writer and collector.
 
-7. In HyperDX, filter the writer build’s `Codex.resume` spans to errors and count those with [`codex.resume.refusal=active_writer`](../architecture/interfaces.md) separately. Leave the other errors unclassified. A retry can succeed, and a change in daemon wording can hide a refusal. Check the delivery outcome before diagnosing a failed borrow. *Rehearsed 2026-12-28* through the writer exporter with a stand-in daemon and local collector. *Unverified* in HyperDX.
+7. In HyperDX, filter the current writer's `Codex.resume` spans to errors. Count only those marked [`codex.resume.refusal=active_writer`](../architecture/interfaces.md#configuration-and-environment) as confirmed active-writer replies. Leave other errors unclassified. A change in daemon wording can hide a refusal, and a retry can succeed. The parent `Codex.deliverOnce` can cover many visits, so use [independent evidence](recover.md#record-a-codex-wake-diagnosis-without-acting) to check who ran a particular input. *Checked read-only 2026-12-29* in HyperDX’s trace store.
 
 ### Check missing Git fields
 
