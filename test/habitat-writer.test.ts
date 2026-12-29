@@ -17,12 +17,18 @@ import { defineServerLocalPlugin } from "@habitat-ai/sdk/plugins/server/local";
 import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
 import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
-import { Cause, Effect, Exit, FileSystem, Layer, Queue, Schema, Scope } from "effect";
+import {
+  defineOpenTelemetryNodeRuntimeProvider,
+  TelemetryRuntimeResource,
+} from "@habitat-ai/sdk/telemetry";
+import { Cause, Effect, Exit, Fiber, FileSystem, Layer, Queue, Schema, Scope } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { writerTelemetry } from "../apps/agent-bus/runtime/telemetry.ts";
 import { serveInputs } from "../apps/agent-bus/src/installation.ts";
 import { switchSocket } from "../apps/agent-bus/src/switch-socket.ts";
 import type { ServeBinding } from "../resources/installation/contract.ts";
+import { CodexError } from "../resources/native/contract.ts";
+import { daemonBorrower } from "../resources/native/providers/codex/connections.ts";
 import { openFluree } from "../resources/store/providers/fluree/adapter.ts";
 import { flureeProvider } from "../resources/store/providers/fluree/index.ts";
 import { storeResource } from "../resources/store/runtime.ts";
@@ -30,6 +36,7 @@ import { modernHttp } from "../scripts/private-modern-http.ts";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { makeLedger } from "../services/bus/src/service/middleware/stores.ts";
 import { scanWake } from "../services/bus/src/service/model/policy/wake-scan.ts";
+import { daemonFixture } from "./delivery.ts";
 import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
 import { verifyServeHistory } from "./installation-fixture.ts";
 import { alive, childrenOf, exitsWithin, killOwned, ownership } from "./processes.ts";
@@ -126,12 +133,16 @@ const packet = Schema.decodeUnknownSync(
   )
 );
 
-function checkHistoryTraces(batches: string[]) {
-  // A search can cross export batches. Associate the provider spans with their own request.
+function orderedSpans(batches: string[]) {
   const spans = batches.flatMap((batch) =>
     packet(batch).resourceSpans.flatMap((r) => r.scopeSpans.flatMap((scope) => scope.spans))
   );
-  spans.sort((a, b) => Number(BigInt(a.startTimeUnixNano) - BigInt(b.startTimeUnixNano)));
+  return spans.sort((a, b) => Number(BigInt(a.startTimeUnixNano) - BigInt(b.startTimeUnixNano)));
+}
+
+function checkHistoryTraces(batches: string[]) {
+  // A search can cross export batches. Associate the provider spans with their own request.
+  const spans = orderedSpans(batches);
   const attr = (span: (typeof spans)[number], key: string) =>
     span.attributes.find((a) => a.key === key)?.value.stringValue;
   const calls = spans.filter(
@@ -190,6 +201,172 @@ test("only configured writer aliases can label telemetry, and only with a valid 
   }
   expect(writerTelemetry({ host: "mini" }).enabled).toBe(false);
 });
+
+// Run the actual borrower under Habitat's writer exporter without starting a delivery loop.
+async function traceBorrows(port: number, run: Effect.Effect<void, CodexError>) {
+  const checked = Promise.withResolvers<Exit.Exit<void, unknown>>();
+  const local = defineServerLocalPlugin({
+    capability: "resume-trace-test",
+    services: {},
+    resourceRequirements: [
+      requireResource({ resource: TelemetryRuntimeResource, reason: "Trace resume attempts" }),
+    ],
+    subscribe: () => Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown),
+    run: () =>
+      run.pipe(
+        Effect.exit,
+        Effect.tap((exit) => Effect.sync(() => checked.resolve(exit)))
+      ),
+  });
+  const app = defineApp({ id: "agent-bus", plugins: [local] });
+  const { writer } = defineProcessCatalog({
+    writer: { id: "writer", roles: ["server"], pluginIdentities: [{ pluginId: local.id }] },
+  });
+  const started = await startApp(
+    defineEntrypoint({
+      id: "writer",
+      app,
+      process: writer,
+      profile: defineRuntimeProfile({
+        id: "writer",
+        harnesses: ["local"],
+        configSources: [{ kind: "memory" }],
+        providers: [
+          providerSelection({
+            provider: defineOpenTelemetryNodeRuntimeProvider({
+              releaseDeadline: () => ({ deadlineMonotonicMilliseconds: performance.now() + 1500 }),
+            }),
+            config: { kind: "runtime.config", key: "telemetry" },
+          }),
+        ],
+      }),
+      identity: {
+        app: app.id,
+        process: writer.id,
+        entrypoint: "writer",
+        deployment: "test",
+        source: "fixture",
+      },
+    }),
+    {
+      sources: { appRoot: import.meta.dir, memory: { telemetry: writerTelemetry({ port }) } },
+      integrations: [{ surface: "server/local", harness: createLocalHarness({ id: "local" }) }],
+      finalization: { policy: "waitForNativeStop", deadlineMs: 5000 },
+    }
+  );
+  try {
+    const result = await Effect.runPromise(
+      Effect.promise(() => checked.promise).pipe(Effect.timeout("8 seconds"))
+    );
+    if (Exit.isFailure(result)) throw Cause.squash(result.cause);
+  } finally {
+    await started.stop();
+  }
+}
+
+test("the writer exports only an observed active-writer refusal on Codex.resume", async () => {
+  const key = "codex.resume.refusal";
+  const thread = randomUUID();
+  const marker = "private-refusal-marker";
+  const wire: string[] = [];
+  const batches: string[] = [];
+  const collector = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const body = await request.text();
+      wire.push(JSON.stringify(request.headers.toJSON()), body);
+      if (new URL(request.url).pathname === "/v1/traces") batches.push(body);
+      return Response.json({});
+    },
+  });
+  try {
+    if (!collector.port) throw new Error("The trace collector did not bind a TCP port");
+    const home = await realpath(await mkdtemp("/tmp/ab-resume-"));
+    try {
+      const { standIn, refuse } = daemonFixture(() => home);
+      const conflict = refuse(`thread ${thread} already has an active writer ${marker}`);
+      const sent = Promise.withResolvers<void>();
+      const run = Effect.gen(function* () {
+        const serve = (listing = false) =>
+          Effect.acquireRelease(
+            Effect.sync(() =>
+              standIn(
+                (_, count) => {
+                  if (count === 1) return conflict;
+                  if (count === 2) return refuse("overloaded");
+                  sent.resolve();
+                  return "silent";
+                },
+                undefined,
+                listing ? conflict : undefined
+              )
+            ),
+            (server) => Effect.promise(() => server.stop())
+          );
+        const scope = yield* Effect.scope;
+        const connect = (socket: string) =>
+          daemonBorrower({
+            home,
+            socket,
+            scope,
+            start: Effect.fail(new CodexError({ method: "start", message: "unexpected start" })),
+          });
+        const server = yield* serve();
+        const daemon = connect(server.socket);
+        expect(yield* daemon.borrow(thread)).toBe("held");
+        expect(yield* Effect.result(daemon.borrow(thread))).toMatchObject({
+          _tag: "Failure",
+          failure: { method: "thread/resume", message: "overloaded" },
+        });
+
+        const caller = yield* Effect.forkChild(daemon.borrow(thread));
+        yield* Effect.promise(() => sent.promise);
+        yield* Fiber.interrupt(caller);
+        expect(Exit.hasInterrupts(yield* Fiber.await(caller))).toBe(true);
+        expect(daemon.blocked?.(thread)).toBe("pending");
+        server.late[0]!(conflict);
+        yield* server.disconnected;
+        expect(daemon.blocked?.(thread)).toBeUndefined();
+        expect(server.requests.filter((r) => r.method === "thread/resume")).toHaveLength(3);
+        expect(server.requests.some((r) => r.method === "thread/unsubscribe")).toBe(false);
+
+        // The outer held mapping also recognizes this text during listing.
+        const listing = yield* serve(true);
+        expect(yield* connect(listing.socket).borrow(thread)).toBe("held");
+        expect(listing.requests.some((r) => r.method === "thread/resume")).toBe(false);
+        yield* Effect.annotateCurrentSpan(key, marker).pipe(Effect.withSpan("Bus.originFor"));
+      });
+      await traceBorrows(collector.port, Effect.scoped(run));
+
+      const raw = wire.join("\n");
+      for (const privateValue of [
+        thread,
+        home,
+        marker,
+        "already has an active writer",
+        "overloaded",
+      ])
+        expect(raw.includes(privateValue)).toBe(false);
+      const spans = orderedSpans(batches);
+      const attempts = spans.filter((span) => span.name === "Codex.resume");
+      expect(attempts).toHaveLength(4);
+      expect(attempts[0]?.status.code).toBe(2);
+      expect(spans.filter((span) => span.name === "Bus.originFor")).toHaveLength(1);
+      expect(
+        spans.flatMap((span) =>
+          span.attributes
+            .filter((a) => a.key === key)
+            .map((a) => [span.spanId, a.value.stringValue])
+        )
+      ).toEqual([[attempts[0]!.spanId, "active_writer"]]);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  } finally {
+    await collector.stop(true);
+  }
+}, 20_000);
 
 function checkTraces(batches: string[], expected: string[], read: "peek" | "consume") {
   const instances = new Set<string>();

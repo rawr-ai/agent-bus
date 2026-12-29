@@ -253,6 +253,8 @@ Use a trusted loopback collector. It can see operation timing and failures. Keep
 
 6. For a slow consuming read, follow the direct children of the same `Bus.read` from the end of `Bus.pending` to the reply. Compare the [acknowledgement spans](../architecture/interfaces.md) with the intervening gaps. The gap between inspection and update can include checking the original mailbox and revalidating ownership. Look for a second `Ledger.presenceAt` in that gap. A presence check after settlement can instead be recovery. Count overlapping intervals once. A missing span can also mean the export was incomplete. *Rehearsed 2026-12-28* with a preview and a consuming read on a disposable writer and collector.
 
+7. In HyperDX, filter the writer build’s `Codex.resume` spans to errors and count those with [`codex.resume.refusal=active_writer`](../architecture/interfaces.md) separately. Leave the other errors unclassified. A retry can succeed, and a change in daemon wording can hide a refusal. Check the delivery outcome before diagnosing a failed borrow. *Rehearsed 2026-12-28* through the writer exporter with a stand-in daemon and local collector. *Unverified* in HyperDX.
+
 ### Check missing Git fields
 
 *Rehearsed 2026-12-26* with disposable repositories under a GUI LaunchAgent. Use the [stored origin](../architecture/messaging.md#how-an-entry-is-stored) to distinguish a missing field from a projection that omits it.
