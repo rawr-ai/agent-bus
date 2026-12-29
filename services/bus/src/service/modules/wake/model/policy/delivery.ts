@@ -49,7 +49,7 @@ export const wakeBinding = (subscriber: Subscriber, cut: Pin): WakeBinding => ({
 });
 
 export interface DeliveryOptions<E> {
-  readonly accepts?: (subscriber: Subscriber) => boolean;
+  readonly accepts?: (subscriber: Subscriber, binding: WakeBinding) => boolean;
   readonly idle?: (
     subscriber: Subscriber,
     binding: WakeBinding,
@@ -161,13 +161,9 @@ export function makeDelivery(
         // Discovery is not authority: membership, position and mail are all read at this cut.
         const { entries: presence, cut } = yield* ledger.presenceAt();
         const subscriber = latestPresences(presence).get(address);
-        if (
-          subscriber?.presence.status !== "joined" ||
-          !local(subscriber) ||
-          accepts?.(subscriber) === false
-        ) {
-          return undefined;
-        }
+        if (subscriber?.presence.status !== "joined" || !local(subscriber)) return undefined;
+        const binding = wakeBinding(subscriber, cut);
+        if (accepts?.(subscriber, binding) === false) return undefined;
         const basis = yield* mailboxBasis(subscriber, cut);
         const entries = yield* read(basis);
         if (entries.length > 0) {
@@ -183,7 +179,7 @@ export function makeDelivery(
             return yield* nudge(
               pending,
               (previous) => cover(previous, pending),
-              wakeBinding(subscriber, cut),
+              binding,
               watchHolding(address)
             );
           }
@@ -192,8 +188,7 @@ export function makeDelivery(
         }
         yield* confirm(cut);
         if (shareEmpty) yield* rememberEmpty(basis);
-        if (idle !== undefined)
-          yield* idle(subscriber, wakeBinding(subscriber, cut), watchHolding(address));
+        if (idle !== undefined) yield* idle(subscriber, binding, watchHolding(address));
         return undefined;
       }).pipe(permits.exclusive(address), Effect.withSpan("Bus.deliver"));
   const deliver = deliverWith(wholeRead);

@@ -318,9 +318,9 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
             (!prior.refused && (prior.until <= now || prior.posted !== undefined)))
         );
       };
-      const accepts = (candidate: Subscriber) =>
+      const canVisit = (candidate: Subscriber) =>
         hasCodexThread(candidate) && (!nativeFor || available(candidate, nativeFor(candidate)));
-      if (!promoted && !accepts(peer)) continue;
+      if (!promoted && !canVisit(peer)) continue;
       // The bus hands over the subscriber as it is now, under the address's lock;
       // what happens belongs to that subscriber, which may have rejoined since `peer` was read.
       let attempted: Subscriber = peer;
@@ -598,7 +598,12 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       let missingListener = false;
       const waking = Effect.gen(function* () {
         const visit = deliverWake(peer.address, post, {
-          accepts,
+          // Only the locked holder can rule out both posting and cleanup. A
+          // positive match grants nothing: select checks the inventory again.
+          accepts: (candidate, binding) =>
+            canVisit(candidate) &&
+            (typeof destinations === "function" ||
+              assignedTo(destinations.inventory(), candidate, binding) !== undefined),
           idle: retract,
         });
         let posted = yield* visit;

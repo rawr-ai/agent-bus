@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, onTestFinished, spyOn, test } from "bun:test";
 import {
   chmodSync,
   closeSync,
@@ -1200,7 +1200,7 @@ describe("codex delivery", () => {
   const capture = Logger.make(({ logLevel, message }) => {
     logs.push(`${logLevel}: ${Array.isArray(message) ? message.join(" ") : String(message)}`);
   });
-  const run = <A, E>(effect: Effect.Effect<A, E, BusFixture>) => {
+  const run = <A, E>(effect: Effect.Effect<A, E, BusFixture | Ledger>) => {
     logs = [];
     return Effect.runPromise(
       Effect.provide(
@@ -1966,6 +1966,23 @@ describe("codex delivery", () => {
       return { binding, joinId: peer.joinId };
     });
 
+  // A refused destination must skip even the position lookup. Observe only this
+  // sweep, leaving owner reads and changes of holding outside the measurement.
+  const expectScans = (sweep: ReturnType<typeof sweepHomes>, ...addresses: string[]) =>
+    Effect.gen(function* () {
+      const ledger = yield* Ledger;
+      const position = spyOn(ledger, "mailboxAt");
+      const evidence = spyOn(ledger, "mailboxEvidenceAt");
+      try {
+        yield* sweep;
+        expect(evidence).toHaveBeenCalledTimes(addresses.length);
+        expect(position.mock.calls.map(([address]) => address).sort()).toEqual(addresses);
+      } finally {
+        position.mockRestore();
+        evidence.mockRestore();
+      }
+    });
+
   const desktopFixture = Effect.gen(function* () {
     const { bus, join, holds } = yield* setup;
     const fixed = fakeQueue();
@@ -2058,22 +2075,24 @@ describe("codex delivery", () => {
           });
         }
         enable(false);
-        yield* sweep;
+        yield* expectScans(sweep);
         expect(ordinary.queueState.opened).toBe(0);
         expect(fixed.queueState.opened).toBe(0);
         yield* join;
         enable(true);
-        yield* sweep;
+        yield* expectScans(sweep, "codex/b");
         expect(fixed.queueState.opened).toBe(0);
         expect(ordinary.daemonState.borrows).toEqual(["t-2"]);
         expect(ordinary.queueState.opened).toBe(1);
         yield* grant();
-        yield* sweep;
+        yield* expectScans(sweep, "codex/a", "codex/b");
         expect(fixed.waiting("t-1")).toEqual([formatNudge("codex/a")]);
         expect(ordinary.daemonState.borrows).toEqual(["t-2"]);
-        yield* takeMail(bus, "codex/a", "t-1");
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
+        expect(bodies(yield* takeMail(bus, "codex/b", "t-2"))).toEqual(["mail"]);
         yield* sweep;
         expect(fixed.queueState.removed).toEqual(["q1"]);
+        expect(ordinary.queueState.removed).toEqual(["q1"]);
       })
     ));
 
@@ -2190,7 +2209,7 @@ describe("codex delivery", () => {
         // Withdrawal must not silently route this session's other address to the default home.
         routes = [shared, ordinary];
         homes.set("t-1", "held");
-        yield* sweep;
+        yield* expectScans(sweep, "codex/b");
         expect(native.waiting("t-2")).toEqual([formatNudge("codex/b")]);
         routes = [shared];
         yield* sweepHomes(bus, { inventory }, new Map());
@@ -2209,16 +2228,24 @@ describe("codex delivery", () => {
         expect(replacement.queueState.opened).toBe(0);
         homes.set("t-1", managedHome);
         routes = [{ ...managed, binding: { ...first.binding, incarnation: "different" } }];
-        yield* sweep;
+        yield* expectScans(sweep);
         routes = [managed];
+        const discovered = yield* bus.localPeers;
         yield* join;
-        yield* sweep;
+        // Discovery predates the renewal. Both refusal and retry must use the
+        // holder under the permit, even when the binding itself hasn't changed.
+        const delayed = sweepHomes(
+          { localPeers: Effect.succeed(discovered), deliverWake: bus.deliverWake },
+          { inventory },
+          holds
+        );
+        yield* expectScans(delayed);
         expect(calls).toEqual([]);
         const renewed = yield* holding(bus);
         expect(renewed.binding).toEqual(first.binding);
         expect(renewed.joinId).not.toBe(first.joinId);
         routes = [{ ...managed, ...renewed }];
-        yield* sweep;
+        yield* expectScans(delayed, "codex/a");
         expect(calls).toEqual(["desk/codex/a"]);
         expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
         yield* sweep;
