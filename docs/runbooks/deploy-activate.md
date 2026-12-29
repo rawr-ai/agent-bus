@@ -384,8 +384,37 @@ Stop if the primary is dirty, attached, divergent or its deployed identity is un
 | --- | --- |
 | Dirty, attached or divergent primary, or unexpected source identity | Stop and [recover the checkout](#recover-a-diverged-primary-checkout); preserve the work. |
 | Foreign or modified launcher refused | Stop before replacing it. Establish ownership and resolve it explicitly; do not bypass the installer check. |
-| A client plugin reports `unknown` | Keep the other surfaces' results. Check the selected executable and client home. The optional `reason` distinguishes a deadline (`timeout`), termination by signal (`signal`), oversized output (`output-limit`), a launch or exit failure (`failed`) or incomplete [local Codex evidence](../architecture/interfaces.md#release-tools) (`incomplete`). For Codex, use the same executable and home. Check every configured marketplace against `plugin marketplace list --json` and each `agent-bus@…` registration in `config.toml` against `plugin list --marketplace NAME --json`, including disabled entries. Verify the local roots, source directories and cache are present. Keep listings and paths private. A missing client or unreadable listing can also yield `unknown`. Resolve the client issue and repeat status with the same scope. Only use `none` for a deliberate exclusion. |
+| A client plugin reports `unknown` or local inventories disagree | Keep the other client's result. [Check the affected inventory](#check-client-inventory) and repeat packaged status with the same scope. Use `none` only for deliberate exclusion. |
 | Release verification fails, `agree` is false/unknown, or a viewer start is pending | Do not advance guidance or delete markers. Follow [release rollback and partial failure](#release-rollback-and-partial-failure); status exit 0 is not agreement. |
 | Native vendor ref, lock or package does not match the approved release | Stop before selection or sync. Recheck the ref observation and the four bound records. A native refusal is not a reason to use the hosted branch. |
 | Launcher or plist rename or launchd bootstrap fails | The two file replacements are atomic individually, not together. Inspect both files and the job, then rerun the qualified narrow installer for the intended source and runtime or complete the approved rollback; do not assume either pair is active. *Unverified* on launchd. |
 | Anything else | Diagnose with [operate](operate.md) and [recover](recover.md). |
+
+### Check client inventory
+
+Use [packaged status](#deploy-a-packaged-release) for release agreement. Check the executable and home first. A missing client or unreadable listing can yield `unknown`. Its optional `reason` distinguishes `timeout`, `signal`, `output-limit`, `failed` (launch or exit) and `incomplete` ([local Codex evidence](../architecture/interfaces.md#release-tools)).
+
+For Codex, compare every configured marketplace with `plugin marketplace list --json`. Run `plugin list --marketplace NAME --json` for each local name (never the [reserved remote filter](../platforms/codex.md#what-a-codex-plugin-can-carry)). Compare the combined results with all `agent-bus@…` entries in `config.toml`, including disabled ones. Check roots, source directories and cache. For Claude, check `plugin list --json`. Keep listings and paths private.
+
+**Optional read-only comparison.** Set `HABITAT_BIN` to the absolute path of a verified Habitat CLI with `agent plugins list`. The project pin may lack it. Use the same home as status and confirm the first `codex` or `claude` on the command's `PATH` is the exact native executable used above. Run each affected client's command independently so exit 1 from one cannot prevent the other check.
+
+```sh
+PATH="$(dirname "$CODEX_BIN"):$PATH" "$HABITAT_BIN" agent plugins list \
+  --target "codex=${CODEX_HOME:-$HOME/.codex}" --json
+```
+
+If `CLAUDE_CONFIG_DIR` was unset for `status`, leave it unset; otherwise keep it exported with its original value, even if it names the default directory.
+
+```sh
+PATH="$(dirname "$CLAUDE_BIN"):$PATH" "$HABITAT_BIN" agent plugins list \
+  --target "claude=${CLAUDE_CONFIG_DIR:-$HOME/.claude}" --json
+```
+
+Read `result.coverage` and `result.issues` even on exit 1. Keep `partial` rows; `unavailable` gives no usable observation. Neither proves absence. Exit 2 means incorrect usage.
+
+- Partial coverage can coexist with Bus agreement if every issue is `ConfigurationOnly` and names an unrelated plugin in a successfully read marketplace. Compare native `enabled` separately from `codex.preference`.
+- One matching row cannot rule out a missing second Bus registration. If a marketplace is unreadable or the gap could affect Bus, resolve it and rerun status.
+
+Even with `complete` (exit 0), treat a null scope as unknown. Verify [installed files](#when-the-plugin-changed) and fresh skill loading separately.
+
+*Checked read-only 2026-12-29.* On both installations, Codex and Claude reported the same enabled Bus registration despite unrelated Codex preferences without installed rows.
