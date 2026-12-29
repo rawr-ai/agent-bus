@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { Ledger } from "@agent-bus/store/contract";
 import { RequestOrigin } from "@agent-bus/store/observation";
 import { Effect, Stream } from "effect";
@@ -35,3 +36,88 @@ export const runDeliverer = (codex: string | undefined) =>
       Stream.runDrain
     );
   });
+
+export function daemonFixture(root: () => string) {
+  let socketId = 0;
+  const socketPath = () => join(root(), `d-${++socketId}.sock`);
+  /**
+   * A stand-in daemon on a Unix socket: WebSocket JSON-RPC at `/rpc`. It
+   * records requests and answers each as `answer` says; "silent" sends nothing.
+   */
+  const standIn = (
+    answer: (
+      method: string,
+      count: number,
+      threadId: string
+    ) => { result: unknown } | { error: { message: string } } | "silent" | "disconnect",
+    socket = socketPath(),
+    listing: ((count: number) => unknown) | { error: { message: string } } = () => ({
+      data: [],
+      nextCursor: null,
+    }),
+    codexHome = root()
+  ) => {
+    const late: Array<(reply?: { result: unknown } | { error: { message: string } }) => void> = [];
+    const requests: Array<{ method: string; params?: unknown }> = [];
+    const counts = new Map<string, number>();
+    const state = { open: 0 };
+    const server = Bun.serve({
+      unix: socket,
+      fetch: (request, server) =>
+        new URL(request.url).pathname === "/rpc" && server.upgrade(request)
+          ? undefined
+          : new Response("not found", { status: 404 }),
+      websocket: {
+        open: () => {
+          state.open += 1;
+        },
+        close: () => {
+          state.open -= 1;
+        },
+        message: (ws, data) => {
+          const message = JSON.parse(String(data)) as {
+            id?: number;
+            method: string;
+            params?: { threadId?: string };
+          };
+          requests.push({ method: message.method, params: message.params });
+          if (message.id === undefined) return;
+          const count = (counts.get(message.method) ?? 0) + 1;
+          counts.set(message.method, count);
+          const reply =
+            message.method === "initialize"
+              ? { result: { codexHome } }
+              : message.method === "thread/loaded/list"
+                ? typeof listing === "function"
+                  ? { result: listing(count) }
+                  : listing
+                : answer(message.method, count, message.params?.threadId ?? "");
+          if (reply === "disconnect") return ws.close();
+          if (reply === "silent")
+            late.push(
+              (
+                answer: { result: unknown } | { error: { message: string } } = ok(
+                  message.method,
+                  count,
+                  message.params?.threadId ?? ""
+                )
+              ) => ws.send(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...answer }))
+            );
+          if (reply !== "silent")
+            ws.send(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...reply }));
+        },
+      },
+    });
+    const disconnected = Effect.gen(function* () {
+      for (let i = 0; state.open > 0 && i < 150; i++) yield* Effect.sleep("10 millis");
+      if (state.open !== 0) throw new Error("The stand-in daemon still has open connections");
+    });
+    return { socket, requests, state, late, disconnected, stop: () => server.stop(true) };
+  };
+  const ok = (method: string, _count = 1, threadId = "t-1") => ({
+    result:
+      method === "thread/unsubscribe" ? { status: "unsubscribed" } : { thread: { id: threadId } },
+  });
+  const refuse = (message: string) => ({ error: { message } });
+  return { standIn, socketPath, ok, refuse };
+}

@@ -85,7 +85,7 @@ import {
   sessionFor,
 } from "../services/participant/src/service/modules/commands/model/policy/index.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
-import { deliverOnce } from "./delivery.ts";
+import { daemonFixture, deliverOnce } from "./delivery.ts";
 import { layerFluree } from "./fluree-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
 import { layerJsonl } from "./jsonl-ledger.ts";
@@ -4263,84 +4263,9 @@ describe("codex daemon borrow", () => {
     socketRoot = mkdtempSync("/tmp/ab-");
     home = realpathSync(socketRoot);
   });
-  let socketId = 0;
-  const socketPath = () => join(socketRoot, `d-${++socketId}.sock`);
   afterAll(() => rmSync(socketRoot, { recursive: true, force: true }));
 
-  /**
-   * A stand-in daemon on a Unix socket: WebSocket JSON-RPC at `/rpc`. It
-   * records requests and answers each as `answer` says; "silent" sends nothing.
-   */
-  const standIn = (
-    answer: (
-      method: string,
-      count: number,
-      threadId: string
-    ) => { result: unknown } | { error: { message: string } } | "silent" | "disconnect",
-    socket = socketPath(),
-    listing: (count: number) => unknown = () => ({ data: [], nextCursor: null }),
-    codexHome = socketRoot
-  ) => {
-    const late: Array<(reply?: { result: unknown } | { error: { message: string } }) => void> = [];
-    const requests: Array<{ method: string; params?: unknown }> = [];
-    const counts = new Map<string, number>();
-    const state = { open: 0 };
-    const server = Bun.serve({
-      unix: socket,
-      fetch: (request, server) =>
-        new URL(request.url).pathname === "/rpc" && server.upgrade(request)
-          ? undefined
-          : new Response("not found", { status: 404 }),
-      websocket: {
-        open: () => {
-          state.open += 1;
-        },
-        close: () => {
-          state.open -= 1;
-        },
-        message: (ws, data) => {
-          const message = JSON.parse(String(data)) as {
-            id?: number;
-            method: string;
-            params?: { threadId?: string };
-          };
-          requests.push({ method: message.method, params: message.params });
-          if (message.id === undefined) return;
-          const count = (counts.get(message.method) ?? 0) + 1;
-          counts.set(message.method, count);
-          const reply =
-            message.method === "initialize"
-              ? { result: { codexHome } }
-              : message.method === "thread/loaded/list"
-                ? { result: listing(count) }
-                : answer(message.method, count, message.params?.threadId ?? "");
-          if (reply === "disconnect") return ws.close();
-          if (reply === "silent")
-            late.push(
-              (
-                answer: { result: unknown } | { error: { message: string } } = ok(
-                  message.method,
-                  count,
-                  message.params?.threadId ?? ""
-                )
-              ) => ws.send(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...answer }))
-            );
-          if (reply !== "silent")
-            ws.send(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...reply }));
-        },
-      },
-    });
-    const disconnected = Effect.gen(function* () {
-      for (let i = 0; state.open > 0 && i < 150; i++) yield* Effect.sleep("10 millis");
-      expect(state.open).toBe(0);
-    });
-    return { socket, requests, state, late, disconnected, stop: () => server.stop(true) };
-  };
-  const ok = (method: string, _count = 1, threadId = "t-1") => ({
-    result:
-      method === "thread/unsubscribe" ? { status: "unsubscribed" } : { thread: { id: threadId } },
-  });
-  const refuse = (message: string) => ({ error: { message } });
+  const { standIn, socketPath, ok, refuse } = daemonFixture(() => socketRoot);
   const notStarted = Effect.fail(
     new CodexError({ method: "app-server daemon start", message: "not expected" })
   );

@@ -708,6 +708,12 @@ export const daemonBorrower = (options: {
       Effect.forkIn(options.scope, { startImmediately: true })
     );
     return yield* Fiber.join(fiber).pipe(
+      // The load can outlive the caller. Mark only a refusal this attempt observed.
+      Effect.tapError((error) =>
+        progress.answered && error.method === "thread/resume" && activeWriter(error)
+          ? Effect.annotateCurrentSpan("codex.resume.refusal", "active_writer")
+          : Effect.void
+      ),
       Effect.onInterrupt(() =>
         progress.sent ? Deferred.succeed(abandoned, undefined) : Fiber.interrupt(fiber)
       )
