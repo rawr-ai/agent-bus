@@ -34,6 +34,11 @@ export function makeAdmission(activity?: HomeActivity) {
     try {
       return update(activity) !== false;
     } catch {
+      try {
+        activity.hazard?.("conflict");
+      } catch {
+        // A failed store cannot produce a settlement in this writer.
+      }
       lost = true;
       closed = true;
       settle();
@@ -56,6 +61,11 @@ export function makeAdmission(activity?: HomeActivity) {
     admission,
     unanswered,
     enrolled: activity !== undefined,
+    shared: activity?.shared,
+    verifyHelper: (codex: string | undefined) =>
+      record((a) => {
+        if (a.verifyHelper && !a.verifyHelper(codex)) a.hazard?.("unsupported");
+      }),
     record,
     uncertainHelper: () => {
       helpers++;

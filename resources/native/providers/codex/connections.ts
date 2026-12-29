@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { closeSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { VERSION } from "@agent-bus/protocol/version";
@@ -147,7 +147,20 @@ const rpc = (
           return;
         }
         if (progress) {
-          if (reply.error === undefined && !progress.accepts(reply.result)) return;
+          if (reply.error === undefined && !progress.accepts(reply.result)) {
+            // An explicit but contradictory add receipt cannot later be treated
+            // as silence. Keep the reservation and stop processing this RPC.
+            if (
+              gate.enrolled &&
+              method === "thread/queue/add" &&
+              field(reply.result, "queuedSubmission") !== undefined
+            ) {
+              gate.record((activity) => activity.hazard?.("conflict"));
+              pending.delete(id);
+              resume(Effect.fail(gate.refused));
+            }
+            return;
+          }
           const recorded =
             reply.error === undefined ? progress.onSuccess?.(reply.result) : progress.onRefusal?.();
           if (recorded === false) {
@@ -245,20 +258,32 @@ const appServer = (
   codex: string | undefined,
   home: string,
   timeout: Duration.Duration,
-  gate: Admission
+  gate: Admission,
+  probe?: { readonly fd: number; clean: boolean; readonly verify: () => boolean }
 ) =>
   Effect.gen(function* () {
     const current = yield* CodexRouteCurrent;
     const child = yield* Effect.acquireRelease(
-      whileAdmitted("app-server", gate, current, () =>
-        // The queue needs no plugins; a startup marketplace lookup can outlive this child.
-        Bun.spawn([codex ?? defaultCodex(), "app-server", "--disable", "plugins"], {
-          env: { ...process.env, CODEX_HOME: home },
-          stdin: "pipe",
-          stdout: "pipe",
-          stderr: "pipe",
-        })
-      ),
+      whileAdmitted("app-server", gate, current, () => {
+        const executable = codex ?? defaultCodex();
+        // A recovery reader inherits the caller's exclusive open. Only the
+        // normal launch owns a fresh shared open and can close its own copy.
+        const shared = probe ? undefined : gate.shared?.();
+        try {
+          const fd = probe?.fd ?? shared;
+          if ((probe || gate.shared) && (fd === undefined || !Number.isSafeInteger(fd) || fd < 0))
+            throw gate.refused;
+          if (!(probe ? probe.verify() : gate.verifyHelper(codex))) throw gate.refused;
+          if (gate.admission.isClosed() || !current()) throw gate.refused;
+          // The queue needs no plugins; a startup marketplace lookup can outlive this child.
+          return Bun.spawn([executable, "app-server", "--disable", "plugins"], {
+            env: { ...process.env, CODEX_HOME: home },
+            stdio: ["pipe", "pipe", "pipe", ...(fd === undefined ? [] : [fd])],
+          });
+        } finally {
+          if (shared !== undefined) closeSync(shared);
+        }
+      }),
       (child) =>
         Effect.promise(async () => {
           try {
@@ -274,8 +299,9 @@ const appServer = (
               Bun.sleep(Duration.toMillis(APP_SERVER_EXIT_GRACE)),
             ]);
             if (exited !== true) child.kill("SIGKILL");
-            await child.exited;
+            const code = await child.exited;
             confirmed = exited === true && child.signalCode === null;
+            if (probe) probe.clean = confirmed && code === 0;
           } finally {
             if (!confirmed) gate.uncertainHelper();
           }
@@ -508,6 +534,10 @@ function checkedPeer(
         !current(stopAt)
       )
         return yield* ownerUnavailable();
+      // Each comparison owns one durable count. A clean reap can retire only
+      // its own count, even if a sibling comparison is still running.
+      let counted = false;
+      let uncertain = false;
       const holder = yield* Effect.raceFirst(
         peer.disconnected.pipe(Effect.andThen(Effect.fail(ownerUnavailable()))),
         compareOwner(
@@ -515,8 +545,21 @@ function checkedPeer(
           threadId,
           pid,
           () => Number((expires - clock.monotonicTimeNanosUnsafe()) / 1_000_000n),
-          () => current(stopAt),
-          gate.uncertainHelper
+          () => {
+            if (!current(stopAt)) return false;
+            counted = gate.record((activity) => activity.beginCompare?.());
+            return counted && current(stopAt);
+          },
+          () => {
+            uncertain = true;
+            gate.uncertainHelper();
+          }
+        ).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (counted && !uncertain) gate.record((activity) => activity.endCompare?.());
+            })
+          )
         )
       );
       if (action === "resume" && loaded !== (holder === "same")) return yield* ownerUnavailable();
@@ -574,6 +617,7 @@ export const daemonBorrower = (options: {
       onIssued: () => {
         attempt.sent = true;
       },
+      reserve: () => gate.record((activity) => activity.hazard?.("resume")),
       accepts: (result) => field(field(result, "thread"), "id") === threadId,
       onSuccess: () => {
         subscribed = true;
@@ -792,6 +836,65 @@ export function codexTurns(value: unknown): CodexTurn[] | undefined {
   return history;
 }
 
+// Start at the first page on each pass. A cursor is not a snapshot.
+const listPages = Effect.fn("Codex.listPages")(function* (
+  server: Effect.Success<ReturnType<typeof appServer>>,
+  threadId: string
+) {
+  const items: Array<Queued> = [];
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  let pages = 0;
+  do {
+    if (pages >= MAX_PAGES || (cursor !== null && seen.has(cursor))) {
+      return yield* new CodexError({
+        method: "thread/queue/list",
+        message: `the listing didn't end after ${pages} pages`,
+      });
+    }
+    if (cursor !== null) seen.add(cursor);
+    const page: typeof QueuedItems.Type = yield* server
+      .request("thread/queue/list", { threadId, limit: QUEUE_PAGE_SIZE, cursor })
+      .pipe(Effect.flatMap(decodeQueued));
+    pages += 1;
+    items.push(...page.data.map(queuedItem));
+    cursor = page.nextCursor ?? null;
+  } while (cursor !== null);
+  return items;
+});
+
+/** The settlement scope owns the exclusive descriptor through its decision.
+ * A probe can only initialize and list. Do not expose results before reaping it. */
+export const recoverQueue = (
+  codex: string | undefined,
+  home: string,
+  threadId: string,
+  fd: number,
+  current: () => boolean,
+  verify: () => boolean = () => true
+): Effect.Effect<readonly Queued[], CodexError> =>
+  Effect.gen(function* () {
+    const gate = makeAdmission();
+    const probe = { fd, clean: false, verify };
+    const guarded = () => {
+      try {
+        return current() === true;
+      } catch {
+        return false;
+      }
+    };
+    const items = yield* Effect.scoped(
+      Effect.flatMap(appServer(codex, home, QUEUE_TIMEOUT, gate, probe), (server) =>
+        listPages(server, threadId)
+      )
+    ).pipe(
+      Effect.provideService(CodexRouteCurrent, guarded),
+      Effect.mapError(() => gate.refused)
+    );
+    if (!probe.clean || !guarded()) return yield* gate.refused;
+    return items;
+  });
+
 /**
  * Thread queues through an app-server of serve's own (`thread/queue/*`, which
  * the protocol marks experimental). Listing, adding, removing and reading load the
@@ -886,27 +989,8 @@ export const appServerQueue = (
           })
         );
       });
-    // Start at the first page on each pass. A cursor is not a snapshot.
     const listAll = Effect.fn("Codex.listQueue")(function* (threadId: string) {
-      const items: Array<Queued> = [];
-      const seen = new Set<string>();
-      let cursor: string | null = null;
-      let pages = 0;
-      do {
-        if (pages >= MAX_PAGES || (cursor !== null && seen.has(cursor))) {
-          return yield* new CodexError({
-            method: "thread/queue/list",
-            message: `the listing didn't end after ${pages} pages`,
-          });
-        }
-        if (cursor !== null) seen.add(cursor);
-        const page: typeof QueuedItems.Type = yield* server
-          .request("thread/queue/list", { threadId, limit: QUEUE_PAGE_SIZE, cursor })
-          .pipe(Effect.flatMap(decodeQueued));
-        pages += 1;
-        items.push(...page.data.map(queuedItem));
-        cursor = page.nextCursor ?? null;
-      } while (cursor !== null);
+      const items = yield* listPages(server, threadId);
       let needsHistory = false;
       if (
         !gate.record((journal) => {
@@ -960,6 +1044,7 @@ export const appServerQueue = (
           const progress: RequestProgress = {
             sent: false,
             answered: false,
+            reserve: () => gate.record((activity) => activity.hazard?.("remove")),
             accepts: (result) => typeof field(result, "deleted") === "boolean",
             onSuccess: (result) =>
               field(result, "deleted") !== true ||
@@ -1028,6 +1113,15 @@ export const codexConnections = (
         };
   return {
     admission: gate.admission,
+    recoverQueue: (threadId, fd, current) =>
+      recoverQueue(
+        codex,
+        home,
+        threadId,
+        fd,
+        current,
+        () => activity?.verifyHelper?.(codex) !== false
+      ),
     daemon: daemonBorrower({
       home,
       socket,

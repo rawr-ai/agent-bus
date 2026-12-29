@@ -11,6 +11,8 @@ import { Effect, Schema, Semaphore } from "effect";
 import { inputDigest, matchesAdd, submission, validToken } from "./inventory";
 import { homeId, RecoveryRefused } from "./recovery";
 
+import { clear, counters, marker, nonce, recoveryCase, scopeKey, settle } from "./settlement";
+
 const selector = Schema.String.check(Schema.isPattern(/^(?!(?:local|all)$)[a-z][a-z0-9_-]{0,31}$/));
 const enrolled = Schema.Struct({
   instanceId: selector,
@@ -22,6 +24,7 @@ const enrollment = Schema.Struct({
   version: Schema.Literal(1),
   installation: Schema.String,
   homes: Schema.NonEmptyArray(enrolled),
+  helperSha256: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
 });
 const key = { instanceId: selector, oldGenerationId: homeId, attemptId: homeId };
 const release = { receipt: homeId, replacementGenerationId: homeId };
@@ -48,10 +51,7 @@ const verification = Schema.Struct({
 // Bound the entire proof before a hold can authorize independent exchange.
 // Native identifiers use a restricted ASCII alphabet and have a fixed maximum length.
 const maxOutstanding = 256;
-const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-const state = Schema.Struct({
-  active: Schema.Boolean,
-  unanswered: Schema.Struct({ adds: count, removals: count, resumes: count, helpers: count }),
+const data = Schema.Struct({
   history: Schema.Array(
     Schema.Struct({
       oldGenerationId: homeId,
@@ -68,7 +68,8 @@ const state = Schema.Struct({
   ),
 });
 const strict = { onExcessProperty: "error" } as const;
-type State = typeof state.Type;
+const legacy = Schema.Struct({ ...data.fields, active: Schema.Boolean, unanswered: counters });
+type State = typeof data.Type & typeof marker.Type;
 type Row = State["submissions"][number];
 type Home = typeof enrolled.Type;
 const invalid = (): never => {
@@ -76,12 +77,17 @@ const invalid = (): never => {
 };
 const fresh = (): State => ({
   active: false,
-  unanswered: { adds: 0, removals: 0, resumes: 0, helpers: 0 },
+  unanswered: clear,
+  revision: nonce(),
+  comparisons: 0,
+  cohortId: null,
+  hazard: null,
   history: [],
   submissions: [],
 });
 const unsettled = (r: Row) => r.disposition !== "removed" && r.disposition !== "completed";
 const unanswered = (s: State) =>
+  s.comparisons !== 0 ||
   Object.values(s.unanswered).some((n) => n !== 0) ||
   s.submissions.some((r) => r.disposition === "reserved");
 const latest = (s: State) => s.history.at(-1);
@@ -100,8 +106,14 @@ function inventory(s: State) {
   };
 }
 
-function restore(home: Home, bytes: string) {
-  const s = Schema.decodeUnknownSync(Schema.fromJsonString(state), strict)(bytes);
+function restore(home: Home, bytes: string, scope: string | undefined) {
+  const s: State =
+    scope === undefined
+      ? { ...fresh(), ...Schema.decodeUnknownSync(Schema.fromJsonString(legacy), strict)(bytes) }
+      : {
+          ...Schema.decodeUnknownSync(Schema.fromJsonString(data), strict)(bytes),
+          ...Schema.decodeUnknownSync(Schema.fromJsonString(marker), strict)(scope),
+        };
   let expected: string | undefined = home.oldGenerationId;
   const used = new Set<string>();
   for (const item of s.history) {
@@ -131,17 +143,21 @@ function restore(home: Home, bytes: string) {
 
 /** A crash while a native scope is open leaves the durable marker set. Only the same
  * live generation may record its finalizer. A new empty provider has no such evidence. */
-function resident(store: SwitchStore, home: Home, initial: State) {
+function resident(store: SwitchStore, home: Home, initial: State, split: boolean) {
   let s = initial;
   let failed = false;
   let local = false;
-  const priorActive = initial.active;
   const valid = () => !failed && store.current(home.home);
-  const save = (change: Partial<State>) => {
-    const next = { ...s, ...change };
+  const save = (change: Partial<State>, authorized?: () => boolean) => {
+    const next = { ...s, ...change, revision: nonce() };
+    const { history, submissions, ...scope } = next;
+    const changes = new Map([[scopeKey(home.instanceId), JSON.stringify(scope)]]);
+    if (!split || submissions !== s.submissions || history !== s.history)
+      changes.set(home.instanceId, JSON.stringify({ history, submissions }));
     try {
       if (!valid()) invalid();
-      store.commit(home.instanceId, JSON.stringify(next));
+      store.commit(changes, authorized);
+      split = true;
       s = next;
     } catch (error) {
       failed = true;
@@ -153,7 +169,7 @@ function resident(store: SwitchStore, home: Home, initial: State) {
     const current = () =>
       valid() &&
       bound === generation(home, s) &&
-      !priorActive &&
+      (local || !s.active) &&
       (local || !unanswered(s)) &&
       !fenced(s) &&
       !Object.values(s.unanswered).some((n) => n !== 0);
@@ -175,15 +191,33 @@ function resident(store: SwitchStore, home: Home, initial: State) {
     };
     return {
       current,
+      shared: store.shared,
+      verifyHelper: store.verifyHelper,
+      beginCompare: () => {
+        if (!local || !current()) invalid();
+        save({ comparisons: s.comparisons + 1 });
+      },
+      endCompare: () => {
+        if (!local || bound !== generation(home, s) || !s.comparisons) invalid();
+        save({ comparisons: s.comparisons - 1 });
+      },
+      hazard: (kind) => {
+        if (!local || bound !== generation(home, s)) invalid();
+        if (!s.hazard || kind === "conflict") save({ hazard: kind });
+      },
       enter: () => {
         if (!current() || s.active) return false;
-        save({ active: true });
+        save({ active: true, cohortId: nonce(), hazard: null });
         local = true;
         return true;
       },
       leave: (effects) => {
         if (!local || bound !== generation(home, s)) invalid();
-        save({ active: false, unanswered: effects });
+        save({
+          active: false,
+          unanswered: effects,
+          hazard: Object.values(effects).some((n) => n !== 0) ? s.hazard : null,
+        });
         local = false;
       },
       reserve: (threadId, clientUserMessageId, text, marks) => {
@@ -224,7 +258,15 @@ function resident(store: SwitchStore, home: Home, initial: State) {
       refused: (threadId, id) => update(threadId, id, () => undefined),
       accepted: (threadId, item) =>
         update(threadId, item.clientUserMessageId, (r) => {
-          if (!matchesAdd(r, item) || s.submissions.some((other) => other.queueId === item.id))
+          if (
+            !matchesAdd(r, item) ||
+            s.submissions.some(
+              (other) =>
+                other.queueId === item.id ||
+                other.clientUserMessageId === item.id ||
+                other.wake?.includes(item.id)
+            )
+          )
             return invalid();
           return { ...r, queueId: item.id, disposition: "pending" };
         }),
@@ -337,25 +379,26 @@ function resident(store: SwitchStore, home: Home, initial: State) {
       }
       if (oldGenerationId !== generation(home, s) || (!old && input.action !== "hold"))
         return unknown;
+      const evidence = input.action === "hold" ? input.settlement : undefined;
       if (input.action === "hold") {
+        if (evidence && !old) return unknown;
         if (!old) save({ history: [...s.history, { oldGenerationId, attemptId }] });
         if (connection?.admission) yield* connection.admission.close;
       }
-      const report = { ...k, inventory: inventory(s), unanswered: s.unanswered };
-      if (!valid() || priorActive || (connection && !connection.admission))
-        return { ...report, phase: "unknown" };
-      // An observation failure retires the gate without clearing the durable marker.
-      // Once the last scope exits, waiting longer cannot recover that evidence.
-      if (connection?.admission?.isDrained() && connection.admission.lostEvidence())
-        return { ...report, phase: "unknown" };
-      if (s.active || local || (connection && !connection.admission?.isDrained()))
-        return { ...report, phase: "draining" };
-      if (unanswered(s)) return { ...report, phase: "unknown" };
+      const report = () => ({ ...k, inventory: inventory(s), unanswered: s.unanswered });
+      const unresolved = { ...report(), phase: "unknown" };
+      if (!valid() || (connection && !connection.admission)) return unresolved;
+      if (connection?.admission && !connection.admission.isDrained())
+        return { ...report(), phase: "draining" };
+      if (connection?.admission?.lostEvidence()) return unresolved;
+      if (local) return { ...report(), phase: "draining" };
+
+      // Both the ordinary drain and a guarded retirement use the same receipt,
+      // bound and atomic transition. No cleared marker is visible without it.
       const before = s.history.slice(0, -1);
-      if (input.action !== "release") {
-        if (!old?.receipt && input.action === "status") return { ...report, phase: "draining" };
+      const held = (rows: State["submissions"], authorized?: () => boolean) => {
         const receipt = old?.receipt ?? Bun.randomUUIDv7();
-        const pending = s.submissions
+        const pending = rows
           .filter(unsettled)
           .map(({ threadId, clientUserMessageId, queueId, input }) => ({
             threadId,
@@ -382,9 +425,69 @@ function resident(store: SwitchStore, home: Home, initial: State) {
           pending.length > maxOutstanding ||
           Buffer.byteLength(JSON.stringify(worstCase)) > SWITCH_PROOF_BYTES
         )
-          return { ...report, phase: "unknown" };
-        if (!old?.receipt) save({ history: [...before, { oldGenerationId, attemptId, receipt }] });
-        return { ...report, phase: "held", receipt, pending };
+          return unresolved;
+        if (!old?.receipt)
+          save(
+            {
+              history: [...before, { oldGenerationId, attemptId, receipt }],
+              submissions: rows,
+              active: false,
+              unanswered: clear,
+              cohortId: null,
+              hazard: null,
+            },
+            authorized
+          );
+        return { ...report(), phase: "held", receipt, pending };
+      };
+
+      if (s.active || unanswered(s)) {
+        if (!connection?.admission || old?.receipt || input.action === "release") return unresolved;
+        const binding = { ...k, installation: store.installation, home: home.home };
+        const reserved = s.submissions.filter((r) => r.disposition === "reserved");
+        const recoverable = recoveryCase(binding, s, reserved);
+        if (!recoverable) return unresolved;
+        const answer = { ...unresolved, ...recoverable };
+        if (
+          !evidence ||
+          evidence.caseId !== recoverable.caseId ||
+          evidence.cohortId !== recoverable.cohortId
+        )
+          return answer;
+        const revision = s.revision;
+        const current = () =>
+          valid() &&
+          s.revision === revision &&
+          fenced(s) &&
+          latest(s)?.attemptId === attemptId &&
+          connection.admission?.isDrained() === true &&
+          !connection.admission.lostEvidence();
+        const row = reserved[0];
+        const outcome = yield* settle(
+          store,
+          connection,
+          { ...binding, ...evidence },
+          row,
+          s.submissions,
+          current,
+          (queueId, authorized) => {
+            const rows =
+              row && queueId
+                ? s.submissions.map((r) =>
+                    r === row ? { ...r, disposition: "pending" as const, queueId } : r
+                  )
+                : s.submissions;
+            if (rows.some((r) => r.disposition === "reserved")) return answer;
+            return held(rows, authorized);
+          }
+        ).pipe(Effect.result);
+        if (outcome._tag === "Success" && outcome.success) return outcome.success;
+        return valid() ? answer : unknown;
+      }
+      if (input.action !== "release") {
+        if (evidence) return unknown;
+        if (!old?.receipt && input.action === "status") return { ...report(), phase: "draining" };
+        return held(s.submissions);
       }
       const { replacementGenerationId, receipt } = input;
       if (
@@ -441,7 +544,7 @@ function resident(store: SwitchStore, home: Home, initial: State) {
       rotate();
       return { ...k, phase: "released", replacementGenerationId };
     });
-  return { home, activity, decide };
+  return { home, activity, decide, serial: Semaphore.makeUnsafe(1) };
 }
 
 const closed = Effect.fail(
@@ -463,8 +566,17 @@ export function residentSwitch(store: SwitchStore) {
     if (paths.has(home.home) || !store.current(home.home)) invalid();
     paths.add(home.home);
     const bytes = saved.get(home.instanceId);
-    const slot = resident(store, home, bytes === undefined ? fresh() : restore(home, bytes));
+    const key = scopeKey(home.instanceId);
+    const scope = saved.get(key);
+    if (scope !== undefined && bytes === undefined) invalid();
+    const slot = resident(
+      store,
+      home,
+      bytes === undefined ? fresh() : restore(home, bytes, scope),
+      scope !== undefined
+    );
     saved.delete(home.instanceId);
+    saved.delete(key);
     for (const name of [home.instanceId, ...home.aliases]) {
       if (homes.has(name)) invalid();
       homes.set(name, slot);
@@ -486,32 +598,30 @@ export function residentSwitch(store: SwitchStore) {
     },
     current: () => native,
   };
-  const serial = Semaphore.makeUnsafe(1);
   const handle = (raw: unknown) =>
-    serial.withPermit(
-      Effect.suspend(() => {
-        const parsed = Schema.decodeUnknownOption(request, strict)(raw);
-        if (parsed._tag === "None") return Effect.succeed({ phase: "unknown" });
-        const input = parsed.value;
-        const slot = homes.get(input.instanceId);
-        const unknown = {
-          instanceId: slot?.home.instanceId ?? input.instanceId,
-          oldGenerationId: input.oldGenerationId,
-          attemptId: input.attemptId,
-          phase: "unknown",
-        };
-        if (!slot || !connect) return Effect.succeed(unknown);
-        return slot
-          .decide(
-            input,
-            slot === primary ? native : undefined,
-            slot === primary ? rotate : () => {}
-          )
-          .pipe(
-            Effect.catchCause(() => Effect.succeed(unknown)),
-            Effect.uninterruptible
-          );
-      })
-    );
+    Effect.suspend(() => {
+      const parsed = Schema.decodeUnknownOption(request, strict)(raw);
+      if (parsed._tag === "None") return Effect.succeed({ phase: "unknown" });
+      const input = parsed.value;
+      const slot = homes.get(input.instanceId);
+      const unknown = {
+        instanceId: slot?.home.instanceId ?? input.instanceId,
+        oldGenerationId: input.oldGenerationId,
+        attemptId: input.attemptId,
+        phase: "unknown",
+      };
+      if (!slot || !connect) return Effect.succeed(unknown);
+      const decision = Effect.suspend(() =>
+        slot.decide(
+          input,
+          slot === primary ? native : undefined,
+          slot === primary ? rotate : () => {}
+        )
+      ).pipe(
+        Effect.catchCause(() => Effect.succeed(unknown)),
+        Effect.uninterruptible
+      );
+      return input.action === "status" ? decision : slot.serial.withPermit(decision);
+    });
   return { control, handle };
 }

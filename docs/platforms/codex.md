@@ -127,6 +127,8 @@ Three additional checks isolated the timer on empty threads without user session
 
 ## The shared queue
 
+**Verified on disposable macOS helpers, 2026-12-29 UTC.** Bun 1.5.0 passed an open shared lock as descriptor 3 to Codex 0.180.0 `app-server --disable plugins`. After the parent died, the helper retained that file through initialization while its input stayed open. Another process could take an exclusive lock only after helper exit. Separate tests with signed 0.177.1 and 0.180.0-alpha.5.1 helpers retained the shared lock through queue listing and until the last helper exited. This observation is specific to the direct executable and descriptor mapping. It gives no exit evidence for a forked child, a daemon or an arbitrary launcher.
+
 Each thread has a queue of input in `queue_1.sqlite`, reached through the experimental `thread/queue/*` methods (`list`, `add`, `update`, `delete`, `reorder`, `start`), which need `experimentalApi` at `initialize`.
 - **Any app-server can add,** without loading the thread (verified live).
 - **The writer runs it.** Each app-server polls the queue database every 10 s (SQLite `data_version`, read in `ext/queue/src/service.rs`) and runs queued items for threads it has loaded and idle: as a turn, at once when idle, after the current turn when busy, never steered into a running turn (verified live on the daemon and the desktop).

@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Deferred, Effect, Fiber } from "effect";
 import {
+  type CodexConnections,
   CodexError,
   type CodexTurn,
   type HomeActivity,
@@ -263,8 +264,12 @@ const digest = (text: string) => new Bun.CryptoHasher("sha256").update(text).dig
 
 // Keep the store across reconstructions. A fresh admission by itself must never
 // dispose of a predecessor's open scope or uncertain dispatch.
-function residentFixture() {
+function residentFixture(options?: {
+  readonly retirement?: SwitchStore["retirement"];
+  readonly recoverQueue?: CodexConnections["recoverQueue"];
+}) {
   const journal = new Map<string, string>();
+  const writes: Array<ReadonlyMap<string, string>> = [];
   let proof: unknown;
   let valid = true;
   const store: SwitchStore = {
@@ -274,7 +279,17 @@ function residentFixture() {
     current: () => valid,
     read: () => [...journal].map(([key, value]) => ({ key, value })),
     verified: () => proof,
-    commit: (key, value) => journal.set(key, value),
+    commit: (changes, current) => {
+      if (current && !current()) throw new Error("lost witness");
+      writes.push(changes);
+      for (const [key, value] of changes) journal.set(key, value);
+    },
+    shared: () => {
+      throw new Error("unexpected helper");
+    },
+    verifyHelper: () => true,
+    exclusive: Effect.succeed(3),
+    retirement: options?.retirement ?? (() => Effect.die("unexpected retirement")),
   };
   const start = () => {
     const { control, handle } = residentSwitch(store);
@@ -285,7 +300,12 @@ function residentFixture() {
       const gate = makeAdmission(activity);
       provider = gate;
       const denied = Effect.fail(new CodexError({ method: "fixture", message: "No native calls" }));
-      return { admission: gate.admission, openQueue: denied, daemon: { borrow: () => denied } };
+      return {
+        admission: gate.admission,
+        openQueue: denied,
+        daemon: { borrow: () => denied },
+        ...(options?.recoverQueue && { recoverQueue: options.recoverQueue }),
+      };
     });
     return {
       gate: () => control.current().admission,
@@ -298,6 +318,7 @@ function residentFixture() {
     store,
     start,
     journal,
+    writes,
     verify: (value: unknown) => {
       proof = value;
     },
@@ -351,6 +372,150 @@ test("an unanswered native effect keeps the attempt unknown across restart", asy
     expect(await b.act(holding)).toMatchObject({ phase: "unknown", unanswered: { [method]: 1 } });
     expect(b.gate()?.isClosed()).toBe(true);
   }
+});
+
+test("legacy ambiguity, conflicting evidence and previous mutations cannot become a clean inspection", async () => {
+  const fake = {
+    caseId: digest("case"),
+    cohortId: digest("cohort"),
+    challenge: digest("challenge"),
+  };
+  for (const kind of [
+    "legacy",
+    "remove",
+    "resume",
+    "compare",
+    "unsupported",
+    "conflict",
+    "multiple",
+  ] as const) {
+    const f = residentFixture();
+    if (kind === "legacy") {
+      f.journal.set(
+        key.instanceId,
+        JSON.stringify({ active: true, unanswered: settled, history: [], submissions: [] })
+      );
+    } else {
+      const a = f.start().activity();
+      expect(a.enter()).toBe(true);
+      if (kind === "multiple") {
+        expect(a.reserve("a", "id1", "one", [digest("one")])).toBe(true);
+        expect(a.reserve("b", "id2", "two", [digest("two")])).toBe(true);
+      } else {
+        if (kind === "compare") a.beginCompare?.();
+        else a.hazard?.(kind);
+        a.beginCompare?.();
+        a.endCompare?.();
+        a.listed?.("another", []);
+      }
+    }
+    const after = f.start();
+    const blocked = await after.act(holding);
+    expect(blocked).toMatchObject({ phase: "unknown" });
+    expect(blocked).not.toHaveProperty("caseId");
+    expect(await after.act({ ...holding, settlement: fake })).toEqual(blocked);
+    expect(await f.start().act(status)).toEqual(blocked);
+    expect(f.start().activity().enter()).toBe(false);
+  }
+});
+
+test("empty helper scopes only write the small marker, including after reopening", () => {
+  const f = residentFixture();
+  const a = f.start().activity();
+  expect(a.enter()).toBe(true);
+  for (let i = 0; i < 64; i++) accept(a, String(i));
+  a.leave(settled);
+  const saved = f.journal.get(key.instanceId);
+  expect(saved?.length).toBeGreaterThan(8000);
+  const next = f.start().activity();
+  expect(next.enter()).toBe(true);
+  next.leave(settled);
+  for (const write of f.writes.slice(-2)) {
+    expect([...write.keys()]).toEqual(["@scope:desk"]);
+    expect(write.get("@scope:desk")?.length).toBeLessThan(512);
+  }
+  expect(f.journal.get(key.instanceId)).toBe(saved);
+});
+
+test("only a unique complete lost-add match can atomically become pending under the original hold", async () => {
+  const exact = { id: "q", clientUserMessageId: "client", text: "nudge", plainText: true };
+  let items = [exact];
+  let authorizations = 0;
+  let probes = 0;
+  let live = true;
+  const f = residentFixture({
+    retirement: () =>
+      Effect.succeed({
+        current: () => live,
+        authorize: Effect.sync(() => {
+          authorizations++;
+        }),
+        done: Effect.void,
+      }),
+    recoverQueue: () =>
+      Effect.sync(() => {
+        probes++;
+        return items;
+      }),
+  });
+  const a = f.start().activity();
+  expect(a.enter()).toBe(true);
+  accept(a, "other");
+  expect(a.reserve("thread", "client", "nudge", [digest("mail")])).toBe(true);
+  const writer = f.start();
+  const first = await writer.act(holding);
+  if (!("caseId" in first) || !("cohortId" in first)) throw new Error("Missing settlement case");
+  const attempt = () =>
+    writer.act({
+      ...holding,
+      settlement: {
+        caseId: first.caseId,
+        cohortId: first.cohortId,
+        challenge: digest(String(probes)),
+      },
+    });
+  const before = [...f.journal];
+  for (items of [
+    [],
+    [{ ...exact, id: "" }],
+    [{ ...exact, id: "q-other" }],
+    [{ ...exact, id: "client-other" }],
+    [{ ...exact, text: "edited" }],
+    [{ ...exact, plainText: false }],
+    [exact, { ...exact, id: "second" }],
+    [exact, { ...exact, clientUserMessageId: "other" }],
+    [exact, { ...exact, clientUserMessageId: "q", id: "other" }],
+    [exact, { ...exact, clientUserMessageId: "other", id: "client" }],
+  ]) {
+    expect(await attempt()).toEqual(first);
+    expect([...f.journal]).toEqual(before);
+  }
+  expect(probes).toBe(10);
+  expect(authorizations).toBe(0);
+  items = [exact];
+  live = false;
+  expect(await attempt()).toEqual(first);
+  expect(probes).toBe(10);
+  live = true;
+  const result = await attempt();
+  expect(result).toMatchObject({
+    phase: "held",
+    inventory: { acceptedPending: 2, unknownAdds: 0 },
+  });
+  if (!("pending" in result)) throw new Error("No receipt");
+  expect(result.pending).toContainEqual({
+    threadId: "thread",
+    clientUserMessageId: "client",
+    queueId: "q",
+    input: digest("nudge"),
+  });
+  expect(authorizations).toBe(1);
+  expect([...(f.writes.at(-1)?.keys() ?? [])].sort()).toEqual(["@scope:desk", "desk"]);
+  expect(f.journal.get("desk")).toContain(digest("mail"));
+  expect(await f.start().act(status)).toEqual(result);
+  expect(await writer.act(holding)).toEqual(result);
+  expect(probes).toBe(11);
+  expect(writer.activity().enter()).toBe(false);
 });
 
 test("completion must settle the complete original inventory and cannot spend old coverage again", async () => {
@@ -438,7 +603,9 @@ test("a drained helper with conflicting terminal evidence stays unknown across r
   );
   expect(gate.admission.isDrained()).toBe(true);
   const before = [...f.journal];
-  expect(JSON.parse(f.journal.get(key.instanceId) ?? "null")).toMatchObject({ active: true });
+  expect(JSON.parse(f.journal.get("@scope:" + key.instanceId) ?? "null")).toMatchObject({
+    active: true,
+  });
   for (const writer of [w, f.start()]) {
     for (const request of [holding, status]) {
       const result = await writer.act(request);
@@ -643,7 +810,7 @@ test("a full home can reconcile before exchange and can prove every outstanding 
   });
 });
 
-test(
+test.skipIf(process.platform !== "darwin")(
   "process death while holding an active native scope cannot authorize a successor",
   () =>
     fixture(async (root) => {
@@ -690,6 +857,147 @@ test(
         await processes.stop();
       }
     }),
+  15000
+);
+
+async function withOrdinaryHelper(
+  root: string,
+  pinned: boolean,
+  exercise: (fixture: {
+    launch: () => ReturnType<typeof import("./supervised.ts").spawnSupervised>;
+    command: (mode: string) => Promise<Record<string, unknown>>;
+    observe: ReturnType<typeof ownership>["process"];
+    events: () => string[];
+  }) => Promise<void>
+) {
+  const { installQueuePeer } = await import("./codex-home-writer.ts");
+  const { spawnSupervised } = await import("./supervised.ts");
+  const control = join(root, "codex-switch");
+  mkdirSync(control, { mode: 0o700 });
+  mkdirSync(join(root, ".codex"), { mode: 0o700 });
+  const home = realpathSync.native(join(root, ".codex"));
+  const hash = installQueuePeer(root);
+  writeFileSync(
+    join(control, "enrollment.json"),
+    JSON.stringify({
+      version: 1,
+      installation,
+      helperSha256: pinned ? hash : undefined,
+      homes: [{ ...enrolled, home }],
+    }),
+    { mode: 0o600 }
+  );
+  const owned = ownership();
+  const launch = (mode = "inspect") =>
+    owned.supervisor(
+      spawnSupervised(
+        [
+          process.execPath,
+          "--no-env-file",
+          join(import.meta.dir, "codex-home-writer.ts"),
+          root,
+          "helper-" + mode,
+          JSON.stringify(holding),
+        ],
+        { cwd: root, env: { HOME: root, PATH: "/usr/bin:/bin" }, stdout: "pipe", stderr: "inherit" }
+      )
+    );
+  try {
+    await exercise({
+      launch,
+      command: async (mode) => {
+        const child = launch(mode);
+        const reply = await new Response(child.stdout).text();
+        expect(await child.exited).toBe(0);
+        return JSON.parse(reply);
+      },
+      observe: owned.process,
+      events: () => readFileSync(join(root, "events"), "utf8").trim().split("\n"),
+    });
+  } finally {
+    await owned.stop();
+  }
+}
+
+const inspection = ["launch", "initialize", "initialized", "thread/queue/list"];
+
+test.skipIf(process.platform !== "darwin").each(["pinned", "unpinned"])(
+  "the %s ordinary queue helper keeps the lifetime lock when its writer dies before hold",
+  (pin) =>
+    fixture((root) =>
+      withOrdinaryHelper(root, pin === "pinned", async ({ launch, command, observe, events }) => {
+        const { availableLock } = await import("./codex-home-writer.ts");
+        const { alive, childrenOf, exitsWithin, killOwned } = await import("./processes.ts");
+        const supervisor = launch();
+        const deadline = Date.now() + 6000;
+        let parent, reader;
+        while (Date.now() < deadline && supervisor.exitCode === null) {
+          if (!parent) {
+            [parent] = childrenOf(supervisor.pid);
+            if (parent) observe(parent);
+          }
+          if (parent && !reader) {
+            [reader] = childrenOf(parent.pid);
+            if (reader) observe(reader);
+          }
+          if (reader && readdirSync(root).includes("paused")) break;
+          await Bun.sleep(10);
+        }
+        if (!parent || !reader) throw new Error("No live queue helper");
+        expect(readFileSync(join(root, "paused"), "utf8")).toBe(String(reader.pid));
+        expect(events()).toEqual(inspection);
+        expect(availableLock(root, "shared")).toBe(true);
+        expect(availableLock(root, "exclusive")).toBe(false);
+        killOwned(parent);
+        expect(await supervisor.exited).toBe(137);
+        expect(alive(reader)).toBe(true);
+        expect(availableLock(root, "shared")).toBe(true);
+        expect(availableLock(root, "exclusive")).toBe(false);
+        // No switch had even been requested. A new writer still cannot launch.
+        expect(await command("inspect")).toEqual({ outcome: "Failure" });
+        const unresolved = await command("hold");
+        expect(unresolved).toMatchObject({
+          ...key,
+          phase: "unknown",
+          inventory: { unknownAdds: 0 },
+        });
+        expect(unresolved).not.toHaveProperty("receipt");
+        if (pin === "pinned") {
+          expect(unresolved.caseId).toMatch(/^[a-f0-9]{64}$/);
+          expect(unresolved.cohortId).toMatch(/^[a-f0-9]{64}$/);
+        } else {
+          expect(unresolved).not.toHaveProperty("caseId");
+          expect(unresolved).not.toHaveProperty("cohortId");
+        }
+        expect(alive(reader)).toBe(true);
+        writeFileSync(join(root, "finish"), "");
+        expect(await exitsWithin(reader)).toBe(true);
+        expect(availableLock(root, "exclusive")).toBe(true);
+        expect(await command("hold")).toEqual(unresolved);
+        expect(events()).toEqual(inspection);
+      })
+    ),
+  20000
+);
+
+test.skipIf(process.platform !== "darwin").each(["lock", "executable"])(
+  "replacing the %s after one successful inspection fences later launches and survives reopen",
+  (target) =>
+    fixture((root) =>
+      withOrdinaryHelper(root, true, async ({ command, events }) => {
+        writeFileSync(join(root, "finish"), "");
+        expect(await command(target)).toEqual({ outcome: "Failure" });
+        if (target === "lock") {
+          const path = join(root, "codex-switch", "helper.lock");
+          expect(readFileSync(path, "utf8")).toBe(readFileSync(path + ".old", "utf8"));
+          expect(lstatSync(path).ino).not.toBe(lstatSync(path + ".old").ino);
+        }
+        expect(await command("inspect")).toEqual({
+          outcome: target === "lock" ? "unavailable" : "Failure",
+        });
+        expect(events()).toEqual(inspection);
+      })
+    ),
   15000
 );
 

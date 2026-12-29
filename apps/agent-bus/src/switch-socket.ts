@@ -46,7 +46,7 @@ async function listen(root: string) {
         input = decode(JSON.parse(body));
         // All keys and values are identifiers. Each extra colon means a duplicate
         // member that JSON.parse would otherwise silently overwrite.
-        if (body.split(":").length !== Object.keys(input).length + 1) return reject(400);
+        if (body.split(":").length !== JSON.stringify(input).split(":").length) return reject(400);
       } catch {
         return reject(400);
       }

@@ -10,10 +10,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { Effect } from "effect";
 import { CodexError, SWITCH_PROOF_BYTES, type SwitchStore } from "../../contract.ts";
 import { openJournal } from "./journal.ts";
+import { lifetime } from "./lifetime.ts";
+import { retirement } from "./retirement.ts";
 
 const invalid = () =>
   new CodexError({ method: "switch", message: "Cannot verify local Codex enrollment" });
@@ -91,6 +93,23 @@ function claim(root: string, installation: string) {
   if (!owned()) throw invalid();
   const binding = JSON.stringify(["switch-v1", installation, defaultHome, seed, bytes]);
   const db = openJournal(root, binding, create);
+  // The old journal predates the lifetime witness. Establish a new witness only
+  // where none was recorded. Old ambiguous scopes remain ineligible for settlement.
+  const bind = () => {
+    const id = db.entries().find(({ key }) => key === "@lifetime")?.value;
+    const lock = lifetime(root, id === undefined);
+    if (id === undefined) db.commit(new Map([["@lifetime", lock.identity]]), owned);
+    else if (lock.identity !== id) throw invalid();
+    return lock;
+  };
+  let lock;
+  try {
+    lock = bind();
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  const pin = (enrollment as { helperSha256?: unknown } | null)?.helperSha256;
   const store: SwitchStore = {
     installation,
     enrollment,
@@ -99,6 +118,7 @@ function claim(root: string, installation: string) {
       try {
         return (
           db.journal.owned() &&
+          lock.current() &&
           owned() &&
           realpathSync.native(home) === home &&
           lstatSync(home).isDirectory() &&
@@ -110,8 +130,27 @@ function claim(root: string, installation: string) {
     },
     verified: (instance, generation) =>
       JSON.parse(record(join(root, `verified.${instance}.${generation}.json`), SWITCH_PROOF_BYTES)),
-    read: db.entries,
-    commit: (key, value) => db.commit(new Map([[key, value]]), owned),
+    read: () => db.entries().filter(({ key }) => key !== "@lifetime"),
+    commit: (changes, current) =>
+      db.commit(changes, () => owned() && lock.current() && (!current || current())),
+    shared: () => lock.acquire(false),
+    exclusive: Effect.acquireRelease(
+      Effect.try({ try: () => lock.acquire(true), catch: invalid }),
+      (fd) => Effect.sync(() => closeSync(fd))
+    ),
+    retirement: (request) => retirement(root, request),
+    verifyHelper: (codex) => {
+      // A legacy override can still serve ordinary mail, but has no lifetime
+      // contract. An explicit pin must match before either kind of launch.
+      if (pin === undefined) return codex === undefined;
+      if (
+        !codex ||
+        !isAbsolute(codex) ||
+        new Bun.CryptoHasher("sha256").update(readFileSync(codex)).digest("hex") !== pin
+      )
+        throw invalid();
+      return true;
+    },
   };
   return { store, close: db.close };
 }

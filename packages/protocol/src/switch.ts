@@ -7,8 +7,15 @@ const key = {
   oldGenerationId: id,
   attemptId: id,
 };
+const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
+const unresolved = { caseId: digest, cohortId: digest };
 export const SwitchRequest = Schema.Union([
-  Schema.Struct({ action: Schema.Literals(["hold", "status"]), ...key }),
+  Schema.Struct({
+    action: Schema.Literal("hold"),
+    ...key,
+    settlement: Schema.optionalKey(Schema.Struct({ ...unresolved, challenge: digest })),
+  }),
+  Schema.Struct({ action: Schema.Literal("status"), ...key }),
   Schema.Struct({
     action: Schema.Literal("release"),
     ...key,
@@ -23,7 +30,7 @@ const pending = Schema.Struct({
   threadId: token,
   clientUserMessageId: token,
   queueId: token,
-  input: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  input: digest,
 });
 const report = {
   inventory: Schema.Struct({
@@ -38,6 +45,7 @@ const report = {
 export const SwitchResult = Schema.Union([
   Schema.Struct({ phase: Schema.Literal("unknown") }),
   Schema.Struct({ ...key, phase: Schema.Literal("unknown") }),
+  Schema.Struct({ ...key, ...report, ...unresolved, phase: Schema.Literal("unknown") }),
   Schema.Struct({ ...key, ...report, phase: Schema.Literals(["unknown", "draining"]) }),
   Schema.Struct({
     ...key,
