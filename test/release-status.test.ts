@@ -156,6 +156,7 @@ test("every surface exactly on the launcher's release agrees", () => {
       enabled: true,
     },
     codexPlugin: { state: "installed", marketplaces: ["agent-bus"], versions: [ID], enabled: true },
+    codexRemoteCatalogue: "not-checked",
     agree: true,
   });
 });
@@ -251,16 +252,75 @@ test("unknown is reported as unknown, never as absent or empty", () => {
   expect(result.codexPlugin).toEqual({ state: "unknown" });
 });
 
-// Even a valid inventory on stdout cannot establish success before the client exits.
-function pluginClient(name: "claude" | "codex", output: string, afterWrite = "") {
+// Never let a fixture read the operator's config or use unfiltered Codex discovery.
+function inspectClients(
+  claude: string,
+  codex: string,
+  limits: { timeout?: number; maxBuffer?: number } = {}
+) {
+  return nativeClientList(
+    { claude, codex },
+    {
+      ...limits,
+      environment: { ...process.env, CODEX_HOME: root },
+    }
+  );
+}
+
+const sourceConfig = (name: string) =>
+  `[marketplaces."${name}"]\nsource_type = "local"\nsource = ${JSON.stringify(root)}\n`;
+const registration = (name: string, enabled = true) =>
+  `[plugins."agent-bus@${name}"]\nenabled = ${enabled}\n`;
+const market = (name: string) => ({
+  name,
+  root,
+  marketplaceSource: { sourceType: "local", source: root },
+});
+const busRow = (name: string) => ({
+  pluginId: `agent-bus@${name}`,
+  name: "agent-bus",
+  marketplaceName: name,
+  version: ID,
+  installed: true,
+  enabled: true,
+  source: { source: "local", path: root },
+});
+const nativeRows = (...rows: unknown[]) => JSON.stringify({ installed: rows, available: [] });
+const nativeListing = () => nativeRows(busRow("agent-bus"));
+
+function pluginClient(
+  name: "claude" | "codex",
+  output: string,
+  afterWrite = "",
+  {
+    config = sourceConfig("agent-bus") + registration("agent-bus"),
+    discovery = JSON.stringify({ marketplaces: [market("agent-bus")] }),
+    afterDiscovery = "",
+    other = nativeRows(),
+  } = {}
+) {
   const path = join(root, "bin", name);
+  if (name === "codex") writeFileSync(join(root, "config.toml"), config);
   writeFileSync(
     path,
     `#!/usr/bin/env bun
 import { writeFileSync, writeSync } from "node:fs";
 import { exitWithParent } from ${JSON.stringify(join(import.meta.dir, "processes.ts"))};
-if (process.argv.slice(2).join(" ") !== "plugin list --json") process.exit(1);
-writeSync(1, ${JSON.stringify(output)});
+const command = process.argv.slice(2).join(" ");
+if (${name === "claude"}) {
+  if (command !== "plugin list --json") process.exit(1);
+  writeSync(1, ${JSON.stringify(output)});
+} else {
+  if (process.env.CODEX_HOME !== ${JSON.stringify(root)} || process.cwd() !== "/") process.exit(1);
+  if (command === "plugin marketplace list --json") {
+    writeSync(1, ${JSON.stringify(discovery)});
+    ${afterDiscovery}
+    process.exit(0);
+  }
+  if (command === "plugin list --marketplace agent-bus --json") writeSync(1, ${JSON.stringify(output)});
+  else if (command === "plugin list --marketplace other --json") writeSync(1, ${JSON.stringify(other)});
+  else process.exit(1);
+}
 ${afterWrite}
 `,
     { mode: 0o755 }
@@ -268,21 +328,97 @@ ${afterWrite}
   return path;
 }
 
-const partialListing =
-  'writeSync(2, "Warning: failed to list remote marketplace plugins: private-detail\\n");';
-
-test("native status rejects partial Codex listings even with valid local results", () => {
+test("native discovery inspects every local market and keeps private rows out of status", () => {
   const claude = pluginClient("claude", claudeList(ID).stdout);
-  for (const listing of [codexList(), codexList(ID)]) {
-    const codex = pluginClient(
-      "codex",
-      listing.stdout,
-      `writeSync(2, "note\\n"); ${partialListing}`
-    );
-    const result = report(nativeClientList({ claude, codex }));
+  const discovery = JSON.stringify({ marketplaces: [market("agent-bus"), market("other")] });
+  const codex = pluginClient("codex", nativeListing(), "", {
+    discovery,
+    other: nativeRows({ pluginId: "private-detail@other", installed: false }),
+  });
+  const inspect = inspectClients(claude, codex);
+  expect(report(inspect).agree).toBe(true);
+  expect(JSON.stringify(inspect("codex"))).not.toContain("private-detail");
+  pluginClient("codex", nativeListing(), "", {
+    discovery,
+    config: registration("agent-bus") + registration("other"),
+    other: nativeRows(busRow("other")),
+  });
+  expect(report(inspect)).toMatchObject({
+    codexPlugin: { state: "installed", marketplaces: ["agent-bus", "other"], versions: [ID, ID] },
+    agree: false,
+  });
+  pluginClient("codex", nativeRows({ ...busRow("agent-bus"), enabled: false }), "", {
+    config: registration("agent-bus", false),
+  });
+  expect(report(inspect)).toMatchObject({
+    codexPlugin: { state: "installed", enabled: false },
+    agree: false,
+  });
+});
+
+test("only a complete local inventory can establish absence or agreement", () => {
+  const claude = pluginClient("claude", claudeList(ID).stdout);
+  const empty = JSON.stringify({ marketplaces: [] });
+  const codex = pluginClient("codex", nativeRows(), "", { config: "", discovery: empty });
+  const inspect = inspectClients(claude, codex);
+  expect(report(inspect).codexPlugin).toEqual({ state: "absent" });
+  const row = busRow("agent-bus");
+  for (const [output, options] of [
+    [nativeRows(), { config: sourceConfig("other"), discovery: empty }],
+    [nativeRows(), { config: registration("other"), discovery: empty }],
+    [nativeListing(), { config: registration("agent-bus") + sourceConfig("other") }],
+    [nativeListing(), { config: registration("agent-bus") + registration("other", false) }],
+    [nativeListing(), { config: "" }],
+    [nativeListing(), { config: "[private-detail" }],
+    [nativeListing(), { config: registration("agent-bus", false) }],
+    [nativeListing(), { discovery: "{}" }],
+    [
+      nativeListing(),
+      { afterDiscovery: `writeFileSync(${JSON.stringify(join(root, "config.toml"))}, "");` },
+    ],
+    [
+      nativeListing(),
+      {
+        config: registration("agent-bus"),
+        discovery: JSON.stringify({
+          marketplaces: [
+            {
+              ...market("agent-bus"),
+              marketplaceSource: { sourceType: "local", source: join(root, "private-detail") },
+            },
+          ],
+        }),
+      },
+    ],
+    [
+      nativeListing(),
+      { discovery: JSON.stringify({ marketplaces: [market("agent-bus"), market("agent-bus")] }) },
+    ],
+    [
+      nativeListing(),
+      {
+        discovery: JSON.stringify({
+          marketplaces: [{ ...market("agent-bus"), root: join(root, "private-detail") }],
+        }),
+      },
+    ],
+    [
+      nativeListing(),
+      {
+        discovery: JSON.stringify({ marketplaces: [market("agent-bus"), market("other")] }),
+        other: "private-detail",
+      },
+    ],
+    [nativeRows(), {}],
+    [nativeRows(row, row), {}],
+    [nativeRows({ ...row, installed: false }), {}],
+    [nativeRows({ ...row, marketplaceName: "other" }), {}],
+    [nativeRows({ ...row, source: { source: "local", path: join(root, "private-detail") } }), {}],
+  ] as const) {
+    pluginClient("codex", output, "", options);
+    const result = report(inspect);
     expect(result).toMatchObject({
-      launcherRelease: ID,
-      claudePlugin: { state: "installed", versions: [ID] },
+      claudePlugin: { state: "installed" },
       codexPlugin: { state: "unknown", reason: "incomplete" },
       agree: false,
     });
@@ -290,16 +426,105 @@ test("native status rejects partial Codex listings even with valid local results
   }
 });
 
-test("native status needs successful exits from both clients even with matching output", () => {
+test("Codex shares its deadline across discovery and listing and reaps a slow child", () => {
+  const pid = join(root, "client.pid");
+  const completed = join(root, "completed");
   const claude = pluginClient("claude", claudeList(ID).stdout);
   const codex = pluginClient(
     "codex",
-    codexList(ID).stdout,
-    'writeSync(2, "Warning: unrelated\\n");'
+    nativeListing(),
+    `exitWithParent(); writeFileSync(${JSON.stringify(pid)}, String(process.pid)); Bun.sleepSync(700); writeFileSync(${JSON.stringify(completed)}, "");`,
+    { afterDiscovery: "exitWithParent(); Bun.sleepSync(500);" }
   );
-  const inspect = nativeClientList({ claude, codex });
+  const result = report(inspectClients(claude, codex, { timeout: 1000 }));
+  expect(identify(Number(readFileSync(pid, "utf8")))).toBeUndefined();
+  expect(existsSync(completed)).toBe(false);
+  expect(result).toMatchObject({
+    claudePlugin: { state: "installed" },
+    codexPlugin: { state: "unknown", reason: "timeout" },
+    agree: false,
+  });
+});
+
+test("Codex counts output across discovery and listing even when both fit individually", () => {
+  const claude = pluginClient("claude", claudeList(ID).stdout);
+  const codex = pluginClient("codex", nativeListing() + " ".repeat(700), "", {
+    discovery: JSON.stringify({ marketplaces: [market("agent-bus")] }) + " ".repeat(700),
+  });
+  expect(report(inspectClients(claude, codex, { maxBuffer: 1400 }))).toMatchObject({
+    codexPlugin: { state: "unknown", reason: "output-limit" },
+    agree: false,
+  });
+});
+
+const remoteWarning =
+  'writeSync(2, "Warning: failed to list remote marketplace plugins: private-detail\\n");';
+
+test("a remote warning neither invalidates nor establishes local Codex coverage", () => {
+  const claude = pluginClient("claude", claudeList(ID).stdout);
+  const codex = pluginClient("codex", nativeListing(), remoteWarning, {
+    afterDiscovery: remoteWarning,
+  });
+  const inspect = inspectClients(claude, codex);
+  const result = report(inspect);
+  expect(result).toMatchObject({
+    codexPlugin: { state: "installed", versions: [ID] },
+    codexRemoteCatalogue: "not-checked",
+    agree: true,
+  });
+  expect(JSON.stringify(result)).not.toContain("private-detail");
+  pluginClient("codex", nativeRows(), remoteWarning, { config: "" });
+  expect(report(inspect).codexPlugin).toEqual({ state: "absent" });
+  pluginClient("codex", nativeRows(), remoteWarning);
+  expect(report(inspect)).toMatchObject({
+    codexPlugin: { state: "unknown", reason: "incomplete" },
+    codexRemoteCatalogue: "not-checked",
+    agree: false,
+  });
+});
+
+test("local Codex load errors still block agreement on exit zero", () => {
+  const claude = pluginClient("claude", claudeList(ID).stdout);
+  for (const [afterDiscovery, afterListing] of [
+    ['writeSync(2, "Error: failed to load marketplace(s): private-detail\\n");', ""],
+    [
+      "",
+      `${remoteWarning} writeSync(2, "Warning: failed to load configured marketplace snapshot(s): private-detail\\n");`,
+    ],
+  ] as const) {
+    const codex = pluginClient("codex", nativeListing(), afterListing, { afterDiscovery });
+    const result = report(inspectClients(claude, codex));
+    expect(result).toMatchObject({
+      claudePlugin: { state: "installed", versions: [ID] },
+      codexPlugin: { state: "unknown", reason: "incomplete" },
+      codexRemoteCatalogue: "not-checked",
+      agree: false,
+    });
+    expect(JSON.stringify(result)).not.toContain("private-detail");
+  }
+});
+
+test("a local market using Codex's remote filter name cannot trigger a remote query", () => {
+  const claude = pluginClient("claude", claudeList(ID).stdout);
+  const codex = pluginClient("codex", nativeListing(), "", {
+    discovery: JSON.stringify({
+      marketplaces: [market("agent-bus"), market("openai-curated-remote")],
+    }),
+  });
+  // The fixture exits nonzero for any remote invocation, which would give "failed".
+  expect(report(inspectClients(claude, codex))).toMatchObject({
+    codexPlugin: { state: "unknown", reason: "incomplete" },
+    codexRemoteCatalogue: "not-checked",
+    agree: false,
+  });
+});
+
+test("native status needs successful exits from both clients even with matching output", () => {
+  const claude = pluginClient("claude", claudeList(ID).stdout);
+  const codex = pluginClient("codex", nativeListing(), 'writeSync(2, "Warning: unrelated\\n");');
+  const inspect = inspectClients(claude, codex);
   expect(report(inspect).agree).toBe(true);
-  pluginClient("codex", codexList(ID).stdout, `${partialListing} process.exit(7);`);
+  pluginClient("codex", nativeListing(), `${remoteWarning} process.exit(7);`);
   expect(report(inspect)).toMatchObject({
     codexPlugin: { state: "unknown", reason: "failed" },
     agree: false,
@@ -320,8 +545,8 @@ setTimeout(() => {
   process.exit(0);
 }, 4000);`
   );
-  const codex = pluginClient("codex", codexList(ID).stdout);
-  const result = report(nativeClientList({ claude, codex }, { timeout: 750 }));
+  const codex = pluginClient("codex", nativeListing());
+  const result = report(inspectClients(claude, codex, { timeout: 750 }));
   expect(identify(Number(readFileSync(pid, "utf8")))).toBeUndefined();
   expect(existsSync(fallback)).toBe(false);
   expect(result).toMatchObject({
@@ -335,12 +560,8 @@ setTimeout(() => {
 
 test("native status rejects a signalled client and an oversized listing despite valid JSON", () => {
   const claude = pluginClient("claude", claudeList(ID).stdout + " ".repeat(2048));
-  const codex = pluginClient(
-    "codex",
-    codexList(ID).stdout,
-    'process.kill(process.pid, "SIGKILL");'
-  );
-  expect(report(nativeClientList({ claude, codex }, { maxBuffer: 1024 }))).toMatchObject({
+  const codex = pluginClient("codex", nativeListing(), 'process.kill(process.pid, "SIGKILL");');
+  expect(report(inspectClients(claude, codex, { maxBuffer: 1024 }))).toMatchObject({
     claudePlugin: { state: "unknown", reason: "output-limit" },
     codexPlugin: { state: "unknown", reason: "signal" },
     agree: false,
@@ -351,6 +572,7 @@ test("a client excluded on purpose is reported and does not block agreement", ()
   world.codex = null;
   const result = report();
   expect(result.codexPlugin).toEqual({ state: "excluded" });
+  expect(result.codexRemoteCatalogue).toBe("not-checked");
   expect(result.agree).toBe(true);
 });
 
