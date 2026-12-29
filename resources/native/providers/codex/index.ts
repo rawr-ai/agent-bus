@@ -20,7 +20,7 @@ export { desktopStore, switchStore } from "./switch-store";
 
 export interface CodexOptions {
   readonly control?: { readonly store: SwitchStore } | "disabled";
-  readonly desktops?: Omit<DesktopWakes, "connect"> | "disabled";
+  readonly desktops?: Omit<DesktopWakes, "connect" | "ordinary"> | "disabled";
   readonly executable: string | undefined;
   readonly ownerInstance: string | undefined;
 }
@@ -50,11 +50,26 @@ export const codexProvider = (options: CodexOptions, connect = codexConnections)
             // silently replaced by permission to post to a Desktop queue.
             if (desktops === "disabled" || control || ownerInstance !== undefined)
               return { ...inactive, desktops: "disabled", originFor };
+            const manager = join(homedir(), ".local/bin/codex-instance-manager");
             return {
-              ...connect(executable, scope, ownerInstance),
+              ...inactive,
               originFor,
               desktops: {
                 ...desktops,
+                ordinary: (instance) => {
+                  const { defaultHome } = desktops.store;
+                  const status =
+                    instance === undefined
+                      ? undefined
+                      : {
+                          instance,
+                          executable: manager,
+                          current: () => desktops.store.current(defaultHome),
+                        };
+                  const native = connect(executable, scope, { defaultHome, status });
+                  if (native.admission) queues.add(native.admission);
+                  return native;
+                },
                 connect: (instanceId, home, activity) => {
                   const gate = makeAdmission({
                     ...activity,
@@ -67,7 +82,7 @@ export const codexProvider = (options: CodexOptions, connect = codexConnections)
                     openQueue: appServerQueue(executable, home, undefined, gate, {
                       desktop: true,
                       instance: instanceId,
-                      executable: join(homedir(), ".local/bin/codex-instance-manager"),
+                      executable: manager,
                     }),
                   };
                 },

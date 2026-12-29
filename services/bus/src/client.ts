@@ -57,7 +57,7 @@ function createWriterScope({ store, coordination, native }: Context["deps"]): Co
   const destinations =
     native.desktops === undefined
       ? (native.currentCodex ?? (() => native))
-      : { inventory: desktopInventory(native.desktops, store.installation, native) };
+      : { inventory: desktopInventory(native.desktops, store.installation) };
   const { opening, gateway } = store;
   const ledger = makeLedger(opening);
   // Stop new notifications during drain. An in-flight acknowledgement still settles.

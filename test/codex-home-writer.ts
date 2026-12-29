@@ -141,7 +141,26 @@ function inspectWriter(root: string, mode: string, request: unknown) {
 if (import.meta.main) {
   const [root, evidence, request] = process.argv.slice(2);
   if (!root || !evidence || !request) throw new Error("missing disposable writer input");
-  if (evidence.startsWith("helper-")) {
+  if (evidence === "ordinary-home" || evidence === "ordinary-with-status") {
+    const result = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const scope = yield* Effect.scope;
+          const executable = join(root, "codex");
+          const status =
+            evidence === "ordinary-with-status" ? { instance: "desk", executable } : undefined;
+          const native = codexConnections(executable, scope, { defaultHome: request, status });
+          const queue = yield* Effect.result(native.openQueue);
+          const daemon = yield* Effect.result(native.daemon.borrow("t-1"));
+          return [
+            queue._tag === "Failure" ? queue.failure.method : "open",
+            daemon._tag === "Failure" ? daemon.failure.method : daemon.success,
+          ];
+        })
+      )
+    );
+    console.log(JSON.stringify(result));
+  } else if (evidence.startsWith("helper-")) {
     console.log(
       JSON.stringify(await Effect.runPromise(inspectWriter(root, evidence, JSON.parse(request))))
     );

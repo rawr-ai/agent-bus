@@ -353,17 +353,40 @@ function desktopFixture(fixture = residentFixture()) {
   const route = { instanceId: "desk", generationId: "g1", joinId: Bun.randomUUIDv7(), binding };
   const held = { address: "codex/b", session: Bun.randomUUIDv7() };
   const snapshot = { version: 1, assignments: [route], held: [held] };
+  const selected: Array<string | undefined> = [];
   const open = (routes: unknown) =>
     desktopInventory(
-      { store, current: () => store.current(enrolled.home), connect, routes },
-      installation,
-      ordinary
+      {
+        store,
+        current: () => store.current(enrolled.home),
+        connect,
+        routes,
+        ordinary: (instanceId) => {
+          selected.push(instanceId);
+          return ordinary;
+        },
+      },
+      installation
     );
-  return { open, ordinary, activities, route, binding, held, snapshot, invalidate, writes };
+  return { open, selected, activities, route, binding, held, snapshot, invalidate, writes };
 }
 
+test("ordinary dispatch selects only the enrolled default home even without fixed assignments", () => {
+  const fixture = residentFixture();
+  const empty = { version: 1, assignments: [], held: [] };
+  const matching = desktopFixture(fixture);
+  expect(matching.open(empty)()?.ordinary).toBeDefined();
+  expect(matching.selected).toEqual(["desk"]);
+  const sibling = desktopFixture({
+    ...fixture,
+    store: { ...fixture.store, defaultHome: "/elsewhere" },
+  });
+  expect(sibling.open(empty)()?.ordinary).toBeDefined();
+  expect(sibling.selected).toEqual([undefined]);
+});
+
 test("fixed Desktop refuses the whole snapshot before connecting a queue on ambiguous or invalid input", () => {
-  const { open, ordinary, activities, route, binding, held, snapshot, writes } = desktopFixture();
+  const { open, selected, activities, route, binding, held, snapshot, writes } = desktopFixture();
   const distinct = {
     ...route,
     joinId: Bun.randomUUIDv7(),
@@ -393,7 +416,8 @@ test("fixed Desktop refuses the whole snapshot before connecting a queue on ambi
     ].map((second) => ({ ...snapshot, assignments: [route, second] })),
   ])
     expect(open(invalid)()).toBeUndefined();
-  expect(desktopInventory("disabled", installation, ordinary)()).toBeUndefined();
+  expect(desktopInventory("disabled", installation)()).toBeUndefined();
+  expect(selected).toEqual([]);
   expect(activities).toHaveLength(0);
   expect(writes).toHaveLength(0);
 });

@@ -173,7 +173,7 @@ export const desktopStore = (root: string, installation: string) =>
   Effect.gen(function* () {
     const store = yield* switchStore(root, installation);
     return yield* Effect.try({
-      try: (): Omit<DesktopWakes, "connect"> => {
+      try: (): Omit<DesktopWakes, "connect" | "ordinary"> => {
         const path = join(root, "routes.json");
         const identity = () => {
           const stat = lstatSync(path, { bigint: true });

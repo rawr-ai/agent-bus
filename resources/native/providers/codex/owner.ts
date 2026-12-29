@@ -13,6 +13,10 @@ export interface OwnerCheck {
   readonly executable: string;
 }
 
+export interface StatusCheck extends OwnerCheck {
+  readonly current?: () => boolean;
+}
+
 export const ownerUnavailable = () =>
   new CodexError({ method: "compare-owner", message: "Codex owner could not be confirmed" });
 
@@ -91,10 +95,12 @@ async function stopComparison(child: Bun.Subprocess, remainingMs: () => number) 
 
 /** The caller's deadline includes connection setup, evaluation and release. Keep
  * the native admission charged until the command exits, including on interruption. */
-function comparison(
+function observe(
   owner: OwnerCheck,
-  thread: string,
-  target: { readonly pid: number } | { readonly home: string },
+  target:
+    | "status"
+    | { readonly thread: string; readonly pid: number }
+    | { readonly thread: string; readonly home: string },
   remainingMs: () => number,
   current: () => boolean,
   uncertainHelper?: () => void
@@ -104,20 +110,29 @@ function comparison(
       try: () => {
         if (
           !/^(?!(?:local|all)$)[a-z][a-z0-9_-]{0,31}$/.test(owner.instance) ||
-          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(thread)
+          (target !== "status" &&
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(target.thread))
         )
           throw ownerUnavailable();
         if (!current()) throw ownerUnavailable();
         const child = Bun.spawn(
-          "pid" in target
-            ? [owner.executable, "compare-owner", owner.instance, thread, String(target.pid)]
-            : [owner.executable, "desktop-holder", owner.instance, thread],
+          target === "status"
+            ? [owner.executable, "status", owner.instance]
+            : "pid" in target
+              ? [
+                  owner.executable,
+                  "compare-owner",
+                  owner.instance,
+                  target.thread,
+                  String(target.pid),
+                ]
+              : [owner.executable, "desktop-holder", owner.instance, target.thread],
           {
             detached: true,
             env: {
               HOME: homedir(),
               PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
-              ...("home" in target && { CODEX_HOME: target.home }),
+              ...(target !== "status" && "home" in target && { CODEX_HOME: target.home }),
             },
             stdin: "ignore",
             stdout: "pipe",
@@ -164,7 +179,7 @@ export function compareOwner(
   current: () => boolean,
   uncertainHelper: () => void
 ) {
-  return comparison(owner, thread, { pid }, remainingMs, current, uncertainHelper).pipe(
+  return observe(owner, { thread, pid }, remainingMs, current, uncertainHelper).pipe(
     Effect.flatMap(verdict)
   );
 }
@@ -178,10 +193,43 @@ export function desktopHolder(
   remainingMs: () => number,
   current: () => boolean
 ) {
-  return comparison(owner, thread, { home }, remainingMs, current).pipe(
+  return observe(owner, { thread, home }, remainingMs, current).pipe(
     Effect.filterOrFail((line) => line === '{"v":1,"holder":"desktop"}\n', ownerUnavailable),
     Effect.mapError(
       () => new CodexError({ method: "desktop-holder", message: "Desktop holder not confirmed" })
     )
   );
 }
+
+const readStatus = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      instance: Schema.String,
+      pid: Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2147483647 }))),
+      paused: Schema.Boolean,
+      quit: Schema.Boolean,
+    })
+  )
+);
+
+export const statusUnavailable = () =>
+  new CodexError({ method: "status", message: "Codex instance status could not be confirmed" });
+
+/** PID describes the GUI and quit inhibits its automatic relaunch. Only pause
+ * asks ordinary writers to defer. A clear observation cannot fence a later switch. */
+export const checkStatus = Effect.fnUntraced(function* (
+  owner: StatusCheck,
+  remainingMs: () => number,
+  current: () => boolean
+) {
+  const line = yield* observe(owner, "status", remainingMs, current).pipe(
+    Effect.mapError(statusUnavailable)
+  );
+  // All four fields are scalar. Reject duplicate keys before JSON parsing collapses them.
+  if (!/^[^\r\n]+\n$/.test(line) || line.split(":").length !== 5) return yield* statusUnavailable();
+  const status = readStatus(line);
+  if (Option.isNone(status) || status.value.instance !== owner.instance)
+    return yield* statusUnavailable();
+  if (status.value.paused)
+    return yield* new CodexError({ method: "status", message: "Codex instance paused" });
+});

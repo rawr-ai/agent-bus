@@ -131,6 +131,9 @@ interface Hold {
 /** What the deliverer knows about each peer, by address. */
 export type Holds = Map<string, Hold>;
 
+const managerDeferred = (error: CodexError) =>
+  error.method === "compare-owner" || error.method === "status";
+
 const noDirectInput = (error: CodexError) =>
   error.message.includes("direct app-server input is not allowed");
 
@@ -633,7 +636,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
                 Effect.sync(() => {
                   missingListener =
                     !!posted.native.enrolled && !!pending?.ours && notListening(error);
-                  if (error.method !== "compare-owner" && timedOut(error)) stalled.add(daemon);
+                  if (!managerDeferred(error) && timedOut(error)) stalled.add(daemon);
                 })
               )
             );
@@ -720,9 +723,9 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         );
         continue;
       }
-      // A failed comparison is local to this peer. Try again after one poll,
+      // A failed manager check is local to this peer. Try again after one poll,
       // then back off repeated failures without losing cleanup or reminder state.
-      const deferred = error.method === "compare-owner";
+      const deferred = managerDeferred(error);
       const previous = missingListener ? joined()?.listener?.failures : joined()?.failures;
       const failures = (previous ?? 0) + 1;
       const first = deferred ? POLL_INTERVAL : FIRST_RETRY;

@@ -223,6 +223,8 @@ export interface DesktopWakes {
   readonly store: SwitchStore;
   readonly routes: unknown;
   readonly current: () => boolean;
+  /** The validated default home can have a CIM instance even with no fixed assignments. */
+  readonly ordinary: (instanceId: string | undefined) => CodexConnections;
   readonly connect: (instanceId: string, home: string, activity: HomeActivity) => DesktopQueue;
 }
 
