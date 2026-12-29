@@ -16,7 +16,7 @@ import { makeAdmission, releaseHome } from "./admission.ts";
 import { appServerQueue, codexConnections } from "./connections.ts";
 import { makeOriginFor } from "./origin";
 
-export { desktopStore, switchStore } from "./switch-store";
+export { checkDesktopRouteFiles, desktopStore, switchStore } from "./switch-store";
 
 export interface CodexOptions {
   readonly control?: { readonly store: SwitchStore } | "disabled";

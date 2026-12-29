@@ -363,20 +363,29 @@ Use one writer for separate, stable Codex homes on this installation. Each parti
    mkdir -m 700 "$root/codex-desktops"
    ```
 
-   Prepare `enrollment.json` and `routes.json` as [specified in the configuration reference](../architecture/interfaces.md#configuration-and-environment). Include both home records in the seed. Initially put the intended address and session of each new original in `held`, with no grants. Add `"codexDesktops": true` to the existing configuration, preserving other fields. Do not combine this with another Codex owner or switch control. [Restart the writer](#restart-serve-fluree-or-the-tunnel) and check manual access before enabling a new join.
+   Prepare `enrollment.json` and `routes.json` as [specified in the configuration reference](../architecture/interfaces.md#configuration-and-environment). Include both home records in the seed. Initially put the intended address and session of each new original in `held`, with no grants. Check the complete file before enabling delivery.
+
+   ```sh
+   agent-bus check-desktop-routes --routes "$root/codex-desktops/routes.json"
+   ```
+
+   Expect exit zero and `Desktop route files are consistent. Live admission was not checked.` The command reads local files without consuming the seed. Confirm the holder and join separately. [Correct any refusal](#if-it-fails) before proceeding.
+
+   Add `"codexDesktops": true` to the existing configuration, preserving other fields. Do not combine this with another Codex owner or switch control. [Restart the writer](#restart-serve-fluree-or-the-tunnel) and check manual access before enabling a new join.
 
 3. Have each original [join](../architecture/interfaces.md#bus_join) once with its own thread ID, then call [`bus_observe_wake`](../architecture/interfaces.md#bus_observe_wake) from that same session. Collect the complete binding privately. For a first join, `binding.run` is also the current join ID. On renewal, use the current join ID. An older run can span multiple joins.
 
    To check a renewal, use the saved [queries](../architecture/interfaces.md#bus_run_query) at the owner's observation cut. Pin both reads to `ledger = observationCut.incarnation` and `t = observationCut.head`. Find the address's current joined row in `peers`. Read `history` with `participants: [address]`, `kinds: ["presence"]` and `direction: "backward"`. Follow each cursor as needed at the same cut. Require one matching row at the joined row's `t` with that address as `from`, a joined Codex presence and an undamaged result. Its `id` is the current join ID. Keep the pair held if the match is missing or uncertain. A changed join requires a new observation and grant.
 
-4. Move only verified pairs from `held` into `assignments`. Keep a separate private file for the complete replacement in the same directory. Review the exact address, thread, home, generation and join against each owner's evidence. Replace the file atomically and restart once for the set.
+4. Move only verified pairs from `held` into `assignments`. Prepare the complete replacement as a separate private file in the same directory. Review the exact address, thread, home, generation and join against each owner's evidence. Use the same check as in step 2 on the proposed file. Repeat it after any edit.
 
    ```sh
-   chmod 600 "$root/codex-desktops/routes.next"
-   mv "$root/codex-desktops/routes.next" "$root/codex-desktops/routes.json"
+   chmod 600 "$root/codex-desktops/routes.next" &&
+     agent-bus check-desktop-routes --routes "$root/codex-desktops/routes.next" &&
+     mv "$root/codex-desktops/routes.next" "$root/codex-desktops/routes.json"
    ```
 
-   A changed file withdraws the running inventory, including ordinary delivery, until the new writer admits it. To withdraw a grant, move the pair back to `held` and repeat the replacement and restart. Previously reserved identities remain excluded from the default path even when omitted.
+   After successful replacement, restart the writer once for the set. A changed file withdraws the running inventory, including ordinary delivery, until the new writer admits it. To withdraw a grant, move the pair back to `held` and repeat the replacement and restart. Previously reserved identities remain excluded from the default path even when omitted.
 
 5. Send each willing owner a distinct disposable message from another joined address. Match the publication ID to that original's turn and receipt. Repeat the identical keyed read and require the same messages, read positions and `replayed: true`. Check the sibling remains usable. Repeat in reverse order across a normal writer restart. No duplicate input should run. A notification waiting after a user Stop must remain under Desktop control. See [missed Desktop wakes](recover.md#when-a-fixed-desktop-has-mail).
 
@@ -511,6 +520,8 @@ Do the whole rehearsal in a separate shell session, or in a subshell, so the fiv
 An isolated `serve` still reads your real `~/.codex`. Don't join a Codex address on it: it would post nudges into your real threads.
 
 ## If it fails
+
+- **Desktop route check refused.** Leave the active file in place. Check the private file permissions and the reported field against the original enrollment. One wrong generation can disable automatic delivery for every Codex home. Correct only the proposal and check it again. If the files agree but mail stays unread, [check the current grant and holder](recover.md#when-a-fixed-desktop-has-mail).
 
 - **Private wake scan unavailable.** The serving writer can keep answering ordinary calls when the optional listener fails. Verify the key and directory ownership, socket paths, peer ids, common build, ledger, history mode and forward. An abrupt stop can leave a socket behind. Stop its owner and verify the path is its abandoned socket before removing it. Preserve any unknown file or live listener. Restart the owner and check a signed round trip. A failed long scan leaves that delivery pending.
 

@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { checkDesktopRoutes } from "@agent-bus/protocol/switch";
 import { Effect } from "effect";
 import {
   CodexError,
@@ -52,7 +53,7 @@ function record(path: string, limit = 8192) {
   }
 }
 
-function claim(root: string, installation: string) {
+function privateDirectory(root: string) {
   const directory = lstatSync(root);
   if (
     !directory.isDirectory() ||
@@ -60,6 +61,40 @@ function claim(root: string, installation: string) {
     (directory.mode & 0o777) !== 0o700
   )
     throw invalid();
+  return directory;
+}
+
+function canonicalHome(home: string) {
+  try {
+    return realpathSync.native(home) === home && lstatSync(home).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+const readRoutes = (path: string): unknown => JSON.parse(record(path, 65_536));
+
+/** Inspect the proposed files only. Even a first claim would consume the seed. */
+export function checkDesktopRouteFiles(root: string, installation: string, path: string) {
+  if (!isAbsolute(path)) return "Give --routes an absolute path.";
+  let enrollment: unknown;
+  try {
+    privateDirectory(root);
+    enrollment = JSON.parse(record(join(root, "enrollment.json")));
+  } catch {
+    return "Check the private codex-desktops directory (0700) and enrollment.json (0600, valid JSON).";
+  }
+  let routes: unknown;
+  try {
+    routes = readRoutes(path);
+  } catch {
+    return "Check that --routes names a private regular file (0600, valid JSON, at most 65536 bytes).";
+  }
+  return checkDesktopRoutes({ installation, enrollment, routes, currentHome: canonicalHome });
+}
+
+function claim(root: string, installation: string) {
+  const directory = privateDirectory(root);
   const file = join(root, "enrollment.json");
   const bytes = record(file);
   const enrollment: unknown = JSON.parse(bytes);
@@ -125,8 +160,7 @@ function claim(root: string, installation: string) {
           db.journal.owned() &&
           lock.current() &&
           owned() &&
-          realpathSync.native(home) === home &&
-          lstatSync(home).isDirectory() &&
+          canonicalHome(home) &&
           (home !== defaultHome || realpathSync.native(join(homedir(), ".codex")) === defaultHome)
         );
       } catch {
@@ -180,7 +214,7 @@ export const desktopStore = (root: string, installation: string) =>
           return [stat.dev, stat.ino, stat.ctimeNs].join(":");
         };
         const before = identity();
-        const routes: unknown = JSON.parse(record(path, 65_536));
+        const routes = readRoutes(path);
         let active = true;
         const current = () => {
           if (!active) return false;

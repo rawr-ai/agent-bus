@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { type FlureeConfig, Ledger } from "@agent-bus/store/contract";
 import { ownershipEra } from "@agent-bus/store/format";
 import { BunServices } from "@effect/platform-bun";
@@ -318,6 +318,105 @@ const oldNativeCompletion = async (
     { mode: 0o600 }
   );
 };
+
+test("check-desktop-routes checks the entire proposed file without activating it", async () => {
+  const root = await newRoot();
+  try {
+    // No ledger configuration, credentials, manager, daemon or queue.
+    const installation = crypto.randomUUID();
+    const dir = join(root.bus, "codex-desktops");
+    const candidate = join(dir, "routes.next");
+    await mkdir(dir, { mode: 0o700 });
+    await writeFile(join(root.bus, "installation-id"), installation + "\n", { mode: 0o600 });
+    const homes = ["private-main", "private-studio"].map((instanceId, index) => ({
+      instanceId,
+      home: join(realpathSync(root.home), index === 0 ? ".codex" : ".studio"),
+      oldGenerationId: `private-generation-${index}`,
+      aliases: [],
+    }));
+    for (const { home } of homes) await mkdir(home, { mode: 0o700 });
+    const save = (path: string, data: object) =>
+      writeFile(path, JSON.stringify({ version: 1, ...data }), { mode: 0o600 });
+    await save(join(dir, "enrollment.json"), { installation, homes });
+    const assignments = homes.map(({ instanceId, oldGenerationId }) => ({
+      instanceId,
+      generationId: oldGenerationId,
+      joinId: Bun.randomUUIDv7(),
+      binding: {
+        address: `fixture/${instanceId}`,
+        session: crypto.randomUUID(),
+        runtime: "codex",
+        installation,
+        incarnation: "private-ledger",
+        run: Bun.randomUUIDv7(),
+      },
+    }));
+
+    // A byte-identical replacement also invalidates the active writer's file identity.
+    const inventory = () =>
+      [root.bus, ...homes.map(({ home }) => home)].flatMap((base) =>
+        ["", ...readdirSync(base, { recursive: true, encoding: "utf8" }).sort()].map((name) => {
+          const path = join(base, name);
+          const stat = lstatSync(path, { bigint: true });
+          return [
+            name,
+            stat.ino,
+            stat.ctimeNs,
+            stat.isFile() && createHash("sha256").update(readFileSync(path)).digest("hex"),
+          ];
+        })
+      );
+    const check = async (file = candidate, ...extra: string[]) => {
+      const before = inventory();
+      const result = await refusal(root.bus, root.home, [
+        "check-desktop-routes",
+        "--routes",
+        file,
+        ...extra,
+      ]);
+      expect(inventory()).toEqual(before);
+      for (const value of [
+        root.root,
+        "private-",
+        installation,
+        ...assignments.flatMap(({ binding, joinId }) => [binding.session, binding.run, joinId]),
+      ])
+        expect(result.stdout + result.stderr).not.toContain(value);
+      return result;
+    };
+    const accepted = {
+      code: 0,
+      stdout: "Desktop route files are consistent. Live admission was not checked.\n",
+      stderr: "",
+    };
+    const held = assignments.map(({ binding: { address, session } }) => ({ address, session }));
+    await save(candidate, { assignments: [], held });
+    expect(await check()).toEqual(accepted);
+    await rename(candidate, join(dir, "routes.json"));
+
+    await save(candidate, { assignments, held: [] });
+    expect(await check()).toEqual(accepted);
+    // The default CLI presenter would echo the unexpected private path.
+    expect(await check(candidate, candidate)).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: "Usage: agent-bus check-desktop-routes --routes <absolute path>\n",
+    });
+    expect((await check(relative(process.cwd(), candidate))).code).toBe(1);
+    await chmod(candidate, 0o644);
+    expect((await check()).code).toBe(1);
+    await chmod(candidate, 0o600);
+
+    // Valid for the first home only. Checking the active file or just row one would pass.
+    assignments[1]!.generationId = homes[0]!.oldGenerationId;
+    await save(candidate, { assignments, held: [] });
+    const invalid = await check();
+    expect(invalid).toMatchObject({ code: 1, stdout: "" });
+    expect(invalid.stderr).toContain("assignments[1].generationId");
+  } finally {
+    await root.close();
+  }
+}, 30_000);
 
 test("partial packaged-candidate selection fails before executing a candidate", async () => {
   const root = await newRoot();

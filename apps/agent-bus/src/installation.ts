@@ -2,10 +2,17 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { InstallationError, NoStore, type Refusal } from "@agent-bus/installation-files/contract";
 import { loadInstallation } from "@agent-bus/installation-files/providers/files";
+import { checkDesktopRouteFiles } from "@agent-bus/native/providers/codex";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import type { FlureeConfig } from "@agent-bus/store/contract";
 import { Effect, FileSystem, Schema } from "effect";
 export const busDir = process.env.AGENT_BUS_DIR ?? join(homedir(), ".agent-bus");
+
+export const checkDesktopFiles = Effect.fn(function* (routes: string) {
+  const installation = yield* loadInstallation(busDir);
+  const message = checkDesktopRouteFiles(join(busDir, "codex-desktops"), installation, routes);
+  if (message !== undefined) return yield* new InstallationError({ message });
+});
 
 /** `config.json` in the bus directory, which names the Fluree ledger the bus uses. */
 const ConfigJson = Schema.fromJsonString(
