@@ -10,6 +10,12 @@ This page records the native observations behind [local Rex links](../architectu
 
 **Documented and verified on the same build.** Calling [`session.create`](https://www.superlogical.com/rex/docs/reference/api) with an empty object returned a full session ID. The attached view had no windows. The API describes short-term replay for calls with the same idempotency key, principal and method. It specifies no durable recovery period across server restarts.
 
+## Terminal input and session events
+
+**Documented for Rex 1.0.1, API revision 31, 2026-12-29.** The [CLI](https://www.superlogical.com/rex/docs/reference/cli) sends terminal input with `rex send`. The [server API](https://www.superlogical.com/rex/docs/reference/api) scopes view revisions to one session. A label change produces `session_label_changed` followed by a separate `session_view_changed` carrying the revision.
+
+**Verified on a disposable server with that build, 2026-12-29.** Two observers saw labels A, B, A, B. On both streams the two B label events were byte-identical, but their view events reported revisions 2 and 4. While one observer was disconnected, the other saw A at 5 and B at 6. On reconnect the view still showed B, now at 6 instead of 4. Rex replayed none of the missed label or revision events. Both observers saw C at 7.
+
 ## Restart and recovery
 
 **Verified on the same disposable build.** After an orderly restart with restoration enabled, the host ID and two full session IDs persisted. The server instance changed. A label or an attached view therefore cannot prove continuity of the original server run.
