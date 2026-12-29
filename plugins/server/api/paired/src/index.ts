@@ -1,4 +1,4 @@
-import { busService } from "@agent-bus/bus/client";
+import { pairedService } from "@agent-bus/bus/client";
 import { WakeEnvelope, WakeScanResult } from "@agent-bus/protocol/paired";
 import { wire } from "@agent-bus/protocol/wire";
 import {
@@ -10,7 +10,7 @@ import { standard } from "@habitat-ai/sdk/service/schema";
 import { os } from "@orpc/server";
 import { Effect, Exit } from "effect";
 
-const services = { bus: useService(busService) };
+const services = { bus: useService(pairedService) };
 const scan = os
   .$context<ServerPluginContext<typeof services>>()
   .input(standard(wire(WakeEnvelope)))
