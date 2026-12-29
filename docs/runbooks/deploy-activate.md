@@ -97,12 +97,12 @@ Use this procedure for an established installation with a valid delivery identit
 
    Require JSON `agree: true` even if `status` exits 0. The launcher, `serve` and any configured viewer must name R with no pending viewer start. The CLI must report R’s embedded identity. Check that all participating clients follow the same registration pattern in `claudePlugin` and `codexPlugin`.
 
-   - **Managed** requires one enabled `agent-bus@rawr-hq` registration per client at one shared version. Default status must show `marketplace: "absent"`. Running separately with `--marketplace none` reports `"excluded"` and cannot establish absence.
+   - **Managed** requires one enabled `agent-bus@rawr-hq` registration per client at the same explicit version. The placeholder `local` fails this check. Default status must show `marketplace: "absent"`. Running separately with `--marketplace none` reports `"excluded"` and cannot establish absence.
    - **Standalone** requires `marketplace: "release"` naming R and one enabled `agent-bus@agent-bus` registration per client at R’s id.
 
    *Checked read-only 2026-12-29.* On both installations, packaged status with explicit client paths and the default marketplace check confirmed the managed pattern for Claude and Codex. A separate run with `--marketplace none` also returned `agree: true` on both installations. *Checked read-only 2026-11-11* for paired standalone agreement.
 
-   A missing inspection leaves the result unknown. Use `none` only for intentionally unused clients. If both are excluded, also pass `--marketplace none`. Client agreement covers local registrations only. Every report says `codexRemoteCatalogue: "not-checked"`. Verify remote availability and signed-in calls separately when needed. When the native selection, skill or hooks change, [compare the installed bytes with the approved immutable tag](#when-the-plugin-changed). Check Antigravity separately when applicable.
+   A missing inspection leaves the result unknown. Use `none` only for intentionally unused clients. If both clients are excluded, a managed installation also requires `--marketplace none` for agreement. Keep the marketplace check on a standalone installation. Client agreement covers local registrations only. Every report says `codexRemoteCatalogue: "not-checked"`. Verify remote availability and signed-in calls separately when needed. When the native selection, skill or hooks change, [compare the installed bytes with the approved immutable tag](#when-the-plugin-changed). Check Antigravity separately when applicable.
 
    Repeat the health, query and delivery checks. Verify an owned native wake and read in a real turn, then check fresh skill discovery. For an existing viewer, repeat the [real-data check](viewer.md#verify-the-viewer) pinned to its retained URL. Record each result and any missing proof.
 
