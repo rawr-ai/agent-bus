@@ -29,7 +29,7 @@ const identity = (path: string) => {
   return `${file.dev}:${file.ino}`;
 };
 
-function open(root: string, enrollment: string, create: boolean) {
+export function openJournal(root: string, enrollment: string, create: boolean) {
   const dir = lstatSync(root);
   if (!dir.isDirectory() || dir.uid !== process.getuid?.() || (dir.mode & 0o077) !== 0)
     throw unavailable();
@@ -117,19 +117,20 @@ function open(root: string, enrollment: string, create: boolean) {
         if (current && !current()) throw unavailable();
       }
     );
+    const entries = () => {
+      if (!owned()) throw unavailable();
+      return read.all();
+    };
+    const commit = (changes: ReadonlyMap<string, SenderChange>, current?: () => boolean) => {
+      write.immediate(changes, current);
+      if (!owned()) throw unavailable();
+    };
     const journal: SenderJournal = {
       owned,
-      read: attempt(() => {
-        if (!owned()) throw unavailable();
-        return read.all();
-      }),
-      commit: (changes, current) =>
-        attempt(() => {
-          write.immediate(changes, current);
-          if (!owned()) throw unavailable();
-        }),
+      read: attempt(entries),
+      commit: (changes, current) => attempt(() => commit(changes, current)),
     };
-    return { journal, close };
+    return { journal, close, entries, commit };
   } catch (error) {
     close();
     throw error;
@@ -138,10 +139,10 @@ function open(root: string, enrollment: string, create: boolean) {
 
 /** Provision once under explicit enrollment. Reopening never initializes a missing journal. */
 export const senderStorage = (root: string): SenderStorage => ({
-  provision: (enrollment) => attempt(() => open(root, enrollment, true).close()),
+  provision: (enrollment) => attempt(() => openJournal(root, enrollment, true).close()),
   claim: (enrollment) =>
     Effect.acquireRelease(
-      attempt(() => open(root, enrollment, false)),
+      attempt(() => openJournal(root, enrollment, false)),
       ({ close }) => Effect.sync(close)
     ).pipe(Effect.map(({ journal }) => journal)),
 });

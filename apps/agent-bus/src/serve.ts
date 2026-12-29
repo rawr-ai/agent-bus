@@ -7,6 +7,7 @@ import {
   sameServeBinding,
 } from "@agent-bus/installation-files/contract";
 import { recordsAt } from "@agent-bus/installation-files/providers/files";
+import { switchStore } from "@agent-bus/native/providers/codex";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { verifyServingLedger } from "@agent-bus/store/binding";
 import { fluree, installationReader } from "@agent-bus/store/providers/fluree";
@@ -16,6 +17,7 @@ import { HttpClient } from "effect/http";
 import { admit } from "../cli";
 import { run } from "../server";
 import { busDir, selectedSource, serveInputs } from "./installation";
+import { switchSocket } from "./switch-socket";
 
 // Complete first use and stop its CLI process before the existing-only writer opens.
 // Keep the exact authorized binding here. Neither config nor credentials cross the command wire.
@@ -39,6 +41,24 @@ const preServeAdmission = Effect.gen(function* () {
   return { ...input, binding: persisted, files, selection };
 });
 
+// The lock and socket surround the Habitat writer, including native provider teardown.
+// An unusable opt-in must never fall back to the ordinary queue or prevent manual reads.
+const switchOptions = (setting: unknown, installation: string) =>
+  Effect.gen(function* () {
+    const root = join(busDir, "codex-switch");
+    const fs = yield* FileSystem.FileSystem;
+    if (setting === undefined && !(yield* fs.exists(join(root, "enrolled")))) return {};
+    if (setting !== true) return { control: "disabled" as const };
+    const store = yield* switchStore(root, installation);
+    return { control: { store }, mount: yield* switchSocket(root) };
+  }).pipe(
+    Effect.catch(() =>
+      Effect.as(Effect.logWarning("Codex switch control unavailable. Native admission disabled."), {
+        control: "disabled" as const,
+      })
+    )
+  );
+
 export const serve = (input: { readonly codex: Option.Option<string> }, port: number) =>
   Effect.gen(function* () {
     const serving = yield* preServeAdmission;
@@ -54,9 +74,14 @@ export const serve = (input: { readonly codex: Option.Option<string> }, port: nu
     const verify = verifyServingLedger(serving.files, serving.selection, serving.binding).pipe(
       Effect.provide(installationReader)
     );
+    const options = yield* switchOptions(serving.codexSwitch, serving.installation);
     return yield* run(
       port,
-      { executable: Option.getOrUndefined(input.codex), ownerInstance: serving.codexOwnerInstance },
+      {
+        ...("control" in options ? { control: options.control } : {}),
+        executable: Option.getOrUndefined(input.codex),
+        ownerInstance: serving.codexOwnerInstance,
+      },
       [
         serving.binding,
         existing,
@@ -66,7 +91,8 @@ export const serve = (input: { readonly codex: Option.Option<string> }, port: nu
           root: join(busDir, "wake-evidence"),
         },
       ],
-      serving.writerTrace
+      serving.writerTrace,
+      "mount" in options ? options.mount : undefined
     ).pipe(
       Effect.catchTag("UnknownError", ({ cause: error }) => {
         if (

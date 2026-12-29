@@ -1,12 +1,7 @@
 import { Effect, Schema } from "effect";
-import {
-  CodexError,
-  type CodexTurn,
-  type ReservedQueue,
-  type RetainedCodex,
-} from "../../contract.ts";
+import { CodexError, type ReservedQueue, type RetainedCodex } from "../../contract.ts";
 import { makeAdmission } from "./admission.ts";
-import { codexInput, queuedItem } from "./connections.ts";
+import { codexTurns, queuedItem } from "./connections.ts";
 import { QUEUE_PAGE_SIZE } from "./limits.ts";
 
 type Method = "thread/queue/list" | "thread/queue/add" | "thread/turns/list";
@@ -40,25 +35,7 @@ const pending = Schema.decodeUnknownEffect(
   Schema.Struct({ data: Schema.Array(submission), nextCursor: Schema.Null })
 );
 const turns = Schema.decodeUnknownEffect(
-  Schema.Struct({
-    nextCursor: Schema.Null,
-    data: Schema.Array(
-      Schema.Struct({
-        id: Schema.NonEmptyString,
-        itemsView: Schema.Literal("full"),
-        status: Schema.Literals(["completed", "inProgress", "interrupted", "failed"]),
-        completedAt: Schema.NullOr(Schema.Number),
-        items: Schema.Array(
-          Schema.Struct({
-            type: Schema.NonEmptyString,
-            id: Schema.NonEmptyString,
-            clientId: Schema.optionalKey(Schema.NullOr(Schema.String)),
-            content: Schema.optionalKey(Schema.Unknown),
-          })
-        ),
-      })
-    ),
-  })
+  Schema.Struct({ nextCursor: Schema.Null, data: Schema.Unknown })
 );
 
 /** Borrow only the owner's request capability. This provider cannot start or replace a helper,
@@ -130,25 +107,8 @@ export function retainedCodex(original: OriginalConnection): RetainedCodex {
           Effect.flatMap(turns),
           Effect.mapError(() => unavailable("thread/turns/list"))
         );
-        const history: CodexTurn[] = [];
-        for (const turn of response.data) {
-          const users: Array<CodexTurn["users"][number]> = [];
-          for (const item of turn.items) {
-            if (item.type !== "userMessage") continue;
-            if (!Array.isArray(item.content)) return yield* unavailable("thread/turns/list");
-            users.push({
-              itemId: item.id,
-              clientId: item.clientId ?? undefined,
-              ...codexInput(item.content),
-            });
-          }
-          history.push({
-            turnId: turn.id,
-            status: turn.status,
-            completedAt: turn.completedAt,
-            users,
-          });
-        }
+        const history = codexTurns(response.data);
+        if (!history) return yield* unavailable("thread/turns/list");
         return { pending, turns: history };
       }),
   };

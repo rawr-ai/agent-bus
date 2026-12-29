@@ -42,6 +42,7 @@ import {
   CodexError,
   CodexRouteCurrent,
   type Daemon,
+  type HomeActivity,
   type Queue,
   type Queued,
 } from "../resources/native/contract.ts";
@@ -2851,6 +2852,52 @@ describe("codex delivery", () => {
       })
     ));
 
+  test.each([true, false])(
+    "an absent enrolled listener delays borrows alone after a confirmed post (cleanup %s)",
+    (cleanup) =>
+      run(
+        Effect.gen(function* () {
+          const { bus, openQueue, queueState, holds, waiting, runNext, send } = yield* setup;
+          let probes = 0;
+          const daemon: Daemon = {
+            borrow: () => {
+              probes++;
+              return Effect.fail(
+                new CodexError({
+                  method: "connect",
+                  message: "no Codex daemon is listening on its control socket",
+                })
+              );
+            },
+          };
+          const sweep = sweepHomes(bus, () => ({ openQueue, daemon, enrolled: true }), holds);
+          yield* sweep;
+          expect(waiting("t-1")).toHaveLength(1);
+          yield* TestClock.adjust("29 seconds");
+          yield* sweep;
+          expect(queueState.opened).toBe(1);
+          expect(probes).toBe(1);
+          runNext("t-1");
+          yield* takeMail(bus, "codex/a", "t-1");
+          if (cleanup) yield* sweep;
+          yield* send("hi");
+          yield* sweep;
+          expect(waiting("t-1")).toHaveLength(1);
+          expect(probes).toBe(1);
+          yield* TestClock.adjust("1 second");
+          yield* sweep;
+          expect(probes).toBe(2);
+          yield* TestClock.adjust("59 seconds");
+          yield* sweep;
+          expect(probes).toBe(2);
+          yield* TestClock.adjust("1 second");
+          yield* sweep;
+          expect(probes).toBe(3);
+          expect(waiting("t-1")).toHaveLength(1);
+        })
+      )
+  );
+
   test("a failed borrow leaves the mail uncovered, and the retry borrows without a second nudge", () =>
     run(
       Effect.gen(function* () {
@@ -3124,7 +3171,8 @@ const fakeCodex = (
     | "receipt-edited"
     | "receipt-metadata"
     | "receipt-incomplete"
-    | "receipt-corrected"
+    | "receipt-corrected",
+  threadHistory?: unknown
 ) => {
   const dir = tempDir();
   const bin = join(dir, "codex");
@@ -3173,6 +3221,7 @@ for await (const line of console) {
     reply(message.id, { result: { data: await posted.exists() ? [await posted.json()] : [] } });
   }
   else if (message.method === "thread/queue/list") reply(message.id, { result: { data: [{ id: "q1", clientUserMessageId: "c1", input: [{ type: "text", text: "waiting", text_elements: [] }] }, { id: "q2", input: [{ type: "image", url: 7 }] }, { id: "q3" }], nextCursor: null } });
+  else if (message.method === "thread/read" && message.params.includeTurns) reply(message.id, { result: { thread: ${JSON.stringify(threadHistory)} } });
   else if (message.method === "thread/read") reply(message.id, { result: { thread: { id: message.params.threadId, historyMode: "legacy", path: message.params.threadId === "t-ephemeral" ? null : ${JSON.stringify(rollout)} } } });
   else if (message.method === "thread/queue/delete") reply(message.id, { result: mode === "receipt-incomplete" ? {} : { deleted: message.params.queuedSubmissionId === "q1" } });
   else reply(message.id, { result: { queuedSubmission: { id: "q2", clientUserMessageId: message.params.clientUserMessageId, input: message.params.input } } });
@@ -3195,6 +3244,39 @@ for await (const line of console) {
     rollout,
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
   };
+};
+
+const cleanHome = { adds: 0, removals: 0, resumes: 0, helpers: 0 };
+const enrolledHome = (overrides: Partial<HomeActivity> = {}) => {
+  const events: unknown[] = [];
+  const gate = makeAdmission({
+    current: () => true,
+    enter: () => {
+      events.push("enter");
+      return true;
+    },
+    leave: (unanswered) => {
+      events.push(unanswered);
+    },
+    reserve: (...args) => {
+      events.push(["reserve", ...args]);
+      return true;
+    },
+    refused: (...args) => {
+      events.push(["refused", ...args]);
+    },
+    accepted: (...args) => {
+      events.push(["accepted", ...args]);
+    },
+    removed: (...args) => {
+      events.push(["removed", ...args]);
+    },
+    listed: (...args) => {
+      events.push(["listed", ...args]);
+    },
+    ...overrides,
+  });
+  return { gate, events };
 };
 
 describe("codex app-server queue", () => {
@@ -3269,6 +3351,284 @@ describe("codex app-server queue", () => {
     }
   );
 
+  test("an enrolled queue records native IDs and marks before returning and leaves after cleanup", async () => {
+    const codex = fakeCodex("receipt-ok");
+    const { gate, events } = enrolledHome();
+    const result = await withQueue(
+      codex.bin,
+      (queue) =>
+        Effect.gen(function* () {
+          const added = yield* queue.add("t-1", "text", undefined, undefined, ["mark"]);
+          expect(events).toEqual([
+            "enter",
+            ["reserve", "t-1", added.clientUserMessageId, "text", ["mark"]],
+            ["accepted", "t-1", added],
+          ]);
+          const pending = yield* queue.list("t-1");
+          expect(events.at(-1)).toEqual(["listed", "t-1", pending]);
+          expect(yield* queue.remove("t-1", "missing")).toBe(false);
+          expect(events).toHaveLength(4);
+          expect(yield* queue.remove("t-1", "q1")).toBe(true);
+          expect(events.at(-1)).toEqual(["removed", "t-1", "q1"]);
+        }),
+      gate
+    );
+    expect(result._tag).toBe("Success");
+    expect(events).toHaveLength(6);
+    expect(events.at(-1)).toEqual(cleanHome);
+    expect(() => process.kill(codex.pid(), 0)).toThrow();
+  });
+
+  const userItem = {
+    type: "userMessage",
+    id: "item-0",
+    clientId: "client",
+    content: [{ type: "text", text: "nudge", text_elements: [] }],
+  };
+  const fullTurn = {
+    id: "turn",
+    status: "completed",
+    completedAt: 99,
+    itemsView: "full",
+    items: [userItem],
+  };
+
+  test.each(["completed", "inProgress", "interrupted"] as const)(
+    "an enrolled queue observes stored turns only after a missing receipt (%s)",
+    async (status) => {
+      const completedAt = status === "completed" ? 99 : null;
+      const turn = { ...fullTurn, status, completedAt };
+      const codex = fakeCodex("receipt-ok", { id: "t-1", turns: [turn] });
+      const posted = join(dirname(codex.bin), "posted");
+      writeFileSync(
+        posted,
+        JSON.stringify({
+          id: "q1",
+          clientUserMessageId: userItem.clientId,
+          input: userItem.content,
+        })
+      );
+      let missing = false;
+      const observations: unknown[] = [];
+      const { gate } = enrolledHome({
+        listed: (threadId, items) => {
+          missing = threadId === "t-1" && !items.some((item) => item.id === "q1");
+        },
+        needsHistory: (threadId) => threadId === "t-1" && missing,
+        observed: (threadId, turns) => {
+          observations.push([threadId, turns]);
+          if (status === "completed") missing = false;
+        },
+        covered: (marks) => marks.length === 1 && marks[0] === "original",
+      });
+      const result = await withQueue(
+        codex.bin,
+        (queue) =>
+          Effect.gen(function* () {
+            expect(queue.covered?.(["original"])).toBe(true);
+            expect(queue.covered?.(["other"])).toBe(false);
+            expect(yield* queue.list("t-1")).toHaveLength(1);
+            expect(observations).toEqual([]);
+            expect(queue.awaitingCompletion?.("t-1")).toBe(false);
+            rmSync(posted);
+            expect(yield* queue.list("t-1")).toEqual([]);
+            expect(queue.awaitingCompletion?.("t-1")).toBe(status !== "completed");
+            expect(queue.awaitingCompletion?.("t-2")).toBe(false);
+          }),
+        gate
+      );
+      expect(result._tag).toBe("Success");
+      expect(observations).toEqual([
+        [
+          "t-1",
+          [
+            {
+              turnId: "turn",
+              status,
+              completedAt,
+              users: [{ itemId: "item-0", clientId: "client", text: "nudge", plainText: true }],
+            },
+          ],
+        ],
+      ]);
+      expect(codex.requests().map((r) => r.method)).toEqual([
+        "initialize",
+        "initialized",
+        "thread/queue/list",
+        "thread/queue/list",
+        "thread/read",
+        "thread/queue/list",
+      ]);
+      expect(codex.requests().find((r) => r.method === "thread/read")?.params).toEqual({
+        threadId: "t-1",
+        includeTurns: true,
+      });
+    }
+  );
+
+  test("an enrolled queue returns a reappearing receipt and discards the overlapping history", async () => {
+    const codex = fakeCodex("receipt-ok", { id: "t-1", turns: [fullTurn] });
+    const listings: string[][] = [];
+    let observations = 0;
+    const { gate } = enrolledHome({
+      listed: (_, items) => {
+        listings.push(items.map((item) => item.id ?? ""));
+        if (listings.length === 1) {
+          writeFileSync(
+            join(dirname(codex.bin), "posted"),
+            JSON.stringify({
+              id: "q1",
+              clientUserMessageId: userItem.clientId,
+              input: userItem.content,
+            })
+          );
+        }
+      },
+      needsHistory: () => !listings.at(-1)?.includes("q1"),
+      observed: () => {
+        observations++;
+      },
+    });
+    const result = await withQueue(codex.bin, (queue) => queue.list("t-1"), gate);
+    expect(result._tag === "Success" && result.success).toEqual([
+      { id: "q1", clientUserMessageId: "client", plainText: true, text: "nudge" },
+    ]);
+    expect(listings).toEqual([[], ["q1"]]);
+    expect(observations).toBe(0);
+    expect(codex.requests().map((r) => r.method)).toEqual([
+      "initialize",
+      "initialized",
+      "thread/queue/list",
+      "thread/read",
+      "thread/queue/list",
+    ]);
+  });
+
+  test.each([
+    ["wrong thread", { id: "another", turns: [fullTurn] }],
+    ["absent turns", { id: "t-1" }],
+    [
+      "partial view",
+      { id: "t-1", turns: [fullTurn, { ...fullTurn, id: "later", itemsView: "summary" }] },
+    ],
+    [
+      "damaged item",
+      { id: "t-1", turns: [{ ...fullTurn, items: [{ ...userItem, content: null }] }] },
+    ],
+  ] as const)("an enrolled queue rejects incomplete history (%s)", async (_, history) => {
+    const codex = fakeCodex("receipt-ok", history);
+    let observations = 0;
+    const { gate } = enrolledHome({
+      needsHistory: () => true,
+      observed: () => {
+        observations++;
+      },
+    });
+    const result = await withQueue(
+      codex.bin,
+      (queue) =>
+        Effect.gen(function* () {
+          expect(queue.covered?.(["mark"])).toBe(false);
+          return yield* queue.list("t-1");
+        }),
+      gate
+    );
+    expect(result._tag).toBe("Failure");
+    expect(observations).toBe(0);
+    expect(codex.requests().map((r) => r.method)).toEqual([
+      "initialize",
+      "initialized",
+      "thread/queue/list",
+      "thread/read",
+      "thread/queue/list",
+    ]);
+  });
+
+  test("enrolled home admission failure prevents a helper launch", async () => {
+    const codex = fakeCodex("answers");
+    const { gate, events } = enrolledHome({ enter: () => false });
+    const result = await withQueue(codex.bin, () => Effect.void, gate);
+    expect(result._tag === "Failure" && result.failure.method).toBe("admission");
+    expect(existsSync(join(dirname(codex.bin), "pid"))).toBe(false);
+    expect(events).toEqual([]);
+  });
+
+  test.each(["declined", "retired"] as const)(
+    "an enrolled reservation blocks a write at dispatch (%s)",
+    async (mode) => {
+      const codex = fakeCodex("receipt-ok");
+      let current = true;
+      let reserved: string | undefined;
+      const { gate, events } = enrolledHome({
+        current: () => current,
+        reserve: (_, id) => {
+          reserved = id;
+          current = mode !== "retired";
+          return mode !== "declined";
+        },
+      });
+      const result = await withQueue(codex.bin, (queue) => queue.add("t-1", "text"), gate);
+      expect(result._tag === "Failure" && result.failure.method).toBe("admission");
+      expect(typeof reserved).toBe("string");
+      expect(codex.requests().some((r) => r.method === "thread/queue/add")).toBe(false);
+      expect(events).toEqual(
+        mode === "retired"
+          ? ["enter", ["refused", "t-1", reserved], cleanHome]
+          : ["enter", cleanHome]
+      );
+    }
+  );
+
+  test("an enrolled add refusal releases only its own reserved ID", async () => {
+    const codex = fakeCodex("refuses");
+    const { gate, events } = enrolledHome();
+    const result = await withQueue(codex.bin, (queue) => queue.add("t-1", "text"), gate);
+    expect(result._tag).toBe("Failure");
+    const id = codex.requests().find((r) => r.method === "thread/queue/add")
+      ?.params?.clientUserMessageId;
+    expect(typeof id).toBe("string");
+    expect(events).toEqual([
+      "enter",
+      ["reserve", "t-1", id, "text", undefined],
+      ["refused", "t-1", id],
+      cleanHome,
+    ]);
+  });
+
+  test("an enrolled journal failure retires the gate without clearing its active marker", async () => {
+    const codex = fakeCodex("receipt-ok");
+    const { gate, events } = enrolledHome({
+      accepted: () => {
+        throw new Error("storage failed");
+      },
+    });
+    const result = await withQueue(codex.bin, (queue) => queue.add("t-1", "text"), gate);
+    expect(result._tag).toBe("Failure");
+    expect(gate.admission.isDrained()).toBe(true);
+    expect(gate.unanswered.adds).toBe(1);
+    expect(events).toHaveLength(2);
+    expect(events[0]).toBe("enter");
+  });
+
+  test("an enrolled home preserves unanswered writes across consecutive helper scopes", async () => {
+    const codex = fakeCodex("receipt-incomplete");
+    const { gate, events } = enrolledHome();
+    const added = await withQueue(codex.bin, (queue) => queue.add("t-1", "text"), gate);
+    expect(added._tag).toBe("Failure");
+    const id = codex.requests().find((r) => r.method === "thread/queue/add")
+      ?.params?.clientUserMessageId;
+    expect(typeof id).toBe("string");
+    const removed = await withQueue(codex.bin, (queue) => queue.remove("t-1", "q1"), gate);
+    expect(removed._tag).toBe("Failure");
+    expect(events).toEqual([
+      "enter",
+      ["reserve", "t-1", id, "text", undefined],
+      { ...cleanHome, adds: 1 },
+      "enter",
+      { ...cleanHome, adds: 1, removals: 1 },
+    ]);
+  });
+
   test("only an admitted reserved client ID reaches the native add", async () => {
     const codex = fakeCodex("receipt-ok");
     const gate = makeAdmission();
@@ -3305,6 +3665,22 @@ describe("codex app-server queue", () => {
       const writes = codex.requests().filter((r) => r.method === "thread/queue/add");
       expect(writes.map((r) => r.params?.clientUserMessageId)).toEqual(["original"]);
       expect(gate.unanswered.adds).toBe(0);
+    } finally {
+      codex.cleanup();
+    }
+  });
+
+  test("home close after admission prevents the queue helper from starting", async () => {
+    const codex = fakeCodex("answers");
+    const gate = makeAdmission();
+    try {
+      const result = await withQueue(codex.bin, () => Effect.void, {
+        ...gate,
+        acquire: Effect.andThen(gate.acquire, gate.admission.close),
+      });
+      expect(result._tag === "Failure" && result.failure.method).toBe("admission");
+      expect(gate.admission.isDrained()).toBe(true);
+      expect(existsSync(join(dirname(codex.bin), "pid"))).toBe(false);
     } finally {
       codex.cleanup();
     }
@@ -3565,7 +3941,9 @@ describe("codex app-server queue", () => {
 
   test("an app-server that outlives the end of its input is killed before the session ends", async () => {
     const codex = fakeCodex("stubborn");
-    const result = await withQueue(codex.bin, (queue) => queue.list("t-1"));
+    const { gate, events } = enrolledHome();
+    const result = await withQueue(codex.bin, (queue) => queue.list("t-1"), gate);
+    expect(events).toEqual(["enter", { ...cleanHome, helpers: 1 }]);
     expect(result._tag).toBe("Failure");
     expect(() => process.kill(codex.pid(), 0)).toThrow();
   });
@@ -3973,7 +4351,7 @@ describe("codex daemon borrow", () => {
   const diagnostics = { result: { process: { id: 321 } } };
   const empty = 'console.log(\'{"v":1,"listener":"matched","holder":"empty"}\');';
   const same = 'console.log(\'{"v":1,"listener":"matched","holder":"same"}\');';
-  const comparison = () => {
+  const comparison = (gate = makeAdmission()) => {
     const socket = socketPath();
     const dir = tempDir();
     const executable = join(dir, "codex-instance-manager");
@@ -3994,7 +4372,6 @@ ${script}
       );
     };
     const owner = { socket, executable, instance: "example" };
-    const gate = makeAdmission();
     const listen = (respond: Parameters<typeof standIn>[0]) => {
       const server = standIn(respond, socket);
       onTestFinished(async () => {
@@ -4169,7 +4546,8 @@ ${script}
   ] as const)(
     "owner check reaps a pending comparison before releasing its borrow (%s)",
     async (mode) => {
-      const { answer, marker, listen, gate, borrower } = comparison();
+      const { gate, events } = enrolledHome();
+      const { answer, marker, listen, borrower } = comparison(gate);
       const { requests, stop } = listen((method) =>
         method === "server/diagnostics" ? diagnostics : ok(method)
       );
@@ -4240,6 +4618,7 @@ process.on("SIGTERM", () => {
               expect(result._tag === "Failure" && result.failure.method).toBe("compare-owner");
             }
             expect(alive(child)).toBe(false);
+            expect(events).toEqual(["enter", { ...cleanHome, helpers: 1 }]);
             if (reader) {
               expect(alive(reader)).toBe(false);
               expect(existsSync(marker + ".fallback")).toBe(false);
@@ -4645,7 +5024,8 @@ process.on("SIGTERM", () => {
     ));
 
   test("home drain outlives an interrupted caller through late resume and unsubscribe", async () => {
-    const gate = makeAdmission();
+    let current = true;
+    const { gate, events } = enrolledHome({ current: () => current });
     const sent = Promise.withResolvers<void>();
     const handback = Promise.withResolvers<void>();
     const server = standIn((method) => {
@@ -4668,6 +5048,7 @@ process.on("SIGTERM", () => {
             yield* Effect.promise(() => sent.promise);
             yield* Fiber.interrupt(caller);
             expect(Exit.hasInterrupts(yield* Fiber.await(caller))).toBe(true);
+            current = false;
             yield* gate.admission.close;
             const drain = yield* Effect.forkChild(gate.admission.drained, {
               startImmediately: true,
@@ -4678,8 +5059,13 @@ process.on("SIGTERM", () => {
             yield* Effect.promise(() => handback.promise);
             yield* Effect.yieldNow;
             expect(drain.pollUnsafe()).toBeUndefined();
+            expect(events).toEqual(["enter"]);
             server.late[1]!();
             expect(yield* Fiber.join(drain)).toEqual({ adds: 0, removals: 0, resumes: 0 });
+            expect(events).toEqual(["enter", cleanHome]);
+            current = true;
+            expect((yield* Effect.result(daemon.borrow("t-2")))._tag).toBe("Failure");
+            expect(events).toHaveLength(2);
             yield* server.disconnected;
             expect(server.requests.map((r) => r.method)).toEqual([
               "initialize",
@@ -4694,6 +5080,52 @@ process.on("SIGTERM", () => {
     } finally {
       await server.stop();
     }
+  });
+
+  test("an enrolled home retains a confirmed resume with unconfirmed handback", async () => {
+    const { gate, events } = enrolledHome();
+    const server = standIn((method) =>
+      method === "thread/unsubscribe" ? "disconnect" : ok(method)
+    );
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const daemon = daemonBorrower({
+              home,
+              socket: server.socket,
+              scope: yield* Effect.scope,
+              start: notStarted,
+              gate,
+            });
+            expect(yield* daemon.borrow("t-1")).toBe("loaded");
+            expect(events).toEqual(["enter", { ...cleanHome, resumes: 1 }]);
+          })
+        )
+      );
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test("an enrolled home never starts a missing daemon", async () => {
+    const { gate, events } = enrolledHome();
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const daemon = daemonBorrower({
+            home,
+            socket: socketPath(),
+            scope: yield* Effect.scope,
+            start: Effect.die("unexpected daemon start"),
+            gate,
+          });
+          const result = yield* Effect.result(daemon.borrow("t-1"));
+          expect(result._tag === "Failure" && result.failure.method).toBe("connect");
+          expect(events).toEqual(["enter", cleanHome]);
+        })
+      )
+    );
   });
 
   test("provider release with a sent resume records uncertainty through shutdown", async () => {
@@ -4942,6 +5374,31 @@ if (${JSON.stringify(mode)} === "hangs") await Bun.sleep(60_000);
     chmodSync(bin, 0o755);
     return { bin, args: () => JSON.parse(readFileSync(log, "utf8")) as Array<string> };
   };
+
+  test("home close after admission prevents the missing daemon from starting", async () => {
+    const cli = fakeCli("starts");
+    const gate = makeAdmission();
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const daemon = daemonBorrower({
+            home,
+            socket: socketPath(),
+            scope: yield* Effect.scope,
+            gate,
+            start: Effect.andThen(
+              gate.admission.close,
+              startDaemon(cli.bin, home, undefined, gate)
+            ),
+          });
+          const result = yield* Effect.result(daemon.borrow("t-1"));
+          expect(result._tag === "Failure" && result.failure.method).toBe("admission");
+          expect(gate.admission.isDrained()).toBe(true);
+          expect(existsSync(join(dirname(cli.bin), "args"))).toBe(false);
+        })
+      )
+    );
+  });
 
   test("starting the daemon runs the CLI's daemon start, and reports why it failed", async () => {
     const starts = fakeCli("starts");

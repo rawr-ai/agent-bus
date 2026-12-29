@@ -8,7 +8,11 @@ import {
   type CodexConnections,
   CodexError,
   CodexRouteCurrent,
+  type CodexTurn,
   type Daemon,
+  type HomeActivity,
+  NOT_LISTENING,
+  notListening,
   type Queue,
   type Queued,
   RELEASE_SECONDS,
@@ -58,6 +62,23 @@ const canonicalHome = (value: unknown) => {
   }
 };
 
+// Entering the scope counts work through cleanup. The home or this route may
+// close before acquisition runs, so check in the same callback as the action.
+const whileAdmitted = <A>(
+  method: string,
+  gate: Admission,
+  current: () => boolean,
+  action: () => A
+) =>
+  Effect.try({
+    try: () => {
+      if (!current() || gate.admission.isClosed()) throw gate.refused;
+      return action();
+    },
+    catch: (cause) =>
+      cause === gate.refused ? gate.refused : new CodexError({ method, message: String(cause) }),
+  });
+
 type Resolve = (reply?: {
   readonly result?: unknown;
   readonly error?: { readonly message: string };
@@ -68,6 +89,10 @@ interface RequestProgress {
   sent: boolean;
   answered: boolean;
   readonly accepts: (result: unknown) => boolean;
+  /** Journal a matching reply before resuming an interruptible caller. */
+  readonly onSuccess?: (result: unknown) => boolean | void;
+  readonly onRefusal?: () => boolean;
+  readonly reserve?: () => boolean;
   readonly reservation?: ReservedAdd;
   /** Last synchronous check on the retained owner connection, before writing. */
   ownerCurrent?: () => boolean;
@@ -123,6 +148,13 @@ const rpc = (
         }
         if (progress) {
           if (reply.error === undefined && !progress.accepts(reply.result)) return;
+          const recorded =
+            reply.error === undefined ? progress.onSuccess?.(reply.result) : progress.onRefusal?.();
+          if (recorded === false) {
+            pending.delete(id);
+            resume(Effect.fail(gate.refused));
+            return;
+          }
           progress.answered = true;
         }
         pending.delete(id);
@@ -146,11 +178,30 @@ const rpc = (
           );
           return;
         }
-        if (progress?.reservation && !progress.reservation.admit()) {
+        if (
+          (progress?.reservation && !progress.reservation.admit()) ||
+          progress?.reserve?.() === false
+        ) {
           pending.delete(id);
           resume(Effect.fail(gate.refused));
           return;
         }
+        // Persisting the reservation can consume the remaining dispatch budget.
+        if (
+          gate.enrolled &&
+          progress?.reserve &&
+          (gate.admission.isClosed() ||
+            !current() ||
+            progress.ownerCurrent?.() === false ||
+            progress.expired?.())
+        ) {
+          progress.onRefusal?.();
+          pending.delete(id);
+          resume(Effect.fail(gate.refused));
+          return;
+        }
+        // A synchronous write error can follow a partial send.
+        if (progress && gate.enrolled) progress.sent = true;
         write(frame);
         if (progress) {
           progress.sent = true;
@@ -175,11 +226,9 @@ const rpc = (
           method: "initialize",
           message: "could not verify the Codex home",
         });
-      if (!current()) return yield* gate.refused;
-      yield* Effect.try({
-        try: () => write(JSON.stringify({ jsonrpc: "2.0", method: "initialized" })),
-        catch: (cause) => new CodexError({ method: "initialized", message: String(cause) }),
-      });
+      yield* whileAdmitted("initialized", gate, current, () =>
+        write(JSON.stringify({ jsonrpc: "2.0", method: "initialized" }))
+      );
       return { request, isClosed, disconnected: Deferred.await(ended) };
     });
 
@@ -200,19 +249,16 @@ const appServer = (
 ) =>
   Effect.gen(function* () {
     const current = yield* CodexRouteCurrent;
-    if (!current()) return yield* gate.refused;
     const child = yield* Effect.acquireRelease(
-      Effect.try({
-        try: () =>
-          // The queue needs no plugins; a startup marketplace lookup can outlive this child.
-          Bun.spawn([codex ?? defaultCodex(), "app-server", "--disable", "plugins"], {
-            env: { ...process.env, CODEX_HOME: home },
-            stdin: "pipe",
-            stdout: "pipe",
-            stderr: "pipe",
-          }),
-        catch: (cause) => new CodexError({ method: "app-server", message: String(cause) }),
-      }),
+      whileAdmitted("app-server", gate, current, () =>
+        // The queue needs no plugins; a startup marketplace lookup can outlive this child.
+        Bun.spawn([codex ?? defaultCodex(), "app-server", "--disable", "plugins"], {
+          env: { ...process.env, CODEX_HOME: home },
+          stdin: "pipe",
+          stdout: "pipe",
+          stderr: "pipe",
+        })
+      ),
       (child) =>
         Effect.promise(async () => {
           try {
@@ -221,12 +267,18 @@ const appServer = (
             // Already gone.
           }
           // It exits when its input ends; one that doesn't is killed.
-          const exited = await Promise.race([
-            child.exited.then(() => true),
-            Bun.sleep(Duration.toMillis(APP_SERVER_EXIT_GRACE)),
-          ]);
-          if (exited !== true) child.kill("SIGKILL");
-          await child.exited;
+          let confirmed = false;
+          try {
+            const exited = await Promise.race([
+              child.exited.then(() => true),
+              Bun.sleep(Duration.toMillis(APP_SERVER_EXIT_GRACE)),
+            ]);
+            if (exited !== true) child.kill("SIGKILL");
+            await child.exited;
+            confirmed = exited === true && child.signalCode === null;
+          } finally {
+            if (!confirmed) gate.uncertainHelper();
+          }
         })
     );
     const client = rpc(
@@ -274,20 +326,20 @@ const appServer = (
     );
   });
 
-const NOT_LISTENING = "no Codex daemon is listening on its control socket";
-
 /**
  * Whether anything listens on the daemon's socket: a missing socket, or one a
  * daemon left behind when it stopped, refuses the connection. Only then is
  * starting the daemon the remedy.
  */
-const probeDaemon = (socket: string) =>
+const probeDaemon = (socket: string, gate: Admission, current: () => boolean) =>
   Effect.tryPromise({
     try: async () => {
+      if (!current() || gate.admission.isClosed()) throw gate.refused;
       const probe = await Bun.connect({ unix: socket, socket: { data: () => undefined } });
       probe.end();
     },
     catch: (cause) => {
+      if (cause === gate.refused) return gate.refused;
       const code = field(cause, "code");
       return new CodexError({
         method: "connect",
@@ -313,18 +365,11 @@ const connectDaemon = (
 ) =>
   Effect.gen(function* () {
     const current = yield* CodexRouteCurrent;
-    if (!current()) return yield* gate.refused;
-    if (!guarded) {
-      yield* probeDaemon(socket);
-      if (!current()) return yield* gate.refused;
-    }
+    if (!guarded) yield* probeDaemon(socket, gate, current);
     // The scope owns the socket from the moment it exists, so a handshake that
     // never completes can be abandoned at the deadline and still be closed.
     const ws = yield* Effect.acquireRelease(
-      Effect.try({
-        try: () => new WebSocket(`ws+unix://${socket}:/rpc`),
-        catch: (cause) => new CodexError({ method: "connect", message: String(cause) }),
-      }),
+      whileAdmitted("connect", gate, current, () => new WebSocket(`ws+unix://${socket}:/rpc`)),
       (ws, exit) =>
         Effect.sync(() => (guarded || Exit.hasInterrupts(exit) ? ws.terminate() : ws.close()))
     );
@@ -351,8 +396,6 @@ const connectDaemon = (
     };
   });
 
-const notListening = (error: CodexError) =>
-  error.method === "connect" && error.message === NOT_LISTENING;
 const activeWriter = (error: CodexError) => error.message.includes("already has an active writer");
 const closing = (error: CodexError) => error.message.includes("is closing");
 /**
@@ -363,22 +406,24 @@ const closing = (error: CodexError) => error.message.includes("is closing");
 export const startDaemon = (
   codex: string | undefined,
   home: string,
-  timeout: Duration.Duration = START_TIMEOUT
+  timeout: Duration.Duration = START_TIMEOUT,
+  gate = makeAdmission()
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
+      // A daemon outlives the command. Only the enrollment owner may start one.
+      if (gate.enrolled) return yield* gate.refused;
       const method = "app-server daemon start";
+      const current = yield* CodexRouteCurrent;
       const child = yield* Effect.acquireRelease(
-        Effect.try({
-          try: () =>
-            Bun.spawn([codex ?? defaultCodex(), "app-server", "daemon", "start"], {
-              env: { ...process.env, CODEX_HOME: home },
-              stdin: "ignore",
-              stdout: "ignore",
-              stderr: "pipe",
-            }),
-          catch: (cause) => new CodexError({ method, message: String(cause) }),
-        }),
+        whileAdmitted(method, gate, current, () =>
+          Bun.spawn([codex ?? defaultCodex(), "app-server", "daemon", "start"], {
+            env: { ...process.env, CODEX_HOME: home },
+            stdin: "ignore",
+            stdout: "ignore",
+            stderr: "pipe",
+          })
+        ),
         // The daemon runs in a session of its own, so ending this command leaves it running.
         (child) =>
           Effect.promise(async () => {
@@ -465,8 +510,13 @@ function checkedPeer(
         return yield* ownerUnavailable();
       const holder = yield* Effect.raceFirst(
         peer.disconnected.pipe(Effect.andThen(Effect.fail(ownerUnavailable()))),
-        compareOwner(owner, threadId, pid, () =>
-          Number((expires - clock.monotonicTimeNanosUnsafe()) / 1_000_000n)
+        compareOwner(
+          owner,
+          threadId,
+          pid,
+          () => Number((expires - clock.monotonicTimeNanosUnsafe()) / 1_000_000n),
+          () => current(stopAt),
+          gate.uncertainHelper
         )
       );
       if (action === "resume" && loaded !== (holder === "same")) return yield* ownerUnavailable();
@@ -517,6 +567,7 @@ export const daemonBorrower = (options: {
     attempt.sent = false;
     if (!threadId.trim())
       return yield* new CodexError({ method: "thread/resume", message: "empty thread id" });
+    let subscribed = false;
     const progress: RequestProgress = {
       sent: false,
       answered: false,
@@ -524,6 +575,9 @@ export const daemonBorrower = (options: {
         attempt.sent = true;
       },
       accepts: (result) => field(field(result, "thread"), "id") === threadId,
+      onSuccess: () => {
+        subscribed = true;
+      },
     };
     const abandoned = yield* Deferred.make<void>();
     let cutOff = false;
@@ -570,6 +624,7 @@ export const daemonBorrower = (options: {
         // Only an actual removal proves this fresh connection subscribed if we missed the reply.
         const detached =
           cleanup._tag === "Success" && field(cleanup.success, "status") === "unsubscribed";
+        if (detached) subscribed = false;
         // Inspect the transport before terminating it. A refusal can have the
         // same message as a peer close while the socket is still open.
         if (!detached && !daemon.isClosed()) {
@@ -593,7 +648,8 @@ export const daemonBorrower = (options: {
     const fiber = yield* load.pipe(
       Effect.ensuring(
         Effect.suspend(() => {
-          if (progress.sent && !progress.answered) gate.unanswered.resumes++;
+          if (progress.sent && (!progress.answered || (gate.enrolled && subscribed)))
+            gate.unanswered.resumes++;
           // A peer disconnect still ends a borrow. Never turn our own deadline
           // into permission to retry an unanswered load.
           if (cutOff)
@@ -631,7 +687,7 @@ export const daemonBorrower = (options: {
         );
         return attempt.pipe(
           Effect.catchIf(
-            (error) => !options.owner && notListening(error),
+            (error) => !gate.enrolled && !options.owner && notListening(error),
             () =>
               CodexRouteCurrent.use((current) =>
                 current()
@@ -663,7 +719,7 @@ const QueuedItems = Schema.Struct({
 const decodeQueued = Schema.decodeUnknownEffect(QueuedItems);
 
 /** The same input shape appears on queued submissions and user messages. */
-export const codexInput = (input: unknown, metadata?: unknown) => {
+const codexInput = (input: unknown, metadata?: unknown) => {
   // Prefix matching uses visible text. Cleanup also needs the original input shape.
   const part: unknown = Array.isArray(input) && input.length === 1 ? input[0] : undefined;
   const elements = field(part, "text_elements");
@@ -696,6 +752,46 @@ export const queuedItem = (item: unknown): Queued => {
   };
 };
 
+// Both thread/read and a full thread/turns/list page carry this turn shape.
+const decodeTurns = Schema.decodeUnknownOption(
+  Schema.Array(
+    Schema.Struct({
+      id: Schema.NonEmptyString,
+      itemsView: Schema.Literal("full"),
+      status: Schema.Literals(["completed", "inProgress", "interrupted", "failed"]),
+      completedAt: Schema.NullOr(Schema.Number),
+      items: Schema.Array(
+        Schema.Struct({
+          type: Schema.NonEmptyString,
+          id: Schema.NonEmptyString,
+          clientId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+          content: Schema.optionalKey(Schema.Unknown),
+        })
+      ),
+    })
+  )
+);
+
+export function codexTurns(value: unknown): CodexTurn[] | undefined {
+  const turns = decodeTurns(value);
+  if (Option.isNone(turns)) return;
+  const history: CodexTurn[] = [];
+  for (const turn of turns.value) {
+    const users: Array<CodexTurn["users"][number]> = [];
+    for (const item of turn.items) {
+      if (item.type !== "userMessage") continue;
+      if (!Array.isArray(item.content)) return;
+      users.push({
+        itemId: item.id,
+        clientId: item.clientId ?? undefined,
+        ...codexInput(item.content),
+      });
+    }
+    history.push({ turnId: turn.id, status: turn.status, completedAt: turn.completedAt, users });
+  }
+  return history;
+}
+
 /**
  * Thread queues through an app-server of serve's own (`thread/queue/*`, which
  * the protocol marks experimental). Listing, adding, removing and reading load the
@@ -717,7 +813,8 @@ export const appServerQueue = (
       text: string,
       onUnanswered?: (id: string, issuedAt?: number) => void,
       reservation?: ReservedAdd,
-      deadlineNanos?: bigint
+      deadlineNanos?: bigint,
+      marks?: readonly string[]
     ) =>
       Effect.clockWith((clock) => {
         let issuedAt: number | undefined;
@@ -732,6 +829,13 @@ export const appServerQueue = (
           onIssued: () => {
             issuedAt = clock.currentTimeMillisUnsafe();
           },
+          reserve: () =>
+            gate.record((journal) => journal.reserve(threadId, clientUserMessageId, text, marks)),
+          onRefusal: () => gate.record((journal) => journal.refused(threadId, clientUserMessageId)),
+          onSuccess: (result) =>
+            gate.record((journal) =>
+              journal.accepted(threadId, queuedItem(field(result, "queuedSubmission")))
+            ),
           accepts: (result) => {
             const item = queuedItem(field(result, "queuedSubmission"));
             return (
@@ -782,37 +886,74 @@ export const appServerQueue = (
           })
         );
       });
+    // Start at the first page on each pass. A cursor is not a snapshot.
+    const listAll = Effect.fn("Codex.listQueue")(function* (threadId: string) {
+      const items: Array<Queued> = [];
+      const seen = new Set<string>();
+      let cursor: string | null = null;
+      let pages = 0;
+      do {
+        if (pages >= MAX_PAGES || (cursor !== null && seen.has(cursor))) {
+          return yield* new CodexError({
+            method: "thread/queue/list",
+            message: `the listing didn't end after ${pages} pages`,
+          });
+        }
+        if (cursor !== null) seen.add(cursor);
+        const page: typeof QueuedItems.Type = yield* server
+          .request("thread/queue/list", { threadId, limit: QUEUE_PAGE_SIZE, cursor })
+          .pipe(Effect.flatMap(decodeQueued));
+        pages += 1;
+        items.push(...page.data.map(queuedItem));
+        cursor = page.nextCursor ?? null;
+      } while (cursor !== null);
+      let needsHistory = false;
+      if (
+        !gate.record((journal) => {
+          journal.listed?.(threadId, items);
+          needsHistory = journal.needsHistory?.(threadId) === true;
+        })
+      )
+        return yield* gate.refused;
+      return { items, needsHistory };
+    });
     return {
+      ...(gate.enrolled && {
+        awaitingCompletion: (threadId: string) =>
+          gate.record((journal) => journal.needsHistory?.(threadId) === true),
+        covered: (marks: readonly string[]) =>
+          !gate.admission.isClosed() && gate.record((journal) => journal.covered?.(marks) === true),
+      }),
       // Every page, so a waiting nudge further down is still found.
       list: (threadId) =>
         Effect.gen(function* () {
-          const items: Array<Queued> = [];
-          const seen = new Set<string>();
-          let cursor: string | null = null;
-          let pages = 0;
-          do {
-            if (pages >= MAX_PAGES || (cursor !== null && seen.has(cursor))) {
-              return yield* new CodexError({
-                method: "thread/queue/list",
-                message: `the listing didn't end after ${pages} pages`,
-              });
-            }
-            if (cursor !== null) seen.add(cursor);
-            const page: typeof QueuedItems.Type = yield* server
-              .request("thread/queue/list", { threadId, limit: QUEUE_PAGE_SIZE, cursor })
-              .pipe(Effect.flatMap(decodeQueued));
-            pages += 1;
-            items.push(...page.data.map(queuedItem));
-            cursor = page.nextCursor ?? null;
-          } while (cursor !== null);
-          return items;
+          const before = yield* listAll(threadId);
+          if (!before.needsHistory) return before.items;
+          const read = yield* server.request("thread/read", { threadId, includeTurns: true });
+          // A receipt may reappear while history is being read.
+          const after = yield* listAll(threadId);
+          if (!after.needsHistory) return after.items;
+          // This helper reads persisted turns. It cannot establish live status.
+          const thread = field(read, "thread");
+          const turns =
+            threadId && field(thread, "id") === threadId
+              ? codexTurns(field(thread, "turns"))
+              : undefined;
+          if (!turns)
+            return yield* new CodexError({
+              method: "thread/read",
+              message: "incomplete or mismatched thread history",
+            });
+          if (!gate.record((journal) => journal.observed?.(threadId, turns)))
+            return yield* gate.refused;
+          return after.items;
         }).pipe(
           Effect.mapError(
             (cause) => new CodexError({ method: "thread/queue/list", message: cause.message })
           )
         ),
-      add: (threadId, text, onUnanswered?, deadlineNanos?) =>
-        add(threadId, text, onUnanswered, undefined, deadlineNanos),
+      add: (threadId, text, onUnanswered?, deadlineNanos?, marks?) =>
+        add(threadId, text, onUnanswered, undefined, deadlineNanos, marks),
       addReserved: (threadId, text, reservation) => add(threadId, text, undefined, reservation),
       remove: (threadId, id) =>
         Effect.suspend(() => {
@@ -820,6 +961,9 @@ export const appServerQueue = (
             sent: false,
             answered: false,
             accepts: (result) => typeof field(result, "deleted") === "boolean",
+            onSuccess: (result) =>
+              field(result, "deleted") !== true ||
+              gate.record((journal) => journal.removed(threadId, id)),
           };
           return server
             .request("thread/queue/delete", { threadId, queuedSubmissionId: id }, timeout, progress)
@@ -860,7 +1004,8 @@ export const appServerQueue = (
 export const codexConnections = (
   codex: string | undefined,
   scope: Scope.Scope,
-  ownerInstance?: string
+  ownerInstance?: string,
+  activity?: HomeActivity
 ): CodexConnections => {
   const home = canonicalHome(join(homedir(), ".codex"));
   const configured = process.env.CODEX_HOME;
@@ -872,7 +1017,7 @@ export const codexConnections = (
     return { openQueue: failure, daemon: { borrow: () => failure } };
   }
   const socket = join(home, "app-server-control", "app-server-control.sock");
-  const gate = makeAdmission();
+  const gate = makeAdmission(activity);
   const owner =
     ownerInstance === undefined
       ? undefined
@@ -886,7 +1031,7 @@ export const codexConnections = (
     daemon: daemonBorrower({
       home,
       socket,
-      start: startDaemon(codex, home),
+      start: startDaemon(codex, home, START_TIMEOUT, gate),
       scope,
       gate,
       ...(owner && { owner }),

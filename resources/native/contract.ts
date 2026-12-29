@@ -24,6 +24,10 @@ export class CodexError extends Schema.TaggedError<CodexError>()("CodexError", {
   message: Schema.String,
 }) {}
 
+export const NOT_LISTENING = "no Codex daemon is listening on its control socket";
+export const notListening = (error: CodexError) =>
+  error.method === "connect" && error.message === NOT_LISTENING;
+
 export const noAnswerWithin = (method: string, timeout: Duration.Duration) =>
   new CodexError({ method, message: `no answer within ${Duration.format(timeout)}` });
 
@@ -123,6 +127,10 @@ export interface SenderStorage {
 
 /** A thread's queue: whichever app-server has the thread loaded runs its items as turns, in order. */
 export interface Queue {
+  /** Healthy suppression of mail already reserved under the same exact read position. */
+  readonly covered?: (marks: readonly string[]) => boolean;
+  /** After a complete listing, an earlier acceptance still needs terminal evidence. */
+  readonly awaitingCompletion?: (threadId: string) => boolean;
   /** Each item waiting in the thread's queue. */
   readonly list: (threadId: string) => Effect.Effect<ReadonlyArray<Queued>, CodexError>;
   /** Notify the caller even on interruption when a sent add received no matching answer.
@@ -131,7 +139,8 @@ export interface Queue {
     threadId: string,
     text: string,
     onUnanswered?: (clientUserMessageId: string, issuedAt?: number) => void,
-    deadlineNanos?: bigint
+    deadlineNanos?: bigint,
+    marks?: readonly string[]
   ) => Effect.Effect<Queued, CodexError>;
   /**
    * Removes the item with this id, whatever it holds by then; whether one was
@@ -146,6 +155,8 @@ export interface Queue {
 export interface HomeAdmission {
   readonly isClosed: () => boolean;
   readonly isDrained: () => boolean;
+  /** A journal observation failed. Local drain no longer proves settlement. */
+  readonly lostEvidence: () => boolean;
   readonly close: Effect.Effect<void>;
   readonly drained: Effect.Effect<{
     readonly adds: number;
@@ -155,13 +166,47 @@ export interface HomeAdmission {
 }
 
 export interface CodexConnections {
+  readonly enrolled?: boolean;
   /** Absent for an unavailable home or a stand-in without a lifecycle. */
   readonly admission?: HomeAdmission;
   readonly daemon: Daemon;
   readonly openQueue: Effect.Effect<Queue, CodexError, Scope.Scope>;
 }
 
+/** Synchronous with the native boundary. The writer retains the original generation through cleanup. */
+export interface HomeActivity {
+  readonly current: () => boolean;
+  readonly enter: () => boolean;
+  readonly leave: (unanswered: {
+    adds: number;
+    removals: number;
+    resumes: number;
+    helpers: number;
+  }) => void;
+  readonly reserve: (
+    threadId: string,
+    clientUserMessageId: string,
+    text: string,
+    marks?: readonly string[]
+  ) => boolean;
+  readonly refused: (threadId: string, clientUserMessageId: string) => void;
+  readonly accepted: (threadId: string, item: Queued) => void;
+  readonly removed: (threadId: string, id: string) => void;
+  readonly needsHistory?: (threadId: string) => boolean;
+  readonly observed?: (threadId: string, turns: readonly CodexTurn[]) => void;
+  readonly covered?: (marks: readonly string[]) => boolean;
+  readonly listed?: (threadId: string, items: readonly Queued[]) => void;
+}
+
 export interface Native extends CodexConnections {
+  /** An opt-in home switch replaces the whole generation. Capture the returned connection per attempt. */
+  readonly currentCodex?: () => CodexConnections;
+  readonly bindSwitch?: (
+    create: (store: SwitchStore) => {
+      readonly control: HomeControl;
+      readonly handle: SwitchHandler;
+    }
+  ) => SwitchHandler | undefined;
   readonly originFor: (cwd: string | undefined) => Effect.Effect<Origin>;
 }
 
@@ -177,3 +222,24 @@ export interface RexObserver {
   /** Return the instance ID only on exact host, peer, session and view agreement. */
   readonly observe: (endpoint: RexEndpoint, session: string) => Effect.Effect<string | undefined>;
 }
+
+/** Local enrollment is separate from the caller's request. Writes are synchronous with dispatch. */
+export interface SwitchStore {
+  readonly installation: string;
+  readonly defaultHome: string;
+  readonly enrollment: unknown;
+  readonly current: (home: string) => boolean;
+  readonly verified: (instance: string, generation: string) => unknown;
+  readonly read: () => readonly { key: string; value: string }[];
+  readonly commit: (key: string, value: string) => void;
+}
+
+export interface HomeControl {
+  readonly attach: (connect: (activity: HomeActivity) => CodexConnections) => void;
+  readonly current: () => CodexConnections;
+}
+
+export type SwitchHandler = (input: unknown) => Effect.Effect<unknown>;
+
+/** Compact verified JSON. Admission also bounds the number of outstanding inputs. */
+export const SWITCH_PROOF_BYTES = 1024 * 1024;
