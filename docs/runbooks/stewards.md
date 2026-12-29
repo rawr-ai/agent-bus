@@ -6,7 +6,7 @@ Use this procedure to invoke repository-local domain agents and maintain their d
 
 Work from the code-owning checkout, including its dedicated development worktree. The enduring roles live in this repository's `.codex/agents/`, with matching native `.claude/agents/` counterparts, not an external prompt store. A steward is a resident domain expert and partner to the owners who commission it: its purpose, protected outcome and relationships guide its judgment. The commission assigns action scope and authority.
 
-The focused roles cover [testing design](../../.codex/agents/agent_bus_testing_design_steward.toml), [Effect](../../.codex/agents/agent_bus_effect_steward.toml), [oRPC](../../.codex/agents/agent_bus_orpc_steward.toml), [SPARQL](../../.codex/agents/agent_bus_sparql_steward.toml), [Fluree query](../../.codex/agents/agent_bus_fluree_query_steward.toml), [Fluree performance](../../.codex/agents/agent_bus_fluree_performance_steward.toml), [MCP](../../.codex/agents/agent_bus_mcp_steward.toml), [state machines](../../.codex/agents/agent_bus_state_machine_steward.toml), [release operations](../../.codex/agents/agent_bus_release_operations_steward.toml), [simplicity](../../.codex/agents/agent_bus_simplicity_steward.toml), and [steward design and maintenance](../../.codex/agents/agent_bus_steward_designer.toml). A definition's `name` is its native agent identity. Do not parse and transplant its instructions into a general-purpose agent as the ordinary invocation path. Fresh native CLI invocations of testing, Fluree query, MCP and the designer were *Rehearsed 2026-11-02* on bounded source commissions; release operations has its bounded qualification below. The remaining roles and refresh in an already-loaded session remain *Unverified*; file existence is not invocation.
+The focused roles cover [testing design](../../.codex/agents/agent-bus-testing-design-steward.toml), [Effect](../../.codex/agents/agent-bus-effect-steward.toml), [oRPC](../../.codex/agents/agent-bus-orpc-steward.toml), [SPARQL](../../.codex/agents/agent-bus-sparql-steward.toml), [Fluree query](../../.codex/agents/agent-bus-fluree-query-steward.toml), [Fluree performance](../../.codex/agents/agent-bus-fluree-performance-steward.toml), [MCP](../../.codex/agents/agent-bus-mcp-steward.toml), [state machines](../../.codex/agents/agent-bus-state-machine-steward.toml), [release operations](../../.codex/agents/agent-bus-release-operations-steward.toml), [simplicity](../../.codex/agents/agent-bus-simplicity-steward.toml), and [steward design and maintenance](../../.codex/agents/agent-bus-steward-designer.toml). A definition's `name` is its native agent identity. Do not parse and transplant its instructions into a general-purpose agent as the ordinary invocation path. Fresh native CLI invocations of testing, Fluree query, MCP and the designer were *Rehearsed 2026-11-02* on bounded source commissions; release operations has its bounded qualification below. The remaining roles and refresh in an already-loaded session remain *Unverified*; file existence is not invocation.
 
 ## Choose a standing peer
 
@@ -15,11 +15,11 @@ participant.
 
 | Team | Give this peer the decision |
 | --- | --- |
-| [Coordination & Feed](../../.codex/agents/agent_bus_coordination_lead.toml) | Who should receive this message or verified event? What can the sender rely on after a retry? |
-| [Sessions & Activation](../../.codex/agents/agent_bus_sessions_lead.toml) | Which native session can act? How can we reach, launch or resume it without creating a second owner? |
-| [History & Search](../../.codex/agents/agent_bus_history_lead.toml) | What can this reader recover across conversations and execution records? What would prove the answer complete? |
-| [Agent Experience](../../.codex/agents/agent_bus_experience_lead.toml) | Can a participant discover the right tools, use them here and tell what to do next? |
-| [Reliability & Operations](../../.codex/agents/agent_bus_reliability_lead.toml) | Will the service keep working under load or during a change? What can we recover safely? |
+| [Coordination & Feed](../../.codex/agents/agent-bus-coordination-lead.toml) | Who should receive this message or verified event? What can the sender rely on after a retry? |
+| [Sessions & Activation](../../.codex/agents/agent-bus-sessions-lead.toml) | Which native session can act? How can we reach, launch or resume it without creating a second owner? |
+| [History & Search](../../.codex/agents/agent-bus-history-lead.toml) | What can this reader recover across conversations and execution records? What would prove the answer complete? |
+| [Agent Experience](../../.codex/agents/agent-bus-experience-lead.toml) | Can a participant discover the right tools, use them here and tell what to do next? |
+| [Reliability & Operations](../../.codex/agents/agent-bus-reliability-lead.toml) | Will the service keep working under load or during a change? What can we recover safely? |
 
 **A review arrives twice.** Coordination & Feed checks the origin and retry
 identity before changing routing. If one event led to two native openings,
@@ -69,7 +69,7 @@ connections separately.
    standalone `Team: Agent Bus <domain>` thread in the permanent project.
    Keep the retained checkout untouched. Read the role and this guide from
    the accepted revision, for example with
-   `git show main:.codex/agents/agent_bus_sessions_lead.toml` after verifying
+   `git show main:.codex/agents/agent-bus-sessions-lead.toml` after verifying
    local `main`. Use a dedicated worktree for development.
 2. Give the peer the full role before optional history. Set the requested
    model and effort in the client and check the resulting thread. Use the
@@ -150,6 +150,8 @@ Invoke the same native role in Claude for independent release expertise or assig
 The current director owns maintenance and explicitly hands the source and unresolved concerns to a successor. Commission the native `agent-bus-steward-designer` for bounded research, role authorship or revision. A role persists in Git; it does not depend on one chat staying alive.
 
 Inspect established shared-domain agents before creating another role. Bring the selected, reviewed definition into this repository, removing private and unrelated project coupling while preserving its domain judgment and public-safe provenance. Do not make ordinary invocation depend on another repository. Add a permanent role only when its enduring decisions and boundaries justify it; omit unrelated technology roles. Lead with who the steward is, what outcome it protects and how it partners with neighboring owners; retain meaningful technical distinctions without prescribing every step.
+
+Use the exact role `name` for both filenames, `.codex/agents/<name>.toml` and `.claude/agents/<name>.md`. This prevents [Codex import](../platforms/codex.md#repository-agents) from creating a second definition. After generation, check the pairing with `bun test test/steward-agents.test.ts`. *Rehearsed 2026-12-29* in disposable projects.
 
 Edit the canonical TOML definitions, then run `bun run sync:stewards`. This deterministically renders the full role bodies into checked-in Claude-native Markdown; it is a maintenance operation, not runtime prompt transplantation. The closing frontmatter delimiter and its newline are the only separator before the complete decoded TOML body; nothing in that body is trimmed or rewritten. `.claude/agents/` is reserved for these generated counterparts. Remove retired counterparts deliberately; the renderer refuses unexpected files rather than deleting them. Run `bun run check:stewards` to detect missing, stale or extra files without changing them; it also runs in `bun run check`. Expected: the two native formats carry identical identities, descriptions and complete role bodies, with Claude inheriting its commissioning model. *Rehearsed 2026-11-02:* literal-output, malformed-input, read-only reconciliation, unrelated-working-directory and repository parity tests passed; Claude's native directory validator also passed. Static validation does not establish invocation.
 
