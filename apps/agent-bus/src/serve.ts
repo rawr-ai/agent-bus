@@ -7,7 +7,7 @@ import {
   sameServeBinding,
 } from "@agent-bus/installation-files/contract";
 import { recordsAt } from "@agent-bus/installation-files/providers/files";
-import { switchStore } from "@agent-bus/native/providers/codex";
+import { desktopStore, switchStore } from "@agent-bus/native/providers/codex";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { verifyServingLedger } from "@agent-bus/store/binding";
 import { fluree, installationReader } from "@agent-bus/store/providers/fluree";
@@ -43,17 +43,23 @@ const preServeAdmission = Effect.gen(function* () {
 
 // The lock and socket surround the Habitat writer, including native provider teardown.
 // An unusable opt-in must never fall back to the ordinary queue or prevent manual reads.
-const switchOptions = (setting: unknown, installation: string) =>
+const nativeOptions = (setting: unknown, desktops: unknown, installation: string) =>
   Effect.gen(function* () {
     const root = join(busDir, "codex-switch");
+    const fixed = join(busDir, "codex-desktops");
     const fs = yield* FileSystem.FileSystem;
-    if (setting === undefined && !(yield* fs.exists(join(root, "enrolled")))) return {};
+    const switching = setting !== undefined || (yield* fs.exists(join(root, "enrolled")));
+    if (desktops !== undefined || (yield* fs.exists(join(fixed, "enrolled")))) {
+      if (switching || desktops !== true) return { desktops: "disabled" as const };
+      return { desktops: yield* desktopStore(fixed, installation) };
+    }
+    if (!switching) return {};
     if (setting !== true) return { control: "disabled" as const };
     const store = yield* switchStore(root, installation);
     return { control: { store }, mount: yield* switchSocket(root) };
   }).pipe(
     Effect.catch(() =>
-      Effect.as(Effect.logWarning("Codex switch control unavailable. Native admission disabled."), {
+      Effect.as(Effect.logWarning("Codex enrollment unavailable. Native admission disabled."), {
         control: "disabled" as const,
       })
     )
@@ -74,11 +80,16 @@ export const serve = (input: { readonly codex: Option.Option<string> }, port: nu
     const verify = verifyServingLedger(serving.files, serving.selection, serving.binding).pipe(
       Effect.provide(installationReader)
     );
-    const options = yield* switchOptions(serving.codexSwitch, serving.installation);
+    const options = yield* nativeOptions(
+      serving.codexSwitch,
+      serving.codexDesktops,
+      serving.installation
+    );
     return yield* run(
       port,
       {
         ...("control" in options ? { control: options.control } : {}),
+        ...("desktops" in options ? { desktops: options.desktops } : {}),
         executable: Option.getOrUndefined(input.codex),
         ownerInstance: serving.codexOwnerInstance,
       },

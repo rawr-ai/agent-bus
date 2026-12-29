@@ -91,13 +91,13 @@ async function stopComparison(child: Bun.Subprocess, remainingMs: () => number) 
 
 /** The caller's deadline includes connection setup, evaluation and release. Keep
  * the native admission charged until the command exits, including on interruption. */
-export function compareOwner(
+function comparison(
   owner: OwnerCheck,
   thread: string,
-  pid: number,
+  target: { readonly pid: number } | { readonly home: string },
   remainingMs: () => number,
   current: () => boolean,
-  uncertainHelper: () => void
+  uncertainHelper?: () => void
 ) {
   return Effect.acquireUseRelease(
     Effect.try({
@@ -109,10 +109,16 @@ export function compareOwner(
           throw ownerUnavailable();
         if (!current()) throw ownerUnavailable();
         const child = Bun.spawn(
-          [owner.executable, "compare-owner", owner.instance, thread, String(pid)],
+          "pid" in target
+            ? [owner.executable, "compare-owner", owner.instance, thread, String(target.pid)]
+            : [owner.executable, "desktop-holder", owner.instance, thread],
           {
             detached: true,
-            env: { HOME: homedir(), PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+            env: {
+              HOME: homedir(),
+              PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+              ...("home" in target && { CODEX_HOME: target.home }),
+            },
             stdin: "ignore",
             stdout: "pipe",
             stderr: "pipe",
@@ -140,12 +146,42 @@ export function compareOwner(
         // Reaping CIM after interruption does not establish that it released
         // all of its own helpers before a replacement executor can start.
         if (Exit.hasInterrupts(exit) || child.signalCode || child.exitCode === null)
-          uncertainHelper();
+          uncertainHelper?.();
         try {
           await stopComparison(child, remainingMs);
         } finally {
           await Promise.allSettled([child.exited, out.cancel(), err.cancel()]);
         }
       })
-  ).pipe(Effect.flatMap(verdict));
+  );
+}
+
+export function compareOwner(
+  owner: OwnerCheck,
+  thread: string,
+  pid: number,
+  remainingMs: () => number,
+  current: () => boolean,
+  uncertainHelper: () => void
+) {
+  return comparison(owner, thread, { pid }, remainingMs, current, uncertainHelper).pipe(
+    Effect.flatMap(verdict)
+  );
+}
+
+/** A positive observation permits a queue attempt. It grants no authority
+ * to load the thread and says nothing about who will later run a turn. */
+export function desktopHolder(
+  owner: OwnerCheck,
+  thread: string,
+  home: string,
+  remainingMs: () => number,
+  current: () => boolean
+) {
+  return comparison(owner, thread, { home }, remainingMs, current).pipe(
+    Effect.filterOrFail((line) => line === '{"v":1,"holder":"desktop"}\n', ownerUnavailable),
+    Effect.mapError(
+      () => new CodexError({ method: "desktop-holder", message: "Desktop holder not confirmed" })
+    )
+  );
 }

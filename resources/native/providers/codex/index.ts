@@ -1,21 +1,26 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
 import { Effect, Exit, Scope } from "effect";
 import {
   type CodexConnections,
   CodexError,
+  type DesktopWakes,
+  type HomeAdmission,
   type Native,
   type SwitchStore,
 } from "../../contract.ts";
 import { nativeResource } from "../../runtime.ts";
-import { releaseHome } from "./admission.ts";
-import { codexConnections } from "./connections.ts";
+import { makeAdmission, releaseHome } from "./admission.ts";
+import { appServerQueue, codexConnections } from "./connections.ts";
 import { makeOriginFor } from "./origin";
 
-export { switchStore } from "./switch-store";
+export { desktopStore, switchStore } from "./switch-store";
 
 export interface CodexOptions {
   readonly control?: { readonly store: SwitchStore } | "disabled";
+  readonly desktops?: Omit<DesktopWakes, "connect"> | "disabled";
   readonly executable: string | undefined;
   readonly ownerInstance: string | undefined;
 }
@@ -28,18 +33,48 @@ export const codexProvider = (options: CodexOptions, connect = codexConnections)
     requires: [],
     build: () => {
       const scope = Scope.makeUnsafe();
+      const queues = new Set<HomeAdmission>();
       return providerFx.acquireRelease({
         acquire: Effect.sync((): Native => {
-          const { control, executable, ownerInstance } = options;
+          const { control, desktops, executable, ownerInstance } = options;
           const originFor = makeOriginFor();
-          if (!control) return { ...connect(executable, scope, ownerInstance), originFor };
           const closed = Effect.fail(
-            new CodexError({ method: "admission", message: "Switch control unavailable" })
+            new CodexError({ method: "admission", message: "Codex admission unavailable" })
           );
           const inactive: CodexConnections = {
             openQueue: closed,
             daemon: { borrow: () => closed },
           };
+          if (desktops) {
+            // An existing daemon owner check or switch policy cannot be
+            // silently replaced by permission to post to a Desktop queue.
+            if (desktops === "disabled" || control || ownerInstance !== undefined)
+              return { ...inactive, desktops: "disabled", originFor };
+            return {
+              ...connect(executable, scope, ownerInstance),
+              originFor,
+              desktops: {
+                ...desktops,
+                connect: (instanceId, home, activity) => {
+                  const gate = makeAdmission({
+                    ...activity,
+                    current: () => desktops.current() && activity.current(),
+                  });
+                  queues.add(gate.admission);
+                  return {
+                    admission: gate.admission,
+                    enrolled: true,
+                    openQueue: appServerQueue(executable, home, undefined, gate, {
+                      desktop: true,
+                      instance: instanceId,
+                      executable: join(homedir(), ".local/bin/codex-instance-manager"),
+                    }),
+                  };
+                },
+              },
+            };
+          }
+          if (!control) return { ...connect(executable, scope, ownerInstance), originFor };
           if (control === "disabled") return { ...inactive, originFor };
           let current = () => inactive;
           return {
@@ -63,8 +98,10 @@ export const codexProvider = (options: CodexOptions, connect = codexConnections)
           };
         }).pipe(Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause)))),
         release: (native) =>
-          Effect.suspend(() => {
-            return releaseHome(scope, native.currentCodex?.().admission ?? native.admission);
+          Effect.gen(function* () {
+            for (const queue of queues) yield* queue.close;
+            yield* releaseHome(scope, native.currentCodex?.().admission ?? native.admission);
+            for (const queue of queues) yield* queue.drained;
           }),
       });
     },

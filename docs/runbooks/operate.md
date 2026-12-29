@@ -101,6 +101,7 @@ How to read a log:
 | `WARN Skipping undecodable message in the Fluree ledger` | A ledger entry doesn't decode, and is skipped | Watch: after an upgrade it can mean a version mismatch | Unverified |
 | `WARN Not waking <address> this pass: The complete mailbox group at t=<t> could not be established …` | A complete pinned read could not account for the mail at the named commit | Yes: [entry damage](recover.md#an-entry-cannot-be-decoded) | Checked on disposable ledgers |
 | `WARN Not waking <address> this pass: This holding has no ledger position …` | The address has no established position in the ledger | Yes: investigate the cutover or a replaced ledger; do not assume the inbox was empty | Unverified |
+| `INFO Desktop queue accepted a nudge for <address>` | The selected Desktop queue returned a matching add. Only that original's turn and read can confirm delivery | [Check the holder and receipt](recover.md#when-a-fixed-desktop-has-mail) if mail stays unread | Rehearsed |
 | `INFO Codex wake attempt for <address>: …; daemon accepted thread/resume` | The queue add returned or a matching nudge was listed, and the daemon accepted the borrow. Neither establishes a turn ran | No, unless mail stays unread | Tested with fixtures |
 | `INFO Codex wake attempt for <address>: …; daemon listed thread, resume deferred` | The daemon already lists the thread. A check after its release window can find it unloaded | [Inspect the writer](recover.md#a-codex-thread-isnt-woken) if mail stays unread | Tested with fixtures |
 | `WARN Codex borrow deferred for <address>: …` | Another request timed out, a previous load still waits or the outstanding request limit was reached. The peer incurs no new failure | [Check the daemon](recover.md#the-codex-daemon-is-wedged) if repeated | Tested with fixtures |
@@ -130,6 +131,8 @@ How to read a log:
 ## Restart `serve`, Fluree or the tunnel
 
 `kickstart -k` restarts a process with the plist it already has. launchd sends `SIGTERM`, then `SIGKILL` after 5 s, and starts it again.
+
+The local MCP listener allows 2 s for HTTP connections to drain before closing remaining sockets. This keeps an idle connection from consuming the whole launchd allowance. A write may still commit after the caller loses its response. Recover a read using its original [read ID](../architecture/interfaces.md#bus_read) and retry a publication only with its [unchanged operation and inputs](../architecture/interfaces.md#bus_publish). *Rehearsed 2026-12-29* with a delayed read acknowledgement.
 
 1. Restart `serve`, then check that it has a new `pid`, that `runs` has gone up by one, and that it answers.
 
@@ -328,6 +331,46 @@ For a source installation, use the full installer when service provisioning must
    ```
 
    *Rehearsed 2026-10-28.*
+
+## Enroll fixed Desktops
+
+Use one writer for separate, stable Codex homes on this installation. Each participating owner must opt in from a top-level original. Keep manual readers unchanged. Finish changing logins first. Do not switch with accepted work outstanding. A [holder check](../architecture/delivery.md#codex-threads) can confirm who has the original now. It cannot reserve a future executor.
+
+*Rehearsed 2026-12-29* on disposable homes with two native backends and a test holder command. For a signed-in installation verify the installed manager and each actual original separately.
+
+1. Check the existing installation and the current holder. Use the exact registered instance, canonical home and lowercase original UUID. Run as the local GUI user.
+
+   ```sh
+   root="${AGENT_BUS_DIR:-$HOME/.agent-bus}"
+   cat "$root/installation-id"
+   CODEX_HOME="$profile_home" "$HOME/.local/bin/codex-instance-manager" desktop-holder "$instance" "$original"
+   ```
+
+   Require a clean exit and exactly `{"v":1,"holder":"desktop"}` followed by a newline, with no diagnostics. A refusal leaves the original on manual access. Do not start an extra listener.
+
+2. For a new enrollment, create a private directory once. If one already exists, inspect the current enrollment and skip creation. Never replace an existing seed or journal.
+
+   ```sh
+   umask 077
+   mkdir -m 700 "$root/codex-desktops"
+   ```
+
+   Prepare `enrollment.json` and `routes.json` as [specified in the configuration reference](../architecture/interfaces.md#configuration-and-environment). Include both home records in the seed. Initially put the intended address and session of each new original in `held`, with no grants. Add `"codexDesktops": true` to the existing configuration, preserving other fields. Do not combine this with another Codex owner or switch control. [Restart the writer](#restart-serve-fluree-or-the-tunnel) and check manual access before enabling a new join.
+
+3. Have each original [join](../architecture/interfaces.md#bus_join) once with its own thread ID, then call [`bus_observe_wake`](../architecture/interfaces.md#bus_observe_wake) from that same session. Collect the complete binding privately. For a first join, `binding.run` is also the current join ID. On renewal, use the current join ID. An older run can span multiple joins.
+
+   To check a renewal, use the saved [queries](../architecture/interfaces.md#bus_run_query) at the owner's observation cut. Pin both reads to `ledger = observationCut.incarnation` and `t = observationCut.head`. Find the address's current joined row in `peers`. Read `history` with `participants: [address]`, `kinds: ["presence"]` and `direction: "backward"`. Follow each cursor as needed at the same cut. Require one matching row at the joined row's `t` with that address as `from`, a joined Codex presence and an undamaged result. Its `id` is the current join ID. Keep the pair held if the match is missing or uncertain. A changed join requires a new observation and grant.
+
+4. Move only verified pairs from `held` into `assignments`. Keep a separate private file for the complete replacement in the same directory. Review the exact address, thread, home, generation and join against each owner's evidence. Replace the file atomically and restart once for the set.
+
+   ```sh
+   chmod 600 "$root/codex-desktops/routes.next"
+   mv "$root/codex-desktops/routes.next" "$root/codex-desktops/routes.json"
+   ```
+
+   A changed file withdraws the running inventory, including ordinary delivery, until the new writer admits it. To withdraw a grant, move the pair back to `held` and repeat the replacement and restart. Previously reserved identities remain excluded from the default path even when omitted.
+
+5. Send each willing owner a distinct disposable message from another joined address. Match the publication ID to that original's turn and receipt. Repeat the identical keyed read and require the same messages, read positions and `replayed: true`. Check the sibling remains usable. Repeat in reverse order across a normal writer restart. No duplicate input should run. A notification waiting after a user Stop must remain under Desktop control. See [missed Desktop wakes](recover.md#when-a-fixed-desktop-has-mail).
 
 ## Read or change the Codex unload setting
 

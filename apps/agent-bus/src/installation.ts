@@ -17,6 +17,7 @@ const ConfigJson = Schema.fromJsonString(
     writerTracePort: Schema.optionalKey(Schema.Unknown),
     writerTraceHost: Schema.optionalKey(Schema.Unknown),
     codexSwitch: Schema.optionalKey(Schema.Unknown),
+    codexDesktops: Schema.optionalKey(Schema.Unknown),
     codexOwnerInstance: Schema.optionalKey(Schema.Unknown),
     wakeEvidence: Schema.optionalKey(
       Schema.Struct({
@@ -51,6 +52,7 @@ const localFluree = Effect.gen(function* () {
     writerTracePort,
     writerTraceHost,
     codexSwitch,
+    codexDesktops,
     codexOwnerInstance,
     wakeEvidence,
     batchUnfilteredMailboxHistory,
@@ -66,6 +68,7 @@ const localFluree = Effect.gen(function* () {
     flureeRequestSummaryStart,
     writerTrace: { port: writerTracePort, host: writerTraceHost },
     codexSwitch,
+    codexDesktops,
     // Only omission selects the ordinary unchecked home. An invalid selection
     // keeps automatic dispatch held at the provider while manual reads work.
     codexOwnerInstance:

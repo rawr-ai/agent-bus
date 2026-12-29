@@ -35,7 +35,13 @@ import {
   START_TIMEOUT,
   UNSUBSCRIBE_TIMEOUT,
 } from "./limits.ts";
-import { compareOwner, OWNER_CLEANUP_MS, type OwnerCheck, ownerUnavailable } from "./owner.ts";
+import {
+  compareOwner,
+  desktopHolder,
+  OWNER_CLEANUP_MS,
+  type OwnerCheck,
+  ownerUnavailable,
+} from "./owner.ts";
 import { readCompatibility } from "./rollout.ts";
 
 // Keep accepting message-only errors. Only a matching code and message can label a refusal.
@@ -116,7 +122,7 @@ interface RequestProgress {
   readonly onRefusal?: () => boolean;
   readonly reserve?: () => boolean;
   readonly reservation?: ReservedAdd;
-  /** Last synchronous check on the retained owner connection, before writing. */
+  /** Last synchronous check on the owner observation or connection before writing. */
   ownerCurrent?: () => boolean;
   /** A list may finish after the deadline, before the timeout fiber runs. */
   readonly expired?: () => boolean;
@@ -940,7 +946,7 @@ export const appServerQueue = (
   home: string,
   timeout: Duration.Duration = QUEUE_TIMEOUT,
   gate = makeAdmission(),
-  owner?: OwnerCheck & { readonly socket: string }
+  owner?: OwnerCheck & ({ readonly socket: string } | { readonly desktop: true })
 ) =>
   Effect.map(Effect.andThen(gate.acquire, appServer(codex, home, timeout, gate)), (server) => {
     const add = (
@@ -1003,7 +1009,34 @@ export const appServerQueue = (
               })
             )
           );
-        if (!owner || reservation) return send;
+        if (!owner) return send;
+        if ("desktop" in owner) {
+          if (!gate.enrolled || reservation || deadlineNanos === undefined)
+            return Effect.fail(gate.refused);
+          // CIM allows two seconds including cleanup. Never extend the posting deadline.
+          // The helper was already initialized against this exact home.
+          const limit =
+            clock.monotonicTimeNanosUnsafe() + Duration.toNanosUnsafe(Duration.seconds(2));
+          const expires = deadlineNanos < limit ? deadlineNanos : limit;
+          const remaining = () => Number((expires - clock.monotonicTimeNanosUnsafe()) / 1_000_000n);
+          return CodexRouteCurrent.use((current) =>
+            Effect.gen(function* () {
+              const budget = remaining() - OWNER_CLEANUP_MS;
+              if (budget <= 0) return yield* gate.refused;
+              yield* desktopHolder(
+                owner,
+                threadId,
+                home,
+                remaining,
+                () => current() && !gate.admission.isClosed() && remaining() > OWNER_CLEANUP_MS
+              ).pipe(timeLimit("desktop-holder", Duration.millis(budget)));
+              // A late reply may beat the timer, or the journal sync may use up the budget.
+              progress.ownerCurrent = () => clock.monotonicTimeNanosUnsafe() < expires;
+              return yield* send;
+            })
+          );
+        }
+        if (reservation) return send;
         return Effect.scoped(
           Effect.gen(function* () {
             const checked = yield* checkedPeer(

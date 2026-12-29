@@ -73,6 +73,9 @@ export const listener = <R, E>(
         port: options.port,
         // Bound idle connections while allowing the longest bus_wait or bus_wake.
         idleTimeout: IDLE_TIMEOUT_SECONDS,
+        // A silent TCP client can hold Bun's stop open. Leave time for provider
+        // cleanup within the writer's five-second shutdown budget.
+        gracefulShutdownTimeout: "2 seconds",
       })
     )
   );

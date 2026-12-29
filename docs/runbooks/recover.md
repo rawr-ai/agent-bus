@@ -299,7 +299,7 @@ Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). The p
 
 ## A Codex thread isn't woken
 
-Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). `serve` posts or finds a nudge, then asks the daemon to borrow eligible threads ([delivery](../architecture/delivery.md#codex-threads)). Its log describes those steps, not whether Codex ran the nudge or the owner read the mail. Older releases say `Waking` or `Still waking`; read those lines as attempts too.
+Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). For [fixed Desktops](#when-a-fixed-desktop-has-mail), check the selected home first. On the ordinary route, `serve` posts or finds a nudge, then asks the daemon to borrow eligible threads ([delivery](../architecture/delivery.md#codex-threads)). Its log describes those steps, not whether Codex ran the nudge or the owner read the mail. Older releases say `Waking` or `Still waking`; read those lines as attempts too.
 
 1. Read the log lines for the address, and pick the row.
 
@@ -349,6 +349,14 @@ Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). `serv
    - For a credits, access or policy failure, [attribute the failure](#attribute-a-codex-turn-failure) before choosing a recovery.
 
 5. Verify that the original owner read the expected mail. For an independent wake check, let a disposable interactive owner go idle. Have another sender publish one fresh test message asking for a reply. Without prompting or rejoining the owner, confirm the new turn starts with the nudge, its consuming `bus_read` returns the exact message once, and the sender receives the reply linked by `replyTo`. **For the compaction case**, first confirm completed compaction in that owner's native history, before the send. Record the model route and whether compaction was manual or automatic. *Rehearsed 2026-11-27* on a disposable thread in the bundled Codex app-server after manual compaction on an alternate model. Automatic compaction on the originally rejected route remains *Unverified*.
+
+### When a fixed Desktop has mail
+
+*Rehearsed 2026-12-29* on isolated homes. Start with the original's own manual read or peek. The Bus never borrows a [fixed Desktop original](operate.md#enroll-fixed-desktops).
+
+1. Confirm the current grant against the exact join, session and home. Recheck `desktop-holder` using the enrollment procedure. Missing evidence, an edited route file, a renewed join or an unavailable manager can defer posting. Keep the local journal and seed intact.
+2. Look for `Desktop queue accepted a nudge for <address>`. This shows acceptance only. An interrupted original may hold the notification until its owner chooses to continue. If the original stopped after pickup, the same notification can be spent while the message remains unread. A later notification can wait in the queue until voluntary activity. Never start, remove or repost an item to test that theory.
+3. Check the original's own receipt against the intended message ID and read position. If a reply was lost, repeat that owner's identical keyed read. A working sibling establishes only its own route. If the holder changed, settle the old input with its owner before approving a replacement.
 
 ### When the listener check defers a wake
 

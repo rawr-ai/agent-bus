@@ -12,7 +12,12 @@ import {
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { Effect } from "effect";
-import { CodexError, SWITCH_PROOF_BYTES, type SwitchStore } from "../../contract.ts";
+import {
+  CodexError,
+  type DesktopWakes,
+  SWITCH_PROOF_BYTES,
+  type SwitchStore,
+} from "../../contract.ts";
 import { openJournal } from "./journal.ts";
 import { lifetime } from "./lifetime.ts";
 import { retirement } from "./retirement.ts";
@@ -160,3 +165,35 @@ export const switchStore = (root: string, installation: string) =>
     Effect.try({ try: () => claim(root, installation), catch: invalid }),
     ({ close }) => Effect.sync(close)
   ).pipe(Effect.map(({ store }) => store));
+
+/** The homes and their journal survive a writer restart. The operator can
+ * replace the assignments separately. Replacement withdraws the old grants
+ * immediately and only a fresh writer can admit the new set. */
+export const desktopStore = (root: string, installation: string) =>
+  Effect.gen(function* () {
+    const store = yield* switchStore(root, installation);
+    return yield* Effect.try({
+      try: (): Omit<DesktopWakes, "connect"> => {
+        const path = join(root, "routes.json");
+        const identity = () => {
+          const stat = lstatSync(path, { bigint: true });
+          return [stat.dev, stat.ino, stat.ctimeNs].join(":");
+        };
+        const before = identity();
+        const routes: unknown = JSON.parse(record(path, 65_536));
+        let active = true;
+        const current = () => {
+          if (!active) return false;
+          try {
+            active = identity() === before;
+          } catch {
+            active = false;
+          }
+          return active;
+        };
+        if (!current()) throw invalid();
+        return { store, routes, current };
+      },
+      catch: invalid,
+    });
+  });

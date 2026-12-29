@@ -2,6 +2,7 @@ import {
   type CodexConnections,
   type CodexError,
   CodexRouteCurrent,
+  type DesktopQueue,
   noAnswerWithin,
   notListening,
   type Queued,
@@ -41,8 +42,7 @@ export const formatNudge = (address: string) =>
   `${nudgeHead(address)} Use bus_read unless your task requires keeping mail unread. session=$CODEX_THREAD_ID (shell). Empty or not yours: end this turn quietly.`;
 
 /**
- * Codex peers with a thread to wake. The Bus supplies only this installation's
- * joins, whose queues are in the local `~/.codex`.
+ * Only this installation's Codex peers with a thread to wake.
  */
 const hasCodexThread = (peer: Subscriber) =>
   peer.presence.runtime === "codex" && peer.presence.codexThreadId !== undefined;
@@ -137,6 +137,7 @@ const noDirectInput = (error: CodexError) =>
 /** One period of authority for a thread. Reapproving the same provider needs a new object. */
 export type CodexHome =
   | { readonly kind: "default"; readonly native: CodexConnections }
+  | { readonly kind: "desktop"; readonly native: DesktopQueue }
   | {
       readonly kind: "managed";
       readonly owner: Enrollment;
@@ -152,10 +153,28 @@ export type CodexAssignment = {
 export type CodexInventory = {
   readonly homes: ReadonlyMap<string, CodexHome | "held">;
   readonly assignments: readonly CodexAssignment[];
+  /** Only a complete fixed-home snapshot can leave unrelated peers on the ordinary route. */
+  readonly ordinary?: {
+    readonly home: Extract<CodexHome, { kind: "default" }>;
+    readonly reservedAddresses: ReadonlySet<string>;
+  };
 };
 export type CodexDestinations =
   | ((subscriber: Subscriber) => CodexConnections)
   | { readonly inventory: () => CodexInventory | undefined };
+
+// The native UUID parser can resolve alternate spellings to the same original.
+// Only a literal match can grant a desktop route.
+const originalId = (id: string) =>
+  id
+    .trim()
+    .toLowerCase()
+    .replace(/^urn:uuid:/, "")
+    .replace(/^\{(.*)\}$/, "$1")
+    .replace(
+      /^([a-f0-9]{8})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{12})$/,
+      "$1-$2-$3-$4-$5"
+    );
 
 const assignedTo = (
   inventory: CodexInventory | undefined,
@@ -165,6 +184,19 @@ const assignedTo = (
   if (!inventory) return;
   const { homes, assignments } = inventory;
   const matches = assignments.filter((a) => a.binding.address === subscriber.address);
+  // A mismatch on either identity must not turn into an ordinary delivery.
+  if (matches.length === 0 && inventory.ordinary) {
+    const thread = subscriber.presence.codexThreadId;
+    if (
+      !thread ||
+      !binding.session ||
+      inventory.ordinary.reservedAddresses.has(subscriber.address) ||
+      homes.has(originalId(binding.session)) ||
+      homes.has(originalId(thread))
+    )
+      return;
+    return inventory.ordinary;
+  }
   const target = matches[0];
   if (
     !target ||
@@ -179,16 +211,17 @@ const assignedTo = (
   // A second address must not silently lend the default daemon a managed thread.
   if (
     target.home.kind === "default" &&
-    assignments.some((a) => a.home.kind === "managed" && a.binding.session === binding.session)
+    assignments.some((a) => a.home.kind !== "default" && a.binding.session === binding.session)
   )
     return;
   return target;
 };
 
 /**
- * Wake each of this machine's Codex peers that has unread messages, in two
- * acts. Under the address's lock, it posts one fixed nudge to the thread's
- * queue, unless one of ours already waits, and finds the thread's rollout.
+ * Wake this machine's Codex peers with unread messages. Managed homes use
+ * their sender. Under the address's lock, a fixed Desktop or ordinary home
+ * posts one nudge unless one of ours already waits. The fixed visit ends
+ * there. Only the ordinary home looks up the thread's rollout.
  * Then, if the rollout says the thread may be borrowed, it asks the daemon to
  * load the thread, so that whichever process has it runs the nudge as a turn.
  * The messages stay unread until the thread reads them. One waiting nudge also
@@ -221,8 +254,8 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
     const nativeFor = typeof destinations === "function" ? destinations : undefined;
     // A stand-in can have no admission lifetime. One ordinary writer still has
     // just one home, but a set of assignments must distinguish its providers.
-    const homeOf = (native: CodexConnections) =>
-      native.admission ?? (nativeFor ? undefined : native.daemon);
+    const homeOf = (native: CodexConnections | DesktopQueue) =>
+      native.admission ?? (nativeFor || !("daemon" in native) ? undefined : native.daemon);
     // An ordinary rejoin keeps what was learned, but a subagent refusal and failures belong to the join.
     for (const peer of targets) {
       const hold = holds.get(peer.address);
@@ -275,7 +308,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       const now = yield* Clock.currentTimeMillis;
       // A hint can revisit a stale discovery after a rejoin. Respect the actual holder's
       // refusal and back-off, allowing removal of an unchanged nudge during back-off.
-      const available = (candidate: Subscriber, native: CodexConnections) => {
+      const available = (candidate: Subscriber, native: CodexConnections | DesktopQueue) => {
         const prior = holds.get(candidate.address);
         return (
           !native.admission?.isClosed() &&
@@ -408,7 +441,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           }
           const { native } = target;
           if (native.admission?.isClosed()) return undefined;
-          const { openQueue, daemon } = native;
+          const { openQueue } = native;
           yield* observeBacklog(found);
           if ((joined()?.until ?? 0) > now) return undefined;
           const retry = current()?.queued;
@@ -420,7 +453,8 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           if (early && (retry === undefined || (retry.recheckAt ?? 0) > now)) return undefined;
           // An unchanged earlier post cannot be borrowed yet. New coverage, a due
           // reconcile and cleanup after an owner read must still inspect the queue.
-          if (early && retry !== undefined) {
+          if (early && retry !== undefined && target.kind === "default") {
+            const { daemon } = target.native;
             const blocked = daemon.blocked?.(threadId);
             if (stalled.has(daemon) || blocked !== undefined) {
               update({ queued: { ...retry, deferred: blocked !== "pending" } });
@@ -495,9 +529,17 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
                       reconciles,
                     },
                   });
+                if (!authorized()) return undefined;
                 update({
                   posted: postedOf(yield* queue.add(threadId, ours, unanswered, deadline, marks)),
                 });
+              }
+              // The resident Desktop alone decides when to consume the item, including after Stop.
+              if (target.kind === "desktop") {
+                hold({ covered: { coverage, at: now, reconciles }, queued: undefined });
+                if (!waiting)
+                  yield* Effect.logInfo(`Desktop queue accepted a nudge for ${peer.address}`);
+                return undefined;
               }
               const posted = current()?.posted;
               update({
@@ -516,15 +558,15 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
               return { added: !waiting, observation, inspect };
             })
           ).pipe(timeLimit("queue nudge", Duration.nanos(deadline - start)));
-          if (queued === undefined) return undefined;
-          return { native, threadId, coverage, reconciles, ...queued };
+          if (queued === undefined || target.kind !== "default") return undefined;
+          return { native: target.native, threadId, coverage, reconciles, ...queued };
         });
       // Reading the rollout and the borrow run outside the lock: the owner's read needn't wait on them.
       // With the mail read, our nudge would run as an empty turn: remove it if it still waits unchanged.
-      const retract = (subscriber: Subscriber, binding: WakeBinding) =>
+      const retract = (subscriber: Subscriber, binding: WakeBinding, unchanged: () => boolean) =>
         Effect.gen(function* () {
-          const target = select(subscriber, binding);
-          if (target?.kind !== "default") return;
+          const target = select(subscriber, binding, unchanged);
+          if (!target || target.kind === "managed") return;
           const { openQueue, admission } = target.native;
           if (admission?.isClosed()) return;
           if (current()?.backlog !== undefined || current()?.queued !== undefined)
@@ -541,6 +583,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
               if (!matchesPost(item, posted)) {
                 return "listed item no longer matched; left unchanged";
               }
+              if (!authorized()) return "withdrawn route; left unchanged";
               return (yield* queue.remove(threadId, posted.id))
                 ? "Codex reported deletion"
                 : "Codex did not confirm deletion";

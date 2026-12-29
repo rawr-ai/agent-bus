@@ -211,7 +211,23 @@ export interface HomeActivity {
   readonly listed?: (threadId: string, items: readonly Queued[]) => void;
 }
 
+/** Ordinary pickup by an enrolled Desktop. There is no listener to start or borrow. */
+export type DesktopQueue = Pick<CodexConnections, "openQueue"> & {
+  readonly admission: HomeAdmission;
+  readonly enrolled: true;
+};
+
+/** Only local installation data supplies homes and assignments. The service
+ * matches them to a fresh holding before selecting a queue. */
+export interface DesktopWakes {
+  readonly store: SwitchStore;
+  readonly routes: unknown;
+  readonly current: () => boolean;
+  readonly connect: (instanceId: string, home: string, activity: HomeActivity) => DesktopQueue;
+}
+
 export interface Native extends CodexConnections {
+  readonly desktops?: DesktopWakes | "disabled";
   /** An opt-in home switch replaces the whole generation. Capture the returned connection per attempt. */
   readonly currentCodex?: () => CodexConnections;
   readonly bindSwitch?: (
