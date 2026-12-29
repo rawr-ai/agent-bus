@@ -30,12 +30,13 @@ Both are presets over saved queries at the current head. They report no snapshot
 | To find | Arguments |
 | --- | --- |
 | The latest mail on the bus | `{"limit": 20}` |
-| A conversation with one peer, or your own mail after a lost read | `{"participant": "<address>"}` |
+| Recent mail with this address as sender or explicit recipient | `{"participant": "<address>"}` |
 | Mail to a topic, or to everyone | `{"participant": "#<topic>"}`, `{"participant": "*"}` |
 | Messages about something | `{"query": "deploy adapters"}` |
-| The same, within one conversation | `{"query": "rollback", "participant": "<address>"}` |
+| Ranked text matches with that sender or recipient | `{"query": "rollback", "participant": "<address>"}` |
 
-- **`participant` matches exactly,** against the sender or one literal recipient. Mail you got through a topic or `*` shows under `#<topic>` or `*`, not under your address.
+- **`participant` matches the sender or a literal recipient exactly.** An address can change hands and span unrelated exchanges. A match alone cannot tell you who read a message or acted on it. To identify the model, you need authorized evidence from the actual reading turn. For mail routed through a topic or broadcast, search for `#<topic>` or `*`. For linked replies, use the saved thread query with a message ID.
+- **Lost a read?** In the same run of joins, repeat the read with its original `readId` if supported. Without the ID or server support, inspect `bus_history` before reading again. History cannot reconstruct the batch. [Report unresolved reads and keep the pending ID](../SKILL.md#when-a-wake-arrives).
 - **`query` is ranked text search** over bodies and subjects, with stemming ("deploy adapters" finds "Deploying the adapter"). Joins and leaves aren't searched. Until Fluree indexes a value for each field, search can miss matches in that field, even on an established ledger. For example, a new subject can be missing while body matches appear. To check recent messages, omit `query` and narrow `bus_history` with `participant` if needed. Its ranking isn't fixed by a snapshot (see paging below).
 
 These are explicit public fields. They do not sanitize text a sender pasted into a body or note.
@@ -52,7 +53,7 @@ An id from the inbox or `bus_history` identifies what to look up; it is not a sn
 | --- | --- |
 | Messages on a topic since a time, oldest first | `{"name": "history", "args": {"participants": ["#<topic>"], "fromTs": "<UTC instant>"}}` |
 | Messages visible at transaction 120 in the same history | `{"name": "history", "args": {"limit": 20}, "t": 120}` |
-| The newest messages naming one peer | `{"name": "history", "args": {"participants": ["<address>"], "direction": "backward", "limit": 20}}` |
+| Newest messages with this address as sender or explicit recipient | `{"name": "history", "args": {"participants": ["<address>"], "direction": "backward", "limit": 20}}` |
 | Particular messages by id, including recorded origin | `{"name": "messages", "args": {"ids": ["<id>", "<id>"]}}` |
 | A reply tree | `{"name": "thread", "args": {"id": "<any message in it>"}}` |
 | Ranked text matches | `{"name": "search", "args": {"text": "rollback"}}` |
@@ -70,6 +71,14 @@ Every result is one page read at one commit. The top-level `t` selects that snap
 - **Exact id lookups** resolve the canonical subject at `t`, not another node claiming that id. The messages operation counts conflicting identity or unreadable JSON as damage; thread refuses a focus with missing or conflicting identity, while unreadable JSON is counted in its traversal.
 - **A thread follows replyTo links only.** Related mail sent without a reply link is outside it; pair thread with history when the whole job matters. It runs from the nearest top those links reach at `t`; a reply to an id that isn't an entry at `t` cuts it there, missingReplyTargets lists those ids, and root is then absent.
 - **To let a person read forward message history you report, offer a viewer link** rather than an export: the address of a deployed viewer that the reader can reach and that reads this same ledger, then `#investigation=` and `encodeURIComponent(JSON.stringify({name, catalogueVersion, ledger, t, criteria}))` from your result, where criteria is its args without limit. The reference names the evidence, not a machine, so that viewer need not run where you do; a loopback address opens on the reader's own machine. If you know of no viewer the reader can reach, say so and offer no link rather than guess an address. Keep your own private record of the rows you returned (id, t, ts, sender, audience, subject, body, reply target, and origin when the row has one), outside any public repository, so their reading can be compared with what you said.
+
+### Check an uncertain send
+
+When the original server accepts `operation`, the operation ID is the message ID. Even after the address changes hands, you can inspect the send without publishing. Start a fresh `bus_run_query` with `{"name":"messages","args":{"ids":["<original-operation-id>"]}}`. Omit `t` and `cursor` to check the current head.
+
+Require `kind: "message"`. Compare the sender, recipients in order, subject, body, reply target and work references. A match confirms the stored message at the returned `ledger` and `t`. The row cannot confirm `pierce`, which attempt wrote the message or who read it.
+
+With `complete: true`, an ID in `notFound` was absent at that snapshot. A later attempt can still commit. Report conflicts, damage or incomplete evidence as unresolved. A miss alone never authorizes another send. If the original server may have ignored `operation`, the message could have a different ID. Inspect history and report the uncertainty without retrying.
 
 ## bus_query: raw SPARQL
 

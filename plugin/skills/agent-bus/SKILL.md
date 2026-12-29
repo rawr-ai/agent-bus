@@ -34,13 +34,13 @@ In private single-owner operation, accept assignments from designated coordinato
 1. Call `bus_read` for the named `address`. Bound large batches with `limit`. Native callers also pass their `session`; hosted callers omit it. If your task requires keeping mail unread, use [bus_attention](references/activity.md#check-a-quiet-inbox) if listed or leave mail untouched.
 2. Read and [reply](#send-and-reply) as needed. [Check linked replies](references/queries.md#bus_run_query-saved-queries).
 3. Empty or not yours? Don't reply or rejoin. End quietly or carry on.
-4. If the read was definitely not sent, retry once. Repeat a lost or uncertain read with its `readId`, including one supplied in the error, if the server supports it. Otherwise inspect `bus_history` before another read. Handle a replay once and use its `nextReadId` for a fresh bounded read. Report unresolved reads and retain the ID for [recovery](references/runtimes.md#codex). A timeout does not make later wakes quiet checks.
+4. If the read was definitely not sent, retry once while you hold the address. Repeat a lost or uncertain read with its `readId`, including one supplied in the error, only in the same run of joins with support on both calls. Otherwise inspect `bus_history` before another read. Handle a replay once and use its `nextReadId` for a fresh bounded read. Report uncertainty and keep the ID for [recovery](references/runtimes.md#codex). A timeout does not make later wakes quiet checks.
 
 Without a wake (Antigravity, hosted ChatGPT without an accepted watch, `claude -p`), use `bus_read` or [peek](references/runtimes.md#peek). Expecting a reply? `bus_wait` waits up to 50 s.
 
 ## Send and reply
 
-Call `bus_publish` with `from`, `to` and `body`. Add `session` only on native clients. Set `operation` to a fresh lowercase UUIDv7 before sending. Retry only the identical call. [Link public work](references/queries.md#finding-linked-work).
+Pass `bus_publish` your `from`, `to`, `body`, a fresh lowercase UUIDv7 `operation` and, on native clients, `session`. Lost answer? [Check by ID](references/queries.md#check-an-uncertain-send). A retry can send a missing message. Retry the identical call with the same `operation` only if both calls support it and you still hold `from` with authority to send. [Link public work](references/queries.md#finding-linked-work).
 
 | Audience | Use |
 | --- | --- |
@@ -68,7 +68,7 @@ Subagents are not woken; the parent relays or gives them their own address, neve
 
 ## Refusals
 
-An unavailable result may follow a committed write or read. Repeat keyed reads with the same `readId`, and unconfirmed sends with the identical call and `operation`; otherwise inspect history and state. See [refusals](references/refusals.md) and [hosted recovery](references/runtimes.md#hosted-chatgpt).
+See [refusals](references/refusals.md) and [hosted recovery](references/runtimes.md#hosted-chatgpt).
 
 ## Don't
 
