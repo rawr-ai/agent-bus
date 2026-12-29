@@ -3,10 +3,9 @@ import type { SwitchHandler } from "@agent-bus/native/contract";
 import { nativeResource } from "@agent-bus/native/runtime";
 import type { Ledger } from "@agent-bus/store/contract";
 import { storeResource } from "@agent-bus/store/runtime";
-import type { RuntimeResource } from "@habitat-ai/sdk/runtime/resources";
 import { RuntimeSchema } from "@habitat-ai/sdk/runtime/schema";
 import { defineService, resourceDep, type ServiceConstructorInput } from "@habitat-ai/sdk/service";
-import { type TelemetryResource, TelemetryRuntimeResource } from "@habitat-ai/sdk/telemetry";
+import { TelemetryRuntimeResource } from "@habitat-ai/sdk/telemetry";
 import { os } from "@orpc/server";
 import { Type } from "typebox";
 import type {
@@ -35,8 +34,7 @@ export const definition = defineService({
   id: "bus",
   invocation: RuntimeSchema.fromTypeBox(invocation),
   deps: {
-    telemetry:
-      resourceDep<RuntimeResource<"telemetry", TelemetryResource>>(TelemetryRuntimeResource),
+    telemetry: resourceDep(TelemetryRuntimeResource),
     coordination: resourceDep(coordinationResource),
     native: resourceDep(nativeResource),
     store: resourceDep(storeResource),
