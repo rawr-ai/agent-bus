@@ -367,24 +367,47 @@ Expected: native plugin commands and the configured marketplaces. If `agent-bus`
 
 Expected: `agent-bus@agent-bus` is installed and enabled from `BUS_PLUGIN_ROOT`, at the release id when release-bound. Native `plugin add` also refreshes an existing copy and is the steady-state Codex update after a release link changes. *Observed live 2026-11-01* for source installation and repair; release inventory agreement *Checked read-only 2026-11-11*.
 
-Select the installed cache from that result's version, not its `source.path` (which names the plugin source). Check the whole installed plugin against the selected tree, then render a fresh prompt without calling a model:
+Check the installed files and fresh skill discovery separately. [Codex can report an empty version directory as installed](../platforms/codex.md#what-a-codex-plugin-can-carry). Select the cache by version, not by `source.path`, which names the marketplace source. Run this in Bash or Zsh:
 
 ```sh
-version=$("$CODEX_BIN" plugin list --marketplace agent-bus --json | bun -e '
+(
+set -eo pipefail
+version=$("$CODEX_BIN" plugin list --marketplace agent-bus --json | bun --no-env-file -e '
 const result = await Bun.stdin.json();
-const plugin = result.installed.find((entry) => entry.pluginId === "agent-bus@agent-bus");
-if (!plugin?.installed || !plugin.enabled || typeof plugin.version !== "string") {
-  throw new Error("agent-bus must be installed and enabled before checking its cache");
+const rows = result.installed.filter(entry => entry.pluginId === "agent-bus@agent-bus");
+const [plugin] = rows;
+if (rows.length !== 1 || plugin.installed !== true || plugin.enabled !== true ||
+    typeof plugin.version !== "string" || !plugin.version) {
+  throw new Error("Expected one installed, enabled agent-bus@agent-bus with a version");
 }
 console.log(plugin.version);
 ')
 installed="${CODEX_HOME:-$HOME/.codex}/plugins/cache/agent-bus/agent-bus/$version"
-ls "$installed/.claude-plugin/plugin.json" "$installed/skills/agent-bus/SKILL.md" "$installed/skills/agent-bus/references"
+skill="$installed/skills/agent-bus/SKILL.md"
+ls "$installed/.claude-plugin/plugin.json" "$skill" "$installed/skills/agent-bus/references"
 diff -r "$BUS_PLUGIN_ROOT" "$installed"
-"$CODEX_BIN" debug prompt-input | grep -o 'agent-bus:agent-bus'
+"$CODEX_BIN" debug prompt-input | EXPECTED="$skill" bun --no-env-file -e '
+import { realpathSync } from "node:fs";
+const files = [];
+for (const { text } of (await Bun.stdin.json()).flatMap(m => m.content ?? [])) {
+  if (!text?.startsWith("<skills_instructions>")) continue;
+  const roots = new Map();
+  for (const [, id, dir] of text.matchAll(/^- `(r\d+)` = `(.+)`$/gm)) roots.set(id, dir);
+  for (const [, file] of text.matchAll(/^- agent-bus:agent-bus: \(file: (.+)\)$/gm)) {
+    const path = file.replace(/^(r\d+)\//, (_, id) => roots.get(id) + "/");
+    if (!path.startsWith("/")) throw new Error("Unresolved skill path");
+    files.push(realpathSync(path));
+  }
+}
+if (files.length !== 1 || files[0] !== realpathSync(process.env.EXPECTED)) {
+  throw new Error("Expected exactly one agent-bus:agent-bus entry from the installed cache");
+}
+console.log("agent-bus:agent-bus", files[0]);
+'
+)
 ```
 
-Expected: the installed manifest and skill, all six references, no output from `diff`, then `agent-bus:agent-bus`, whose listing in the full prompt output points into that installed skill directory. A successful MCP connection or an enabled manifest alone does not verify skill discovery. *Checked read-only 2026-11-01:* both machines' installed plugin directories matched the source, and fresh prompt rendering listed the skill after it had been absent before installation. This checks discovery, not a model's use of the skill.
+Expected: the installed manifest and skill, all six references, no output from `diff`, then `agent-bus:agent-bus` and the resolved path to the installed `SKILL.md`. The check expands the prompt's skill root key before comparing paths. It does not save the prompt or call a model. If any step fails, do not accept the installation on the strength of the inventory alone. *Rehearsed 2026-12-29* in disposable homes.
 
 A shell installation does not refresh the plugin set of an already-loaded desktop or daemon thread ([platforms: Codex](../platforms/codex.md#how-codex-finds-skills-and-shows-them-to-the-model)). Do not restart another owner's session to force it. Tell active participants where to read the updated skill and references now; normal later loads pick up the installed plugin.
 
