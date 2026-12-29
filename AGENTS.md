@@ -90,6 +90,8 @@ Decisions (with rationale and the alternatives rejected), constraints and costly
 fluree --config .fluree/config.toml memory recall "specific keywords" --limit 5
 ```
 
+**If both the CLI and memory MCP write this workspace**, [a CLI update can remove another entry](docs/platforms/fluree.md#project-memory-edits). Make edits through a memory MCP verified to target this exact checkout, not the default global server. If you cannot verify the target or confirm a complete, current view against the authoritative `.fluree-memory/repo.ttl`, do not rewrite it. Review the Turtle diff after each edit. CLI-only workspaces can keep using the CLI.
+
 When a decision, constraint or trap changes, `update` its memory instead of adding another; record new ones with `memory add --scope repo` and the right kind (`decision` with `--rationale` and `--alternatives`, `constraint` with `--severity`, otherwise `fact`), lowercase tags and repo-relative `--refs`. Store only what code, docs and Git can't show, phrased to stay true at HEAD: no progress, status, commit hashes or session notes. The repository is public, so repo memories carry no machine names, home paths or personal details; keep those in your own user-scope store. `fluree memory audit --all` checks the store. `.fluree/` (local config and storage) is ignored; `fluree init` recreates it.
 
 ## Verification
