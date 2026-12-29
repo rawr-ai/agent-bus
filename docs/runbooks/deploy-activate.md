@@ -403,6 +403,8 @@ PATH="$(dirname "$CODEX_BIN"):$PATH" "$HABITAT_BIN" agent plugins list \
   --target "codex=${CODEX_HOME:-$HOME/.codex}" --json
 ```
 
+If `CLAUDE_CONFIG_DIR` was unset for `status`, leave it unset; otherwise keep it exported with its original value, even if it names the default directory.
+
 ```sh
 PATH="$(dirname "$CLAUDE_BIN"):$PATH" "$HABITAT_BIN" agent plugins list \
   --target "claude=${CLAUDE_CONFIG_DIR:-$HOME/.claude}" --json
