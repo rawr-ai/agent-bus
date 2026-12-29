@@ -1,10 +1,14 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { closeSync, constants, existsSync, openSync } from "node:fs";
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { isDeepStrictEqual } from "node:util";
 import { Message, MessageJson } from "@agent-bus/protocol/messages";
 import { BUILD } from "@agent-bus/protocol/version";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
@@ -28,7 +32,7 @@ import { makeLedger } from "../services/bus/src/service/middleware/stores.ts";
 import { scanWake } from "../services/bus/src/service/model/policy/wake-scan.ts";
 import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
 import { verifyServeHistory } from "./installation-fixture.ts";
-import { childrenOf, ownership } from "./processes.ts";
+import { alive, childrenOf, exitsWithin, killOwned, ownership } from "./processes.ts";
 import { createFixtureLedger, fixtureAttach } from "./serve-binding-fixture.ts";
 import { KILL_AFTER_MS, spawnSupervised } from "./supervised.ts";
 
@@ -82,7 +86,7 @@ async function start(
       if (result.isError || !result.structuredContent) throw new Error(`${name} failed`);
       return result.structuredContent;
     };
-    return { server, call, ok, port, listTools: client.listTools };
+    return { server, writer, call, ok, port, listTools: client.listTools };
   }
   throw new Error("The supervised writer did not start listening.");
 }
@@ -501,19 +505,177 @@ test("the switch socket admits commands only while mounted and drains a lost rep
   }
 });
 
+// Independent test endpoints. Closing the test process also closes the surviving
+// helper's input, even when the writer and its stdin have already disappeared.
+async function fixtureSocket(path: string, accept: (socket: Socket) => void) {
+  const clients = new Set<Socket>();
+  const server = createServer((socket) => {
+    clients.add(socket);
+    socket.on("error", () => socket.destroy());
+    socket.once("close", () => clients.delete(socket));
+    accept(socket);
+  });
+  server.listen(path);
+  await once(server, "listening");
+  try {
+    await chmod(path, 0o600);
+  } catch (error) {
+    server.close();
+    throw error;
+  }
+  return {
+    async [Symbol.asyncDispose]() {
+      for (const socket of clients) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+type RetirementCase = { caseId: string; cohortId: string };
+const hexId = () => randomBytes(32).toString("hex");
+const caseOf = (reply: Record<string, unknown>) => {
+  expect(reply.phase).toBe("unknown");
+  expect(reply).not.toHaveProperty("receipt");
+  return Schema.decodeUnknownSync(
+    Schema.Struct({
+      caseId: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+      cohortId: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+    })
+  )(reply);
+};
+
+// A challenge belongs to one connection. Record exactly which decision boundary
+// the real writer reached, without relying on assertions inside socket callbacks.
+async function retirementGuard(root: string, scope: object) {
+  type Decision = "wrong" | "duplicate" | "oversize" | "disconnect" | "withhold" | "commit";
+  const withheld = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<void>();
+  const grants = new Map<string, { binding: RetirementCase; decision: Decision }>();
+  const steps: string[] = [];
+  const endpoint = await fixtureSocket(join(root, "retirement.sock"), (socket) => {
+    const lines = createInterface({ input: socket });
+    // A client can close as soon as it rejects a malformed guard frame.
+    lines.on("error", () => socket.destroy());
+    let binding: RetirementCase | undefined;
+    let phase = "begin";
+    const reject = () => {
+      steps.push("invalid");
+      socket.destroy();
+    };
+    lines.on("line", (line) => {
+      try {
+        const input = JSON.parse(line);
+        if (phase === "begin") {
+          const grant = grants.get(input.challenge);
+          if (!grant) {
+            steps.push("denied");
+            return socket.destroy();
+          }
+          grants.delete(input.challenge);
+          binding = grant.binding;
+          if (
+            !isDeepStrictEqual(input, {
+              version: 1,
+              action: "begin",
+              ...scope,
+              ...binding,
+              challenge: input.challenge,
+            })
+          )
+            return reject();
+          steps.push("begin");
+          phase = grant.decision;
+          const frame = JSON.stringify({ phase: "guarded", ...binding });
+          if (phase === "wrong")
+            socket.write(
+              JSON.stringify({ phase: "guarded", ...binding, cohortId: hexId() }) + "\n"
+            );
+          else if (phase === "duplicate")
+            socket.write('{"phase":"guarded",' + frame.slice(1) + "\n");
+          else if (phase === "oversize") socket.write(frame.padEnd(8192) + "\n");
+          else socket.write(frame + "\n");
+        } else if (phase === "done") {
+          if (!isDeepStrictEqual(input, { action: "done", ...binding })) return reject();
+          steps.push("done");
+          done.resolve();
+          phase = "closed";
+          socket.end();
+        } else {
+          if (!isDeepStrictEqual(input, { action: "ready", ...binding })) return reject();
+          steps.push("ready");
+          if (phase === "withhold") return withheld.resolve();
+          if (phase === "disconnect") return socket.destroy();
+          if (phase !== "commit") return reject();
+          steps.push("commit");
+          phase = "done";
+          socket.write(JSON.stringify({ phase: "commit", ...binding }) + "\n");
+        }
+      } catch {
+        reject();
+      }
+    });
+  });
+  return {
+    ...endpoint,
+    withheld: withheld.promise,
+    done: done.promise,
+    steps,
+    issue(binding: RetirementCase, decision: Decision = "commit") {
+      const challenge = hexId();
+      grants.set(challenge, { binding, decision });
+      return { ...binding, challenge };
+    },
+  };
+}
+
+// Darwin open(2) lock flags. A fresh description must specifically contend
+// with the inherited lock. A missing file or permission error is a test failure.
+function lockAvailable(path: string, mode: "shared" | "exclusive") {
+  const lock = mode === "shared" ? 0x10 : 0x20;
+  try {
+    closeSync(
+      openSync(path, constants.O_RDWR | constants.O_NONBLOCK | constants.O_NOFOLLOW | lock)
+    );
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EAGAIN") return false;
+    throw error;
+  }
+}
+
 // Read only after the writer has stopped. A receipt alone cannot tell us which input survived.
-function retainedSubmissions(root: string): unknown {
+function retainedHome(root: string, key = "main") {
   const db = new Database(join(root, "sender.sqlite"), { readonly: true, strict: true });
   try {
-    const row = db.query<{ value: string }, []>("SELECT value FROM records WHERE key='main'").get();
+    const row = db
+      .query<{ value: string }, [string]>("SELECT value FROM records WHERE key=?")
+      .get(key);
     if (!row) throw new Error("Missing retained home");
-    return JSON.parse(row.value).submissions;
+    return JSON.parse(row.value);
   } finally {
     db.close();
   }
 }
 
-async function checkResidentSwitch(outcome: "pending" | "completed" | "ordinary") {
+function retainedSubmissions(root: string): unknown {
+  return retainedHome(root).submissions;
+}
+
+test(
+  "interrupted inspection retains the same attempt and manual mail",
+  () => checkResidentSwitch("interrupted"),
+  30_000
+);
+
+test(
+  "an orphaned recovery reader retains exclusive admission and the original add",
+  () => checkResidentSwitch("lost"),
+  45_000
+);
+
+async function checkResidentSwitch(
+  outcome: "pending" | "completed" | "ordinary" | "interrupted" | "lost"
+) {
   const ledger = await freshLedger("writer-switch");
   const pin = await createFixtureLedger(ledger);
   const home = await realpath(await mkdtemp("/tmp/bus-switch-"));
@@ -535,7 +697,12 @@ async function checkResidentSwitch(outcome: "pending" | "completed" | "ordinary"
 
     const root = join(bus, "codex-switch");
     const unix = join(root, "control.sock");
-    const main = { instanceId: "main", oldGenerationId: "g1", attemptId: "first" };
+    const recovery = outcome === "interrupted" || outcome === "lost";
+    const main = {
+      instanceId: "main",
+      oldGenerationId: "g1",
+      attemptId: recovery ? "a".repeat(32) : "first",
+    };
     const studio = { instanceId: "studio", oldGenerationId: "s1", attemptId: "other" };
     const homes = [
       { instanceId: "main", home: join(home, ".codex"), oldGenerationId: "g1", aliases: ["alias"] },
@@ -589,6 +756,10 @@ async function checkResidentSwitch(outcome: "pending" | "completed" | "ordinary"
     const accepted = join(home, "accepted");
     const answer = join(home, "answer");
     const observed = join(home, "observed");
+    const methods = join(home, "methods");
+    const lifeline = join(home, "lifeline.sock");
+    const mode = join(home, "mode");
+    const ready = join(home, "ready");
     const completed = join(home, "completed");
     const waitForFile = async (path: string) => {
       const deadline = Date.now() + 8000;
@@ -604,16 +775,51 @@ function publish(path, text) {
   renameSync(path + ".tmp", path);
 }
 const firstPost = ${JSON.stringify(accepted)};
+const stage = ${recovery} ? readFileSync(${JSON.stringify(mode)}, "utf8") : "ordinary";
+if (stage === "interrupted" || stage === "lost") {
+  const { exitWithParent } = await import(${JSON.stringify(join(import.meta.dir, "processes.ts"))});
+  exitWithParent();
+  publish(${JSON.stringify(ready)}, String(process.pid));
+  while (!existsSync(${JSON.stringify(answer)})) await Bun.sleep(5);
+}
 appendFileSync(${JSON.stringify(launches)}, process.argv[2] + "\\n");
 if (process.argv[2] !== "app-server") process.exit(1);
-for await (const line of console) {
+// The recovery caller waits for a clean exit after closing stdin.
+const { createInterface } = await import("node:readline");
+for await (const line of createInterface({input:process.stdin})) {
   const { method, id, params } = JSON.parse(line);
   if (id === undefined) continue;
+  if (stage !== "ordinary") appendFileSync(${JSON.stringify(methods)}, method + "\\n");
   let result;
   if (method === "initialize") result = { codexHome: process.env.CODEX_HOME };
   else if (method === "thread/queue/list") {
-    if (existsSync(firstPost)) publish(${JSON.stringify(relisted)}, params.threadId);
-    result = { data: [] };
+    if (stage === "interrupted") {
+      publish(${JSON.stringify(observed)}, params.threadId);
+      continue;
+    }
+    if (stage === "survive" || stage === "lookup") {
+      const item = JSON.parse(readFileSync(firstPost, "utf8"));
+      if (params.threadId !== item.threadId) process.exit(4);
+      if (params.cursor == null) result = { data: [], nextCursor: "page2" };
+      else if (params.cursor !== "page2") process.exit(5);
+      else if (stage === "survive") {
+        // This input belongs to the test supervisor. EOF on writer stdin must not
+        // release the inherited file description before the supervisor observes it.
+        const { createConnection } = await import("node:net");
+        const { fstatSync } = await import("node:fs");
+        const link = createConnection(${JSON.stringify(lifeline)});
+        link.on("error", () => process.exit(6));
+        setTimeout(() => process.exit(7), 12000).unref();
+        for await (const nonce of createInterface({input:link})) {
+          const {dev,ino} = fstatSync(3);
+          link.write(JSON.stringify({nonce,pid:process.pid,dev,ino}) + "\\n");
+        }
+        process.exit(0);
+      } else result = { data: [item] };
+    } else {
+      if (existsSync(firstPost)) publish(${JSON.stringify(relisted)}, params.threadId);
+      result = { data: [] };
+    }
   }
   else if (method === "thread/read") {
     const turns = [];
@@ -647,6 +853,10 @@ for await (const line of console) {
     const second = existsSync(firstPost);
     const queuedSubmission = { id: second ? "q2" : "q1", ...params };
     publish(second ? firstPost + ".2" : firstPost, JSON.stringify(queuedSubmission));
+    if (stage === "lost") {
+      publish(${JSON.stringify(observed)}, params.threadId);
+      continue;
+    }
     const deadline = Date.now() + 5000;
     while (!existsSync(${JSON.stringify(answer)}) && Date.now() < deadline) await Bun.sleep(10);
     result = { queuedSubmission };
@@ -690,12 +900,327 @@ for await (const line of console) {
       await checkDisabled();
       expect(existsSync(unix)).toBe(false);
     }
-    await provision("enrollment.json", { homes });
+    const helperSha256 = createHash("sha256")
+      .update(await readFile(bin))
+      .digest("hex");
+    await provision("enrollment.json", { homes, helperSha256 });
     if (outcome === "ordinary") {
       await writeFile(unix, "occupied", { flag: "wx" });
       await checkDisabled();
       expect(await readFile(unix, "utf8")).toBe("occupied");
       await rm(unix);
+    }
+    if (recovery) {
+      await writeFile(mode, outcome);
+      const first = await open();
+      const { writer } = first;
+      const sender = { address: "fixture/sender", session: "sender" };
+      const native = { address: "fixture/native", session: randomUUID() };
+      await first.ok("bus_join", { ...sender, runtime: "other", cwd: home });
+      const { nextReadId } = await first.ok("bus_join", {
+        ...native,
+        runtime: "codex",
+        codexThreadId: native.session,
+        cwd: home,
+      });
+      const postMail = (operation: string) => ({
+        from: sender.address,
+        session: sender.session,
+        to: [native.address],
+        operation,
+        body: "fixture",
+      });
+      const before = Bun.randomUUIDv7();
+      // Losing the publish reply is possible. Check its commit independently by reading after restart.
+      const publishing = first.ok("bus_publish", postMail(before)).catch(() => undefined);
+      await waitForFile(ready);
+      const pid = Number(await readFile(ready, "utf8"));
+      const helper = childrenOf(writer.pid).find((child) => child.pid === pid);
+      if (!helper) throw new Error("Synthetic peer is not the writer's child");
+      owned.process(helper);
+      await writeFile(answer, "");
+      await waitForFile(observed);
+      const holdRequest = { ...main, action: "hold" };
+      const status = { ...main, action: "status" };
+      const lost = outcome === "lost";
+      const inventory = {
+        acceptedPending: 0,
+        unknownAdds: lost ? 1 : 0,
+        activeExecution: null,
+        unknownExecution: 0,
+        unprovenRoutes: null,
+      };
+      const draining = await control(holdRequest);
+      expect(draining).toMatchObject({ ...main, inventory, phase: "draining" });
+      expect(draining).not.toHaveProperty("receipt");
+      const lock = join(root, "helper.lock");
+      const { dev, ino } = await lstat(lock);
+      expect(lockAvailable(lock, "shared")).toBe(true);
+      expect(lockAvailable(lock, "exclusive")).toBe(false);
+      expect(alive(helper)).toBe(true);
+      killOwned(writer);
+      expect(await first.server.exited).toBe(137);
+      expect(await exitsWithin(helper)).toBe(true);
+      await publishing;
+      expect(await readFile(observed, "utf8")).toBe(native.session);
+      const trace = () => readFile(methods, "utf8");
+      const initial = "initialize\nthread/queue/list\n" + (lost ? "thread/queue/add\n" : "");
+      expect(await trace()).toBe(initial);
+      const saved = retainedHome(root);
+      expect(saved.history).toEqual([
+        { oldGenerationId: main.oldGenerationId, attemptId: main.attemptId },
+      ]);
+      expect(saved.submissions).toHaveLength(lost ? 1 : 0);
+      const marker = retainedHome(root, "@scope:main");
+      expect(marker).toMatchObject({ active: true, cohortId: expect.any(String) });
+      if (lost)
+        expect(saved.submissions[0]).toMatchObject({
+          queueId: null,
+          disposition: "reserved",
+          wake: [expect.any(String)],
+        });
+      expect(lockAvailable(lock, "exclusive")).toBe(true);
+      await using authority = await retirementGuard(root, {
+        installation,
+        home: join(home, ".codex"),
+        ...main,
+      });
+      let current = await open();
+      const original = await control(status);
+      expect(original).toMatchObject({ ...main, inventory, phase: "unknown" });
+      const binding = caseOf(original);
+      expect(binding.cohortId).toBe(marker.cohortId);
+      expect(await control({ ...status, instanceId: "alias" })).toEqual(original);
+      expect(await control(holdRequest)).toEqual(original);
+      expect(
+        await control({
+          ...main,
+          action: "release",
+          receipt: "absent",
+          replacementGenerationId: "g2",
+        })
+      ).toMatchObject({ phase: "unknown" });
+      expect(await control({ ...holdRequest, attemptId: "different" })).toMatchObject({
+        phase: "unknown",
+      });
+      expect(await control(status)).toEqual(original);
+      const request = (settlement: RetirementCase & { challenge: string }) => ({
+        ...holdRequest,
+        instanceId: "alias",
+        settlement,
+      });
+      if (!lost) {
+        const settlement = { ...binding, challenge: hexId() };
+        const valid = JSON.stringify(request(settlement));
+        for (const body of [
+          valid.replace('"action":', '"action":"hold","action":'),
+          valid.replace('"caseId":', `"caseId":"${binding.caseId}","caseId":`),
+          JSON.stringify({ ...status, settlement }),
+          JSON.stringify({
+            ...main,
+            action: "release",
+            receipt: "x",
+            replacementGenerationId: "g2",
+            settlement,
+          }),
+          JSON.stringify(request({ ...settlement, challenge: "bad" })),
+        ]) {
+          const invalid = await fetch("http://localhost/switch", { ...post({}), body, unix });
+          expect(invalid.status).toBe(400);
+          await invalid.body?.cancel();
+        }
+        expect(authority.steps).toEqual([]);
+        for (const variant of ["wrong", "duplicate", "oversize"] as const) {
+          const refused = await control(request(authority.issue(binding, variant)));
+          expect(refused.phase).toBe("unknown");
+          expect(refused).not.toHaveProperty("receipt");
+          expect(await control(status)).toEqual(original);
+          expect(authority.steps.splice(0)).toEqual(["begin"]);
+        }
+      }
+      expect(authority.steps).toEqual([]);
+      expect(await trace()).toBe(initial);
+      // The original message and replay survive the crash. Reading that message
+      // does not resolve a lost queue response or clear the hold.
+      const read = { ...native, readId: nextReadId };
+      for (const replayed of [false, true]) {
+        expect(await current.ok("bus_read", read)).toMatchObject({
+          messages: [{ id: before }],
+          receipt: { replayed },
+        });
+      }
+      const after = Bun.randomUUIDv7();
+      await current.ok("bus_publish", postMail(after));
+      expect(await current.ok("bus_read", native)).toMatchObject({ messages: [{ id: after }] });
+      const sibling = await verify(studio, await hold(studio), "s2");
+      expect(await control(sibling)).toEqual({
+        ...studio,
+        phase: "released",
+        replacementGenerationId: "s2",
+      });
+      expect(await control(status)).toEqual(original);
+      expect(await readFile(launches, "utf8")).toBe("app-server\n");
+
+      const probe = "initialize\nthread/queue/list\nthread/queue/list\n";
+      if (lost) {
+        await writeFile(mode, "survive");
+        const link = Promise.withResolvers<Socket>();
+        await using observer = await fixtureSocket(lifeline, link.resolve);
+        const observing = send(request(authority.issue(binding))).catch(() => undefined);
+        const socket = await Promise.race([
+          link.promise,
+          observing.then(() => {
+            throw new Error("Recovery helper did not reach page two");
+          }),
+        ]);
+        const [reader] = childrenOf(current.writer.pid);
+        if (!reader) throw new Error("Missing recovery helper");
+        owned.process(reader);
+        const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
+        const ping = async () => {
+          expect(await lstat(lock)).toMatchObject({ dev, ino });
+          const nonce = randomUUID();
+          socket.write(nonce + "\n");
+          const line = await lines.next();
+          if (line.done) throw new Error("Recovery helper disconnected");
+          expect(JSON.parse(line.value)).toEqual({ pid: reader.pid, nonce, dev, ino });
+          expect(alive(reader)).toBe(true);
+        };
+        await ping();
+        expect(authority.steps.splice(0)).toEqual(["begin"]);
+        killOwned(current.writer);
+        expect(await current.server.exited).toBe(137);
+        await observing;
+        await ping();
+        const contended = () => {
+          for (const candidate of ["shared", "exclusive"] as const)
+            expect(lockAvailable(lock, candidate)).toBe(false);
+        };
+        contended();
+        expect(await trace()).toBe(initial + probe);
+        const inFlight = retainedHome(root);
+        expect(inFlight.submissions).toEqual(saved.submissions);
+        expect(inFlight.history).toEqual(saved.history);
+
+        current = await open();
+        expect(caseOf(await control(status))).toEqual(binding);
+        expect((await control(request(authority.issue(binding)))).phase).toBe("unknown");
+        expect(authority.steps).toEqual([]);
+        expect(await trace()).toBe(initial + probe);
+        expect(await readFile(launches, "utf8")).toBe("app-server\napp-server\n");
+        contended();
+        await ping();
+        socket.end();
+        expect(await exitsWithin(reader)).toBe(true);
+        expect(await lstat(lock)).toMatchObject({ dev, ino });
+        expect(lockAvailable(lock, "exclusive")).toBe(true);
+        await writeFile(mode, "lookup");
+      }
+
+      // Withhold the decision after all required evidence has arrived.
+      const unconfirmed = request(authority.issue(binding, lost ? "withhold" : "disconnect"));
+      if (lost) {
+        const waiting = send(unconfirmed).catch(() => undefined);
+        await Promise.race([
+          authority.withheld,
+          waiting.then(() => {
+            throw new Error("Recovery lookup ended before authorization");
+          }),
+        ]);
+        expect(lockAvailable(lock, "shared")).toBe(false);
+        killOwned(current.writer);
+        expect(await current.server.exited).toBe(137);
+        await waiting;
+      } else {
+        expect((await control(unconfirmed)).phase).toBe("unknown");
+        expect(await control(status)).toEqual(original);
+        await stop(current);
+      }
+      expect(authority.steps.splice(0)).toEqual(["begin", "ready"]);
+      expect(await trace()).toBe(initial + (lost ? probe.repeat(2) : ""));
+      expect(retainedHome(root)).toEqual(saved);
+      expect(retainedHome(root, "@scope:main")).toEqual(marker);
+      current = await open();
+      expect(caseOf(await control(status))).toEqual(binding);
+      expect((await control(unconfirmed)).phase).toBe("unknown");
+      expect(authority.steps.splice(0)).toEqual(["denied"]);
+      expect(caseOf(await control(status))).toEqual(binding);
+
+      // Never read the HTTP response. Cut the client and writer at the guard's
+      // independent done observation, then recover exclusively through status.
+      const caller = new AbortController();
+      const reply = fetch("http://localhost/switch", {
+        ...post(request(authority.issue(binding))),
+        unix,
+        signal: caller.signal,
+      }).catch(() => undefined);
+      try {
+        await Promise.race([
+          authority.done,
+          once(AbortSignal.timeout(5000), "abort").then(() => {
+            throw new Error("Missing guard completion");
+          }),
+        ]);
+      } finally {
+        caller.abort();
+      }
+      killOwned(current.writer);
+      expect(await current.server.exited).toBe(137);
+      await reply;
+      expect(authority.steps.splice(0)).toEqual(["begin", "ready", "commit", "done"]);
+      expect(await trace()).toBe(initial + (lost ? probe.repeat(3) : ""));
+      const final = await open();
+      const held = await control(status);
+      expect(held).toMatchObject({ ...main, phase: "held", receipt: expect.any(String) });
+      expect(await control(holdRequest)).toEqual(held);
+      expect(authority.steps).toEqual([]);
+      if (lost) {
+        const posted = JSON.parse(await readFile(accepted, "utf8"));
+        expect(held.pending).toEqual([
+          {
+            threadId: native.session,
+            queueId: "q1",
+            clientUserMessageId: posted.clientUserMessageId,
+            input: createHash("sha256").update(posted.input[0].text).digest("hex"),
+          },
+        ]);
+        expect(await readFile(adds, "utf8")).toBe(posted.clientUserMessageId + "\n");
+        expect(await trace()).toBe(initial + probe.repeat(3));
+        await stop(final);
+        const recovered = retainedHome(root).submissions;
+        expect(recovered).toEqual([
+          { ...saved.submissions[0], queueId: "q1", disposition: "pending" },
+        ]);
+      } else {
+        expect(held.pending).toEqual([]);
+        expect(
+          (
+            await control({
+              ...main,
+              action: "release",
+              receipt: held.receipt,
+              replacementGenerationId: "g2",
+            })
+          ).phase
+        ).toBe("unknown");
+        await writeFile(mode, "ordinary");
+        expect(await control(await verify(main, held.receipt, "g2"))).toEqual({
+          ...main,
+          phase: "released",
+          replacementGenerationId: "g2",
+        });
+        await stop(final);
+        const reopened = await open();
+        const fresh = Bun.randomUUIDv7();
+        await reopened.ok("bus_publish", postMail(fresh));
+        await waitForFile(accepted);
+        const posted = JSON.parse(await readFile(accepted, "utf8"));
+        expect(posted.threadId).toBe(native.session);
+        expect(await reopened.ok("bus_read", native)).toMatchObject({ messages: [{ id: fresh }] });
+        await stop(reopened);
+        expect(await readFile(adds, "utf8")).toBe(posted.clientUserMessageId + "\n");
+      }
+      return;
     }
     const first = await open();
     const socket = await lstat(unix);

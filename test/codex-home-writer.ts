@@ -1,11 +1,13 @@
 /** Disposable owner. The parent supplies enrollment separately from the command. */
 
+import { closeSync, constants, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BunFileSystem } from "@effect/platform-bun";
 import { Effect, FileSystem } from "effect";
 import { recordsAt } from "../resources/installation/providers/files/index.ts";
 import { CodexError } from "../resources/native/contract.ts";
 import { makeAdmission } from "../resources/native/providers/codex/admission.ts";
+import { codexConnections } from "../resources/native/providers/codex/connections.ts";
 import { switchStore } from "../resources/native/providers/codex/switch-store.ts";
 import {
   type HomeObservation,
@@ -50,10 +52,100 @@ export const openWriter = (
     })
   );
 
+// Independent open descriptions, never a lock upgrade. Darwin sys/fcntl.h defines
+// O_SHLOCK and O_EXLOCK, which node:fs does not expose by name.
+export function availableLock(root: string, kind: "shared" | "exclusive") {
+  const flags = constants.O_RDWR | constants.O_NONBLOCK | (kind === "shared" ? 0x10 : 0x20);
+  try {
+    closeSync(openSync(join(root, "codex-switch", "helper.lock"), flags));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EAGAIN") return false;
+    throw error;
+  }
+}
+
+/** A synthetic queue peer which can stay at a list barrier after its writer dies.
+ * Its test owner controls that barrier independently of the writer's RPC pipes. */
+export function installQueuePeer(root: string) {
+  const script = `#!${process.execPath}
+import { appendFileSync, existsSync, fstatSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const root = ${JSON.stringify(root)};
+const log = (event) => appendFileSync(join(root, "events"), event + "\\n");
+log("launch");
+const inherited = fstatSync(3, { bigint: true });
+const lock = statSync(join(root, "codex-switch", "helper.lock"), { bigint: true });
+if (lock.dev !== inherited.dev || lock.ino !== inherited.ino || process.argv[2] !== "app-server") process.exit(2);
+for await (const line of console) {
+  if (!line.trim()) continue;
+  const { id, method } = JSON.parse(line);
+  log(method);
+  if (method === "initialized") continue;
+  let result;
+  if (method === "initialize") result = { codexHome: process.env.CODEX_HOME };
+  else if (method === "thread/queue/list") {
+    if (!existsSync(join(root, "finish"))) {
+      writeFileSync(join(root, "paused"), String(process.pid), { flag: "wx" });
+      const deadline = Date.now() + 15000;
+      while (!existsSync(join(root, "finish"))) {
+        // The test owner outlives the deliberately killed writer. Its own
+        // death must end this helper even if the barrier is never opened.
+        try { process.kill(${process.pid}, 0); } catch { process.exit(4); }
+        if (Date.now() >= deadline) process.exit(5);
+        await Bun.sleep(10);
+      }
+      process.exit(0);
+    }
+    result = { data: [], nextCursor: null };
+  } else process.exit(6);
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+}
+`;
+  writeFileSync(join(root, "codex"), script, { flag: "wx", mode: 0o700 });
+  return new Bun.CryptoHasher("sha256").update(script).digest("hex");
+}
+
+function inspectWriter(root: string, mode: string, request: unknown) {
+  return Effect.scoped(
+    Effect.gen(function* () {
+      const folder = join(root, "codex-switch");
+      const executable = join(root, "codex");
+      const opened = yield* Effect.result(switchStore(folder, installation));
+      if (opened._tag === "Failure") return { outcome: "unavailable" };
+      const writer = residentSwitch(opened.success);
+      const scope = yield* Effect.scope;
+      writer.control.attach((activity) => codexConnections(executable, scope, undefined, activity));
+      if (mode === "helper-hold") return yield* writer.handle(request);
+      const inspect = Effect.scoped(
+        Effect.flatMap(writer.control.current().openQueue, (queue) => queue.list("thread"))
+      );
+      if (mode === "helper-lock" || mode === "helper-executable") {
+        // Exercise the same, already-admitted provider before and after replacement.
+        yield* inspect;
+        const lock = mode === "helper-lock";
+        const file = lock ? join(folder, "helper.lock") : executable;
+        const contents = readFileSync(file, "utf8");
+        renameSync(file, file + ".old");
+        writeFileSync(file, lock ? contents : contents + "\n// changed executable\n", {
+          flag: "wx",
+          mode: lock ? 0o600 : 0o700,
+        });
+      }
+      const result = yield* Effect.result(inspect);
+      return { outcome: result._tag };
+    })
+  );
+}
+
 if (import.meta.main) {
   const [root, evidence, request] = process.argv.slice(2);
   if (!root || !evidence || !request) throw new Error("missing disposable writer input");
-  if (evidence === "open-scope" || evidence === "recover-scope") {
+  if (evidence.startsWith("helper-")) {
+    console.log(
+      JSON.stringify(await Effect.runPromise(inspectWriter(root, evidence, JSON.parse(request))))
+    );
+  } else if (evidence === "open-scope" || evidence === "recover-scope") {
     const result = await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {

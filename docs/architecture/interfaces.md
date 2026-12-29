@@ -764,17 +764,31 @@ Two labels describe a mailbox scan without exporting its positions or adding a s
 
 **Private Codex switch control.** For a pre-enrolled disposable installation, `codexSwitch: true` in `config.json` enables the resident writer’s [switch control](delivery.md#holding-one-codex-home). Omit the key for ordinary operation. Invalid configuration, an unusable control or omission after enrollment disables native dispatch and leaves manual reads available. It adds no MCP, TCP or paired scan endpoint.
 
-The writer uses `codex-switch/` under the Bus directory, owned by the writer with mode 0700. Seed a private immutable `enrollment.json` with `version` equal to 1, local `installation` and a nonempty `homes` array. Each row gives a unique `instanceId`, canonical absolute `home`, initial `oldGenerationId` and an array of unique `aliases`. Instance names and aliases follow the CIM selector rules above. Include the writer's existing home exactly once. Neither a sibling row nor an alias grants a new delivery route. Keep the enrollment, first-use marker and exclusive journal together across restarts.
+The writer uses `codex-switch/` under the Bus directory, owned by the writer with mode 0700. Seed a private immutable `enrollment.json` with `version` equal to 1, local `installation` and a nonempty `homes` array. Each row gives a unique `instanceId`, canonical absolute `home`, initial `oldGenerationId` and an array of unique `aliases`. Instance names and aliases follow the CIM selector rules above. Include the writer's existing home exactly once. Neither a sibling row nor an alias grants a new delivery route. Keep the enrollment, first-use marker, writer-created `helper.lock` and exclusive journal together across restarts. A disposable installation using a verified direct executable override can pin its absolute-path executable with a top-level `helperSha256` in the enrollment (64 lowercase hexadecimal digits). Verify its descriptor lifetime independently before enrollment. An explicit mismatch refuses launch. An unpinned override provides no witness for an interrupted helper.
 
 Send one `POST /switch` with `Content-Type: application/json` to `control.sock` in that directory. The absolute socket path fits in 103 bytes. The body limit is 4096 bytes. Every command names `instanceId`, `oldGenerationId` and `attemptId`. Generations, attempts and receipts match `^[a-z0-9][a-z0-9_-]{0,63}$`. Use a new opaque generation even when keeping the same login.
 
 | `action` | Additional fields | Result |
 | --- | --- | --- |
-| `hold` | None | Saves the attempt. Repeat the same request to finish a drain. Only `held` returns an actionable Bus receipt. |
+| `hold` | Optional `settlement` on an existing unresolved attempt | Saves the attempt. Repeat the same request to finish a drain. Only `held` returns an actionable Bus receipt. |
 | `status` | None | Observes the original attempt without advancing it. A historical `released` result includes its `replacementGenerationId`. |
 | `release` | `receipt`, `replacementGenerationId` | Compares independent evidence against the held attempt. A match records `released` and installs a fresh gate. |
 
 The reply names the canonical instance, original generation, attempt and `phase`. Neither `draining` nor `unknown` authorizes progress. Retain the same key after any inconclusive result. Malformed commands get a client error. The socket and evidence files use mode 0600. Files must have one link. The enrollment limit is 8192 bytes. The final verification limit is 1 MiB.
+
+An eligible `unknown` response includes `caseId` and `cohortId` together. They identify the unresolved revision and its group of native scopes. To settle it, only `hold` accepts a nested `settlement` object containing those two fields and a fresh CIM `challenge`. Each is 64 lowercase hexadecimal digits. Use the canonical instance for the guard even when a Bus request used an alias. Status never issues a challenge or launches a reader.
+
+The writer connects to the independent CIM supervisor’s `retirement.sock` in that directory (0600, absolute path up to 103 bytes). Each step sends one UTF-8 JSON object ending in LF, at most 8192 bytes including LF. Allow 15 seconds for the exchange on a single connection. Reject duplicate fields and pipelined frames. Every step carries `caseId` and `cohortId`.
+
+| Sender | Field | Value | Other fields |
+| --- | --- | --- | --- |
+| Bus | `action` | `begin` | `version` equal to 1, `installation`, canonical `home`, `instanceId`, `oldGenerationId`, `attemptId`, `challenge` |
+| CIM | `phase` | `guarded` | None |
+| Bus | `action` | `ready` | None. Any list helper has exited. |
+| CIM | `phase` | `commit` | None. CIM has consumed permission and keeps launches closed. |
+| Bus | `action` | `done` | None. Sent after durable settlement. |
+
+The challenge is single-use. CIM keeps the hold across transport or caller loss. Check the original Bus status after an interrupted exchange. Only the writer’s durable receipt establishes settlement.
 
 Both `hold` and `status` return the complete `pending` array with a `held` receipt. Each entry contains `threadId`, `clientUserMessageId`, `queueId` and `input`. This includes accepted items that disappeared before completion could be established. The array stays fixed across restart and contains at most 256 rows. The writer checks that compact JSON for the full proof with maximum-length terminal IDs fits before issuing the receipt. Never exchange on a partial response.
 

@@ -166,6 +166,12 @@ export interface HomeAdmission {
 }
 
 export interface CodexConnections {
+  /** One read-only helper under the exclusive lifetime descriptor. */
+  readonly recoverQueue?: (
+    threadId: string,
+    fd: number,
+    current: () => boolean
+  ) => Effect.Effect<readonly Queued[], CodexError>;
   readonly enrolled?: boolean;
   /** Absent for an unavailable home or a stand-in without a lifecycle. */
   readonly admission?: HomeAdmission;
@@ -174,7 +180,14 @@ export interface CodexConnections {
 }
 
 /** Synchronous with the native boundary. The writer retains the original generation through cleanup. */
+export type NativeHazard = "remove" | "resume" | "unsupported" | "conflict";
+
 export interface HomeActivity {
+  readonly shared?: () => number;
+  readonly verifyHelper?: (codex: string | undefined) => boolean;
+  readonly beginCompare?: () => void;
+  readonly endCompare?: () => void;
+  readonly hazard?: (kind: NativeHazard) => void;
   readonly current: () => boolean;
   readonly enter: () => boolean;
   readonly leave: (unanswered: {
@@ -223,6 +236,23 @@ export interface RexObserver {
   readonly observe: (endpoint: RexEndpoint, session: string) => Effect.Effect<string | undefined>;
 }
 
+export interface RetirementRequest {
+  readonly installation: string;
+  readonly home: string;
+  readonly instanceId: string;
+  readonly oldGenerationId: string;
+  readonly attemptId: string;
+  readonly caseId: string;
+  readonly cohortId: string;
+  readonly challenge: string;
+}
+
+export interface RetirementGuard {
+  readonly authorize: Effect.Effect<void, CodexError>;
+  readonly current: () => boolean;
+  readonly done: Effect.Effect<void>;
+}
+
 /** Local enrollment is separate from the caller's request. Writes are synchronous with dispatch. */
 export interface SwitchStore {
   readonly installation: string;
@@ -231,7 +261,13 @@ export interface SwitchStore {
   readonly current: (home: string) => boolean;
   readonly verified: (instance: string, generation: string) => unknown;
   readonly read: () => readonly { key: string; value: string }[];
-  readonly commit: (key: string, value: string) => void;
+  readonly commit: (changes: ReadonlyMap<string, string>, current?: () => boolean) => void;
+  readonly shared: () => number;
+  readonly exclusive: Effect.Effect<number, CodexError, Scope.Scope>;
+  readonly verifyHelper: (codex: string | undefined) => boolean;
+  readonly retirement: (
+    request: RetirementRequest
+  ) => Effect.Effect<RetirementGuard, CodexError, Scope.Scope>;
 }
 
 export interface HomeControl {

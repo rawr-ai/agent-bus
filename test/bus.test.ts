@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "bun:test";
 import {
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -45,11 +47,13 @@ import {
   type HomeActivity,
   type Queue,
   type Queued,
+  type SwitchStore,
 } from "../resources/native/contract.ts";
 import { makeAdmission, releaseHome } from "../resources/native/providers/codex/admission.ts";
 import {
   appServerQueue,
   daemonBorrower,
+  recoverQueue,
   startDaemon,
 } from "../resources/native/providers/codex/connections.ts";
 import { MAX_PAGES } from "../resources/native/providers/codex/limits.ts";
@@ -75,6 +79,7 @@ import {
   restoreMarks,
   deliverOnce as sweepHomes,
 } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
+import { residentSwitch } from "../services/bus/src/service/modules/wake/model/policy/switch.ts";
 import {
   runtimeOf,
   sessionFor,
@@ -3166,6 +3171,8 @@ const fakeCodex = (
     | "stubborn"
     | "missing-home"
     | "receipt-ok"
+    | "receipt-lost"
+    | "receipt-conflict"
     | "receipt-foreign"
     | "receipt-changed"
     | "receipt-edited"
@@ -3208,6 +3215,14 @@ for await (const line of console) {
   }
   else if (mode.startsWith("receipt-") && message.method === "thread/queue/add") {
     const item = { id: "q1", clientUserMessageId: message.params.clientUserMessageId, input: message.params.input };
+    if (mode === "receipt-lost" || mode === "receipt-conflict") {
+      await Bun.write(${JSON.stringify(join(dir, "posted"))}, JSON.stringify(item));
+      if (mode === "receipt-conflict") {
+        const input = [{ type: "text", text: "different input", text_elements: [] }];
+        reply(message.id, { result: { queuedSubmission: { ...item, input } } });
+      }
+      continue;
+    }
     if (mode === "receipt-foreign") item.clientUserMessageId = "owner-input";
     if (mode === "receipt-changed") item.input[0].text = "different input";
     if (mode === "receipt-corrected") reply(message.id, { result: {} });
@@ -4392,6 +4407,125 @@ ${script}
       });
     return { executable, marker, answer, gate, listen, queue, borrower };
   };
+
+  test.each(["lost", "conflict", "overlap"] as const)(
+    "a matched listener permits settlement only for a silent add with no outstanding comparison (%s)",
+    async (mode) => {
+      const codex = fakeCodex(mode === "conflict" ? "receipt-conflict" : "receipt-lost");
+      const journal = new Map<string, string>();
+      const installation = "fixture";
+      const key = { instanceId: "example", oldGenerationId: "g1" };
+      const store: SwitchStore = {
+        installation,
+        defaultHome: home,
+        enrollment: { version: 1, installation, homes: [{ ...key, home, aliases: [] }] },
+        current: () => true,
+        verified: () => undefined,
+        read: () => Array.from(journal, ([key, value]) => ({ key, value })),
+        commit: (changes, current) => {
+          if (current && !current()) throw new Error("lost witness");
+          for (const [key, value] of changes) journal.set(key, value);
+        },
+        // The retirement witness and lifetime descriptors are synthetic here.
+        shared: () => openSync("/dev/null", "r"),
+        verifyHelper: () => true,
+        exclusive: Effect.acquireRelease(
+          Effect.sync(() => openSync("/dev/null", "r")),
+          (fd) => Effect.sync(() => closeSync(fd))
+        ),
+        retirement: () =>
+          Effect.succeed({ current: () => true, authorize: Effect.void, done: Effect.void }),
+      };
+      const { control } = residentSwitch(store);
+      const checks: boolean[] = [];
+      control.attach((activity) => {
+        const gate = makeAdmission({
+          ...activity,
+          beginCompare: () => {
+            activity.beginCompare?.();
+            // A second comparison begins before this one exits and never reports an exit.
+            if (mode === "overlap") activity.beginCompare?.();
+          },
+        });
+        const { answer, marker, listen, queue } = comparison(gate);
+        answer(empty);
+        listen((method) => {
+          if (method !== "server/diagnostics") return ok(method);
+          checks.push(existsSync(marker));
+          return diagnostics;
+        });
+        return {
+          admission: gate.admission,
+          openQueue: queue(codex.bin),
+          daemon: { borrow: () => notStarted },
+        };
+      });
+      const text = "one nudge";
+      const result = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const queue = yield* control.current().openQueue;
+            return yield* Effect.result(
+              queue.add(thread, text, undefined, undefined, ["a".repeat(64)])
+            );
+          })
+        )
+      );
+      expect(checks).toEqual([false, true]);
+      expect(result._tag).toBe("Failure");
+      const adds = () => codex.requests().filter((r) => r.method === "thread/queue/add");
+      expect(adds()).toHaveLength(1);
+      const clientUserMessageId = adds()[0]?.params?.clientUserMessageId;
+      expect(clientUserMessageId).toBeString();
+      // Even the conflicting reply leaves the original exact row available for lookup.
+      expect(await Bun.file(join(dirname(codex.bin), "posted")).json()).toEqual({
+        id: "q1",
+        clientUserMessageId,
+        input: [{ type: "text", text, text_elements: [] }],
+      });
+      const restarted = residentSwitch(store);
+      const lookups: string[] = [];
+      restarted.control.attach((activity) => ({
+        admission: makeAdmission(activity).admission,
+        openQueue: notStarted,
+        daemon: { borrow: () => notStarted },
+        recoverQueue: (threadId, fd, current) => {
+          lookups.push(threadId);
+          return recoverQueue(codex.bin, home, threadId, fd, current);
+        },
+      }));
+      const hold = { ...key, action: "hold", attemptId: "attempt" };
+      const first = await Effect.runPromise(restarted.handle(hold));
+      const unknown = { phase: "unknown", inventory: { unknownAdds: 1 }, unanswered: { adds: 1 } };
+      expect(first).toMatchObject(unknown);
+      expect(lookups).toEqual([]);
+      const settlement = {
+        caseId: "caseId" in first ? first.caseId : "c".repeat(64),
+        cohortId: "cohortId" in first ? first.cohortId : "d".repeat(64),
+        challenge: "e".repeat(64),
+      };
+      const decision = await Effect.runPromise(restarted.handle({ ...hold, settlement }));
+      expect(adds()).toHaveLength(1);
+      const lists = codex.requests().filter((r) => r.method === "thread/queue/list");
+      if (mode === "lost") {
+        expect(lookups).toEqual([thread]);
+        expect(lists.map((r) => r.params?.threadId)).toEqual([thread]);
+        const input = new Bun.CryptoHasher("sha256").update(text).digest("hex");
+        expect(decision).toMatchObject({
+          phase: "held",
+          inventory: { acceptedPending: 1, unknownAdds: 0 },
+          pending: [{ threadId: thread, clientUserMessageId, queueId: "q1", input }],
+        });
+      } else {
+        expect(first).not.toHaveProperty("caseId");
+        expect(decision).toMatchObject(unknown);
+        expect(decision).not.toHaveProperty("receipt");
+        expect(lookups).toEqual([]);
+        expect(lists).toEqual([]);
+      }
+    },
+    8_000
+  );
 
   test.each(["corrected", "read"] as const)(
     "owner check defers a contradictory resume without losing the queued item (%s)",
