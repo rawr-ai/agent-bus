@@ -28,7 +28,7 @@ What each machine needs:
 | --- | --- | --- |
 | macOS and `bun`, at the version pinned in `package.json` | Every machine | The installer writes LaunchAgents and runs `serve` with Bun. It selects `bun` on `PATH`, or an absolute executable supplied with `--bun` |
 | GitHub CLI (`gh`) signed in with read access to `rawr-ai/mcp-openapi`, or the approved archive | Every source install | See the [private archive procedure](qualify-private-peer.md#before-you-start). |
-| The `fluree` CLI on `PATH` | The bus host only | The installer runs the Fluree server from it. Other machines run none ([topology](../architecture/topology.md#two-machine-roles)) |
+| The `fluree` CLI on `PATH` | The bus host and any machine running database-backed checks | Only the [bus host](../architecture/topology.md#two-machine-roles) runs the shared server. Tests start disposable servers locally. |
 | `~/.local/bin` on your shell's `PATH` | Every machine | `agent-bus` is the managed launcher there |
 | The Claude Code CLI, `claude` | Machines with Claude sessions | Registers the MCP server and installs the plugin |
 | The Codex CLI, `codex`. The ChatGPT desktop app for desktop threads | Machines with Codex threads | `codex` registers the MCP server. `serve` posts nudges through the pinned Codex CLI distributed with the Bus |
@@ -46,12 +46,20 @@ Run on the machine you are installing:
 
 ```sh
 bun --version
-fluree --version
 command -v claude codex
 echo "$PATH" | tr ':' '\n' | grep -x "$HOME/.local/bin"
 ```
 
-Expected: the Bun version pinned in both `engines.bun` and `packageManager` in `package.json`, the [reviewed Fluree version](../platforms/fluree.md#the-transaction-server) (bus host only), a path for each CLI you will use, and `~/.local/bin` echoed back. Fix anything missing first. With no `fluree`, the installer prints `fluree is not on PATH; install the Fluree CLI (docs/runbooks/install.md), then rerun` and exits with status 1 ([If it fails](#if-it-fails)). *Checked read-only 2026-10-28* for the prerequisite commands. The two-pin requirement is read in the current installer. The installer's message was *Rehearsed 2026-10-28*.
+Expected: the Bun version pinned in both `engines.bun` and `packageManager` in `package.json`, a path for each CLI you will use, and `~/.local/bin` echoed back. Fix anything missing first. *Checked read-only 2026-10-28* for the prerequisite commands. The two-pin requirement is read in the current installer.
+
+On the bus host, and in any shell that will run the full `bun test` suite, `bun run check`, `bun run ci` or `bun run qualify:fluree`, also run:
+
+```sh
+command -v fluree
+fluree --version
+```
+
+Expect the local CLI path and the [reviewed Fluree version](../platforms/fluree.md#the-transaction-server). These commands check the CLI, not the running service. *Checked read-only 2026-10-28* for the version and *2026-12-29* for both commands. Without `fluree` on `PATH`, the bus host installer [exits with status 1](#if-it-fails). *Rehearsed 2026-10-28*.
 
 For Antigravity, also confirm that `command -v agy` returns the client path. If you obtain the archive through GitHub, confirm that `gh` is available and has repository read access. See the [archive procedure](qualify-private-peer.md#before-you-start) for the approved archive alternative. These extra prerequisite checks are *Unverified* here as part of a full install sequence.
 
@@ -426,7 +434,7 @@ Expected: `agent-bus` listed as installed and enabled, with root `plugin.json`, 
 
 ## Add another machine
 
-Another machine runs its own `serve` and an SSH tunnel to the bus host's Fluree server, on the same local port. It runs no Fluree. Every step here runs on that machine, which this page has not been run on.
+Another machine runs its own `serve` and an SSH tunnel to the bus host's Fluree server, on the same local port. Attachment alone needs no local Fluree CLI. Every step here runs on that machine, which this page has not been run on.
 
 The operator explicitly authorizes the new installation against an independently
 observed existing-ledger pin. A prepared identity or working SSH tunnel is not
@@ -434,7 +442,7 @@ an existing-store authorization. This path does not create a remote ledger or
 grant rights over another installation's imported holdings. Never copy a
 binding or regenerate the identity of an established installation.
 
-1. **Prepare the approved canonical checkout, check [the prerequisites](#before-you-start)** (it needs no `fluree`), **and install the dependencies.** See the [private archive procedure](qualify-private-peer.md#before-you-start).
+1. **Prepare the approved canonical checkout, check [the prerequisites](#check-the-prerequisites) and install the dependencies.** See the [private archive procedure](qualify-private-peer.md#before-you-start).
 
    ```sh
    bun --no-env-file run bootstrap:private-artifact
