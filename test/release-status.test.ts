@@ -156,6 +156,7 @@ test("every surface exactly on the launcher's release agrees", () => {
       enabled: true,
     },
     codexPlugin: { state: "installed", marketplaces: ["agent-bus"], versions: [ID], enabled: true },
+    codexRemoteCatalogue: "not-checked",
     agree: true,
   });
 });
@@ -456,22 +457,66 @@ test("Codex counts output across discovery and listing even when both fit indivi
   });
 });
 
-const partialListing =
+const remoteWarning =
   'writeSync(2, "Warning: failed to list remote marketplace plugins: private-detail\\n");';
 
-test("native status rejects partial Codex listings even with valid local results", () => {
+test("a remote warning neither invalidates nor establishes local Codex coverage", () => {
   const claude = pluginClient("claude", claudeList(ID).stdout);
-  for (const listing of [nativeRows(), nativeListing()]) {
-    const codex = pluginClient("codex", listing, `writeSync(2, "note\\n"); ${partialListing}`);
+  const codex = pluginClient("codex", nativeListing(), remoteWarning, {
+    afterDiscovery: remoteWarning,
+  });
+  const inspect = inspectClients(claude, codex);
+  const result = report(inspect);
+  expect(result).toMatchObject({
+    codexPlugin: { state: "installed", versions: [ID] },
+    codexRemoteCatalogue: "not-checked",
+    agree: true,
+  });
+  expect(JSON.stringify(result)).not.toContain("private-detail");
+  pluginClient("codex", nativeRows(), remoteWarning, { config: "" });
+  expect(report(inspect).codexPlugin).toEqual({ state: "absent" });
+  pluginClient("codex", nativeRows(), remoteWarning);
+  expect(report(inspect)).toMatchObject({
+    codexPlugin: { state: "unknown", reason: "incomplete" },
+    codexRemoteCatalogue: "not-checked",
+    agree: false,
+  });
+});
+
+test("local Codex load errors still block agreement on exit zero", () => {
+  const claude = pluginClient("claude", claudeList(ID).stdout);
+  for (const [afterDiscovery, afterListing] of [
+    ['writeSync(2, "Error: failed to load marketplace(s): private-detail\\n");', ""],
+    [
+      "",
+      `${remoteWarning} writeSync(2, "Warning: failed to load configured marketplace snapshot(s): private-detail\\n");`,
+    ],
+  ] as const) {
+    const codex = pluginClient("codex", nativeListing(), afterListing, { afterDiscovery });
     const result = report(inspectClients(claude, codex));
     expect(result).toMatchObject({
-      launcherRelease: ID,
       claudePlugin: { state: "installed", versions: [ID] },
       codexPlugin: { state: "unknown", reason: "incomplete" },
+      codexRemoteCatalogue: "not-checked",
       agree: false,
     });
     expect(JSON.stringify(result)).not.toContain("private-detail");
   }
+});
+
+test("a local market using Codex's remote filter name cannot trigger a remote query", () => {
+  const claude = pluginClient("claude", claudeList(ID).stdout);
+  const codex = pluginClient("codex", nativeListing(), "", {
+    discovery: JSON.stringify({
+      marketplaces: [market("agent-bus"), market("openai-curated-remote")],
+    }),
+  });
+  // The fixture exits nonzero for any remote invocation, which would give "failed".
+  expect(report(inspectClients(claude, codex))).toMatchObject({
+    codexPlugin: { state: "unknown", reason: "incomplete" },
+    codexRemoteCatalogue: "not-checked",
+    agree: false,
+  });
 });
 
 test("native status needs successful exits from both clients even with matching output", () => {
@@ -479,7 +524,7 @@ test("native status needs successful exits from both clients even with matching 
   const codex = pluginClient("codex", nativeListing(), 'writeSync(2, "Warning: unrelated\\n");');
   const inspect = inspectClients(claude, codex);
   expect(report(inspect).agree).toBe(true);
-  pluginClient("codex", nativeListing(), `${partialListing} process.exit(7);`);
+  pluginClient("codex", nativeListing(), `${remoteWarning} process.exit(7);`);
   expect(report(inspect)).toMatchObject({
     codexPlugin: { state: "unknown", reason: "failed" },
     agree: false,
@@ -527,6 +572,7 @@ test("a client excluded on purpose is reported and does not block agreement", ()
   world.codex = null;
   const result = report();
   expect(result.codexPlugin).toEqual({ state: "excluded" });
+  expect(result.codexRemoteCatalogue).toBe("not-checked");
   expect(result.agree).toBe(true);
 });
 

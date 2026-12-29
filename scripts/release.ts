@@ -1369,6 +1369,8 @@ function localCodexList(
         typeof name !== "string" ||
         !name ||
         name.trim() !== name ||
+        // Codex reserves this filter for the remote catalogue, even on a local name collision.
+        name === "openai-curated-remote" ||
         names.has(name) ||
         !localDirectory(root)
       )
@@ -1432,6 +1434,11 @@ function localCodexList(
   }
 }
 
+// Native local load errors normally exit nonzero. Refuse the same evidence from
+// a wrapper that exits zero. A remote-only warning says nothing about local rows.
+const localListingFailure =
+  /^(?:(?:Error|Warning): )?failed to (?:load (?:configured marketplace snapshot|marketplace)\(s\)|list (?:plugin marketplaces|marketplace plugins))(?::|$)/m;
+
 /** Each client has one deadline and one byte allowance per stream across all calls. */
 export const nativeClientList =
   (
@@ -1475,8 +1482,7 @@ export const nativeClientList =
         if (!result.success) return { failure: "failed" };
         if (
           client === "codex" &&
-          (!result.stderr ||
-            /^Warning: failed to list remote marketplace plugins:/m.test(result.stderr.toString()))
+          (!result.stderr || localListingFailure.test(result.stderr.toString()))
         )
           return incomplete;
         return { status: 0, stdout: result.stdout.toString() };
@@ -1603,6 +1609,7 @@ export function status(options: {
     viewerStartPending,
     claudePlugin: claude,
     codexPlugin: codex,
+    codexRemoteCatalogue: "not-checked" as const,
     agree:
       release !== null &&
       expected !== null &&
