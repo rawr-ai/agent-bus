@@ -19,7 +19,8 @@ The 2026-10-27 baseline was read on both machines with read-only commands. Rows 
 | macOS | 27.0.1 | 27.0 | `sw_vers` |
 | Bun bound by the launcher and running `serve` before the upgrade, checked 2026-12-26 | 1.4.4+38afee6c8 | 1.4.4+38afee6c8 | Compare the host executable in the launcher with the running process and check `--revision`. A waiting hook may retain its previous binding. |
 | Host Bun available for the next release, checked 2026-12-26 | 1.5.0+9749a871a | 1.5.0+9749a871a | Check the resolved executable, signature, revision and digest on both hosts. A shell version alone cannot establish activation. |
-| Fluree transaction server | 4.2.9, running service checked read-only 2026-12-10 UTC | Reaches the bus host's server through the tunnel | Check the running job's PID and program with `launchctl print gui/$(id -u)/ai.rawr.agent-bus.fluree`, then check that program with `--version`. Plain `fluree --version` checks only the CLI on `PATH` |
+| Fluree transaction server | 4.2.9, running service checked read-only 2026-12-10 UTC | Reaches the bus host's server through the tunnel | [Identify the Fluree operator](../runbooks/operate.md#identify-the-fluree-operator), then verify the running service's version with that operator. The CLI on `PATH` does not establish the server version. |
+| Fluree CLI on `PATH`, checked 2026-12-29 UTC | 4.2.9 | 4.2.9 | Run `command -v fluree` and `fluree --version`. Executable hashes matched across both machines in normal, login and interactive shells. |
 | Codex CLI on `PATH`, checked 2026-12-28 | 0.177.1 | 0.177.1 | `codex --version` |
 | Codex CLI bundled in the desktop app, checked 2026-12-28 | 0.180.0-alpha.5.1 | 0.180.0-alpha.5.1 | `<bundled path> --version` ([Codex](codex.md#the-bundled-cli-and-private-app-servers)) |
 | Codex app-server daemon, checked 2026-12-28 | 0.177.1 | 0.177.1 | `codex app-server daemon version` and the listener process executable ([Codex](codex.md#the-daemon)) |

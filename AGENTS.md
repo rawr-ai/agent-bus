@@ -96,9 +96,7 @@ When a decision, constraint or trap changes, `update` its memory instead of addi
 
 Use the Node version in [`.node-version`](.node-version) and the Bun version in [`package.json`](package.json) on the worktree’s `PATH`. Check both with `bun run nx report` after installation. Habitat’s CLI runs under Bun, so its version banner can show Bun’s Node compatibility version. Nx uses the installed Node executable.
 
-Every machine running database-backed tests needs the reviewed `fluree` CLI on `PATH`. Both `bun run check` and `bun run ci` invoke `bun run check:bus`, which runs the full `bun test` suite. The tests start disposable local servers even on machines that reach the bus host's shared server through a tunnel.
-
-Before these checks or `bun run qualify:fluree`, run `command -v fluree` in the same shell and compare `fluree --version` with the [reviewed version](docs/platforms/fluree.md#the-transaction-server).
+Database-backed tests start disposable local servers, so every machine running them needs `fluree` on `PATH`, even if it reaches the shared server through a tunnel. Before `bun test`, `bun run check`, `bun run ci` or `bun run qualify:fluree`, run `command -v fluree` in the same shell and compare `fluree --version` with the [reviewed version](docs/platforms/fluree.md#the-transaction-server).
 
 For full contributor checks, stage the [pinned private archive](docs/runbooks/qualify-private-peer.md#before-you-start) in each new worktree, then run `bun --no-env-file install --frozen-lockfile` with the pinned Bun. The trusted `@getgrit/cli` postinstall supplies the executable for Habitat policy checks. The fixture and packaged runtime instructions use `--ignore-scripts` for their narrower tasks. A scripts-disabled install can pass `check:fast` and still fail the full check with `SetupFailed`.
 
