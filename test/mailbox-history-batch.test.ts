@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { Message, Presence } from "@agent-bus/protocol/messages";
 import {
-  type Entry,
   Ledger,
   type MailboxHistorySource,
   type Pin,
@@ -959,14 +958,22 @@ test("a long wake transfers only routing and keeps the caller's short-tail and s
   const sibling = mail(3950, uid(90), "other/sibling");
   const ambient = mail(20, uid(2), "#build");
   const self = mail(21, uid(3), "*");
+  const mixed = mail(4004, uid(100));
   const f = fixture({
     cutAt: 4006,
     entries: [
       mail(8, uid(1), address, "fixture private body"),
-      { ...ambient, message: new Message({ ...ambient.message, pierce: [address] }) },
+      { ...ambient, message: new Message({ ...ambient.message, pierce: ["other/peer", address] }) },
       { ...self, message: new Message({ ...self.message, from: address }) },
       sibling,
-      mail(4004, uid(100), "*"),
+      {
+        ...mixed,
+        message: new Message({
+          ...mixed.message,
+          to: ["#ship", "other/peer", "*", "#ignored", address, "#build"],
+          pierce: ["other/peer"],
+        }),
+      },
       mail(4005, uid(95)),
     ],
     routeEdits: [route(sibling.message.id, "other/sibling", 4006, false)],
@@ -976,11 +983,13 @@ test("a long wake transfers only routing and keeps the caller's short-tail and s
       Effect.gen(function* () {
         const calls: Array<{ input: WakeScanInput; commit: string; basis: string }> = [];
         const callerReads: Array<number> = [];
-        const topics = ["#build"];
+        const topics = ["#build", "ship"];
         const audience = {
           ...subscriber,
           presence: new Presence({ ...subscriber.presence, topics }),
         };
+        const oracle = (head: number) =>
+          readMailboxSlice(service, from, { ...f.cut, head }, audience);
         const { check, control } = wake({
           ...service,
           mailboxEvidenceAt: (start, cut) => {
@@ -993,6 +1002,14 @@ test("a long wake transfers only routing and keeps the caller's short-tail and s
               const scanned = yield* scanWake(service, input);
               expect(scanned.upper).toBe(messageIri(sibling.message.id));
               expect(JSON.stringify(scanned)).not.toContain("fixture private body");
+              expect(scanned.routes).toEqual(
+                (yield* oracle(input.cut.head)).entries.map(
+                  ({ end, message: { id, ts, to, pierce } }) => ({
+                    end,
+                    message: { id, ts, to, ...(pierce === undefined ? {} : { pierce }) },
+                  })
+                )
+              );
               return scanned;
             }),
         });
@@ -1006,15 +1023,11 @@ test("a long wake transfers only routing and keeps the caller's short-tail and s
         callerReads.length = 0;
 
         const initial = yield* read(4004);
-        const oracle = (head: number) =>
-          readMailboxSlice(service, from, { ...f.cut, head }, audience);
-        const project = (entries: ReadonlyArray<Entry>) =>
-          entries.map(({ end, message: { id, ts, to, pierce } }) => ({
-            end,
-            message: { id, ts, to, ...(pierce === undefined ? {} : { pierce }) },
-          }));
-        expect(initial).toEqual(project((yield* oracle(4004)).entries));
-        expect(initial.map(({ end }) => end)).toEqual([8, 20, 4004]);
+        expect(initial).toEqual([
+          { end: 8, message: { id: uid(1), to: [address] } },
+          { end: 20, message: { id: uid(2), to: ["#build"], pierce: [address] } },
+          { end: 4004, message: { id: uid(100), to: ["#ship", "*", address, "#build"] } },
+        ]);
         expect(yield* read(4004)).toEqual(initial);
         expect(calls).toEqual([
           {
@@ -1024,7 +1037,10 @@ test("a long wake transfers only routing and keeps the caller's short-tail and s
           },
         ]);
         expect(callerReads).toEqual([]);
-        expect(yield* read(4005)).toEqual(project((yield* oracle(4005)).entries));
+        expect(yield* read(4005)).toEqual([
+          ...initial,
+          { end: 4005, message: { id: uid(95), to: [address] } },
+        ]);
         expect(f.ranges("advance")).toEqual([[4004, 4005]]);
         expect(callerReads).toEqual([]);
         expect(calls).toHaveLength(1);
@@ -1619,7 +1635,7 @@ test("a failed final confirmation cannot install progress and eviction is bounde
   await f.run(
     (service) =>
       Effect.gen(function* () {
-        const { check, control } = wake(service, 400);
+        const { check, control } = wake(service, 300);
         yield* check(504);
         yield* check(504);
         control.refuse = 505;
@@ -1655,14 +1671,15 @@ test("a failed final confirmation cannot install progress and eviction is bounde
   );
 });
 
-test("wide wake routes fit together losslessly but a single oversized proof stays cold", async () => {
+test("wide wake proofs drop unrelated recipients but oversized matching routes stay cold", async () => {
   const second = "claude/other";
   const wide = Array.from({ length: 60 }, (_, i) => `other/téam-member-${i}`);
+  const topics = (target: string) => wide.map((_, i) => `#${target}/téam-${i}`);
   const entries = [address, second].map((target, i) => ({
     t: 8,
     message: new Message({
       ...mail(8, uid(i + 1)).message,
-      to: [target, "#build", ...wide],
+      to: [target, "#build", ...wide, ...topics(target)],
       pierce: [target],
     }),
   }));
@@ -1681,22 +1698,28 @@ test("wide wake routes fit together losslessly but a single oversized proof stay
               : result;
           },
         };
+        // Before packing, each proof drops from about 3 KiB to 1.6 KiB when scoped to its inbox.
         const { check } = wake(withPeer, 2200);
         const spans: Tracer.NativeSpan[] = [];
         const observe = (read: ReturnType<typeof check>) =>
           read.pipe(Effect.withSpan("Bus.wakeEntries"), recordSpans(spans));
         for (let pass = 0; pass < 2; pass++) {
           for (const [i, target] of [address, second].entries()) {
-            const { id, ts, to } = entries[i]!.message;
-            expect(yield* observe(check(4004, target))).toEqual([
-              { end: 8, message: { id, ts, to, pierce: [target] } },
+            const matching = topics(target);
+            const message = { id: uid(i + 1), to: [target, ...matching], pierce: [target] };
+            expect(yield* observe(check(4004, target, "standing", matching))).toEqual([
+              { end: 8, message },
             ]);
           }
           expect(calls).toBe(2);
         }
         const small = wake(withPeer, 1024);
-        const cold = yield* observe(small.check(4004));
-        expect(yield* observe(small.check(4004))).toEqual(cold);
+        const read = () => observe(small.check(4004, address, "standing", topics(address)));
+        const cold = yield* read();
+        expect(cold).toEqual([
+          { end: 8, message: { id: uid(1), to: [address, ...topics(address)], pierce: [address] } },
+        ]);
+        expect(yield* read()).toEqual(cold);
         expect(calls).toBe(4);
 
         // Each empty proof fits on its own. At the same cut the second cannot evict the first.

@@ -25,14 +25,15 @@ const subscribes = (subscriber: Subscriber, recipient: string) =>
     (topic) => topic === recipient.slice(1) || topicName(topic) === recipient.slice(1)
   );
 
+/** A route that can reach this subscriber, independent of wake standing and mutes. */
+export const matchesRecipient = (subscriber: Subscriber, recipient: string): boolean =>
+  recipient === "*" || recipient === subscriber.address || subscribes(subscriber, recipient);
+
 /** Whether a message should be delivered to a subscriber. Senders never receive their own. */
 export const isFor = (message: Message, subscriber: Subscriber): boolean =>
   message.kind === "message" &&
   message.from !== subscriber.address &&
-  message.to.some(
-    (recipient) =>
-      recipient === "*" || recipient === subscriber.address || subscribes(subscriber, recipient)
-  );
+  message.to.some((recipient) => matchesRecipient(subscriber, recipient));
 
 /** The ambient routes by which a message reaches a subscriber: `*` and its matching #topics. */
 export const ambientRoutes = (

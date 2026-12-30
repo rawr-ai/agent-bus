@@ -11,7 +11,7 @@ import {
 } from "../../../../model/policy/mailbox-read.ts";
 import { NativePresenceRead } from "../../../../model/policy/native-activity.ts";
 import { latestPresences, runOf, type Subscriber } from "../../../../model/policy/subscriptions";
-import { advancingWakeReader, encodeProof } from "./proof";
+import { advancingWakeReader, encodeProof, type WakeRoute, wakeRoutes } from "./proof";
 
 /** Process-wide retained routing bytes and keys for native Codex wake. */
 const MAX_NATIVE_WAKE_PROOF_BYTES = 512 * 1024;
@@ -21,7 +21,7 @@ const MAX_NATIVE_WAKE_PROOF_BYTES = 512 * 1024;
  * what a wake needs to tell new mail from mail it already rang for: the ids of all the
  * subscriber's unread mail, held back or not, and its read position.
  */
-type WakeMessage = Pick<Message, "id" | "ts" | "to" | "pierce">;
+type WakeMessage = WakeRoute["message"];
 interface DeliveryEntry<M extends WakeMessage> {
   readonly end: number;
   readonly message: M;
@@ -56,9 +56,6 @@ export interface DeliveryOptions<E> {
     unchanged: () => boolean
   ) => Effect.Effect<void, E>;
 }
-
-const optional = <K extends string, V>(key: K, value: V | undefined) =>
-  value === undefined ? {} : { [key]: value };
 
 /** Each pass rechecks the local holder and its mailbox under the shared address permit.
  * Only a complete, eligible slice reaches the callback. Suppression never counts as idle. */
@@ -113,17 +110,9 @@ export function makeDelivery(
       const readKey = JSON.stringify([subscriber.address, hintBasis(basis), start]);
       const previous = wakeProofs.get(readKey);
       if (previous !== undefined) {
-        return JSON.parse(new TextDecoder().decode(previous)) as ReadonlyArray<
-          DeliveryEntry<WakeMessage>
-        >;
+        return JSON.parse(new TextDecoder().decode(previous)) as ReadonlyArray<WakeRoute>;
       }
-      const entries = yield* wholeRead(basis, start);
-      const routing: ReadonlyArray<DeliveryEntry<WakeMessage>> = entries.map(
-        ({ end, message: { id, ts, to, pierce } }) => ({
-          end,
-          message: { id, ts, to, ...optional("pierce", pierce) },
-        })
-      );
+      const routing = wakeRoutes(subscriber, yield* wholeRead(basis, start));
       if (native !== undefined && routing.length > 0 && proofBytes < MAX_NATIVE_WAKE_PROOF_BYTES) {
         const keyBytes = Buffer.byteLength(readKey, "utf8");
         const encoded = encodeProof(routing, MAX_NATIVE_WAKE_PROOF_BYTES - keyBytes - proofBytes);
