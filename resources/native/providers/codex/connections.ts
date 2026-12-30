@@ -11,6 +11,7 @@ import {
   type CodexTurn,
   type Daemon,
   type HomeActivity,
+  helperDeferred,
   NOT_LISTENING,
   notListening,
   type Queue,
@@ -23,6 +24,7 @@ import {
 } from "../../contract.ts";
 import { type Admission, makeAdmission } from "./admission.ts";
 import { defaultCodex } from "./helper.ts";
+import type { HelperGate } from "./helper-admission.ts";
 import {
   APP_SERVER_EXIT_GRACE,
   BORROW_TIMEOUT,
@@ -89,8 +91,11 @@ const whileAdmitted = <A>(
       if (!current() || gate.admission.isClosed()) throw gate.refused;
       return action();
     },
-    catch: (cause) =>
-      cause === gate.refused ? gate.refused : new CodexError({ method, message: String(cause) }),
+    catch: (cause) => {
+      if (cause === gate.refused) return gate.refused;
+      if (cause === helperDeferred) return helperDeferred;
+      return new CodexError({ method, message: String(cause) });
+    },
   });
 
 type Resolve = (reply?: {
@@ -304,18 +309,30 @@ const appServer = (
         // A recovery reader inherits the caller's exclusive open. Only the
         // normal launch owns a fresh shared open and can close its own copy.
         const shared = probe ? undefined : gate.shared?.();
+        let lifetime: number | undefined;
         try {
           const fd = probe?.fd ?? shared;
           if ((probe || gate.shared) && (fd === undefined || !Number.isSafeInteger(fd) || fd < 0))
             throw gate.refused;
+          if (gate.helper) {
+            lifetime = gate.helper();
+            if (lifetime === undefined) throw helperDeferred;
+          }
           if (!(probe ? probe.verify() : gate.verifyHelper(codex))) throw gate.refused;
           if (gate.admission.isClosed() || !current()) throw gate.refused;
           // The queue needs no plugins; a startup marketplace lookup can outlive this child.
           return Bun.spawn([executable, "app-server", "--disable", "plugins"], {
             env: { ...process.env, CODEX_HOME: home },
-            stdio: ["pipe", "pipe", "pipe", ...(fd === undefined ? [] : [fd])],
+            stdio: [
+              "pipe",
+              "pipe",
+              "pipe",
+              ...(fd === undefined ? [] : [fd]),
+              ...(lifetime === undefined ? [] : [lifetime]),
+            ],
           });
         } finally {
+          if (lifetime !== undefined) closeSync(lifetime);
           if (shared !== undefined) closeSync(shared);
         }
       }),
@@ -1189,7 +1206,13 @@ export const appServerQueue = (
 export const codexConnections = (
   codex: string | undefined,
   scope: Scope.Scope,
-  guard?: string | { readonly defaultHome: string; readonly status: StatusCheck | undefined },
+  guard?:
+    | string
+    | {
+        readonly defaultHome: string;
+        readonly status: StatusCheck | undefined;
+        readonly helper?: HelperGate | undefined;
+      },
   activity?: HomeActivity
 ): CodexConnections => {
   const home = canonicalHome(join(homedir(), ".codex"));
@@ -1208,7 +1231,7 @@ export const codexConnections = (
     return { openQueue: failure, daemon: { borrow: () => failure } };
   }
   const socket = join(home, "app-server-control", "app-server-control.sock");
-  const gate = makeAdmission(activity);
+  const gate = makeAdmission(activity, typeof guard === "object" ? guard.helper : undefined);
   const status = typeof guard === "object" ? guard.status : undefined;
   const owner =
     typeof guard !== "string"

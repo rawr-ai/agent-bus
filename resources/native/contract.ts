@@ -22,7 +22,15 @@ export interface Rollout {
 export class CodexError extends Schema.TaggedError<CodexError>()("CodexError", {
   method: Schema.String,
   message: Schema.String,
+  /** Only a refused admission before starting a direct helper. */
+  helperDeferred: Schema.optionalKey(Schema.Literal(true)),
 }) {}
+
+export const helperDeferred = new CodexError({
+  method: "helper-admission",
+  message: "Codex helper admission deferred",
+  helperDeferred: true,
+});
 
 export const NOT_LISTENING = "no Codex daemon is listening on its control socket";
 export const notListening = (error: CodexError) =>

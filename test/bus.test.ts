@@ -46,6 +46,7 @@ import {
   CodexRouteCurrent,
   type Daemon,
   type HomeActivity,
+  helperDeferred,
   type Queue,
   type Queued,
   type SwitchStore,
@@ -86,6 +87,7 @@ import {
   sessionFor,
 } from "../services/participant/src/service/modules/commands/model/policy/index.ts";
 import { BusFixture, type JoinInput, layerBus } from "./bus-fixture.ts";
+import { helperDescriptor } from "./codex-home-writer.ts";
 import { daemonFixture, deliverOnce } from "./delivery.ts";
 import { layerFluree } from "./fluree-fixture.ts";
 import { freshLedger } from "./fluree-server.ts";
@@ -1693,6 +1695,50 @@ describe("codex delivery", () => {
         ]);
       })
     ));
+
+  test.each(["unchanged", "owner edit", "replacement", "takeover"] as const)(
+    "pre-spawn deferral preserves exact cleanup until the next idle visit (%s)",
+    (change) =>
+      run(
+        Effect.gen(function* () {
+          const { bus, daemon, holds, queued, edit, replace, queueState, deliver } = yield* setup;
+          yield* deliver;
+          const posted = holds.get("codex/a")?.posted;
+          const [item] = queued("t-1");
+          if (!item || !posted) throw new Error("Expected an acknowledged post");
+          yield* takeMail(bus, "codex/a", "t-1");
+          let attempts = 0;
+          yield* deliverOnce(
+            Effect.suspend(() => {
+              attempts++;
+              return Effect.fail(helperDeferred);
+            }),
+            daemon,
+            holds
+          );
+          expect(attempts).toBe(1);
+          expect(holds.get("codex/a")?.posted).toBe(posted);
+          expect(queueState.removed).toEqual([]);
+          if (change === "owner edit") edit("t-1", item.id, "mine");
+          if (change === "replacement") replace("t-1", item.id, { ...item, id: "other" });
+          if (change === "takeover") {
+            const holder = (yield* bus.peers).find((peer) => peer.address === "codex/a");
+            yield* bus.join({
+              address: "codex/a",
+              runtime: "codex",
+              session: "t-2",
+              cwd: process.cwd(),
+              codexThreadId: "t-2",
+              takeover: holder?.joinId,
+            });
+          }
+          yield* deliver;
+          expect(queueState.removed).toEqual(change === "unchanged" ? [posted.id] : []);
+          expect(holds.get("codex/a")?.posted).toBeUndefined();
+          expect(queued("t-1")).toHaveLength(change === "unchanged" ? 0 : 1);
+        })
+      )
+  );
 
   test("a removal that fails, or finds the item taken, clears the record without back-off", () =>
     run(
@@ -4782,6 +4828,13 @@ console.log(JSON.stringify(posted && existsSync(posted) ? ${JSON.stringify(pause
     expect(await probe(captured, "ordinary-with-status")).toEqual(["connect", "connect"]);
     expect(existsSync(join(root, "pid"))).toBe(false);
     expect(server.requests).toEqual([]);
+    // A sibling-only enrollment leaves the unclaimed ordinary target usable.
+    const state = join(root, "Library/Application Support/CodexInstanceManager");
+    mkdirSync(state, { recursive: true, mode: 0o700 });
+    const sibling = helperDescriptor(realpathSync.native(state), "studio", captured);
+    writeFileSync(join(root, "selection"), JSON.stringify({ helperAdmission: [sibling] }));
+    expect(await probe(home, "ordinary-sibling")).toEqual(["open", "loaded"]);
+    expect(existsSync(join(root, "pid"))).toBe(true);
     // A fresh selection of the actual target reaches these same two peers.
     expect(await probe(home)).toEqual(["open", "loaded"]);
   });

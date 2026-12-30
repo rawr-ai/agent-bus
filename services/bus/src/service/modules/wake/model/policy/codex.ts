@@ -621,9 +621,19 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           const threadId = subscriber.presence.codexThreadId;
           if (posted === undefined || threadId === undefined) return;
           update({ posted: undefined });
+          const cleared = current();
           const outcome = yield* Effect.scoped(
             Effect.gen(function* () {
-              const queue = yield* openQueue;
+              // Only admission can prove no helper ran. Once opened, even an
+              // uncertain list or delete consumes this evidence permanently.
+              const queue = yield* openQueue.pipe(
+                Effect.tapError((error) =>
+                  Effect.sync(() => {
+                    if (error.helperDeferred && cleared && current() === cleared && authorized())
+                      update({ posted });
+                  })
+                )
+              );
               const item = (yield* queue.list(threadId)).find(({ id }) => id === posted.id);
               if (item === undefined) return "recorded nudge not listed";
               if (!matchesPost(item, posted)) {
@@ -768,7 +778,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       }
       // A failed manager check is local to this peer. Try again after one poll,
       // then back off repeated failures without losing cleanup or reminder state.
-      const deferred = managerDeferred(error);
+      const deferred = error.helperDeferred || managerDeferred(error);
       const previous = missingListener ? joined()?.listener?.failures : joined()?.failures;
       const failures = (previous ?? 0) + 1;
       const first = deferred ? POLL_INTERVAL : FIRST_RETRY;

@@ -1,6 +1,14 @@
 /** Disposable owner. The parent supplies enrollment separately from the command. */
 
-import { closeSync, constants, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  lstatSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { BunFileSystem } from "@effect/platform-bun";
 import { Effect, FileSystem } from "effect";
@@ -8,6 +16,7 @@ import { recordsAt } from "../resources/installation/providers/files/index.ts";
 import { CodexError } from "../resources/native/contract.ts";
 import { makeAdmission } from "../resources/native/providers/codex/admission.ts";
 import { codexConnections } from "../resources/native/providers/codex/connections.ts";
+import { helperAdmissions } from "../resources/native/providers/codex/helper-admission.ts";
 import { switchStore } from "../resources/native/providers/codex/switch-store.ts";
 import {
   type HomeObservation,
@@ -52,12 +61,33 @@ export const openWriter = (
     })
   );
 
+export function helperDescriptor(state: string, instance: string, home: string) {
+  const pin = (path: string) => {
+    const { dev, ino, birthtimeNs } = lstatSync(path, { bigint: true });
+    return { path, dev: String(dev), ino: String(ino), birthtimeNs: String(birthtimeNs) };
+  };
+  const lock = (name: string) => {
+    const path = join(state, name);
+    writeFileSync(path, "", { flag: "wx", mode: 0o600 });
+    return pin(path);
+  };
+  return {
+    protocol: 1,
+    instance,
+    home: pin(home),
+    state: pin(state),
+    gate: lock(instance + ".helpers.gate"),
+    lifetime: lock(instance + ".helpers.lock"),
+    intent: join(state, instance + ".switch.json"),
+  };
+}
+
 // Independent open descriptions, never a lock upgrade. Darwin sys/fcntl.h defines
 // O_SHLOCK and O_EXLOCK, which node:fs does not expose by name.
-export function availableLock(root: string, kind: "shared" | "exclusive") {
+export function availableLock(path: string, kind: "shared" | "exclusive") {
   const flags = constants.O_RDWR | constants.O_NONBLOCK | (kind === "shared" ? 0x10 : 0x20);
   try {
-    closeSync(openSync(join(root, "codex-switch", "helper.lock"), flags));
+    closeSync(openSync(path, flags));
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EAGAIN") return false;
@@ -75,7 +105,8 @@ const root = ${JSON.stringify(root)};
 const log = (event) => appendFileSync(join(root, "events"), event + "\\n");
 log("launch");
 const inherited = fstatSync(3, { bigint: true });
-const lock = statSync(join(root, "codex-switch", "helper.lock"), { bigint: true });
+const managed = join(root, "Library/Application Support/CodexInstanceManager", "desk.helpers.lock");
+const lock = statSync(existsSync(managed) ? managed : join(root, "codex-switch", "helper.lock"), { bigint: true });
 if (lock.dev !== inherited.dev || lock.ino !== inherited.ino || process.argv[2] !== "app-server") process.exit(2);
 for await (const line of console) {
   if (!line.trim()) continue;
@@ -111,6 +142,23 @@ function inspectWriter(root: string, mode: string, request: unknown) {
     Effect.gen(function* () {
       const folder = join(root, "codex-switch");
       const executable = join(root, "codex");
+      if (mode === "helper-managed") {
+        const select = helperAdmissions(JSON.parse(readFileSync(join(root, "selection"), "utf8")));
+        if (!select) throw new Error("Missing fixture admission");
+        const defaultHome = join(root, ".codex");
+        const native = codexConnections(executable, yield* Effect.scope, {
+          defaultHome,
+          status: undefined,
+          helper: select(defaultHome, "desk"),
+        });
+        const result = yield* Effect.result(
+          Effect.flatMap(native.openQueue, (queue) => queue.list("thread"))
+        );
+        return {
+          outcome: result._tag,
+          deferred: result._tag === "Failure" ? result.failure.helperDeferred : undefined,
+        };
+      }
       const opened = yield* Effect.result(switchStore(folder, installation));
       if (opened._tag === "Failure") return { outcome: "unavailable" };
       const writer = residentSwitch(opened.success);
@@ -141,7 +189,11 @@ function inspectWriter(root: string, mode: string, request: unknown) {
 if (import.meta.main) {
   const [root, evidence, request] = process.argv.slice(2);
   if (!root || !evidence || !request) throw new Error("missing disposable writer input");
-  if (evidence === "ordinary-home" || evidence === "ordinary-with-status") {
+  if (
+    evidence === "ordinary-home" ||
+    evidence === "ordinary-with-status" ||
+    evidence === "ordinary-sibling"
+  ) {
     const result = await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
@@ -149,7 +201,17 @@ if (import.meta.main) {
           const executable = join(root, "codex");
           const status =
             evidence === "ordinary-with-status" ? { instance: "desk", executable } : undefined;
-          const native = codexConnections(executable, scope, { defaultHome: request, status });
+          const selection =
+            evidence === "ordinary-sibling"
+              ? helperAdmissions(JSON.parse(readFileSync(join(root, "selection"), "utf8")))
+              : undefined;
+          if (evidence === "ordinary-sibling" && !selection)
+            throw new Error("Missing sibling selection");
+          const native = codexConnections(executable, scope, {
+            defaultHome: request,
+            status,
+            helper: selection?.(request, undefined),
+          });
           const queue = yield* Effect.result(native.openQueue);
           const daemon = yield* Effect.result(native.daemon.borrow("t-1"));
           return [

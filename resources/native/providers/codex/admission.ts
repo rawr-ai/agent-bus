@@ -1,8 +1,9 @@
 import { Effect, Exit, Latch, Scope } from "effect";
 import { CodexError, type HomeActivity, type HomeAdmission } from "../../contract.ts";
+import type { HelperGate } from "./helper-admission.ts";
 
 /** One lifetime per verified home. Only the owner can close it. Never reopen a retired provider. */
-export function makeAdmission(activity?: HomeActivity) {
+export function makeAdmission(activity?: HomeActivity, helper?: HelperGate) {
   // A restored fence must be closed before the first sweep. A fresh gate
   // cannot resolve a predecessor's outstanding journal marker.
   let closed = activity !== undefined && !activity.current();
@@ -62,6 +63,7 @@ export function makeAdmission(activity?: HomeActivity) {
     unanswered,
     enrolled: activity !== undefined,
     shared: activity?.shared,
+    helper,
     verifyHelper: (codex: string | undefined) =>
       record((a) => {
         if (a.verifyHelper && !a.verifyHelper(codex)) a.hazard?.("unsupported");
