@@ -1,6 +1,6 @@
 import type { LedgerError } from "@agent-bus/protocol/errors";
 import type { MailboxCandidate } from "@agent-bus/store/contract";
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 
 type IO<A> = Effect.Effect<A, LedgerError>;
 type TypeRow = readonly [subject: string, t: number, asserted: boolean];
@@ -18,6 +18,17 @@ type Candidate = {
   routing?: NonNullable<MailboxCandidate["routing"]>;
 };
 const SUBJECT_BATCH = 100;
+
+const typeElapsed = (elapsed: bigint) => {
+  if (elapsed < 250_000_000n) return "under_250ms";
+  if (elapsed < 500_000_000n) return "250ms_to_500ms";
+  if (elapsed < 1_000_000_000n) return "500ms_to_1s";
+  if (elapsed < 2_000_000_000n) return "1_to_2s";
+  if (elapsed < 4_000_000_000n) return "2_to_4s";
+  if (elapsed < 6_000_000_000n) return "4_to_6s";
+  if (elapsed < 8_000_000_000n) return "6_to_8s";
+  return "8s_or_more";
+};
 
 const routeOf = (end: number, rows: ReadonlyArray<RouteRow>) => {
   let id: string | undefined;
@@ -72,6 +83,8 @@ export const scanMailboxCandidates = (
     const windows = new Map<number, ReadonlyArray<TypeRow>>();
     let batches = 0;
     let first = head + 1;
+    // Only separate scans reach the longest mailbox.range bucket.
+    const started = head - from > 32_000 ? yield* Clock.monotonicTimeNanos : undefined;
     for (let start = from + 1; start <= head; start += windowSize) {
       const stop = Math.min(head, start + windowSize - 1);
       const typed = yield* types(start, stop);
@@ -80,6 +93,10 @@ export const scanMailboxCandidates = (
       first = Math.min(first, start);
       batches += Math.ceil(new Set(typed.map(([subject]) => subject)).size / SUBJECT_BATCH);
       windows.set(start, typed);
+    }
+    if (started !== undefined) {
+      const elapsed = (yield* Clock.monotonicTimeNanos) - started;
+      yield* Effect.annotateCurrentSpan("mailbox.type_elapsed", typeElapsed(elapsed));
     }
     const oneWindow = head - from <= windowSize;
     const sweep = !oneWindow && batches >= Math.ceil((head - first + 1) / windowSize);

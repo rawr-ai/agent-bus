@@ -135,6 +135,7 @@ export const advancingWakeReader = (
             message: "The native commit changed or could not be confirmed. Nothing was delivered.",
           });
         }
+        let retention = "too_large";
         // No yield between accounting and replacement, including concurrent inboxes.
         forget(address);
         if (raw !== undefined && raw.byteLength + overhead <= budget) {
@@ -148,11 +149,17 @@ export const advancingWakeReader = (
               forget(other);
               if (retained + bytes <= budget) break;
             }
-            if (retained + bytes > budget) return routing;
           }
-          proofs.set(address, { basis, head: cut.head, commit, upper, routes, packed, bytes });
-          retained += bytes;
+          if (retained + bytes <= budget) {
+            proofs.set(address, { basis, head: cut.head, commit, upper, routes, packed, bytes });
+            retained += bytes;
+            retention = upper === undefined ? "exact_cut" : "prefix";
+          } else {
+            retention = "capacity";
+          }
         }
+        if (remote !== undefined)
+          yield* Effect.annotateCurrentSpan("mailbox.peer_proof", retention);
       } else {
         forget(address);
       }

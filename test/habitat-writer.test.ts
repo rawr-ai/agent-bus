@@ -2204,7 +2204,9 @@ test("the optional writer socket agrees with a direct scan and a path conflict l
   const pin = await createFixtureLedger(config);
   const home = await mkdtemp("/tmp/bus-writer-");
   const owned = ownership();
+  let traces: ReturnType<typeof nativeCollector> | undefined;
   try {
+    traces = nativeCollector();
     const bus = join(home, "bus");
     const env = { HOME: home, PATH: "/usr/bin:/bin", AGENT_BUS_DIR: bus, AGENT_BUS_PORT: "0" };
     const run = (args: string[]) =>
@@ -2223,6 +2225,7 @@ test("the optional writer socket agrees with a direct scan and a path conflict l
         fluree: { url, ledger: name },
         batchUnfilteredMailboxHistory: true,
         wakeEvidence: { role: "serve", peer },
+        writerTracePort: traces.collector.port,
       })
     );
     await writeFile(join(bus, "fluree-token"), token, { mode: 0o600 });
@@ -2407,6 +2410,21 @@ test("the optional writer socket agrees with a direct scan and a path conflict l
     expect([0, 130]).toContain(await server.exited);
     expect(existsSync(socket)).toBe(false);
 
+    // Only authenticated, valid envelopes reach the paired service, including the damaged scan.
+    const spans = orderedSpans(traces.batches);
+    const scans = spans.filter(
+      (span) =>
+        span.name === "service.operation" &&
+        span.attributes.some((a) => a.key === "rpc.method" && a.value.stringValue === "wake.scan")
+    );
+    expect(scans.map((s) => s.status.code)).toEqual([0, 2, 0]);
+    for (const { traceId } of scans)
+      expect(
+        spans.some((s) => s.traceId === traceId && s.name === "Ledger.mailboxEvidenceAt")
+      ).toBe(true);
+    for (const marker of [peer, address, operation, "private sibling"])
+      expect(traces.wire.some((body) => body.includes(marker))).toBe(false);
+
     const unrelated = "unrelated file";
     await writeFile(socket, unrelated, { flag: "wx", mode: 0o600 });
     const reopened = await start(env, owned);
@@ -2420,7 +2438,7 @@ test("the optional writer socket agrees with a direct scan and a path conflict l
     try {
       await owned.stop();
     } finally {
-      await rm(home, { recursive: true, force: true });
+      await Promise.all([traces?.collector.stop(true), rm(home, { recursive: true, force: true })]);
     }
   }
 }, 30000);
