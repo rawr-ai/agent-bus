@@ -27,3 +27,18 @@ This page records the native observations behind [local Rex links](../architectu
 **Verified on disposable Rex 1.0.1, API revision 31, 2026-12-29.** The caller discarded the successful response to `session.new_window`. An immediate repeat by the same principal with the same request and idempotency key returned the original window and block IDs. The test program recorded only one start.
 
 After an orderly server restart with restoration enabled, the original window and block IDs were still present. No test process was live at the 350 ms check. Repeating the same request with the same key on the new instance created a different window and block and started the program a second time. A restored block alone cannot establish that the program is running.
+
+### Checking the server instance before creation
+
+**Documented and checked in the Rex 1.0.1 API revision 31 schema, 2026-12-30.** [`session.new_window`](https://www.superlogical.com/rex/docs/reference/api) takes a session ID but has no expected server instance field. A separate CLI call to check the instance leaves time for the server to change. A [Lua script](https://www.superlogical.com/rex/docs/automate/lua-scripts) can [call the server](https://www.superlogical.com/rex/docs/reference/lua) several times in one `rex do` invocation.
+
+**Verified on disposable local servers with that build, 2026-12-30.** The test selected an explicit Unix endpoint and full session ID with autostart disabled. One script checked the selected ID, local Unix peer, attached session, host and instance before requesting a window. Each replacement restored the same host and session IDs at the same socket path. The program wrote a marker each time it started.
+
+| Observation | Script result | New windows | Program entries |
+| --- | --- | ---: | ---: |
+| Intended session and instance | Window and block IDs matched the session view | 1 | 1 |
+| Different expected session | Selection refused | 0 | 0 |
+| Server replaced before connection | Instance refused | 0 | 0 |
+| Server replaced after the checks, before creation | Connection ended with EOF | 0 | 0 |
+
+All four invocations exited zero. The script returned a distinct JSON result in each case. The last result is consistent with the client staying on the old connection. EOF alone leaves the launch outcome unknown. Even a matching window and block establish only the layout. Agent identity, readiness and message receipt require separate evidence.
