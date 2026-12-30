@@ -825,7 +825,8 @@ describe("fluree ledger", () => {
               address: "claude/a",
               runtime: "claude",
               session: sid("claude/a"),
-              cwd: process.cwd(),
+              // Use the missing-directory fallback so 520 publishes don't run Git in this checkout.
+              cwd: join(tempDir(), "absent"),
             });
             yield* bus.join({
               address: "codex/b",
