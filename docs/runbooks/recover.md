@@ -355,7 +355,7 @@ Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). For [
 *Rehearsed 2026-12-29* on isolated homes. Start with the original's own manual read or peek. The Bus never borrows a [fixed Desktop original](operate.md#enroll-fixed-desktops).
 
 1. Confirm the current grant against the exact join, session and home. Recheck `desktop-holder` using the enrollment procedure. Missing evidence, an edited route file, a renewed join or an unavailable manager can defer posting. Keep the local journal and seed intact.
-2. Look for `Desktop queue accepted a nudge for <address>`. This shows acceptance only. An interrupted original may hold the notification until its owner chooses to continue. If the original stopped after pickup, the same notification can be spent while the message remains unread. A later notification can wait in the queue until voluntary activity. Never start, remove or repost an item to test that theory.
+2. Look for `Desktop queue accepted a nudge for <address>`. This shows acceptance only. If the line includes `nudgeRef`, [compare the input with an existing owner event](#record-a-codex-wake-diagnosis-without-acting). An interrupted original may hold the notification until its owner chooses to continue. If the original stopped after pickup, the same notification can be spent while the message remains unread. A later notification can wait in the queue until voluntary activity. Never start, remove or repost an item to test that theory.
 3. Check the original's own receipt against the intended message ID and read position. If a reply was lost, repeat that owner's identical keyed read. A working sibling establishes only its own route. If the holder changed, settle the old input with its owner before approving a replacement.
 
 ### When the default home is paused
@@ -394,7 +394,7 @@ Start here for a read-only diagnosis; do not start the parent recovery procedure
 
    Match a queue entry to a turn only when the evidence identifies both uniquely on the original thread. Compare the exact input, enqueue time and turn start. Match `clientUserMessageId` to `userMessage.clientId` when available. The [queue entry’s `id` is absent from the turn](../platforms/codex.md#the-shared-queue), and the turn item’s `id` can change in history. Two identical entries can share a client ID. If another entry or turn could fit, or evidence conflicts, report the observed turn separately and leave the entry’s execution unknown.
 
-   If the local ordinary wake attempt contains `nudgeRef`, use the owner’s existing [user item event](../platforms/codex.md#the-shared-queue) to compare the input after it leaves the queue. Keep the reference, IDs and event local. Supply one original `item/started` or `item/completed` JSON notification on standard input, up to 16 KiB. Do not copy it into a ticket or gather a transcript for this check.
+   If the ordinary wake attempt or fixed Desktop acceptance line contains `nudgeRef`, compare that add with the owner’s existing [user item event](../platforms/codex.md#the-shared-queue). For identical reminders, use the reference from the specific add under review. This offline check needs no journal access or new native request. Keep the reference, IDs and event local. Supply one original `item/started` or `item/completed` JSON notification on standard input, up to 16 KiB. Do not copy it into a ticket or gather a transcript for this check.
 
    ```sh
    bun --no-env-file scripts/inspect-codex-wake.ts --owner --thread "$thread_id" --turn "$turn_id" \
