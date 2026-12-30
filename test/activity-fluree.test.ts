@@ -126,6 +126,23 @@ const settled = (effect: Effect.Effect<unknown, { readonly _tag: string }, BusFi
     Effect.catch((error) => Effect.succeed({ error: error._tag }))
   );
 
+const waitForIndex = async (config: FlureeConfig, through: number) => {
+  const decodeIndex = Schema.decodeUnknownSync(
+    Schema.Struct({ ledger: Schema.Struct({ "index-t": Schema.Int }) })
+  );
+  let indexed = 0;
+  for (let attempt = 0; attempt < 100 && indexed < through; attempt++) {
+    const info = await fetch(`${config.url}/v1/fluree/info/${encodeURIComponent(config.ledger)}`, {
+      headers: { authorization: `Bearer ${config.token}` },
+      signal: AbortSignal.timeout(1000),
+    });
+    if (!info.ok) throw new Error(`Fixture index status failed (HTTP ${info.status})`);
+    indexed = decodeIndex(await info.json()).ledger["index-t"];
+    if (indexed < through) await Bun.sleep(100);
+  }
+  expect(indexed).toBeGreaterThanOrEqual(through);
+};
+
 test(
   "the pinned peers batch preserves each direct scan before and after a newer index",
   () =>
@@ -290,23 +307,7 @@ test(
       await insertRaw(config, node(lateMail));
       const head = await serve.run(end);
       expect(head).toBeGreaterThan(cut);
-      const decodeIndex = Schema.decodeUnknownSync(
-        Schema.Struct({ ledger: Schema.Struct({ "index-t": Schema.Int }) })
-      );
-      let indexed = 0;
-      for (let attempt = 0; attempt < 100 && indexed < head; attempt++) {
-        const info = await fetch(
-          `${config.url}/v1/fluree/info/${encodeURIComponent(config.ledger)}`,
-          {
-            headers: { authorization: `Bearer ${config.token}` },
-            signal: AbortSignal.timeout(1000),
-          }
-        );
-        if (!info.ok) throw new Error(`Fixture index status failed (HTTP ${info.status})`);
-        indexed = decodeIndex(await info.json()).ledger["index-t"];
-        if (indexed < head) await Bun.sleep(100);
-      }
-      expect(indexed).toBeGreaterThanOrEqual(head);
+      await waitForIndex(config, head);
       expect(await readPeers(cut)).toEqual(expected);
       expect(await readPeers(head)).toEqual(
         expected.map((row) =>
@@ -1384,6 +1385,85 @@ describe("a damaged standing fails the read", () => {
         expect(await failure(presences(admission.cut.head))).toBe(named);
         expect(await failure(presences())).toBe(named);
         expect((await presences(cut.head)).entries.map((entry) => entry.from)).toContain(x);
+      }),
+    TIMEOUT
+  );
+
+  test(
+    "pinned peers date the command value and refuse missing or duplicate values behind a newer index",
+    () =>
+      scoped(async (track) => {
+        const server = await startFileFlureeServer();
+        track(server, server.stop);
+        const config = server.freshLedger("peers-command-dates");
+        const serve = await open(track, config);
+        await serve.run(joinAs(x));
+        const owner = {
+          address: x,
+          runtime: "claude",
+          session: sid(x),
+          run: await runOf(serve, x),
+        };
+        const subject = { "@context": context, "@id": commandIri(uuid()) };
+        const command = (activity: "active" | "inactive") =>
+          insertRaw(config, {
+            ...subject,
+            "bus:command": JSON.stringify({ ...owner, activity, mutes: [programme] }),
+          });
+        const direct = (ts: string) => {
+          const message = new Message({
+            id: uuid(),
+            ts,
+            from: y,
+            to: [x],
+            kind: "message",
+            body: "direct",
+          });
+          return insertRaw(config, toNode(message, Schema.encodeSync(MessageJson)(message)));
+        };
+        const read = (t: number) => serve.run(peers.run({ limit: 1 }, { t }, undefined));
+
+        // Dating the command by its type would let the first message reactivate x.
+        await insertRaw(config, { ...subject, "@type": "bus:AddressCommand" });
+        const typed = await serve.run(end);
+        await direct("2026-01-02T03:00:00.000Z");
+        const missing = await serve.run(end);
+        await command("inactive");
+        const inactive = await serve.run(end);
+        const later = "2026-01-02T04:00:00.000Z";
+        await direct(later);
+        const active = await serve.run(end);
+        await command("active");
+        const duplicate = await serve.run(end);
+        await insertRaw(config, { "@id": "urn:fixture:step", "urn:fixture:value": 1 });
+        const damaged = await serve.run(end);
+        await insertRaw(config, { "@id": "urn:fixture:step", "urn:fixture:value": 2 });
+        const head = await serve.run(end);
+        expect(damaged).toBeGreaterThan(duplicate);
+        expect(head).toBeGreaterThan(damaged);
+        await waitForIndex(config, head);
+
+        expect(
+          await serve.run(
+            Effect.flatMap(QueryGateway, (gateway) => directAt(gateway, x, typed, inactive))
+          )
+        ).toMatchObject({ found: { t: missing } });
+        expect(await failure(read(missing))).toBe(
+          `A ledger entry at t=${missing} could not be decoded.`
+        );
+        expect(await read(inactive)).toMatchObject({
+          t: inactive,
+          complete: true,
+          rows: [{ address: x, activity: "inactive", mutes: [programme] }],
+        });
+        expect(await read(active)).toMatchObject({
+          t: active,
+          complete: true,
+          rows: [{ address: x, activity: "active", activeSince: later, mutes: [programme] }],
+        });
+        expect(await failure(read(damaged))).toBe(
+          `A ledger entry at t=${duplicate} could not be decoded.`
+        );
       }),
     TIMEOUT
   );
