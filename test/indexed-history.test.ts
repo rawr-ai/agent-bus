@@ -106,8 +106,8 @@ test("a whole message removed in one index interval stays in history after reope
       const split = open(false);
       try {
         const ledger = await runtime.runPromise(Ledger);
-        const changes = ledger.mailboxRouteSubjectsAt;
-        if (!changes || !ledger.recentRecipients) throw new Error("Missing native history.");
+        const advance = ledger.mailboxAdvanceAt;
+        if (!advance || !ledger.recentRecipients) throw new Error("Missing native history.");
         expect(await runtime.runPromise(ledger.sourceCommitAt(removed))).toBe(cid);
         // The standalone type query also runs after a capacity fallback and
         // in longer scans. A bare damaged candidate does not expose its sign.
@@ -136,8 +136,15 @@ test("a whole message removed in one index interval stays in history after reope
           [before, added],
           [added, removed],
         ] as const) {
-          const changed = await runtime.runPromise(changes(from.head, cut));
-          expect(changed?.slice().sort()).toEqual(subjects);
+          const changed: string[] = [];
+          const result = await runtime.runPromise(
+            advance(from.head, from.head, cut, (observed) => {
+              changed.push(...observed);
+              return false;
+            })
+          );
+          expect(changed.sort()).toEqual(subjects);
+          expect(result._tag).toBe("Rebuild");
         }
         // Losing every routing value would still produce the damaged pairs below.
         // A read ending before the retraction must recover each original route.

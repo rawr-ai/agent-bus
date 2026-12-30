@@ -767,7 +767,7 @@ Two labels describe a mailbox scan without exporting its positions or adding a s
 
 | Trace attribute | Meaning | Values |
 | --- | --- | --- |
-| `mailbox.range` | Transactions requested by `Ledger.mailboxEvidenceAt` (combined), `Ledger.readAt` or `Ledger.mailboxCandidatesAt` after any prefix reuse, before splitting the scan into requests. Invalid ranges omit the label. | `0`, `1-500`, `501-4000`, `4001-32000`, `32001+` |
+| `mailbox.range` | On `Ledger.mailboxAdvanceAt`, the unfinished window plus new commits under consideration. On `Ledger.mailboxEvidenceAt`, `Ledger.readAt` and `Ledger.mailboxCandidatesAt`, the range after any prefix reuse, before splitting into requests. Invalid ranges omit the label. | `0`, `1-500`, `501-4000`, `4001-32000`, `32001+` |
 | `mailbox.request_age` | Elapsed time from starting one mailbox history request until its headers or body interruption handler runs. Each request starts its own clock. | `under_1s`, `1_to_5s`, `5_to_9s`, `9s_or_more`. Each lower bound is inclusive. |
 
 `codexOwnerInstance` optionally names an existing Codex Instance Manager (CIM) instance for ordinary Codex wakes. `serve` reads this top-level key in `config.json` once at startup. Use the exact local instance ID, starting with a lowercase letter followed by up to 31 lowercase letters, digits, `_` or `-`. `all` and `local` are reserved. Only omission leaves the existing wake behavior unchanged. An invalid value (including `null`), missing command or inconclusive reply [defers new dispatch](delivery.md#checking-the-codex-listener). No join, tool argument or environment variable selects a different instance. The setting neither enrolls a profile nor switches logins.
@@ -859,7 +859,7 @@ The phase labels cover only the two pinned JSON-LD reads. A retained selection s
 
 Use integers wide enough for all three key spaces. V2 has 1,125 request keys, 345 series and 48,300 bin keys. V3 has 1,575 request keys, 483 series and 67,620 bin keys. A 16-bit bin key can wrap.
 
-The request report counts a combined encoding and candidate query once under `candidate_events`. The trace distinguishes the combined scan (`Ledger.mailboxEvidenceAt`), its deadline (`evidence`) and an interrupted request (`mailbox_evidence`). A retry after byte overflow counts the additional requests separately.
+The request report counts a combined encoding and candidate query once under `candidate_events`, including when it also checks for changes to a retained wake prefix. Traces distinguish an ordinary combined scan (`Ledger.mailboxEvidenceAt`, deadline `evidence`) from a prefix check (`Ledger.mailboxAdvanceAt`, deadline `guard`). Both identify an interrupted combined request as `mailbox_evidence`. A separate change check appears as `Ledger.mailboxRouteSubjectsAt`. A retry after byte overflow counts the additional requests separately.
 
 Finite kinds take operation order without `events_open` or `mailbox_history`, followed by the ten history kinds. The series number is `origin × 23 + kind`. Each array contains strictly increasing keys and omits rows with all zero values.
 

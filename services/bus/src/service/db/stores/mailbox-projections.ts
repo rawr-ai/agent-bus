@@ -26,9 +26,10 @@ export const routingEvents = {
 };
 // A closed window skips the original type and carrier scans. Either sign of
 // either event can invalidate a message even when its routing is unchanged.
+const changed = ["filter", `(or ${message} ${route} ${carrier})`];
 export const changedRoutes = {
   selectDistinct: ["?m", "?t"],
-  where: [event, ["filter", `(or ${message} ${route} ${carrier})`]],
+  where: [event, changed],
 };
 
 // Evaluate the two sets independently. Feeding subjects into an ungrouped
@@ -52,7 +53,21 @@ export const carrierAssertions = { select: ["?m", "?json", "?t"], where: asserti
 
 // Each branch starts from the range alone. The carrier subquery projects away
 // its local predicate so only candidate rows bind the predicate column.
+const evidenceArms = ["union", candidateEvents.where, [["query", carrierAssertions]]];
 export const mailboxEvents = {
   select: [...candidateEvents.select, "?json"],
-  where: [["union", candidateEvents.where, [["query", carrierAssertions]]]],
+  where: [evidenceArms],
+};
+
+// Only the guard starts after the old head. Earlier events in the open
+// window still belong to the independent candidate and carrier proofs.
+export const advanceEvents = (priorHead: number) => {
+  const guard = {
+    selectDistinct: ["?guardM", "?t"],
+    where: [{ ...event, "@id": "?guardM" }, changed, ["filter", `(> ?t ${priorHead})`]],
+  };
+  return {
+    select: [...mailboxEvents.select, "?guardM"],
+    where: [[...evidenceArms, [["query", guard]]]],
+  };
 };

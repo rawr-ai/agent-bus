@@ -2,6 +2,7 @@ import { LedgerError } from "@agent-bus/protocol/errors";
 import {
   HISTORY_DEADLINE,
   type Ledger,
+  type MailboxEvidence,
   type Pin,
   type Route,
   type WakeScanInput,
@@ -62,7 +63,7 @@ const decode = ({ routes, packed }: Proof) =>
  * updates for each inbox. Everything retained here is lost on restart. */
 export const advancingWakeReader = (
   ledger: Pick<MailboxReader, "mailboxEvidenceAt" | "nativeCommitFor" | "remoteWakeScan">,
-  changes: NonNullable<Ledger["Service"]["mailboxRouteSubjectsAt"]>,
+  advance: NonNullable<Ledger["Service"]["mailboxAdvanceAt"]>,
   matches: (cut: Pin, expected: string) => Effect.Effect<boolean>,
   budget: number
 ) => {
@@ -92,6 +93,7 @@ export const advancingWakeReader = (
       let from = position;
       let prefix: Array<Route> | undefined;
       let prefixUpper = "";
+      let evidence: MailboxEvidence | undefined;
       if (
         prior !== undefined &&
         prior.upper !== undefined &&
@@ -103,10 +105,14 @@ export const advancingWakeReader = (
         // The ordinary scanner may issue no route query at all for an untyped edit.
         // Check every assertion and retraction, including those on another recipient's
         // subject. Any intersection with the old types rules out using this prefix.
-        const subjects = yield* changes(prior.head, cut);
+        const closed = closedThrough(position, prior.head);
         const high = prior.upper;
-        if (subjects !== undefined && subjects.every((s) => canonicalSubject(s) && s > high)) {
-          from = closedThrough(position, prior.head);
+        const result = yield* advance(closed, prior.head, cut, (subjects) =>
+          subjects.every((s) => canonicalSubject(s) && s > high)
+        );
+        if (result._tag === "Reuse") {
+          from = closed;
+          evidence = result.evidence;
           prefix = decode(prior).filter((entry) => entry.end <= from);
           prefixUpper = high;
         }
@@ -115,7 +121,7 @@ export const advancingWakeReader = (
       const remote = pairedScan(ledger, cut, from, commit);
       const scanned = yield* remote !== undefined
         ? remote.scan(input, remote.commit, basis)
-        : scanWake(ledger, input);
+        : scanWake(ledger, input, evidence);
       const routing = prefix === undefined ? scanned.routes : prefix.concat(scanned.routes);
       const upper =
         scanned.upper !== undefined && prefixUpper > scanned.upper ? prefixUpper : scanned.upper;

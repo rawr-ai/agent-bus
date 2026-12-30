@@ -73,7 +73,7 @@ export function makeDelivery(
     cover,
     watchHolding,
   }: WakeAccess,
-  ledger: MailboxReader & Pick<Ledger["Service"], "mailboxRouteSubjectsAt" | "presenceAt">,
+  ledger: MailboxReader & Pick<Ledger["Service"], "mailboxAdvanceAt" | "presenceAt">,
   {
     pendingStart,
     nativeCommitMatches,
@@ -89,11 +89,11 @@ export function makeDelivery(
   let proofCut: string | undefined;
   let proofBytes = 0;
   const advancing =
-    ledger.mailboxRouteSubjectsAt === undefined
+    ledger.mailboxAdvanceAt === undefined
       ? undefined
       : advancingWakeReader(
           ledger,
-          ledger.mailboxRouteSubjectsAt,
+          ledger.mailboxAdvanceAt,
           nativeCommitMatches,
           MAX_NATIVE_WAKE_PROOF_BYTES
         );
