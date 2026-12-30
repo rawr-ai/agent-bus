@@ -187,7 +187,9 @@ export const logAt = (gateway: Gateway, t: number, witness?: ReadonlyArray<Locat
         select: ["?c", "?json", "?t"],
         where: [
           { "@id": "?c", "@type": "bus:AddressCommand" },
-          ["optional", { "@id": "?c", "bus:command": { "@value": "?json", "@t": "?t" } }],
+          // A bare optional lets Fluree batch subject lookups, including at older cuts.
+          ["optional", { "@id": "?c", "bus:command": "?json" }],
+          ["bind", "?t", "(t ?json)"],
         ],
         orderBy: "?c",
       })
