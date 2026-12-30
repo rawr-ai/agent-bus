@@ -65,6 +65,23 @@ const cli = [
   join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
 ];
 
+// The parent may be forwarding this writer's Fluree requests while lsof runs.
+async function writerPort(pid: number, supervisor: number, timeout: number) {
+  const listener = Bun.spawn(
+    ["lsof", "-nP", "-a", "-p", String(pid), "-iTCP", "-sTCP:LISTEN", "-FRn"],
+    { stdout: "pipe", stderr: "ignore", timeout }
+  );
+  const [code, output] = await Promise.all([listener.exited, listener.stdout.text()]);
+  if (code === 1 && !output) return undefined;
+  if (code !== 0) throw new Error(`Writer listener lookup failed (lsof exit ${code}).`);
+  const fields = output.split("\n");
+  const addresses = fields.filter((field) => field.startsWith("n"));
+  const port = /^n127\.0\.0\.1:(\d+)$/.exec(addresses[0] ?? "")?.[1];
+  if (!fields.includes(`R${supervisor}`) || addresses.length !== 1 || !port)
+    throw new Error("Expected one loopback listener owned by the supervised writer.");
+  return port;
+}
+
 async function start(
   env: Record<string, string> & { HOME: string },
   owned: ReturnType<typeof ownership>,
@@ -92,23 +109,52 @@ async function start(
       }
     })
   );
-  // Let serve bind port zero, and contact only its own loopback listener.
   let writer;
+  let port: string | undefined;
+  let last = "no writer child observed";
   const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline && server.exitCode === null) {
-    await Bun.sleep(50);
+  const remaining = () => Math.max(0, deadline - Date.now());
+  const running = () => server.exitCode === null && server.signalCode === null;
+  while (remaining() > 0 && running()) {
+    await Bun.sleep(Math.min(50, remaining()));
+    if (!running() || remaining() <= 0) break;
     if (!writer) {
       [writer] = childrenOf(server.pid);
       if (!writer) continue;
       owned.process(writer);
     }
-    if (inventory?.length === 0) continue;
-    const listener = Bun.spawnSync(
-      ["lsof", "-nP", "-a", "-p", String(writer.pid), "-iTCP", "-sTCP:LISTEN", "-Fn"],
-      { timeout: 2000 }
-    );
-    const port = /^n127\.0\.0\.1:(\d+)$/m.exec(listener.stdout.toString())?.[1];
-    if (!listener.success || !port) continue;
+    if (inventory?.length === 0) {
+      last = "no Desktop inventory outcome";
+      continue;
+    }
+    if (!port) {
+      last = "no TCP listener observed";
+      const timeout = Math.min(2000, remaining());
+      if (!timeout) break;
+      port = await writerPort(writer.pid, server.pid, timeout);
+      if (!port) continue;
+    }
+    // Effect binds with a temporary 503 handler before installing the router.
+    if (!running() || remaining() <= 0) break;
+    const signal = AbortSignal.timeout(remaining());
+    let response: Response;
+    let body: string;
+    try {
+      response = await fetch(`http://127.0.0.1:${port}/health`, { redirect: "manual", signal });
+      body = await response.text();
+    } catch {
+      if (!signal.aborted) throw new Error("Writer health request failed.");
+      last = "health request timed out";
+      break;
+    }
+    if (response.status === 503 && body === "service unavailable") {
+      last = "health returned 503";
+      continue;
+    }
+    if (response.status !== 200 || body !== "ok")
+      throw new Error(`Unexpected writer health response (HTTP ${response.status}).`);
+    last = "health returned 200 ok";
+    if (!running() || remaining() <= 0) break;
     const client = modernHttp(
       `http://127.0.0.1:${port}/mcp`,
       "writer-test",
@@ -126,8 +172,8 @@ async function start(
     };
     return { server, writer, call, ok, port, drained, listTools: client.listTools };
   }
-  if (inventory?.length === 0) throw new Error("No Desktop inventory outcome from this writer.");
-  throw new Error("The supervised writer did not start listening.");
+  const reason = running() ? "deadline" : `supervisor exit ${server.exitCode ?? server.signalCode}`;
+  throw new Error(`Writer startup failed (${reason}, ${last}).`);
 }
 
 const labels = Schema.Array(
