@@ -1,13 +1,13 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Presence } from "@agent-bus/protocol/messages";
-import type { WakeScanInput, WakeScanResult } from "@agent-bus/store/contract";
+import type { MailboxEvidence, WakeScanInput, WakeScanResult } from "@agent-bus/store/contract";
 import { Effect } from "effect";
 import { messageIri, validEntryId } from "./entry-identity.ts";
 import {
   closedThrough,
   incompleteMailbox,
   type MailboxReader,
-  readMailboxEvidence,
+  reconcileMailboxEvidence,
 } from "./mailbox-read.ts";
 
 export const canonicalSubject = (subject: string) => {
@@ -19,15 +19,16 @@ export const canonicalSubject = (subject: string) => {
  * participate in recipient matching. The caller owns cut confirmation and proof retention. */
 export const scanWake = Effect.fn("scanWake")(function* (
   ledger: Pick<MailboxReader, "mailboxEvidenceAt">,
-  { from, cut, address, topics }: WakeScanInput
+  { from, cut, address, topics }: WakeScanInput,
+  evidence?: MailboxEvidence
 ): Effect.fn.Return<WakeScanResult, LedgerError> {
   const subscriber = {
     address,
     presence: new Presence({ status: "joined", runtime: "other", topics }),
     joinId: "",
   };
-  const { entries, damage, typed, borrowed } = yield* readMailboxEvidence(
-    ledger,
+  const { entries, damage, typed, borrowed } = yield* reconcileMailboxEvidence(
+    evidence ?? (yield* ledger.mailboxEvidenceAt(from, cut)),
     from,
     cut,
     subscriber

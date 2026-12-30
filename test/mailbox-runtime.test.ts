@@ -181,7 +181,7 @@ test(
       const cold = await a.runPromise(
         Effect.gen(function* () {
           const ledger = yield* Ledger;
-          expect(ledger.mailboxRouteSubjectsAt).toBeUndefined();
+          expect(ledger.mailboxAdvanceAt).toBeUndefined();
           const { cut } = yield* ledger.presenceAt();
           const before = witnessCount();
           const warm = yield* ledger.readAt(position, cut);

@@ -158,6 +158,8 @@ The reader takes the position, membership and mail from one pinned cut. It reads
 
 For a nonempty range of at most 500 commits, [unrestricted mailbox history](interfaces.md#configuration-and-environment) lets the reader fetch both proofs with one query. One branch returns all asserted encodings. The other returns message type and routing events, plus encoding withdrawals. An encoding with no type and a type with no encoding both remain visible. The reader checks the cut on each side of the query. Only a response over the byte cap allows a retry as separate scans, within the original 10-second deadline. Restricted reads use separate scans from the start.
 
+When [extending a wake scan](delivery.md#reusing-a-native-mailbox-scan), a third branch can check the retained prefix in that request. It selects distinct subject and transaction pairs for changes strictly after the previous head, including edits to untyped subjects. The other branches still start at the beginning of the unfinished window. The reader validates the shape and range of all rows before it decides whether to decode the window. Longer ranges use a separate change check. Only byte overflow permits falling back to that separate check after a combined request, within the same deadline.
+
 For either plan, the short projection selects distinct message subjects. It returns each type, id, sender and recipient event and each encoding withdrawal once, even if the type changed repeatedly. The assertion scan already supplies the full encoding. Only a response over the byte cap permits a retry with separate type and routing requests.
 
 Longer sparse scans check those subjects in batches through the pinned head. Longer dense scans use nonoverlapping windows and track subjects from earlier windows. If a window-wide routing read exceeds the response budget, the reader retries that range in batches restricted to the subjects still needing proof.
@@ -332,3 +334,4 @@ Indexed in [frames](../frames/README.md).
 - [turnaround-query-design](../frames/turnaround-query-design.md): saved queries and raw SPARQL at a pinned commit, through a gateway separate from delivery's ledger.
 - [Mailbox history batching](../frames/mailbox-history-batching.md) records the bounded request design and evidence.
 - [Short mailbox history](../frames/mailbox-short-history.md) compares separate ranges with one union.
+- [Guarded wake history](../frames/guarded-wake-history.md) covers the additional branch for a wake advance.

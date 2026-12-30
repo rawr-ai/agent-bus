@@ -83,8 +83,20 @@ const evidenceCarrier = ({ message, t }: Stored) => [
 ];
 
 type Route = readonly [string, string, string, number, boolean, string];
+const guardRow = (subject: string, t: number) => [
+  null,
+  null,
+  null,
+  t,
+  null,
+  null,
+  null,
+  null,
+  subject,
+];
 interface HistoryRequest {
   readonly kind:
+    | "advance"
     | "evidence"
     | "carrier"
     | "inventory"
@@ -101,6 +113,7 @@ interface HistoryRequest {
 const historyKinds = new Map<string, HistoryRequest["kind"]>([
   ['["?m","?json","?t"]', "carrier"],
   ['["?m","?p","?value","?t","?op","?datatype","?isType","?json"]', "evidence"],
+  ['["?m","?p","?value","?t","?op","?datatype","?isType","?json","?guardM"]', "advance"],
   ['["?m","?t"]', "inventory"],
   ['["?m","?t","?op"]', "types"],
   ['["?m","?p","?value","?t","?op","?datatype"]', "routes"],
@@ -203,6 +216,13 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override, wrap }: P
     const selected = entries.filter(
       (entry) => within(entry.t) && (visible?.(entry, query) ?? true)
     );
+    // Each fixture message contributes one distinct subject/commit, independently of its routes.
+    const changes = () => [
+      ...selected.map(({ message, t }) => [messageIri(message.id), t] as const),
+      ...routeEdits
+        .filter(([, , , t]) => within(t))
+        .map(([subject, , , t]) => [subject, t] as const),
+    ];
     switch (kind) {
       case "carrier":
         return Response.json(
@@ -217,11 +237,8 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override, wrap }: P
           [...routing, ...routeEdits].filter(([subject, , , t]) => within(t) && bound(subject))
         );
       case "changes":
-        return Response.json(
-          [...routing, ...routeEdits]
-            .filter(([, , , t]) => within(t))
-            .map(([subject, , , t]) => [subject, t])
-        );
+        return Response.json(changes());
+      case "advance":
       case "evidence":
       case "candidates": {
         const subjects = new Set(selected.map(({ message }) => messageIri(message.id)));
@@ -239,11 +256,20 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override, wrap }: P
             .filter(([subject, , , t]) => within(t) && subjects.has(subject))
             .map((row) => [...row, false]),
         ];
-        return Response.json(
-          kind === "candidates"
-            ? candidates
-            : [...candidates.map((row) => [...row, null]), ...selected.map(evidenceCarrier)]
-        );
+        if (kind === "candidates") return Response.json(candidates);
+        const evidence = [
+          ...candidates.map((row) => [...row, null]),
+          ...selected.map(evidenceCarrier),
+        ];
+        if (kind === "evidence") return Response.json(evidence);
+        const prior = Number(payload.match(/\(> \?t (\d+)\)/)?.[1]);
+        if (!Number.isSafeInteger(prior)) return new Response(null, { status: 400 });
+        return Response.json([
+          ...evidence.map((row) => [...row, null]),
+          ...changes()
+            .filter(([, t]) => t > prior)
+            .map(([subject, t]) => guardRow(subject, t)),
+        ]);
       }
     }
   };
@@ -279,7 +305,7 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override, wrap }: P
     historyRequests: () => requests.map(({ payload }) => payload).sort(),
     carrierRanges: () =>
       requests
-        .filter(({ kind }) => kind === "evidence" || kind === "carrier")
+        .filter(({ kind }) => kind === "advance" || kind === "evidence" || kind === "carrier")
         .map(({ start, stop }) => [start, stop]),
     ranges: (kind: HistoryRequest["kind"], selective = false) =>
       requests
@@ -885,7 +911,7 @@ test("a fresh scan sees a malformed later batch and refuses without retrying its
 
 const uid = (n: number) => "00000000-0000-7000-8000-" + n.toString().padStart(12, "0");
 const wake = (service: Ledger["Service"], budget = 512 * 1024) => {
-  const guard = service.mailboxRouteSubjectsAt;
+  const guard = service.mailboxAdvanceAt;
   if (guard === undefined) throw new Error("Missing route guard");
   const control = { fork: 0, refuse: 0, noCid: 0, borrowed: 0 };
   const cid = (head: number) => (head === control.fork ? "fork-" : "base-") + head;
@@ -893,18 +919,21 @@ const wake = (service: Ledger["Service"], budget = 512 * 1024) => {
     Ledger.of({
       ...service,
       nativeCommitFor: ({ head }) => (head === control.noCid ? undefined : cid(head)),
-      mailboxEvidenceAt: (start, cut) =>
-        service
-          .mailboxEvidenceAt(start, cut)
-          .pipe(
-            Effect.map((s) =>
-              cut.head === control.borrowed
-                ? { ...s, raw: { ...s.raw, borrowedPresence: true as const } }
-                : s
-            )
-          ),
     }),
-    guard,
+    (start, prior, cut, accepts) =>
+      guard(start, prior, cut, accepts).pipe(
+        Effect.map((result) =>
+          cut.head === control.borrowed && result._tag === "Reuse" && result.evidence
+            ? {
+                ...result,
+                evidence: {
+                  ...result.evidence,
+                  raw: { ...result.evidence.raw, borrowedPresence: true as const },
+                },
+              }
+            : result
+        )
+      ),
     ({ head }, id) => Effect.succeed(head !== control.refuse && cid(head) === id),
     budget
   );
@@ -996,7 +1025,8 @@ test("a long wake transfers only routing and keeps the caller's short-tail and s
         ]);
         expect(callerReads).toEqual([]);
         expect(yield* read(4005)).toEqual(project((yield* oracle(4005)).entries));
-        expect(callerReads).toEqual([4003]);
+        expect(f.ranges("advance")).toEqual([[4004, 4005]]);
+        expect(callerReads).toEqual([]);
         expect(calls).toHaveLength(1);
 
         const damage = yield* Effect.flip(read(4006));
@@ -1006,7 +1036,7 @@ test("a long wake transfers only routing and keeps the caller's short-tail and s
           [from, 4004],
           [from, 4006],
         ]);
-        expect(callerReads).toEqual([4003]);
+        expect(callerReads).toEqual([]);
       }),
     unfiltered
   );
@@ -1346,6 +1376,7 @@ test.each(["carrier", "routes", "changes"] as const)(
     const sibling = Promise.withResolvers<Response>();
     const deadlines: [string, string][] = [];
     const origin = stalled === "changes" ? "bus_wake" : "bus_read";
+    let aborted = false;
     const f = fixture({
       cutAt: 504,
       // Let the carrier deadline win while the younger candidate request is in flight.
@@ -1355,6 +1386,8 @@ test.each(["carrier", "routes", "changes"] as const)(
           : bounded(effect, stage),
       entries: [mail(4, uid(4))],
       override: ({ kind }, signal) => {
+        // The standalone guard after overflow is still governed by the original wake deadline.
+        if (kind === "advance") return new Response("[]".padEnd(1025));
         if (stalled === "carrier" && kind === "types") {
           signal.addEventListener("abort", () => sibling.resolve(Response.json([])), {
             once: true,
@@ -1362,7 +1395,14 @@ test.each(["carrier", "routes", "changes"] as const)(
           return sibling.promise;
         }
         if (kind !== stalled) return undefined;
-        signal.addEventListener("abort", () => held.resolve(Response.json([])), { once: true });
+        signal.addEventListener(
+          "abort",
+          () => {
+            aborted = true;
+            held.resolve(Response.json([]));
+          },
+          { once: true }
+        );
         entered.resolve();
         return held.promise;
       },
@@ -1371,12 +1411,12 @@ test.each(["carrier", "routes", "changes"] as const)(
       await f.run(
         (service) =>
           Effect.gen(function* () {
-            const guard = service.mailboxRouteSubjectsAt;
+            const guard = service.mailboxAdvanceAt;
             if (!guard) throw new Error("Missing route guard");
             // Start the guard after the wake timer to avoid a tie between deadlines.
             const reader = wake({
               ...service,
-              mailboxRouteSubjectsAt: (start, cut) => Effect.delay(guard(start, cut), "1 second"),
+              mailboxAdvanceAt: (...args) => Effect.delay(guard(...args), "1 second"),
             });
             if (stalled === "changes") yield* reader.check(503);
             const reading =
@@ -1386,8 +1426,9 @@ test.each(["carrier", "routes", "changes"] as const)(
             const fiber = yield* Effect.forkChild(Effect.flip(reading));
             if (stalled === "changes") yield* TestClock.adjust("1 second");
             yield* Effect.promise(() => entered.promise);
-            yield* TestClock.adjust("10 seconds");
+            yield* TestClock.adjust(stalled === "changes" ? "9 seconds" : "10 seconds");
             expect((yield* Fiber.join(fiber)).message).toBe("Fluree request timed out.");
+            expect(aborted).toBe(true);
           }).pipe(
             recordSpans(spans),
             withRequestOrigin(origin),
@@ -1398,7 +1439,7 @@ test.each(["carrier", "routes", "changes"] as const)(
             ),
             Effect.provide(TestClock.layer())
           ),
-        unfiltered
+        stalled === "changes" ? { ...unfiltered, mailboxHistoryBytes: 1024 } : unfiltered
       );
       expect(deadlines).toEqual([
         [
@@ -1443,11 +1484,15 @@ test("an equal route on the highest sibling breaks the proof after two advances,
             [4, 504],
             [504, 1004],
           ]);
+          // A 500-commit advance can still leave a 501-commit tail.
+          expect(f.ranges("changes")).toEqual([[505, 1004]]);
           f.requests.length = 0;
           const error = yield* Effect.flip(check(1006));
           expect(error.message).toContain("t=8 ");
-          expect(f.carrierRanges()).toEqual([[4, 1006]]);
-          expect(f.ranges("changes")).toEqual([[1005, 1006]]);
+          expect(f.carrierRanges()).toEqual([
+            [1004, 1006],
+            [4, 1006],
+          ]);
           const oracle = yield* readMailboxSlice(service, from, f.cut, subscriber);
           expect(oracle.damage).toBe(8);
         }),
@@ -1459,21 +1504,35 @@ test("an equal route on the highest sibling breaks the proof after two advances,
 test("a lower ID in the open window replays only that window and protects it once closed", async () => {
   const f = fixture({
     cutAt: 1004,
-    entries: [mail(8, uid(10)), mail(950, uid(90), "other/sibling"), mail(1003, uid(80))],
+    entries: [
+      mail(8, uid(10)),
+      mail(950, uid(90), "other/sibling"),
+      mail(1002, uid(5)),
+      mail(1003, uid(80)),
+    ],
     routeEdits: [route(uid(90), "other/sibling", 1004, false)],
   });
   await f.run(
     (service) =>
       Effect.gen(function* () {
         const { check } = wake(service);
-        expect((yield* check(1002)).map((entry) => entry.end)).toEqual([8]);
+        expect((yield* check(1002)).map((entry) => entry.end)).toEqual([8, 1002]);
         f.requests.length = 0;
-        expect((yield* check(1003)).map((entry) => entry.end)).toEqual([8, 1003]);
-        expect(f.carrierRanges()).toEqual([[504, 1003]]);
+        expect((yield* check(1003)).map((entry) => entry.message.id)).toEqual([
+          uid(10),
+          uid(5),
+          uid(80),
+        ]);
+        expect(f.requests.map(({ kind, start, stop }) => [kind, start, stop])).toEqual([
+          ["advance", 504, 1003],
+        ]);
 
         f.requests.length = 0;
         expect((yield* Effect.flip(check(1004))).message).toContain("t=950 ");
-        expect(f.carrierRanges()).toEqual([[4, 1004]]);
+        expect(f.carrierRanges()).toEqual([
+          [1004, 1004],
+          [4, 1004],
+        ]);
         expect((yield* readMailboxSlice(service, from, f.cut, subscriber)).damage).toBe(950);
       }),
     unfiltered
@@ -1631,10 +1690,11 @@ test("a type after the boundary cannot take routing from its subject in a closed
     override: ({ kind, start, stop }) => {
       if (start !== 504 || stop !== 504) return;
       // Preserve the late type event. Its route assertions are in the closed window.
-      if (kind === "evidence")
+      if (kind === "advance")
         return Response.json([
-          [subject, "rdf:type", "bus:Message", 504, true, "@id", true, null],
-          evidenceCarrier(late),
+          [subject, "rdf:type", "bus:Message", 504, true, "@id", true, null, null],
+          [...evidenceCarrier(late), null],
+          guardRow(subject, 504),
         ]);
       if (kind === "routes") return Response.json([]);
       return;
@@ -1659,11 +1719,51 @@ test("a type after the boundary cannot take routing from its subject in a closed
   );
 });
 
+test("a failed advance cannot fall back to a different history or install progress", async () => {
+  const subject = messageIri(uid(2));
+  let replace = false;
+  const bad = [
+    new Response("[["),
+    Response.json([guardRow(subject, 504)]), // In the replay window, but not after the prior head.
+    Response.json([[...evidenceCarrier(mail(505, uid(2))), subject]]),
+  ];
+  const f = fixture({
+    cutAt: 505,
+    entries: [mail(8, uid(1)), mail(505, uid(2))],
+    override: ({ kind }) => {
+      if (kind !== "advance") return undefined;
+      if (replace) f.current.incarnation = "replacement";
+      return bad.shift();
+    },
+  });
+  await f.run(
+    (service) =>
+      Effect.gen(function* () {
+        const { check } = wake(service);
+        yield* check(504);
+        f.requests.length = 0;
+        const attempts = bad.length;
+        for (let i = 0; i < attempts; i++) {
+          expect((yield* Effect.flip(check(505))).message).toBe(
+            "Fluree returned an invalid response."
+          );
+        }
+        replace = true;
+        expect((yield* Effect.flip(check(505))).message).toContain("entry snapshot is unavailable");
+        f.current.incarnation = incarnation;
+        replace = false;
+        expect((yield* check(505)).map((row) => row.end)).toEqual([8, 505]);
+        expect(f.requests.map(({ kind }) => kind)).toEqual(Array(attempts + 2).fill("advance"));
+      }),
+    unfiltered
+  );
+});
+
 test("a partial guard is a refusal and a retry checks the same old proof again", async () => {
   let interrupted = true;
   const requestSummary = recording();
   const f = fixture({
-    cutAt: 505,
+    cutAt: 1004,
     entries: [mail(8, uid(1))],
     override: ({ kind, start }) =>
       kind === "changes" && start === 505 && interrupted ? new Response("[[") : undefined,
@@ -1674,17 +1774,17 @@ test("a partial guard is a refusal and a retry checks the same old proof again",
         const { check } = wake(service);
         yield* check(504);
         f.requests.length = 0;
-        expect((yield* Effect.flip(check(505))).message).toBe(
+        expect((yield* Effect.flip(check(1004))).message).toBe(
           "Fluree returned an invalid response."
         );
         expect(f.carrierRanges()).toEqual([]);
         interrupted = false;
-        expect((yield* check(505)).map((x) => x.end)).toEqual([8]);
+        expect((yield* check(1004)).map((x) => x.end)).toEqual([8]);
         expect(f.ranges("changes")).toEqual([
-          [505, 505],
-          [505, 505],
+          [505, 1004],
+          [505, 1004],
         ]);
-        expect(f.carrierRanges()).toEqual([[504, 505]]);
+        expect(f.carrierRanges()).toEqual([[504, 1004]]);
       }),
     { ...unfiltered, requestSummary }
   );
@@ -1692,22 +1792,37 @@ test("a partial guard is a refusal and a retry checks the same old proof again",
   expect(firstBin(requestSummary, "targeted_routes")).toEqual([1, 1, 0, 0, 0, 1, 0, 0]);
 });
 
-test("an over-budget route guard rereads from the receipt even when the old prefix was complete", async () => {
-  const f = fixture({
-    cutAt: 505,
-    entries: [mail(8, uid(1))],
-    override: ({ kind }) => (kind === "changes" ? overBudget() : undefined),
-  });
-  await f.run(
-    (service) =>
-      Effect.gen(function* () {
-        const { check } = wake(service);
-        yield* check(504);
-        f.requests.length = 0;
-        expect((yield* check(505)).map((row) => row.end)).toEqual([8]);
-        expect(f.ranges("changes")).toEqual([[505, 505]]);
-        expect(f.carrierRanges()).toEqual([[4, 505]]);
-      }),
-    unfiltered
-  );
-});
+test.each([false, true])(
+  "an over-budget advance splits before deciding prefix reuse (guard overflow %p)",
+  async (overflow) => {
+    const f = fixture({
+      cutAt: 505,
+      entries: [mail(8, uid(1)), mail(505, uid(2))],
+      override: ({ kind }) => {
+        if (kind === "advance") return new Response("[]".padEnd(1025));
+        // The smaller carrier allowance must not shrink the standalone guard's budget.
+        if (kind === "changes")
+          return overflow
+            ? overBudget()
+            : new Response(JSON.stringify([[messageIri(uid(2)), 505]]).padEnd(1025));
+        return undefined;
+      },
+    });
+    await f.run(
+      (service) =>
+        Effect.gen(function* () {
+          const { check } = wake(service);
+          yield* check(504);
+          f.requests.length = 0;
+          expect((yield* check(505)).map((row) => row.end)).toEqual([8, 505]);
+          expect(f.ranges("advance")).toEqual([[504, 505]]);
+          expect(f.ranges("changes")).toEqual([[505, 505]]);
+          expect(f.carrierRanges()).toEqual([
+            [504, 505],
+            [overflow ? 4 : 504, 505],
+          ]);
+        }),
+      { ...unfiltered, mailboxHistoryBytes: 1024 }
+    );
+  }
+);

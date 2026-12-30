@@ -1,6 +1,13 @@
 import type { AddressPermits } from "@agent-bus/coordination/contract";
 import { LedgerError, type NotJoined, type NotOwner } from "@agent-bus/protocol/errors";
-import type { Entry, Ledger, LocatedSlice, MailboxCandidate, Pin } from "@agent-bus/store/contract";
+import type {
+  Entry,
+  Ledger,
+  LocatedSlice,
+  MailboxCandidate,
+  MailboxEvidence,
+  Pin,
+} from "@agent-bus/store/contract";
 import { Effect } from "effect";
 import { messageIri } from "./entry-identity.ts";
 import { isFor, runOf, type Subscriber } from "./subscriptions";
@@ -134,26 +141,24 @@ export interface MailboxAccess {
 }
 
 /** An ordered, fully witnessed prefix at the same snapshot as authorization and membership. */
-export const readMailboxEvidence = (
-  ledger: MailboxHistory,
+export const reconcileMailboxEvidence = Effect.fnUntraced(function* (
+  { raw, typed }: MailboxEvidence,
   from: number,
   cut: Pin,
   subscriber: Subscriber
-) =>
-  Effect.gen(function* () {
-    const { raw, typed } = yield* ledger.mailboxEvidenceAt(from, cut);
-    if (
-      raw.next !== cut.head ||
-      raw.entries.some(({ end }) => !Number.isSafeInteger(end) || end <= from || end > cut.head) ||
-      typed.some(({ end }) => !Number.isSafeInteger(end) || end <= from || end > cut.head)
-    )
-      return yield* incompleteMailbox(cut.head);
-    return {
-      ...reconcile(from, raw, typed, subscriber),
-      typed,
-      borrowed: raw.borrowedPresence === true,
-    };
-  });
+) {
+  if (
+    raw.next !== cut.head ||
+    raw.entries.some(({ end }) => !Number.isSafeInteger(end) || end <= from || end > cut.head) ||
+    typed.some(({ end }) => !Number.isSafeInteger(end) || end <= from || end > cut.head)
+  )
+    return yield* incompleteMailbox(cut.head);
+  return {
+    ...reconcile(from, raw, typed, subscriber),
+    typed,
+    borrowed: raw.borrowedPresence === true,
+  };
+});
 
 export const readMailboxSlice = (
   ledger: MailboxHistory,
@@ -161,6 +166,7 @@ export const readMailboxSlice = (
   cut: Pin,
   subscriber: Subscriber
 ) =>
-  readMailboxEvidence(ledger, from, cut, subscriber).pipe(
+  ledger.mailboxEvidenceAt(from, cut).pipe(
+    Effect.flatMap((evidence) => reconcileMailboxEvidence(evidence, from, cut, subscriber)),
     Effect.map(({ entries, damage }) => ({ entries, damage }))
   );

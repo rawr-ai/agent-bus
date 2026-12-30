@@ -183,6 +183,16 @@ export interface LocatedSlice extends Slice {
   readonly borrowedPresence?: true;
 }
 
+export interface MailboxEvidence {
+  readonly raw: LocatedSlice;
+  readonly typed: ReadonlyArray<MailboxCandidate>;
+}
+
+/** A rejected prefix requires the original receipt. An accepted prefix can come
+ * with its entire suffix, or the caller must still read that range. */
+export type MailboxAdvance =
+  { readonly _tag: "Rebuild" } | { readonly _tag: "Reuse"; readonly evidence?: MailboxEvidence };
+
 /**
  * Append-only message storage. Cursors are opaque positions owned by the
  * implementation: commit `t` for the Fluree ledger, byte offsets for the
@@ -229,17 +239,16 @@ export class Ledger extends Context.Service<
     readonly mailboxEvidenceAt: (
       from: number,
       cut: Pin
-    ) => Effect.Effect<
-      { readonly raw: LocatedSlice; readonly typed: ReadonlyArray<MailboxCandidate> },
-      LedgerError
-    >;
-    /** Only for unrestricted history. All subjects with a message type, id, sender, recipient
-     * or encoding change in (from, cut.head]. Include both signs, even on subjects that
-     * currently have no type. Undefined declines the optimization. */
-    readonly mailboxRouteSubjectsAt?: (
+    ) => Effect.Effect<MailboxEvidence, LedgerError>;
+    /** Only for unrestricted history. Check both signs of every message type, id, sender,
+     * recipient or encoding change after priorHead, including untyped subjects.
+     * If supplied, the evidence covers (from, cut.head], including the old open window. */
+    readonly mailboxAdvanceAt?: (
       from: number,
-      cut: Pin
-    ) => Effect.Effect<ReadonlyArray<string> | undefined, LedgerError>;
+      priorHead: number,
+      cut: Pin,
+      accepts: (subjects: ReadonlyArray<string>) => boolean
+    ) => Effect.Effect<MailboxAdvance, LedgerError>;
     /** Optional provider-local wake evidence at the requested native commit on unrestricted history. */
     readonly remoteWakeScan?: (
       input: WakeScanInput,
@@ -388,7 +397,7 @@ export interface MailboxHistorySource {
 
 export type MailboxHistoryMethods = Pick<
   Ledger["Service"],
-  "read" | "readAt" | "recentRecipients" | "mailboxEvidenceAt" | "mailboxRouteSubjectsAt"
+  "read" | "readAt" | "recentRecipients" | "mailboxEvidenceAt" | "mailboxAdvanceAt"
 >;
 
 type ProjectionBody = Readonly<Record<string, unknown>>;

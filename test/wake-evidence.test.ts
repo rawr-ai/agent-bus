@@ -92,7 +92,7 @@ const fixture = (overrides: Partial<Ledger["Service"]> = {}) =>
     read: unsupported,
     readAt: unsupported,
     mailboxEvidenceAt: () => Effect.succeed(evidence),
-    mailboxRouteSubjectsAt: () => Effect.succeed([]),
+    mailboxAdvanceAt: () => Effect.succeed({ _tag: "Reuse" }),
     end: unsupported(),
     changes: Stream.empty,
     presenceAt: unsupported,

@@ -2,6 +2,7 @@ import { LedgerError } from "@agent-bus/protocol/errors";
 import { MessageJson } from "@agent-bus/protocol/messages";
 import type {
   LocatedSlice,
+  MailboxAdvance,
   MailboxHistoryMethods,
   MailboxHistorySource,
   Pin,
@@ -13,6 +14,7 @@ import type { makeActivityStore } from "./activity";
 import { historyWindows } from "./history-windows";
 import { scanMailboxCandidates } from "./mailbox-candidate-scan";
 import {
+  advanceEvents,
   assertions,
   candidateEvents,
   changedRoutes,
@@ -57,17 +59,36 @@ const routingEvent = [
 const CandidateHistoryRows = Schema.Array(
   Schema.Union([Schema.Tuple(typeEvent), Schema.Tuple(routingEvent)])
 );
-// Fluree renders unbound UNION variables as null. Validate every column
-// before splitting the two bags, including the slots the other branch owns.
+// Fluree renders unbound UNION variables as null. Check every column,
+// including the slots owned by other branches.
+const carrierEvent = [
+  Schema.String,
+  Schema.Null,
+  Schema.Null,
+  Schema.Int,
+  Schema.Null,
+  Schema.Null,
+  Schema.Null,
+  Schema.String,
+] as const;
 const EvidenceRows = Schema.Array(
   Schema.Union([
     Schema.Tuple([...typeEvent, Schema.Null]),
     Schema.Tuple([...routingEvent, Schema.Null]),
+    Schema.Tuple(carrierEvent),
+  ])
+);
+const AdvanceRows = Schema.Array(
+  Schema.Union([
+    Schema.Tuple([...typeEvent, Schema.Null, Schema.Null]),
+    Schema.Tuple([...routingEvent, Schema.Null, Schema.Null]),
+    Schema.Tuple([...carrierEvent, Schema.Null]),
     Schema.Tuple([
-      Schema.String,
+      Schema.Null,
       Schema.Null,
       Schema.Null,
       Schema.Int,
+      Schema.Null,
       Schema.Null,
       Schema.Null,
       Schema.Null,
@@ -225,27 +246,24 @@ export const makeMailboxHistory: MailboxHistoryFactory = ({
         ? {}
         : { values: [["?m"], subjects.map((subject) => [iri(subject)])] }),
     }).pipe(Effect.flatMap(decode(RoutingRows)));
-  const mailboxRouteSubjectsAt = (from: number, cut: Pin) =>
-    bounded(
-      Effect.gen(function* () {
-        if (cut.head <= from || cut.head - from > READ_WINDOW) return undefined;
-        yield* checkEntryCut(from, cut);
-        const changed = yield* history("route_changes", from + 1, cut.head, changedRoutes).pipe(
-          Effect.flatMap(decode(ChangedRows)),
-          Effect.catchIf(
-            (error) => error === routeOverflow,
-            () => Effect.succeed(undefined)
-          )
-        );
-        if (changed === undefined) return undefined;
-        if (changed.some(([, t]) => t <= from || t > cut.head)) return yield* invalidResponse();
-        yield* checkEntryCut(from, cut);
-        return [...new Set(changed.map(([subject]) => subject))];
-      }),
-      "guard"
-    ).pipe(Effect.withSpan("Ledger.mailboxRouteSubjectsAt"));
+  const mailboxRouteSubjectsAt = Effect.fn("Ledger.mailboxRouteSubjectsAt")(function* (
+    from: number,
+    cut: Pin
+  ) {
+    const changed = yield* history("route_changes", from + 1, cut.head, changedRoutes).pipe(
+      Effect.flatMap(decode(ChangedRows)),
+      Effect.catchIf(
+        (error) => error === routeOverflow,
+        () => Effect.succeed(undefined)
+      )
+    );
+    if (changed === undefined) return undefined;
+    if (changed.some(([, t]) => t <= from || t > cut.head)) return yield* invalidResponse();
+    return [...new Set(changed.map(([subject]) => subject))];
+  });
+  type Evidence = typeof EvidenceRows.Type | typeof AdvanceRows.Type;
   const partition = (
-    rows: typeof CandidateHistoryRows.Type | typeof EvidenceRows.Type,
+    rows: typeof CandidateHistoryRows.Type | Evidence,
     start: number,
     stop: number
   ) =>
@@ -254,6 +272,7 @@ export const makeMailboxHistory: MailboxHistoryFactory = ({
       const routing: Array<typeof RoutingRow.Type> = [];
       const carriers: Array<readonly [string, string, number]> = [];
       for (const [subject, predicate, value, t, asserted, datatype, isType, json] of rows) {
+        if (subject === null) continue; // Guard row, checked before partitioning.
         if (t < start || t > stop) return yield* invalidResponse();
         if (predicate === null) carriers.push([subject, json, t]);
         else if (isType) types.push([subject, t, asserted]);
@@ -331,6 +350,11 @@ export const makeMailboxHistory: MailboxHistoryFactory = ({
       "candidates"
     ).pipe(Effect.withSpan("Ledger.mailboxCandidatesAt", scanOptions(from, cut)));
 
+  const evidence = Effect.fnUntraced(function* (rows: Evidence, start: number, head: number) {
+    const { typed, carriers } = yield* partition(rows, start, head);
+    const entries = yield* decodeCarriers(start, head, decodeMessage)(carriers);
+    return { raw: slice(entries, head), typed };
+  });
   const mailboxEvidenceAt = (from: number, cut: Pin) => {
     const separate = () =>
       Effect.all(
@@ -353,20 +377,71 @@ export const makeMailboxHistory: MailboxHistoryFactory = ({
           )
         );
         if (rows === undefined) return yield* separate();
-        const { typed, carriers } = yield* partition(rows, from + 1, head);
-        const entries = yield* decodeCarriers(from + 1, head, decodeMessage)(carriers);
+        const result = yield* evidence(rows, from + 1, head);
         yield* checkEntryCut(from, cut);
-        return { raw: slice(entries, head), typed };
+        return result;
       }),
       "evidence"
     ).pipe(Effect.withSpan("Ledger.mailboxEvidenceAt", scanOptions(from, cut)));
   };
+
+  const mailboxAdvanceAt: NonNullable<MailboxHistoryMethods["mailboxAdvanceAt"]> = (
+    from,
+    priorHead,
+    cut,
+    accepts
+  ) =>
+    bounded(
+      Effect.gen(function* (): Effect.fn.Return<MailboxAdvance, LedgerError> {
+        const { head } = cut;
+        if (
+          !Number.isSafeInteger(priorHead) ||
+          priorHead < from ||
+          priorHead >= head ||
+          head - priorHead > READ_WINDOW
+        )
+          return { _tag: "Rebuild" };
+        yield* checkEntryCut(from, cut);
+        const rows =
+          head - from <= READ_WINDOW
+            ? yield* history("mailbox_evidence", from + 1, head, advanceEvents(priorHead)).pipe(
+                Effect.flatMap(decode(AdvanceRows)),
+                Effect.catchIf(
+                  (error) => error === carrierOverflow,
+                  () => Effect.succeed(undefined)
+                )
+              )
+            : undefined;
+        if (rows === undefined) {
+          const subjects = yield* mailboxRouteSubjectsAt(priorHead, cut);
+          yield* checkEntryCut(from, cut);
+          return subjects !== undefined && accepts(subjects)
+            ? { _tag: "Reuse" }
+            : { _tag: "Rebuild" };
+        }
+
+        const changed = new Set<string>();
+        for (const row of rows) {
+          const t = row[3];
+          const subject = row[8];
+          if (t <= (subject === null ? from : priorHead) || t > head)
+            return yield* invalidResponse();
+          if (subject !== null) changed.add(subject);
+        }
+        // An edit to a closed group requires the original scan. Decoding the
+        // suffix first could report damage at the wrong transaction.
+        const result = accepts([...changed]) ? yield* evidence(rows, from + 1, head) : undefined;
+        yield* checkEntryCut(from, cut);
+        return result === undefined ? { _tag: "Rebuild" } : { _tag: "Reuse", evidence: result };
+      }),
+      "guard"
+    ).pipe(Effect.withSpan("Ledger.mailboxAdvanceAt", scanOptions(from, cut)));
 
   return {
     read,
     readAt,
     recentRecipients,
     mailboxEvidenceAt,
-    ...(unfiltered ? { mailboxRouteSubjectsAt } : {}),
+    ...(unfiltered ? { mailboxAdvanceAt } : {}),
   };
 };

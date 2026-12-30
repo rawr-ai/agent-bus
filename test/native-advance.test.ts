@@ -35,14 +35,13 @@ const node = (id: string, to: ReadonlyArray<string>, pierce?: ReadonlyArray<stri
 };
 
 type Range = readonly [from: number, through: number];
+type Advance = readonly [from: number, priorHead: number, through: number];
 
 test("native Codex delivery and Claude wake extend complete proofs and refuse changed evidence", async () => {
   const config = await freshLedger("native-advance");
   const store = layerFluree(config, { unfilteredHistory: true }).pipe(Layer.provide(platform));
-  const scans: Record<"evidence" | "routes", Array<Range>> = {
-    evidence: [],
-    routes: [],
-  };
+  const scans: Array<Range> = [];
+  const advances: Array<Advance> = [];
   const presenceHeads: number[] = [];
   let changedRouteSubjects: ReadonlyArray<string> | undefined;
   let acknowledgements = 0;
@@ -51,8 +50,8 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
   const controlled = Layer.effect(
     Ledger,
     Effect.map(Ledger, (base) => {
-      const routes = base.mailboxRouteSubjectsAt;
-      if (routes === undefined) throw new Error("The fixture needs complete routing history.");
+      const advance = base.mailboxAdvanceAt;
+      if (advance === undefined) throw new Error("The fixture needs complete routing history.");
       // Fluree can read a real CID even when the current-tip response does not advertise it.
       const cids = new WeakMap<Pin, string>();
       return Ledger.of({
@@ -73,15 +72,15 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
         sourceCommitAt: (cut) =>
           refuseConfirmation ? Effect.succeed("fixture:unconfirmed") : base.sourceCommitAt(cut),
         mailboxEvidenceAt: (from, cut) =>
-          Effect.sync(() => scans.evidence.push([from, cut.head])).pipe(
+          Effect.sync(() => scans.push([from, cut.head])).pipe(
             Effect.andThen(base.mailboxEvidenceAt(from, cut))
           ),
-        mailboxRouteSubjectsAt: (from, cut) =>
-          Effect.sync(() => scans.routes.push([from, cut.head])).pipe(
-            Effect.andThen(routes(from, cut)),
-            Effect.tap((subjects) =>
-              Effect.sync(() => {
+        mailboxAdvanceAt: (from, priorHead, cut, accepts) =>
+          Effect.sync(() => advances.push([from, priorHead, cut.head])).pipe(
+            Effect.andThen(
+              advance(from, priorHead, cut, (subjects) => {
                 changedRouteSubjects = subjects;
+                return accepts(subjects);
               })
             )
           ),
@@ -129,9 +128,9 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
         ),
       on
     );
-  const expectScans = (ranges: Array<Range>, routes: Array<Range> = []) => {
-    expect(scans.evidence.splice(0)).toEqual(ranges);
-    expect(scans.routes.splice(0)).toEqual(routes);
+  const expectScans = (ranges: Array<Range>, guarded: Array<Advance> = []) => {
+    expect(scans.splice(0)).toEqual(ranges);
+    expect(advances.splice(0)).toEqual(guarded);
   };
   const expectClaudeWake = async (at: number, addresses: string[] = [], fresh = false) => {
     presenceHeads.length = 0;
@@ -198,7 +197,8 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
     for (let t = (await head()) + 1; t < seed; t++) {
       await insertRaw(config, { "@id": `urn:fixture:gap:${t}`, "urn:fixture:step": t });
     }
-    const tail = fixtureId(25);
+    // The open tail belongs in unread mail. Including it in the next guard would force a rebuild.
+    const tail = fixtureId(9);
     await insertRaw(config, {
       "@context": sibling["@context"],
       "@graph": [node(tail, [`#${topic}`]), node(fixtureId(26), [siblingRecipient])],
@@ -221,9 +221,10 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
       unread: [ambient, tail, pierced],
       cursor: position,
     });
-    expectScans([[boundary, next]], [[seed, next]]);
+    expect(changedRouteSubjects).toEqual([messageIri(pierced)]);
+    expectScans([], [[boundary, seed, next]]);
     await expectClaudeWake(next);
-    expectScans([[claudeBoundary, next]], [[seed, next]]);
+    expectScans([], [[claudeBoundary, seed, next]]);
 
     const second = fixtureId(40);
     await insertRaw(config, node(second, [`#${topic}`, claudeInbox], [inbox]));
@@ -234,17 +235,17 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
       cursor: position,
     };
     expect(await deliver()).toEqual(pending);
-    expectScans([[boundary, advanced]], [[next, advanced]]);
+    expectScans([], [[boundary, next, advanced]]);
     expect(await deliver()).toEqual(pending);
     expectScans([]);
 
     // Direct mail at this later cut cannot ring until its observed commit is confirmed.
     wrongCommitAt = advanced;
     await expectClaudeWake(advanced);
-    expectScans([[claudeBoundary, advanced]], [[next, advanced]]);
+    expectScans([], [[claudeBoundary, next, advanced]]);
     wrongCommitAt = undefined;
     await expectClaudeWake(advanced, [claudeInbox]);
-    expectScans([[claudeBoundary, advanced]], [[next, advanced]]);
+    expectScans([], [[claudeBoundary, next, advanced]]);
     await expectClaudeWake(advanced);
     expectScans([]);
     // A warm routing proof still needs the final cut check before a fresh wake.
@@ -267,7 +268,7 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
     });
     const low = advanced + 1;
     expect(await deliver()).toEqual(pending);
-    expectScans([[position, low]], [[advanced, low]]);
+    expectScans([[position, low]], [[boundary, advanced, low]]);
 
     // A refusal leaves the last valid proof in place. Check the full change set and
     // compare with a fresh reader after each edit, moving backwards through the groups.
@@ -279,7 +280,7 @@ test("native Codex delivery and Claude wake extend complete proofs and refuse ch
       const damage = `The complete mailbox group at t=${at} `;
       await expect(deliver()).rejects.toThrow(damage);
       expect(changedRouteSubjects?.slice().sort()).toEqual(changes.slice().sort());
-      expectScans([[position, changed]], [[low, changed]]);
+      expectScans([[position, changed]], [[boundary, low, changed]]);
       const cold = makeRuntime();
       try {
         await expect(deliver(cold)).rejects.toThrow(damage);
