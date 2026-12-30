@@ -42,6 +42,8 @@ export function writerTelemetry({ port, host }: WriterTrace = {}): OpenTelemetry
       "mailbox.phase",
       "mailbox.range",
       "mailbox.request_age",
+      "mailbox.type_elapsed",
+      "mailbox.peer_proof",
     ],
     exportedAttributeValues: {
       "codex.queue.refusal": ["archived", "no_rollout"],
@@ -62,6 +64,17 @@ export function writerTelemetry({ port, host }: WriterTrace = {}): OpenTelemetry
       "mailbox.interrupted": [...tracedMailboxRequests],
       "mailbox.range": ["0", "1-500", "501-4000", "4001-32000", "32001+"],
       "mailbox.request_age": ["under_1s", "1_to_5s", "5_to_9s", "9s_or_more"],
+      "mailbox.peer_proof": ["prefix", "exact_cut", "too_large", "capacity"],
+      "mailbox.type_elapsed": [
+        "under_250ms",
+        "250ms_to_500ms",
+        "500ms_to_1s",
+        "1_to_2s",
+        "2_to_4s",
+        "4_to_6s",
+        "6_to_8s",
+        "8s_or_more",
+      ],
       "rpc.method": [
         "membership.join",
         "membership.leave",
@@ -85,6 +98,7 @@ export function writerTelemetry({ port, host }: WriterTrace = {}): OpenTelemetry
         "wake.observeWake",
         "wake.checkWakeBinding",
         "wake.reconcile",
+        "wake.scan",
       ],
     },
     exportedNames: [

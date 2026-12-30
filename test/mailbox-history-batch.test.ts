@@ -1373,22 +1373,24 @@ test.each(["carrier", "routes", "changes"] as const)(
     const spans: Tracer.NativeSpan[] = [];
     const entered = Promise.withResolvers<void>();
     const held = Promise.withResolvers<Response>();
-    const sibling = Promise.withResolvers<Response>();
+    const typeStarted = Promise.withResolvers<void>();
+    const sibling = Promise.withResolvers<Response | undefined>();
     const deadlines: [string, string][] = [];
     const origin = stalled === "changes" ? "bus_wake" : "bus_read";
     let aborted = false;
     const f = fixture({
-      cutAt: 504,
+      cutAt: stalled === "changes" ? 504 : from + 32_001,
       // Let the carrier deadline win while the younger candidate request is in flight.
       wrap: (bounded) => (effect, stage) =>
         stalled === "carrier" && stage === "candidates"
           ? Effect.delay(bounded(effect, stage), "2 seconds")
           : bounded(effect, stage),
       entries: [mail(4, uid(4))],
-      override: ({ kind }, signal) => {
+      override: ({ kind, start }, signal) => {
         // The standalone guard after overflow is still governed by the original wake deadline.
         if (kind === "advance") return new Response("[]".padEnd(1025));
-        if (stalled === "carrier" && kind === "types") {
+        if (stalled !== "changes" && kind === "types" && start === from + 1) {
+          typeStarted.resolve();
           signal.addEventListener("abort", () => sibling.resolve(Response.json([])), {
             once: true,
           });
@@ -1419,14 +1421,24 @@ test.each(["carrier", "routes", "changes"] as const)(
               mailboxAdvanceAt: (...args) => Effect.delay(guard(...args), "1 second"),
             });
             if (stalled === "changes") yield* reader.check(503);
+            // The same cut one position later is exactly 32,000 commits and needs no route.
+            if (stalled === "routes") {
+              const empty = yield* readMailboxSlice(service, from + 1, f.cut, subscriber);
+              expect(empty).toEqual({ entries: [], damage: undefined });
+            }
             const reading =
               stalled === "changes"
                 ? reader.check(504).pipe(Effect.asVoid)
                 : readMailboxSlice(service, from, f.cut, subscriber).pipe(Effect.asVoid);
             const fiber = yield* Effect.forkChild(Effect.flip(reading));
             if (stalled === "changes") yield* TestClock.adjust("1 second");
+            if (stalled === "routes") {
+              yield* Effect.promise(() => typeStarted.promise);
+              yield* TestClock.adjust("2 seconds");
+              sibling.resolve(undefined);
+            }
             yield* Effect.promise(() => entered.promise);
-            yield* TestClock.adjust(stalled === "changes" ? "9 seconds" : "10 seconds");
+            yield* TestClock.setTime(10_000);
             expect((yield* Fiber.join(fiber)).message).toBe("Fluree request timed out.");
             expect(aborted).toBe(true);
           }).pipe(
@@ -1447,6 +1459,10 @@ test.each(["carrier", "routes", "changes"] as const)(
           origin,
         ],
       ]);
+      const timed = spans.filter((span) => span.attributes.has("mailbox.type_elapsed"));
+      expect(timed.map((span) => [span.name, span.attributes.get("mailbox.type_elapsed")])).toEqual(
+        stalled === "routes" ? [["Ledger.mailboxCandidatesAt", "2_to_4s"]] : []
+      );
       if (stalled === "carrier") {
         expect(spans.flatMap((span) => span.attributes.get("mailbox.deadline") ?? [])).toEqual([
           "carriers",
@@ -1659,23 +1675,51 @@ test("wide wake routes fit together losslessly but a single oversized proof stay
           ...service,
           remoteWakeScan: (input: WakeScanInput) => {
             calls++;
-            return scanWake(service, input);
+            const result = scanWake(service, input);
+            return input.address === second
+              ? result.pipe(Effect.map(({ routes }) => ({ routes })))
+              : result;
           },
         };
         const { check } = wake(withPeer, 2200);
+        const spans: Tracer.NativeSpan[] = [];
+        const observe = (read: ReturnType<typeof check>) =>
+          read.pipe(Effect.withSpan("Bus.wakeEntries"), recordSpans(spans));
         for (let pass = 0; pass < 2; pass++) {
           for (const [i, target] of [address, second].entries()) {
             const { id, ts, to } = entries[i]!.message;
-            expect(yield* check(4004, target)).toEqual([
+            expect(yield* observe(check(4004, target))).toEqual([
               { end: 8, message: { id, ts, to, pierce: [target] } },
             ]);
           }
           expect(calls).toBe(2);
         }
         const small = wake(withPeer, 1024);
-        const cold = yield* small.check(4004);
-        expect(yield* small.check(4004)).toEqual(cold);
+        const cold = yield* observe(small.check(4004));
+        expect(yield* observe(small.check(4004))).toEqual(cold);
         expect(calls).toBe(4);
+
+        // Each empty proof fits on its own. At the same cut the second cannot evict the first.
+        const shared = wake(withPeer, 165);
+        for (const target of ["other/one", "other/two", "other/one", "other/two"]) {
+          expect(yield* observe(shared.check(4004, target))).toEqual([]);
+        }
+        expect(calls).toBe(7);
+        const outcomes = spans
+          .filter((span) => span.name === "Bus.wakeEntries")
+          .map((span) => span.attributes.get("mailbox.peer_proof"));
+        expect(outcomes).toEqual([
+          "prefix",
+          "exact_cut",
+          undefined,
+          undefined,
+          "too_large",
+          "too_large",
+          "prefix",
+          "capacity",
+          undefined,
+          "capacity",
+        ]);
       }),
     unfiltered
   );
