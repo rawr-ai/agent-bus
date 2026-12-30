@@ -419,10 +419,13 @@ async function fixture(scenario?: Scenario) {
           }
           expect(proof.reads).toBe(0);
           if (activation) {
-            const wrong = clients.resident.withInvocation({ invocation: { actor: "interactive" } });
-            expect(yield* Effect.flip(wrong.wake.reconcile({}))).toMatchObject({
-              code: "FORBIDDEN",
-            });
+            // Mutating the caller's input cannot elevate an already bound client.
+            const invocation: { actor: "interactive" | "reconcile" } = { actor: "interactive" };
+            const wrong = clients.resident.withInvocation({ invocation });
+            invocation.actor = "reconcile";
+            const refusal = yield* Effect.flip(wrong.wake.reconcile({}));
+            expect(isDefinedError(refusal)).toBe(true);
+            expect(refusal).toMatchObject({ code: "FORBIDDEN" });
             const holding = { address: inbox, session: sessionFor(inbox) };
             expect(yield* Effect.flip(owner.wake.observeWake(holding))).toMatchObject({
               code: "NOT_JOINED",

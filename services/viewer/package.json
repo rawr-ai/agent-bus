@@ -7,7 +7,7 @@
   },
   "dependencies": {
     "@agent-bus/viewer-contract": "workspace:*",
-    "@habitat-ai/sdk": "0.40.1",
+    "@habitat-ai/sdk": "0.43.0",
     "effect": "4.2.2",
     "@agent-bus/pages": "workspace:*",
     "@agent-bus/protocol": "workspace:*",

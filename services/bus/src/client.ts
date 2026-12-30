@@ -1,8 +1,6 @@
 import { Ledger } from "@agent-bus/store/contract";
 import { sealService } from "@habitat-ai/sdk/service";
-import type { RouterContractClient } from "@orpc/contract";
-import { createRouterClient } from "@orpc/server";
-import { Context as NativeContext, Stream } from "effect";
+import { Stream } from "effect";
 import {
   type Context,
   definition,
@@ -10,7 +8,6 @@ import {
   reconcileDefinition,
   switchDefinition,
 } from "./service/base";
-import type { Contract } from "./service/contract";
 import { makeLedger, writerStores } from "./service/middleware/stores";
 import {
   makeMailboxAccess,
@@ -22,9 +19,6 @@ import {
 import { makeQueryExecution } from "./service/model/policy/query-execution.ts";
 import { makeWriterWake } from "./service/modules/wake/model/policy";
 import { router } from "./service/router";
-
-export type Client = RouterContractClient<Contract>;
-type CreateClientOptions = Pick<Context, "deps" | "scope" | "invocation">;
 
 // Habitat constructs each managed handle separately. The coordination provider
 // gives all four handles the same identity for this writer's lifetime.
@@ -70,117 +64,70 @@ function createWriterScope({ store, coordination, native }: Context["deps"]): Co
   };
 }
 
-function context({ deps, scope, invocation }: CreateClientOptions): Context {
-  return { deps, scope, config: {}, invocation, provided: {} };
+function project({ deps }: Pick<Context, "deps">) {
+  return { deps, scope: writerScope(deps), config: {} };
 }
 
-export function createClient(options: CreateClientOptions): Client {
-  return createRouterClient(router, {
-    context: { ...context(options), "effect/context": NativeContext.empty() },
-  });
+// A caller can reuse its invocation object before the Effect runs.
+function captureInvocation({ actor }: Context["invocation"]) {
+  return { actor };
 }
 
-// Each managed client uses the same selection for its contract and native router.
 // New procedures stay private until a caller explicitly needs them.
-const interactive = {
-  membership: {
-    join: router.membership.join,
-    takeover: router.membership.takeover,
-    ownedAddresses: router.membership.ownedAddresses,
-    leave: router.membership.leave,
-  },
-  messaging: {
-    publish: router.messaging.publish,
-    activity: router.messaging.activity,
-  },
-  orientation: {
-    directory: router.orientation.directory,
-    bulletin: router.orientation.bulletin,
-    orient: router.orientation.orient,
-  },
-  mailbox: {
-    ack: router.mailbox.ack,
-    attention: router.mailbox.attention,
-    read: router.mailbox.read,
-    wait: router.mailbox.wait,
-  },
-  queries: {
-    history: router.queries.history,
-    list: router.queries.list,
-    peers: router.queries.peers,
-    run: router.queries.run,
-    sparql: router.queries.sparql,
-  },
-  wake: {
-    wake: router.wake.wake,
-    observeWake: router.wake.observeWake,
-    checkWakeBinding: router.wake.checkWakeBinding,
-  },
-};
-const paired = { wake: { scan: router.wake.scan } };
-const reconciliation = { wake: { reconcile: router.wake.reconcile } };
-const switching = { wake: { switchHome: router.wake.switchHome } };
-
 export const busService = sealService(definition, {
-  contract: interactive,
-  construct: ({ clients, deps }) => {
-    const scope = writerScope(deps);
-    return {
-      kind: "service.client.construction-bound",
-      serviceId: definition.id,
-      withInvocation: ({ invocation }) =>
-        clients.bind({
-          context: () => context({ deps, scope, invocation }),
-          createNativeClient: (options) => createRouterClient(interactive, options),
-        }),
-    };
+  view: {
+    membership: {
+      join: router.membership.join,
+      takeover: router.membership.takeover,
+      ownedAddresses: router.membership.ownedAddresses,
+      leave: router.membership.leave,
+    },
+    messaging: {
+      publish: router.messaging.publish,
+      activity: router.messaging.activity,
+    },
+    orientation: {
+      directory: router.orientation.directory,
+      bulletin: router.orientation.bulletin,
+      orient: router.orientation.orient,
+    },
+    mailbox: {
+      ack: router.mailbox.ack,
+      attention: router.mailbox.attention,
+      read: router.mailbox.read,
+      wait: router.mailbox.wait,
+    },
+    queries: {
+      history: router.queries.history,
+      list: router.queries.list,
+      peers: router.queries.peers,
+      run: router.queries.run,
+      sparql: router.queries.sparql,
+    },
+    wake: {
+      wake: router.wake.wake,
+      observeWake: router.wake.observeWake,
+      checkWakeBinding: router.wake.checkWakeBinding,
+    },
   },
+  project,
+  captureInvocation,
 });
 
 export const pairedService = sealService(pairedDefinition, {
-  contract: paired,
-  construct: ({ clients, deps }) => {
-    const scope = writerScope(deps);
-    return {
-      kind: "service.client.construction-bound",
-      serviceId: pairedDefinition.id,
-      withInvocation: ({ invocation }) =>
-        clients.bind({
-          context: () => context({ deps, scope, invocation }),
-          createNativeClient: (options) => createRouterClient(paired, options),
-        }),
-    };
-  },
+  view: { wake: { scan: router.wake.scan } },
+  project,
+  captureInvocation,
 });
 
 export const reconcileService = sealService(reconcileDefinition, {
-  contract: reconciliation,
-  construct: ({ clients, deps }) => {
-    const scope = writerScope(deps);
-    return {
-      kind: "service.client.construction-bound",
-      serviceId: reconcileDefinition.id,
-      withInvocation: ({ invocation }) =>
-        clients.bind({
-          context: () => context({ deps, scope, invocation }),
-          createNativeClient: (options) => createRouterClient(reconciliation, options),
-        }),
-    };
-  },
+  view: { wake: { reconcile: router.wake.reconcile } },
+  project,
+  captureInvocation,
 });
 
 export const switchService = sealService(switchDefinition, {
-  contract: switching,
-  construct: ({ clients, deps }) => {
-    const scope = writerScope(deps);
-    return {
-      kind: "service.client.construction-bound",
-      serviceId: switchDefinition.id,
-      withInvocation: ({ invocation }) =>
-        clients.bind({
-          context: () => context({ deps, scope, invocation }),
-          createNativeClient: (options) => createRouterClient(switching, options),
-        }),
-    };
-  },
+  view: { wake: { switchHome: router.wake.switchHome } },
+  project,
+  captureInvocation,
 });

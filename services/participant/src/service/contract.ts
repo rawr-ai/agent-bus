@@ -6,4 +6,3 @@ export const contract = oc
     BUS_CALL: { message: "The loopback writer could not complete the request." },
   })
   .router({ commands });
-export type Contract = typeof contract;
