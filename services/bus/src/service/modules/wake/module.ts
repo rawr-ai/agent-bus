@@ -8,7 +8,6 @@ export const module = service.wake.use(({ context, next }) =>
       withDeadlineLog: withDeadlineLog(context.deps.telemetry),
       actor: context.invocation.actor,
       wake: context.scope.wake,
-      switchHome: context.scope.switchHome,
       scan: bindWakeEvidence(context.scope.ledger),
     },
   })

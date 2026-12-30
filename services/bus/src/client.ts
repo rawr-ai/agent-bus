@@ -20,11 +20,7 @@ import {
   orientationReader,
 } from "./service/model/policy";
 import { makeQueryExecution } from "./service/model/policy/query-execution.ts";
-import {
-  desktopInventory,
-  makeWriterWake,
-  residentSwitch,
-} from "./service/modules/wake/model/policy";
+import { makeWriterWake } from "./service/modules/wake/model/policy";
 import { router } from "./service/router";
 
 export type Client = RouterContractClient<Contract>;
@@ -52,12 +48,6 @@ function writerScope(deps: Context["deps"]): Context["scope"] {
 }
 
 function createWriterScope({ store, coordination, native }: Context["deps"]): Context["scope"] {
-  const switchHome =
-    native.desktops === undefined ? native.bindSwitch?.(residentSwitch) : undefined;
-  const destinations =
-    native.desktops === undefined
-      ? (native.currentCodex ?? (() => native))
-      : { inventory: desktopInventory(native.desktops, store.installation) };
   const { opening, gateway } = store;
   const ledger = makeLedger(opening);
   // Stop new notifications during drain. An in-flight acknowledgement still settles.
@@ -74,8 +64,7 @@ function createWriterScope({ store, coordination, native }: Context["deps"]): Co
     ownership,
     standing,
     mailbox,
-    switchHome,
-    wake: makeWriterWake(ownership, wake, writer, delivery, destinations),
+    wake: makeWriterWake(ownership, wake, writer, delivery, native),
     timedOrient: orientationReader(gateway, coordination.pool, records),
     queries: makeQueryExecution(gateway, coordination.pool, records),
   };
