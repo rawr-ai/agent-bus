@@ -28,6 +28,7 @@ import { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
 import { memoryProvider } from "../resources/coordination/providers/memory/index.ts";
 import { coordinationResource } from "../resources/coordination/runtime.ts";
 import type { ServeBinding } from "../resources/installation/contract.ts";
+import type { SwitchStore } from "../resources/native/contract.ts";
 import { codexProvider } from "../resources/native/providers/codex/index.ts";
 import { openFluree } from "../resources/store/providers/fluree/adapter.ts";
 import { changesProvider, flureeProvider } from "../resources/store/providers/fluree/index.ts";
@@ -108,8 +109,54 @@ const store = requireResource({ resource: storeResource, reason: "Check durable 
 
 const feed = requireResource({ resource: storeChanges, reason: "Observe the change subscription" });
 
+interface Activation {
+  readonly mode: "desktop" | "switch";
+  readonly scenario: "failMount" | "reconcile" | "status" | "failAttach";
+  readonly effects: string[];
+}
+
+function enrolledNative(
+  { mode, effects, scenario }: Activation,
+  installation: string,
+  codex: ReturnType<typeof fakeCodex>,
+  current: () => boolean
+) {
+  const home = { instanceId: "main", oldGenerationId: "g1", aliases: [], home: "/fixture" };
+  const journal = new Map<string, string>();
+  const store: SwitchStore = {
+    installation,
+    defaultHome: home.home,
+    enrollment: { version: 1, installation, homes: [home] },
+    current: () => true,
+    read: () => [...journal].map(([key, value]) => ({ key, value })),
+    commit: (changes) => {
+      for (const [key, value] of changes) {
+        effects.push(key);
+        journal.set(key, value);
+      }
+    },
+    verified: () => undefined,
+    shared: () => {
+      throw new Error("Unexpected helper");
+    },
+    exclusive: Effect.die("Unexpected helper"),
+    verifyHelper: () => false,
+    retirement: () => Effect.die("Unexpected retirement"),
+  };
+  const held = [{ address: inbox, session: Bun.randomUUIDv7() }];
+  const routes = { version: 1, assignments: [], held };
+  const options =
+    mode === "desktop" ? { desktops: { store, routes, current } } : { control: { store } };
+  return codexProvider({ ...inactiveCodex, ...options }, (_bin, _scope, _guard, activity) => {
+    effects.push(activity ? "attach" : "ordinary");
+    if (scenario === "failAttach" && effects.length === 1) throw new Error("Cannot attach home");
+    return codex;
+  });
+}
+
 type Scenario =
   | { readonly listenerRoot: string }
+  | Activation
   | ReturnType<typeof queryProof>
   | "orientation"
   | "participant"
@@ -120,6 +167,7 @@ type Scenario =
   | "position";
 
 async function fixture(scenario?: Scenario) {
+  const activation = typeof scenario === "object" && "mode" in scenario ? scenario : undefined;
   const query = typeof scenario === "object" && "layer" in scenario ? scenario : undefined;
   const serving =
     typeof scenario === "object" && "listenerRoot" in scenario
@@ -153,6 +201,7 @@ async function fixture(scenario?: Scenario) {
   const retracted = Deferred.makeUnsafe<void>();
   const stopping = Deferred.makeUnsafe<void>();
   const codex = fakeCodex();
+  let routesCurrent = true;
   let blockQueue = false;
   let disagreeOnCommit = false;
   let presenceCheck: Effect.Effect<void, LedgerError> = Effect.void;
@@ -327,10 +376,10 @@ async function fixture(scenario?: Scenario) {
         const { opening, gateway } = resources.get(store);
         const ledger = writerLedger;
         if (!ledger) throw new Error("No constructed writer");
-        yield* Deferred.await(initial);
-        if (serving) {
+        if (!activation) yield* Deferred.await(initial);
+        if (serving || activation) {
           expect(resources.get(feed)).toBe(opening.changes);
-          expect(lstatSync(join(serving.root, "scan.sock")).isSocket()).toBe(true);
+          if (serving) expect(lstatSync(join(serving.root, "scan.sock")).isSocket()).toBe(true);
           const resident = clients.resident.withInvocation({ invocation: { actor: "reconcile" } });
           const peer = clients.paired.withInvocation({ invocation: { actor: "peer" } });
           const control = clients.control.withInvocation({ invocation: { actor: "switch" } });
@@ -359,20 +408,72 @@ async function fixture(scenario?: Scenario) {
           );
           expect(isDefinedError(denied)).toBe(true);
           expect(denied).toMatchObject({ code: "FORBIDDEN" });
+          const attempt = { instanceId: "main", oldGenerationId: "g1", attemptId: "first" };
           for (const actor of ["interactive", "peer", "reconcile"] as const) {
             const caller = clients.control.withInvocation({ invocation: { actor } });
             const refusal = yield* Effect.flip(
-              caller.wake.switchHome({
-                action: "hold",
-                instanceId: "main",
-                oldGenerationId: "g1",
-                attemptId: "first",
-              })
+              caller.wake.switchHome({ action: "hold", ...attempt })
             );
             expect(isDefinedError(refusal)).toBe(true);
             expect(refusal).toMatchObject({ code: "FORBIDDEN" });
           }
           expect(proof.reads).toBe(0);
+          if (activation) {
+            const wrong = clients.resident.withInvocation({ invocation: { actor: "interactive" } });
+            expect(yield* Effect.flip(wrong.wake.reconcile({}))).toMatchObject({
+              code: "FORBIDDEN",
+            });
+            const holding = { address: inbox, session: sessionFor(inbox) };
+            expect(yield* Effect.flip(owner.wake.observeWake(holding))).toMatchObject({
+              code: "NOT_JOINED",
+            });
+            expect(activation.effects).toEqual([]);
+            const expected = activation.mode === "desktop" ? ["@desktops", "ordinary"] : ["attach"];
+            if (activation.scenario === "status" || activation.scenario === "failAttach") {
+              const status = () => control.wake.switchHome({ action: "status", ...attempt });
+              const result = activation.scenario === "failAttach" ? {} : attempt;
+              expect(yield* status()).toEqual({ ...result, phase: "unknown" });
+              expect(yield* status()).toEqual({ ...result, phase: "unknown" });
+            } else yield* resident.wake.reconcile({});
+            expect(activation.effects).toEqual(expected);
+            yield* resident.wake.reconcile({});
+            expect(activation.effects).toEqual(expected);
+            if (activation.mode === "desktop") {
+              const publisher = { address: sender, session: sessionFor(sender) };
+              yield* owner.membership.join({ ...publisher, runtime: "other", cwd: "/repo" });
+              const deliver = Effect.fnUntraced(function* (address: string) {
+                const recipient = { address, session: Bun.randomUUIDv7() };
+                yield* owner.membership.join({
+                  ...recipient,
+                  runtime: "codex",
+                  codexThreadId: recipient.session,
+                  cwd: "/repo",
+                });
+                const { id } = yield* owner.messaging.publish({
+                  from: sender,
+                  session: publisher.session,
+                  to: [address],
+                  body: "ordinary delivery",
+                });
+                yield* resident.wake.reconcile({});
+                return { recipient, id };
+              });
+              const before = yield* deliver(neighbor);
+              expect(codex.waiting(before.recipient.session)).toEqual([formatNudge(neighbor)]);
+              expect(codex.state.opened).toBe(1);
+              expect(codex.adds()).toBe(1);
+
+              // A fresh peer has no previous nudge or retry delay to hide a stale inventory.
+              routesCurrent = false;
+              const after = yield* deliver("fixture/after");
+              expect(codex.state.opened).toBe(1);
+              expect(codex.adds()).toBe(1);
+              expect(yield* owner.mailbox.read(after.recipient)).toMatchObject({
+                messages: [{ id: after.id }],
+              });
+            }
+            return;
+          }
           expect(yield* gateway.pin).toEqual({
             head: yield* ledger.end,
             incarnation: ledger.instance,
@@ -1015,9 +1116,11 @@ async function fixture(scenario?: Scenario) {
       ),
   });
   const host = localHost(0, Deferred.makeUnsafe<void>());
+  // The activation cases drive the first reconciliation through the managed handle.
+  const background = activation ? [] : [reconcile];
   const app = defineApp({
     id: "agent-bus",
-    plugins: [local, reconcile, busMcp, ...(serving ? [pairedApi, switchApi] : [])],
+    plugins: [local, ...background, busMcp, ...(serving ? [pairedApi, switchApi] : [])],
   });
   const { writer: processDefinition } = defineProcessCatalog({
     writer: {
@@ -1025,7 +1128,7 @@ async function fixture(scenario?: Scenario) {
       roles: ["server"],
       pluginIdentities: [
         { pluginId: local.id },
-        { pluginId: reconcile.id },
+        ...background.map(({ id }) => ({ pluginId: id })),
         { pluginId: busMcp.id },
         ...(serving ? [{ pluginId: pairedApi.id }, { pluginId: switchApi.id }] : []),
       ],
@@ -1055,7 +1158,11 @@ async function fixture(scenario?: Scenario) {
             }),
             providerSelection({ provider: changesProvider }),
             providerSelection({ provider: memoryProvider(Effect.never) }),
-            providerSelection({ provider: native }),
+            providerSelection({
+              provider: activation
+                ? enrolledNative(activation, binding.installation, codex, () => routesCurrent)
+                : native,
+            }),
           ],
         }),
         identity: {
@@ -1090,6 +1197,8 @@ async function fixture(scenario?: Scenario) {
                       admit: () => true,
                       onListening: (url) => {
                         events.push("listening");
+                        if (activation?.scenario === "failMount")
+                          throw new Error("Controlled MCP mount failure");
                         listening.resolve(url);
                       },
                     },
@@ -1156,6 +1265,28 @@ async function exercise(scenario?: Scenario) {
   }
   return { events, codex };
 }
+
+for (const mode of ["desktop", "switch"] as const) {
+  test(`Habitat defers ${mode} activation until authorized use`, async () => {
+    const effects: string[] = [];
+    const run = await fixture({ mode, effects, scenario: "failMount" });
+    await expect(run.start(run.binding).then((started) => started.stop())).rejects.toThrow(
+      "Controlled MCP mount failure"
+    );
+    expect(run.proof.writers).toBe(1);
+    expect(run.events).toEqual(["acquired", "listening", "released"]);
+    expect(effects).toEqual([]);
+    await exercise({ mode, effects, scenario: "reconcile" });
+  }, 30_000);
+}
+
+test("Habitat defers switch activation to an authorized status before reconciliation", async () => {
+  await exercise({ mode: "switch", effects: [], scenario: "status" });
+}, 30_000);
+
+test("Habitat keeps a failed switch attachment closed across status and reconciliation", async () => {
+  await exercise({ mode: "switch", effects: [], scenario: "failAttach" });
+}, 30_000);
 
 test("the paired listener closes before the shared writer store is released", async () => {
   const listenerRoot = mkdtempSync("/tmp/bus-listener-");
