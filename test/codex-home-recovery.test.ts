@@ -1,13 +1,18 @@
 import { expect, test } from "bun:test";
 import {
   chmodSync,
+  closeSync,
+  constants,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,6 +28,7 @@ import {
   type SwitchStore,
 } from "../resources/native/contract.ts";
 import { makeAdmission } from "../resources/native/providers/codex/admission.ts";
+import { helperAdmissions } from "../resources/native/providers/codex/helper-admission.ts";
 import {
   type HomeObservation,
   retireHome,
@@ -31,7 +37,7 @@ import {
   desktopInventory,
   residentSwitch,
 } from "../services/bus/src/service/modules/wake/model/policy/switch.ts";
-import { installation, openWriter } from "./codex-home-writer.ts";
+import { helperDescriptor, installation, openWriter } from "./codex-home-writer.ts";
 import { ownership } from "./processes.ts";
 
 const key = { instanceId: "desk", oldGenerationId: "g1", attemptId: "one" };
@@ -1094,7 +1100,7 @@ async function withOrdinaryHelper(
   root: string,
   pinned: boolean,
   exercise: (fixture: {
-    launch: () => ReturnType<typeof import("./supervised.ts").spawnSupervised>;
+    launch: (mode?: string) => ReturnType<typeof import("./supervised.ts").spawnSupervised>;
     command: (mode: string) => Promise<Record<string, unknown>>;
     observe: ReturnType<typeof ownership>["process"];
     events: () => string[];
@@ -1151,62 +1157,183 @@ async function withOrdinaryHelper(
 
 const inspection = ["launch", "initialize", "initialized", "thread/queue/list"];
 
-test.skipIf(process.platform !== "darwin").each(["pinned", "unpinned"])(
+function managedHelper(root: string) {
+  const state = join(root, "Library/Application Support/CodexInstanceManager");
+  mkdirSync(state, { recursive: true, mode: 0o700 });
+  const descriptor = helperDescriptor(state, "desk", join(root, ".codex"));
+  writeFileSync(join(root, "selection"), JSON.stringify({ helperAdmission: [descriptor] }));
+  return descriptor;
+}
+
+test.skipIf(process.platform !== "darwin")(
+  "CIM gate, lifetime, intent and a replaced inode each defer before the executable starts",
+  () =>
+    fixture((dir) => {
+      const root = realpathSync.native(dir);
+      return withOrdinaryHelper(root, false, async ({ command, events }) => {
+        const d = managedHelper(root);
+        writeFileSync(join(root, "finish"), "");
+        const denied = async () => {
+          expect(await command("managed")).toEqual({ outcome: "Failure", deferred: true });
+          expect(readdirSync(root)).not.toContain("events");
+        };
+        const unrelated = join(root, "unrelated");
+        mkdirSync(unrelated, { mode: 0o700 });
+        const wrong = helperDescriptor(unrelated, "desk", d.home.path);
+        const selection = join(root, "selection");
+        writeFileSync(selection, JSON.stringify({ helperAdmission: [wrong] }));
+        await denied();
+        writeFileSync(selection, JSON.stringify({ helperAdmission: [d] }));
+        for (const pin of [d.gate, d.lifetime]) {
+          const exclusive = openSync(pin.path, constants.O_RDWR | constants.O_NONBLOCK | 0x20);
+          try {
+            await denied();
+          } finally {
+            closeSync(exclusive);
+          }
+        }
+        symlinkSync("missing", d.intent);
+        await denied();
+        rmSync(d.intent);
+        expect(await command("managed")).toEqual({ outcome: "Success" });
+        renameSync(d.lifetime.path, d.lifetime.path + ".old");
+        writeFileSync(d.lifetime.path, "", { flag: "wx", mode: 0o600 });
+        expect(await command("managed")).toEqual({ outcome: "Failure", deferred: true });
+        expect(events()).toEqual(inspection);
+      });
+    }),
+  15000
+);
+
+test.skipIf(process.platform !== "darwin")(
+  "only a unique, exact CIM descriptor can admit its seeded home",
+  () =>
+    fixture(async (dir) => {
+      const root = realpathSync.native(dir);
+      const home = join(root, ".codex");
+      mkdirSync(home, { mode: 0o700 });
+      const d = managedHelper(root);
+      const sibling = join(root, "sibling");
+      mkdirSync(sibling, { mode: 0o700 });
+      const other = helperDescriptor(d.state.path, "other", sibling);
+      for (const setting of [
+        null,
+        {},
+        { helperAdmission: [] },
+        { helperAdmission: [d], extra: true },
+      ])
+        expect(helperAdmissions(setting)).toBeUndefined();
+      for (const rows of [
+        [],
+        [d, d],
+        [{ ...d, extra: true }],
+        [{ ...d, protocol: 2 }],
+        [{ ...d, instance: "wrong" }],
+        [{ ...d, home: { ...d.home, path: sibling } }],
+        [{ ...d, gate: { ...d.gate, birthtimeNs: "0" } }],
+        [{ ...d, intent: d.intent + ".other" }],
+      ]) {
+        const select = helperAdmissions({ helperAdmission: [...rows, other] }, root);
+        if (!select) throw new Error("Invalid fixture wrapper");
+        const managed = select(home, "desk");
+        if (!managed) throw new Error("Enrolled home fell through to unmanaged");
+        expect(managed()).toBeUndefined();
+        if (rows[0]?.home.path === sibling) {
+          const conflict = select(sibling, "other");
+          if (!conflict) throw new Error("Crossed home fell through to unmanaged");
+          expect(conflict()).toBeUndefined();
+        } else {
+          const fd = select(sibling, "other")?.();
+          if (fd === undefined) throw new Error("Unrelated sibling blocked");
+          closeSync(fd);
+        }
+      }
+      const select = helperAdmissions({ helperAdmission: [d] }, root);
+      if (!select) throw new Error("Invalid fixture wrapper");
+      expect(select(sibling, undefined)).toBeUndefined();
+      for (const claim of [d, { home: { path: home } }]) {
+        const unseeded = helperAdmissions({ helperAdmission: [claim] }, root)?.(home, undefined);
+        if (!unseeded) throw new Error("Unseeded claim fell through to unmanaged");
+        expect(unseeded()).toBeUndefined();
+      }
+      const attempt = select(home, "desk");
+      if (!attempt) throw new Error("Missing managed gate");
+      const fd = attempt();
+      if (fd === undefined) throw new Error("Cannot admit enrolled helper");
+      closeSync(fd);
+      renameSync(home, home + ".old");
+      mkdirSync(home, { mode: 0o700 });
+      expect(attempt()).toBeUndefined();
+    })
+);
+
+test.skipIf(process.platform !== "darwin").each(["pinned", "unpinned", "managed"])(
   "the %s ordinary queue helper keeps the lifetime lock when its writer dies before hold",
   (pin) =>
-    fixture((root) =>
-      withOrdinaryHelper(root, pin === "pinned", async ({ launch, command, observe, events }) => {
-        const { availableLock } = await import("./codex-home-writer.ts");
-        const { alive, childrenOf, exitsWithin, killOwned } = await import("./processes.ts");
-        const supervisor = launch();
-        const deadline = Date.now() + 6000;
-        let parent, reader;
-        while (Date.now() < deadline && supervisor.exitCode === null) {
-          if (!parent) {
-            [parent] = childrenOf(supervisor.pid);
-            if (parent) observe(parent);
+    fixture((dir) => {
+      const root = realpathSync.native(dir);
+      return withOrdinaryHelper(
+        root,
+        pin === "pinned",
+        async ({ launch, command, observe, events }) => {
+          const { availableLock } = await import("./codex-home-writer.ts");
+          const { alive, childrenOf, exitsWithin, killOwned } = await import("./processes.ts");
+          const managed = pin === "managed" ? managedHelper(root) : undefined;
+          const lifetime = managed?.lifetime.path ?? join(root, "codex-switch", "helper.lock");
+          const supervisor = launch(managed ? "managed" : "inspect");
+          const deadline = Date.now() + 6000;
+          let parent, reader;
+          while (Date.now() < deadline && supervisor.exitCode === null) {
+            if (!parent) {
+              [parent] = childrenOf(supervisor.pid);
+              if (parent) observe(parent);
+            }
+            if (parent && !reader) {
+              [reader] = childrenOf(parent.pid);
+              if (reader) observe(reader);
+            }
+            if (reader && readdirSync(root).includes("paused")) break;
+            await Bun.sleep(10);
           }
-          if (parent && !reader) {
-            [reader] = childrenOf(parent.pid);
-            if (reader) observe(reader);
+          if (!parent || !reader) throw new Error("No live queue helper");
+          expect(readFileSync(join(root, "paused"), "utf8")).toBe(String(reader.pid));
+          expect(events()).toEqual(inspection);
+          expect(availableLock(lifetime, "shared")).toBe(true);
+          expect(availableLock(lifetime, "exclusive")).toBe(false);
+          if (managed) expect(availableLock(managed.gate.path, "exclusive")).toBe(true);
+          killOwned(parent);
+          expect(await supervisor.exited).toBe(137);
+          expect(alive(reader)).toBe(true);
+          expect(availableLock(lifetime, "shared")).toBe(true);
+          expect(availableLock(lifetime, "exclusive")).toBe(false);
+          let unresolved;
+          if (!managed) {
+            // No switch had even been requested. A new writer still cannot launch.
+            expect(await command("inspect")).toEqual({ outcome: "Failure" });
+            unresolved = await command("hold");
+            expect(unresolved).toMatchObject({
+              ...key,
+              phase: "unknown",
+              inventory: { unknownAdds: 0 },
+            });
+            expect(unresolved).not.toHaveProperty("receipt");
+            if (pin === "pinned") {
+              expect(unresolved.caseId).toMatch(/^[a-f0-9]{64}$/);
+              expect(unresolved.cohortId).toMatch(/^[a-f0-9]{64}$/);
+            } else {
+              expect(unresolved).not.toHaveProperty("caseId");
+              expect(unresolved).not.toHaveProperty("cohortId");
+            }
           }
-          if (reader && readdirSync(root).includes("paused")) break;
-          await Bun.sleep(10);
+          expect(alive(reader)).toBe(true);
+          writeFileSync(join(root, "finish"), "");
+          expect(await exitsWithin(reader)).toBe(true);
+          expect(availableLock(lifetime, "exclusive")).toBe(true);
+          if (unresolved) expect(await command("hold")).toEqual(unresolved);
+          expect(events()).toEqual(inspection);
         }
-        if (!parent || !reader) throw new Error("No live queue helper");
-        expect(readFileSync(join(root, "paused"), "utf8")).toBe(String(reader.pid));
-        expect(events()).toEqual(inspection);
-        expect(availableLock(root, "shared")).toBe(true);
-        expect(availableLock(root, "exclusive")).toBe(false);
-        killOwned(parent);
-        expect(await supervisor.exited).toBe(137);
-        expect(alive(reader)).toBe(true);
-        expect(availableLock(root, "shared")).toBe(true);
-        expect(availableLock(root, "exclusive")).toBe(false);
-        // No switch had even been requested. A new writer still cannot launch.
-        expect(await command("inspect")).toEqual({ outcome: "Failure" });
-        const unresolved = await command("hold");
-        expect(unresolved).toMatchObject({
-          ...key,
-          phase: "unknown",
-          inventory: { unknownAdds: 0 },
-        });
-        expect(unresolved).not.toHaveProperty("receipt");
-        if (pin === "pinned") {
-          expect(unresolved.caseId).toMatch(/^[a-f0-9]{64}$/);
-          expect(unresolved.cohortId).toMatch(/^[a-f0-9]{64}$/);
-        } else {
-          expect(unresolved).not.toHaveProperty("caseId");
-          expect(unresolved).not.toHaveProperty("cohortId");
-        }
-        expect(alive(reader)).toBe(true);
-        writeFileSync(join(root, "finish"), "");
-        expect(await exitsWithin(reader)).toBe(true);
-        expect(availableLock(root, "exclusive")).toBe(true);
-        expect(await command("hold")).toEqual(unresolved);
-        expect(events()).toEqual(inspection);
-      })
-    ),
+      );
+    }),
   20000
 );
 

@@ -14,13 +14,19 @@ import {
 import { nativeResource } from "../../runtime.ts";
 import { makeAdmission, releaseHome } from "./admission.ts";
 import { appServerQueue, codexConnections } from "./connections.ts";
+import type { HelperAdmissions } from "./helper-admission.ts";
 import { makeOriginFor } from "./origin";
 
+export { helperAdmissions } from "./helper-admission.ts";
 export { checkDesktopRouteFiles, desktopStore, switchStore } from "./switch-store";
 
 export interface CodexOptions {
   readonly control?: { readonly store: SwitchStore } | "disabled";
-  readonly desktops?: Omit<DesktopWakes, "connect" | "ordinary"> | "disabled";
+  readonly desktops?:
+    | (Omit<DesktopWakes, "connect" | "ordinary"> & {
+        readonly helpers?: HelperAdmissions;
+      })
+    | "disabled";
   readonly executable: string | undefined;
   readonly ownerInstance: string | undefined;
 }
@@ -66,15 +72,22 @@ export const codexProvider = (options: CodexOptions, connect = codexConnections)
                           executable: manager,
                           current: () => desktops.store.current(defaultHome),
                         };
-                  const native = connect(executable, scope, { defaultHome, status });
+                  const native = connect(executable, scope, {
+                    defaultHome,
+                    status,
+                    helper: desktops.helpers?.(defaultHome, instance),
+                  });
                   if (native.admission) queues.add(native.admission);
                   return native;
                 },
                 connect: (instanceId, home, activity) => {
-                  const gate = makeAdmission({
-                    ...activity,
-                    current: () => desktops.current() && activity.current(),
-                  });
+                  const gate = makeAdmission(
+                    {
+                      ...activity,
+                      current: () => desktops.current() && activity.current(),
+                    },
+                    desktops.helpers?.(home, instanceId)
+                  );
                   queues.add(gate.admission);
                   return {
                     admission: gate.admission,

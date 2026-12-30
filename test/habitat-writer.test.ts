@@ -49,6 +49,7 @@ import { modernHttp } from "../scripts/private-modern-http.ts";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { makeLedger } from "../services/bus/src/service/middleware/stores.ts";
 import { scanWake } from "../services/bus/src/service/model/policy/wake-scan.ts";
+import { helperDescriptor } from "./codex-home-writer.ts";
 import { daemonFixture } from "./delivery.ts";
 import { boundary } from "./fluree-boundary.ts";
 import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
@@ -96,15 +97,21 @@ async function start(
       stderr: inventory ? "pipe" : "ignore",
     })
   );
-  // Start draining both pipes before polling. Keep only this launch's inventory messages.
+  // Drain both pipes before polling. Keep only selection, inventory and addresses deferred before helper launch.
+  let helperSelected = false;
+  const helperDeferrals = new Set<string>();
   const drained = Promise.all(
     [server.stdout, server.stderr].map(async (stream) => {
       if (!stream || !inventory) return;
       for await (const line of createInterface({ input: Readable.from(stream) })) {
+        const text = Bun.stripANSI(line);
+        if (text.endsWith("Codex Desktop helper admission selected")) helperSelected = true;
+        const deferred = /Codex wake deferred for ([^:]+): Codex helper admission deferred$/.exec(
+          text
+        );
+        if (deferred?.[1]) helperDeferrals.add(deferred[1]);
         const match =
-          /\b(INFO|WARN)\b.*?(Codex (?:Desktop inventory|enrollment unavailable).*)$/.exec(
-            Bun.stripANSI(line)
-          );
+          /\b(INFO|WARN)\b.*?(Codex (?:Desktop inventory|enrollment unavailable).*)$/.exec(text);
         if (match) inventory.push(match[1] + " " + match[2]);
       }
     })
@@ -170,7 +177,17 @@ async function start(
       if (result.isError || !result.structuredContent) throw new Error(`${name} failed`);
       return result.structuredContent;
     };
-    return { server, writer, call, ok, port, drained, listTools: client.listTools };
+    return {
+      server,
+      writer,
+      call,
+      ok,
+      port,
+      drained,
+      helperDeferrals,
+      helperSelected: () => helperSelected,
+      listTools: client.listTools,
+    };
   }
   const reason = running() ? "deadline" : `supervisor exit ${server.exitCode ?? server.signalCode}`;
   throw new Error(`Writer startup failed (${reason}, ${last}).`);
@@ -1098,10 +1115,21 @@ async function nativeInstallation(
   return { env, bus, installation };
 }
 
-test("the resident writer posts only to the enrolled Desktop with a positive holder check", async () => {
+test("the resident writer checks helper admission before launch and Desktop ownership before posting", async () => {
   const home = await realpath(await mkdtemp("/tmp/bus-desktops-"));
   const owned = ownership();
   try {
+    const slot = async (instanceId: string, dir: string) => {
+      const path = join(home, dir);
+      await mkdir(path, { mode: 0o700 });
+      return { instanceId, home: path, oldGenerationId: "one", aliases: [] };
+    };
+    const a = await slot("main", ".codex");
+    const b = await slot("studio", ".studio");
+    const state = join(home, "Library/Application Support/CodexInstanceManager");
+    await mkdir(state, { recursive: true, mode: 0o700 });
+    const main = helperDescriptor(state, a.instanceId, a.home);
+    const studio = helperDescriptor(state, b.instanceId, b.home);
     const { bus, env, installation } = await nativeInstallation(home, { codexDesktops: true });
     const root = join(bus, "codex-desktops");
     const bin = join(home, "codex");
@@ -1132,24 +1160,25 @@ test("the resident writer posts only to the enrolled Desktop with a positive hol
     const manual = await open("WARN Codex enrollment unavailable. Native admission disabled.");
     await manual.ok("bus_join", { ...sender, runtime: "other", cwd: home });
     await stop(manual);
-    const slot = async (instanceId: string, dir: string) => {
-      const path = join(home, dir);
-      await mkdir(path, { recursive: true, mode: 0o700 });
-      return { instanceId, home: path, oldGenerationId: "one", aliases: [] };
-    };
-    const a = await slot("main", ".codex");
-    const b = await slot("studio", ".studio");
     await mkdir(root, { mode: 0o700 });
     await mkdir(join(home, ".local/bin"), { recursive: true });
     await writeFile(trace, "");
-    // Echo the helper's real destination separately from the controller's.
+    // The fixed helper must inherit both the Bus lock and the selected home's CIM lock.
+    const locks = { [a.home]: main.lifetime.path, [b.home]: studio.lifetime.path };
     await writeFile(
       bin,
       `#!${process.execPath}
-import { appendFileSync } from "node:fs";
+import { appendFileSync, fstatSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 const file=${JSON.stringify(trace)};
+appendFileSync(file,"launch "+process.env.CODEX_HOME+"\\n");
 if(process.argv[2]!=="app-server") {appendFileSync(file,"unexpected launch\\n"); process.exit(1)}
+const lifetime=${JSON.stringify(locks)}[process.env.CODEX_HOME];
+for(const [fd,path] of [[3,${JSON.stringify(join(root, "helper.lock"))}],[4,lifetime]]) {
+  const actual=fstatSync(fd,{bigint:true});
+  const expected=statSync(path,{bigint:true});
+  if(actual.dev!==expected.dev || actual.ino!==expected.ino) process.exit(fd);
+}
 for await (const line of createInterface({input:process.stdin})) {
   const {id,method,params}=JSON.parse(line);
   if(id===undefined) continue;
@@ -1207,7 +1236,19 @@ if [ "$2" = studio ] && [ ! -f "$HOME/allow" ]; then echo extra; fi
     const leftGrant = await enroll(a.instanceId, left);
     const rightGrant = await enroll(b.instanceId, right);
     await stop(held);
+    expect(held.helperSelected()).toBe(false);
     expect(await log()).toBe("");
+
+    // Move a working boolean enrollment to the protected mode without changing its seed.
+    const config = join(bus, "config.json");
+    const settings = JSON.parse(await readFile(config, "utf8"));
+    await writeFile(
+      config,
+      JSON.stringify({
+        ...settings,
+        codexDesktops: { helperAdmission: [studio, main] },
+      })
+    );
 
     // One wrong generation rejects the complete view while manual mail still works.
     await grant("routes.json", {
@@ -1221,6 +1262,8 @@ if [ "$2" = studio ] && [ ! -f "$HOME/allow" ]; then echo extra; fi
 
     await grant("routes.json", { assignments: [leftGrant, rightGrant], held: [] });
     const first = await open();
+    // An intent can appear after startup, while the inventory remains valid.
+    await writeFile(studio.intent, "", { flag: "wx", mode: 0o600 });
     const operation = Bun.randomUUIDv7();
     await first.ok("bus_publish", {
       from: sender.address,
@@ -1229,26 +1272,81 @@ if [ "$2" = studio ] && [ ! -f "$HOME/allow" ]; then echo extra; fi
       to: [left.address, right.address],
       body: "two homes",
     });
-    const wait = async (...rows: string[]) => {
+    const wait = async (row: string | undefined, deferred?: string) => {
       const deadline = Date.now() + 10_000;
       while (Date.now() < deadline) {
         const lines = (await log()).split("\n");
-        if (rows.every((row) => lines.includes(row))) return;
+        if (
+          (row === undefined || lines.includes(row)) &&
+          (deferred === undefined || first.helperDeferrals.has(deferred))
+        )
+          return;
         await Bun.sleep(25);
       }
+      if (deferred && !first.helperDeferrals.has(deferred))
+        throw new Error("No pre-launch helper deferral for " + deferred);
       throw new Error("Missing Desktop request in " + (await log()));
     };
     const addLeft = "thread/queue/add " + a.home + " " + left.session;
     const addRight = "thread/queue/add " + b.home + " " + right.session;
     const checkRight = "desktop-holder studio " + right.session + " " + b.home;
-    await wait(addLeft, checkRight);
-    expect(await first.ok("bus_read", { ...right, peek: true })).toMatchObject({
+    // Wait for both visits before consuming the blocked home's mail. The helper
+    // records its first action even if it never receives a protocol request.
+    await wait(addLeft, right.address);
+    expect(await first.ok("bus_read", right)).toMatchObject({
       messages: [{ id: operation }],
     });
+    await rm(studio.intent);
+    // An unreserved thread uses the ordinary factory for the enrolled default.
+    // Its intent must stop even a queue listing before the helper's first action.
+    await writeFile(main.intent, "", { flag: "wx", mode: 0o600 });
+    const ordinary = { address: "fixture/ordinary", session: randomUUID() };
+    await first.ok("bus_join", {
+      ...ordinary,
+      runtime: "codex",
+      codexThreadId: ordinary.session,
+      cwd: home,
+    });
+    const ordinaryMail = Bun.randomUUIDv7();
+    await first.ok("bus_publish", {
+      from: sender.address,
+      session: sender.session,
+      operation: ordinaryMail,
+      to: [ordinary.address],
+      body: "ordinary default",
+    });
+    await wait(undefined, ordinary.address);
+    expect((await log()).split("\n").filter((line) => line.startsWith("launch "))).toEqual([
+      "launch " + a.home,
+    ]);
+    expect(await first.ok("bus_read", ordinary)).toMatchObject({
+      messages: [{ id: ordinaryMail }],
+    });
     await stop(first);
+    expect(first.helperSelected()).toBe(true);
+    const blocked = (await log()).split("\n");
+    expect(blocked.filter((line) => line.startsWith("launch "))).toEqual(["launch " + a.home]);
+    expect(blocked).not.toContain(checkRight);
+
+    await rm(main.intent);
+    const retry = await open();
+    const next = Bun.randomUUIDv7();
+    await retry.ok("bus_publish", {
+      from: sender.address,
+      session: sender.session,
+      operation: next,
+      to: [right.address],
+      body: "after switch",
+    });
+    await wait(checkRight);
+    expect(await retry.ok("bus_read", { ...right, peek: true })).toMatchObject({
+      messages: [{ id: next }],
+    });
+    await stop(retry);
+    expect(await log()).toContain("launch " + b.home);
     expect(await log()).not.toContain(addRight);
     // An empty listing on restart is deliberate. The first home already spent
-    // this message, while the refused probe in the second spent nothing.
+    // its message, while the refused probe in the second spent nothing.
     await writeFile(join(home, "allow"), "");
     const second = await open();
     await wait(addRight);
@@ -1256,7 +1354,7 @@ if [ "$2" = studio ] && [ ! -f "$HOME/allow" ]; then echo extra; fi
       const request = { ...peer, readId: Bun.randomUUIDv7() };
       for (const replayed of [false, true]) {
         expect(await second.ok("bus_read", request)).toMatchObject({
-          messages: [{ id: operation }],
+          messages: [{ id: peer === left ? operation : next }],
           receipt: { replayed },
         });
       }
@@ -1265,7 +1363,7 @@ if [ "$2" = studio ] && [ ! -f "$HOME/allow" ]; then echo extra; fi
     const lines = (await log())
       .trim()
       .split("\n")
-      .filter((l) => !l.startsWith("thread/queue/list ") && !l.startsWith("history "));
+      .filter((l) => !/^(thread\/queue\/list|history|launch) /.test(l));
     expect(lines.filter((l) => !l.startsWith("desktop-holder "))).toEqual([addLeft, addRight]);
     expect(lines).toContain("desktop-holder main " + left.session + " " + a.home);
     expect(lines.filter((l) => l === checkRight)).toHaveLength(2);

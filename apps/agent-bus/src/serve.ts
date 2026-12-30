@@ -7,7 +7,7 @@ import {
   sameServeBinding,
 } from "@agent-bus/installation-files/contract";
 import { recordsAt } from "@agent-bus/installation-files/providers/files";
-import { desktopStore, switchStore } from "@agent-bus/native/providers/codex";
+import { desktopStore, helperAdmissions, switchStore } from "@agent-bus/native/providers/codex";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { verifyServingLedger } from "@agent-bus/store/binding";
 import { fluree, installationReader } from "@agent-bus/store/providers/fluree";
@@ -50,8 +50,14 @@ const nativeOptions = (setting: unknown, desktops: unknown, installation: string
     const fs = yield* FileSystem.FileSystem;
     const switching = setting !== undefined || (yield* fs.exists(join(root, "enrolled")));
     if (desktops !== undefined || (yield* fs.exists(join(fixed, "enrolled")))) {
-      if (switching || desktops !== true) return { desktops: "disabled" as const };
-      return { desktops: yield* desktopStore(fixed, installation) };
+      if (switching) return { desktops: "disabled" as const };
+      if (desktops === true) return { desktops: yield* desktopStore(fixed, installation) };
+      const helpers = helperAdmissions(desktops);
+      if (!helpers) return { desktops: "disabled" as const };
+      const store = yield* desktopStore(fixed, installation);
+      // Selection and inventory are independent. Neither proves a future open.
+      yield* Effect.logInfo("Codex Desktop helper admission selected");
+      return { desktops: { ...store, helpers } };
     }
     if (!switching) return {};
     if (setting !== true) return { control: "disabled" as const };

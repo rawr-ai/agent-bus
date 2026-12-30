@@ -15,6 +15,7 @@ import { CodexError } from "../../contract.ts";
 const O_SHLOCK = 0x10;
 const O_EXLOCK = 0x20;
 const flags = constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+export const openShared = (path: string) => openSync(path, flags | O_SHLOCK);
 const invalid = () =>
   new CodexError({ method: "switch", message: "Cannot verify Codex helper lifetime" });
 
@@ -74,7 +75,7 @@ export function lifetime(root: string, create: boolean) {
     }
   };
   const acquire = (exclusive: boolean) => {
-    const locked = openSync(path, flags | (exclusive ? O_EXLOCK : O_SHLOCK));
+    const locked = exclusive ? openSync(path, flags | O_EXLOCK) : openShared(path);
     try {
       if (identify(locked) !== identity) throw invalid();
       return locked;

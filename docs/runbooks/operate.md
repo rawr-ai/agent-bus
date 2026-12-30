@@ -383,7 +383,7 @@ Use one writer for separate Codex homes with logins fixed. Keep manual readers u
 
    Expect exit zero and `Desktop route files are consistent. Live admission was not checked.` The check reads local files without consuming the seed. [Correct any refusal](#if-it-fails) before proceeding. Replacement withdraws the entire running inventory, including ordinary delivery, until restart.
 
-   Ensure `"codexDesktops": true` in the existing configuration, preserving other fields. Leave `codexOwnerInstance` and `codexSwitch` unset. [Restart the writer](#restart-serve-fluree-or-the-tunnel) once for the set. Match the new writer to the intended installation and configuration. Confirm the checked route file kept its identity and contents across the restart. Check manual reads. Confirm the new writer’s PID holds the journal without opening it yourself.
+   For initial enrollment set `"codexDesktops": true` in the existing configuration. Preserve any existing [helper admission settings](#protect-managed-homes-during-account-changes) and all unrelated fields. Leave `codexOwnerInstance` and `codexSwitch` unset. [Restart the writer](#restart-serve-fluree-or-the-tunnel) once for the set. Match the new writer to the intended installation and configuration. Confirm the checked route file kept its identity and contents across the restart. Check manual reads. Confirm the new writer’s PID holds the journal without opening it yourself.
 
    ```sh
    lsof -nP "$root/codex-desktops/sender.sqlite"
@@ -398,6 +398,51 @@ Use one writer for separate Codex homes with logins fixed. Keep manual readers u
 4. **Grant only the verified pairs.** Recheck the holder. Match the address, original, installation, instance, generation and current join to the evidence. Move the pair from `held` into `assignments` in the complete proposal. Repeat the replacement, restart and checks in step 2. To withdraw a grant, move the pair back to `held` and repeat that sequence. Previously reserved identities stay out of ordinary delivery even if omitted.
 
 5. **Verify execution.** Send each willing owner a distinct disposable message from another joined address. Match the publication ID to that original's turn and receipt. Repeat the identical keyed read and require the same messages, read positions and `replayed: true`. Check the sibling remains usable. Repeat in reverse order across a normal writer restart. No duplicate input should run. A notification waiting after a user Stop must remain under Desktop control. See [missed Desktop wakes](recover.md#when-a-fixed-desktop-has-mail).
+
+## Protect managed homes during account changes
+
+Use this once for [enrolled Desktop homes](#enroll-fixed-desktops) on macOS. Keep logins fixed during setup. Install the manager that provides `helper-admission` first. Use a Bus build that supports the [object setting](../architecture/interfaces.md#configuration-and-environment). The writer and manager must use the same local account. Keep the original enrollment, routes and journal.
+
+1. **Prepare the selection.** As the writer account, take the instance IDs from the verified enrollment. The example uses two homes. Use one export for each home. The first export provisions the manager’s private gate and lifetime files. The subshell leaves the existing configuration in place.
+
+   ```sh
+   root="${AGENT_BUS_DIR:-$HOME/.agent-bus}"
+   manager="$HOME/.local/bin/codex-instance-manager"
+   seed="$root/codex-desktops/enrollment.json"
+   (
+     set -euC
+     umask 077
+     first=$(jq -er '.homes[0].instanceId' "$seed")
+     second=$(jq -er '.homes[1].instanceId' "$seed")
+     left=$("$manager" helper-admission "$first")
+     right=$("$manager" helper-admission "$second")
+     printf '%s\n' "$left" "$right" |
+       jq -es --slurpfile seed "$seed" --slurpfile config "$root/config.json" '
+       . as $pins | $config[0]
+       | select(.codexDesktops == true)
+       | select(all($pins[]; .protocol == 1))
+       | select(($pins | map([.instance,.home.path]) | sort) ==
+                ($seed[0].homes | map([.instanceId,.home]) | sort))
+       | .codexDesktops = {helperAdmission: $pins}
+     ' > "$root/config.next"
+   )
+   ```
+
+   Require a clean exit. Verify the candidate is a private regular file and only `codexDesktops` changed. An empty output or a diagnostic means stop before replacement. Never overwrite an existing selection with a fresh identity on restart.
+
+   The command compares protocol, instance and home. Before replacement, check every [descriptor field](../architecture/interfaces.md#configuration-and-environment) against the live paths, file identities, ownership and permissions. Confirm no switch intent exists. The writer can report both startup observations even if one descriptor prevents that home’s helpers from starting.
+
+2. **Activate on this writer.** Announce the restart. Recheck the unchanged source configuration and the two instance selections. If the configuration changed while you prepared the file, reconcile the edits before replacing it. Confirm the target writer supports the object form. An older writer can disable automatic Codex delivery on seeing it. When upgrading, replace the configuration immediately before activating the new writer.
+
+   ```sh
+   mv "$root/config.next" "$root/config.json"
+   ```
+
+   [Restart the writer](#restart-serve-fluree-or-the-tunnel). Verify the new process, original journal owner, first inventory observation and known mailbox read. Look for both `Codex Desktop helper admission selected` and `Codex Desktop inventory loaded at first reconcile` from this start. They confirm the requested mode and initial inventory. Verify the locks separately. Publish the linked return after service verification. A busy gate can defer a helper while reads and other homes work.
+
+3. **Verify the handoff.** Use disposable homes for the [exclusion check](../architecture/delivery.md#excluding-short-lived-helpers). Confirm a running helper prevents exclusive acquisition until exit, a late helper defers and the other home remains usable. On the real installation, check ordinary delivery with unchanged logins. A successful read alone cannot establish exclusion. Keep this selection on later deployments.
+
+*Unverified* against the released manager. Use disposable homes before enabling an installation.
 
 ## Read or change the Codex unload setting
 
@@ -531,6 +576,7 @@ An isolated `serve` still reads your real `~/.codex`. Don't join a Codex address
 
 ## If it fails
 
+- **A managed helper stays deferred.** Check CIM for an unfinished switch or a conflicting client. Let CIM verify recovery. Never clear a switch marker or recreate a missing lock to force admission. If a directory or file identity changed, verify the cause with the manager owner and explicitly re-enroll the affected helper settings. Keep automatic launches for that home disabled until both sides agree. Preserve manual access and [recover](recover.md) any uncertain operation. Never replace the object with `true` to silence a refusal.
 - **No current Desktop inventory confirmation.** Keep new originals unjoined. Check the new writer’s log, active configuration, enrollment marker and unchanged route file. A conflicting control or unreadable seed can disable dispatch before the inventory check. Preserve the original journal and [investigate the affected home](recover.md#when-a-fixed-desktop-has-mail).
 - **Desktop route check refused.** Leave the active file in place. Check the private file permissions and the reported field against the original enrollment. One wrong generation can disable automatic delivery for every Codex home. Correct only the proposal and check it again. If the files agree but mail stays unread, [check the current grant and holder](recover.md#when-a-fixed-desktop-has-mail).
 
