@@ -92,8 +92,9 @@ SELECT ?id ?from ?subject WHERE {
 } ORDER BY ?id LIMIT 100
 ```
 
-- **At most 500 rows and 65,536 bytes.** cut says which cap stopped the result, and then complete is false. To page, keep the result's `t` and use your own ORDER BY with OFFSET or a keyset.
-- **Your own LIMIT of 500 or less runs as written:** complete then describes that query, and limitReached says the LIMIT was hit.
+- **Check the caps.** `complete: true` means the provider's answer fit within 500 rows and the byte budget. The whole result must fit in 65,536 bytes. If `complete` is false, `cut` identifies the cap. Page at the same `t` with `ORDER BY` and `OFFSET` or a keyset.
+- **Check your own limit.** A `LIMIT` of 500 or less runs as written. You can see both `limitReached: true` and `complete: true`. More bindings may exist beyond your limit.
+- **If another writer removed facts**, even a pinned query with `complete: true` can miss rows or return incorrect aggregates. Treat those results as inconclusive.
 - **A predicate's commit** is readable with RDF-star: `<< ?m bus:id ?id >> f:t ?t`.
 
 ## Errors
