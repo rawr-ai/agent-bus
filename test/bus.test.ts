@@ -2123,39 +2123,17 @@ describe("codex delivery", () => {
       },
     });
     let view = snapshot(yield* holding(bus));
+    const destinations = { inventory: () => (enabled ? view : undefined) };
     return {
       bus,
+      holds,
+      destinations,
       fixed,
       ordinary,
       join,
       held,
-      grant: () =>
-        holding(bus).pipe(
-          Effect.map((active) => {
-            view = snapshot(active);
-          })
-        ),
-      enable: (value: boolean) => {
-        enabled = value;
-      },
-      withdraw: () => {
-        withdrawOnList = true;
-      },
-      sweep: sweepHomes(bus, { inventory: () => (enabled ? view : undefined) }, holds),
-    };
-  });
-
-  test("fixed Desktop reserves both identities across renewal and withdrawal while unrelated peers still wake", () =>
-    run(
-      Effect.gen(function* () {
-        const { bus, join, fixed, ordinary, held, enable, grant, sweep } = yield* desktopFixture;
-        for (const [address, session] of [
-          ["codex/alias", "t-1"],
-          ["codex/withdrawn", "t-3"],
-          ["codex/moved", held],
-          ["codex/compact", held.replaceAll("-", "").toUpperCase()],
-          ["codex/b", "t-2"],
-        ] as const) {
+      addPeer: (address: string, session: string) =>
+        Effect.gen(function* () {
           yield* bus.join({
             address,
             session,
@@ -2169,7 +2147,119 @@ describe("codex delivery", () => {
             to: [address],
             body: "mail",
           });
-        }
+        }),
+      grant: () =>
+        holding(bus).pipe(
+          Effect.map((active) => {
+            view = snapshot(active);
+          })
+        ),
+      enable: (value: boolean) => {
+        enabled = value;
+      },
+      withdraw: () => {
+        withdrawOnList = true;
+      },
+      sweep: sweepHomes(bus, destinations, holds),
+    };
+  });
+
+  test("fixed Desktop and ordinary fallback skip mailbox reads until the queue retry is due", () =>
+    run(
+      Effect.gen(function* () {
+        const { addPeer, fixed, ordinary, sweep } = yield* desktopFixture;
+        yield* addPeer("codex/b", "t-2");
+        fixed.queueState.queue = "fail";
+        ordinary.queueState.queue = "fail";
+        yield* expectScans(sweep, "codex/a", "codex/b");
+        fixed.queueState.queue = "accept";
+        ordinary.queueState.queue = "accept";
+        yield* TestClock.adjust("29 seconds");
+        yield* expectScans(sweep);
+        expect([fixed.queueState.opened, ordinary.queueState.opened]).toEqual([1, 1]);
+        yield* TestClock.adjust("1 second");
+        yield* expectScans(sweep, "codex/a", "codex/b");
+        expect(fixed.waiting("t-1")).toEqual([formatNudge("codex/a")]);
+        expect(ordinary.waiting("t-2")).toEqual([formatNudge("codex/b")]);
+        expect(ordinary.daemonState.borrows).toEqual(["t-2"]);
+      })
+    ));
+
+  test.each(["join", "provider"])(
+    "a fixed Desktop refusal skips mailbox reads until a new %s is authorized",
+    (change) =>
+      run(
+        Effect.gen(function* () {
+          const { bus, fixed, sweep, join, grant, holds, destinations } = yield* desktopFixture;
+          fixed.queueState.queue = "subagent";
+          yield* expectScans(sweep, "codex/a");
+          fixed.queueState.queue = "accept";
+          yield* TestClock.adjust("1 hour");
+          yield* expectScans(sweep);
+          expect(fixed.queueState.opened).toBe(1);
+
+          const discovered = yield* bus.localPeers;
+          const replacement = fakeQueue();
+          let current = destinations;
+          if (change === "join") {
+            yield* join;
+            yield* grant();
+          } else {
+            const home: CodexHome = {
+              kind: "desktop",
+              native: {
+                enrolled: true,
+                admission: makeAdmission().admission,
+                openQueue: replacement.openQueue,
+              },
+            };
+            const homes = new Map([["t-1", home]]);
+            const assignments = [{ ...(yield* holding(bus)), home }];
+            current = { inventory: () => ({ homes, assignments }) };
+          }
+          const delayed = sweepHomes(
+            { localPeers: Effect.succeed(discovered), deliverWake: bus.deliverWake },
+            current,
+            holds
+          );
+          yield* expectScans(delayed, "codex/a");
+          expect((change === "join" ? fixed : replacement).waiting("t-1")).toEqual([
+            formatNudge("codex/a"),
+          ]);
+          expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
+        })
+      )
+  );
+
+  test("fixed Desktop can clean up a posted nudge during back-off after a failed list", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, fixed, sweep, holds } = yield* desktopFixture;
+        yield* sweep;
+        yield* TestClock.adjust("5 minutes");
+        fixed.queueState.queue = "fail";
+        yield* sweep;
+        expect(holds.get("codex/a")?.failures).toBe(1);
+        fixed.queueState.queue = "accept";
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
+        yield* sweep;
+        expect(fixed.queueState.removed).toEqual(["q1"]);
+      })
+    ));
+
+  test("fixed Desktop reserves both identities across renewal and withdrawal while unrelated peers still wake", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, join, fixed, ordinary, held, enable, grant, sweep, addPeer } =
+          yield* desktopFixture;
+        for (const [address, session] of [
+          ["codex/alias", "t-1"],
+          ["codex/withdrawn", "t-3"],
+          ["codex/moved", held],
+          ["codex/compact", held.replaceAll("-", "").toUpperCase()],
+          ["codex/b", "t-2"],
+        ] as const)
+          yield* addPeer(address, session);
         enable(false);
         yield* expectScans(sweep);
         expect(ordinary.queueState.opened).toBe(0);

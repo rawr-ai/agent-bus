@@ -350,13 +350,18 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       const now = yield* Clock.currentTimeMillis;
       // A hint can revisit a stale discovery after a rejoin. Respect the actual holder's
       // refusal and back-off, allowing removal of an unchanged nudge during back-off.
-      const available = (candidate: Subscriber, native: CodexConnections | DesktopQueue) => {
+      const available = (
+        candidate: Subscriber,
+        native: CodexConnections | DesktopQueue,
+        binding?: WakeBinding
+      ) => {
         const prior = holds.get(candidate.address);
         return (
           !native.admission?.isClosed() &&
           (prior === undefined ||
             prior.home !== homeOf(native) ||
             prior.joinId !== candidate.joinId ||
+            (binding !== undefined && !sameWakeBinding(prior.binding, binding)) ||
             (!prior.refused && (prior.until <= now || prior.posted !== undefined)))
         );
       };
@@ -659,10 +664,15 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         const visit = deliverWake(peer.address, post, {
           // Only the locked holder can rule out both posting and cleanup. A
           // positive match grants nothing: select checks the inventory again.
-          accepts: (candidate, binding) =>
-            canVisit(candidate) &&
-            (typeof destinations === "function" ||
-              assignedTo(destinations.inventory(), candidate, binding) !== undefined),
+          accepts: (candidate, binding) => {
+            if (!canVisit(candidate)) return false;
+            if (typeof destinations === "function") return true;
+            const home = assignedTo(destinations.inventory(), candidate, binding)?.home;
+            return (
+              home !== undefined &&
+              (home.kind === "managed" || available(candidate, home.native, binding))
+            );
+          },
           idle: retract,
         });
         let posted = yield* visit;
