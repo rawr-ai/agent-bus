@@ -222,7 +222,7 @@ export const largestFitting = (n: number, fits: (k: number) => boolean) => {
   return k;
 };
 
-export const SPARQL_NOTE = `Rows are SPARQL bindings at t, keyed by variable, not messages: one message can give many rows or none. complete means every solution of the query as written is here; cut says which server cap stopped it (rows: more than ${MAX_SPARQL_ROWS} solutions; bytes: the byte budget). limitReached means your own LIMIT may have stopped it. Page with your own ORDER BY and OFFSET or a keyset at the same t, or use bus_run_query.`;
+export const SPARQL_NOTE = `Rows are SPARQL bindings at t, keyed by variable. One message can yield many rows or none. complete means the provider's answer fit within ${MAX_SPARQL_ROWS} rows and the byte budget. Otherwise, cut names the cap. limitReached means the query reached your LIMIT. After external retractions, rows may be missing and aggregates may be wrong. Page at the same t with ORDER BY and OFFSET or a keyset, or use bus_run_query.`;
 
 export interface SparqlEnvelope {
   readonly name: "sparql";

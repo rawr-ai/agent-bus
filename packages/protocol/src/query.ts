@@ -236,7 +236,8 @@ export const SparqlResult = Schema.Struct({
   }),
   rows: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
   complete: Schema.Boolean.annotate({
-    description: "Every solution of the query as written is in rows.",
+    description:
+      "True when no row or byte cap truncated the provider's answer. External retractions can cause missing rows or incorrect aggregates.",
   }),
   cut: Schema.optionalKey(
     Schema.Literals(["rows", "bytes"]).annotate({

@@ -95,7 +95,7 @@ Its opt-in [Events program](interfaces.md#hosted-events) adds one address-only m
 
 A saved query needs complete visibility of the configured ledger's commit metadata. Its opening and closing checks can detect a different observed history. They cannot detect a replacement that is fully reversed between observations. A deliberate restore or branch change requires [stopping the writers and verifying the recovery point](../runbooks/recover-provider-copy.md#before-you-start). A new query with only the incarnation and `t` cannot independently prove that two histories sharing their first commit still agree there.
 
-The commit ID establishes which history the reader requested. It cannot certify the completeness of a provider scan. Ordinary Bus writes leave message, presence and command facts in place. If another writer removed these facts, an earlier saved query or raw SELECT can [omit them after indexing](../platforms/fluree.md#historical-lookups). Treat both empty and partial results on such a ledger as inconclusive. A query can still return some messages while missing other entries.
+The commit ID establishes which history the reader requested. It cannot certify the completeness of a provider scan. Ordinary Bus writes leave message, presence and command facts in place. If another writer removed these facts, an earlier saved query or raw SELECT can [omit them after indexing](../platforms/fluree.md#historical-lookups). Raw `complete: true` means no row or byte cap truncated the provider's answer. After external retractions, even an uncut answer can omit some or all matches, and an aggregate can include a removed value. Treat those results as inconclusive.
 
 | Gap | Status |
 | --- | --- |
