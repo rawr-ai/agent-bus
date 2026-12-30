@@ -1,4 +1,4 @@
-import { busService, type Client } from "@agent-bus/bus/client";
+import { busService } from "@agent-bus/bus/client";
 import {
   InvalidAssociations,
   InvalidQuery,
@@ -9,8 +9,12 @@ import {
   PresenceConflict,
   QueryCapacity,
 } from "@agent-bus/protocol/errors";
-import { defineServerMcpPlugin, useService } from "@habitat-ai/sdk/plugins/server/mcp";
-import { type InferClientError, isDefinedError } from "@orpc/client";
+import {
+  defineServerMcpPlugin,
+  type ServerMcpPluginContext,
+  useService,
+} from "@habitat-ai/sdk/plugins/server/mcp";
+import { isDefinedError } from "@orpc/client";
 import { Effect, Layer, Schema } from "effect";
 import { McpServer } from "effect/ai";
 import { BusToolkit as tools } from "./toolkit.ts";
@@ -18,7 +22,11 @@ import { BusToolkit as tools } from "./toolkit.ts";
 const isAddress = Schema.is(Schema.Struct({ address: Schema.String }));
 const isRecovery = Schema.is(Schema.Struct({ code: InvalidQuery.fields.code }));
 
-type ServiceError = InferClientError<Client>;
+const services = { bus: useService(busService) };
+type BoundBus = ServerMcpPluginContext<typeof services>["clients"]["bus"];
+type View = ReturnType<BoundBus["withInvocation"]>;
+type Calls = { [K in keyof View]: View[K][keyof View[K]] }[keyof View];
+type ServiceError = Effect.Error<ReturnType<Calls>>;
 
 function toolFailure(
   error: ServiceError
@@ -67,7 +75,7 @@ function toolFailure(
 
 export const busMcp = defineServerMcpPlugin({
   capability: "bus",
-  services: { bus: useService(busService) },
+  services,
   register({ clients }) {
     const client = () => clients.bus.withInvocation({ invocation: { actor: "interactive" } });
     const invoke = <A, E extends ServiceError>(run: () => Effect.Effect<A, E>) =>

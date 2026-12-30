@@ -7,4 +7,3 @@ import { contract as queries } from "./modules/queries/contract";
 import { contract as wake } from "./modules/wake/contract";
 
 export const contract = oc.router({ membership, messaging, orientation, mailbox, queries, wake });
-export type Contract = typeof contract;
