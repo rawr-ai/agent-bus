@@ -528,48 +528,62 @@ test("each warm Codex visit confirms authority before posting and removing a nud
 test("native wake proofs share one byte budget across inboxes", async () => {
   const f = await open();
   try {
-    const { cursor: aPosition } = await f.join(a);
-    const { cursor: bPosition } = await f.join(b);
+    // Each key includes the subscriptions once. Each matching route costs about
+    // the same again. Count UTF-8 bytes, including when the audience repeats.
+    const topics = Array.from({ length: 110 }, (_, i) => `proof-${i}-${"é".repeat(510)}`);
+    const to = topics.map((topic) => `#${topic}`);
+    const bytes = Buffer.byteLength(JSON.stringify(to), "utf8");
+    expect(bytes).toBeGreaterThan(105 * 1024);
+    expect(bytes).toBeLessThan(115 * 1024);
+    const { cursor: aPosition } = await f.join(a, topics);
+    const { cursor: bPosition } = await f.join(b, topics);
     await f.join(sender);
-    const routes = (width: number) =>
-      Array.from({ length: 260 }, (_, i) => `other/proof-${i}-${"x".repeat(width)}`);
-    const moderate = routes(275);
-    expect(Buffer.byteLength(JSON.stringify(moderate), "utf8")).toBeGreaterThan(64 * 1024);
-    const first = await f.send([a, ...moderate], "first wide route");
-    const second = await f.send([b, ...moderate], "second wide route");
-    const originalCut = await f.cut();
-    const aReply = { eligible: [first], unread: [first], cursor: aPosition };
-    const bReply = { eligible: [second], unread: [second], cursor: bPosition };
-    const count = async (address: string, reply: typeof aReply) => {
+    // Both proofs fit only if the reader drops unrelated recipients.
+    const unrelated = Array.from({ length: 64 }, (_, i) => `other/${i}-${"x".repeat(1024)}`);
+    const first = await f.send([...to, "#other", ...unrelated], "first wide route");
+    const ids = [first];
+    const count = async (address: string) => {
       const before = f.history();
-      expect(await f.run(address)).toEqual(reply);
+      expect(await f.run(address)).toEqual({
+        eligible: ids,
+        unread: ids,
+        cursor: address === a ? aPosition : bPosition,
+      });
       return f.history() - before;
     };
-    const coldA = await count(a, aReply);
-    const coldB = await count(b, bReply);
-    for (const [address, reply, cold] of [
-      [a, aReply, coldA],
-      [b, bReply, coldB],
-    ] as const) {
-      const warm = await count(address, reply);
-      expect(warm).toBeLessThan(cold);
-    }
+    const originalCut = await f.cut();
+    const coldA = await count(a);
+    const coldB = await count(b);
+    expect(await count(a)).toBeLessThan(coldA);
+    expect(await count(b)).toBeLessThan(coldB);
     expect(await f.cut()).toEqual(originalCut);
 
-    // Each inbox still fits individually. Together they exceed the process-wide cap.
-    const wide = routes(1_100);
-    const third = await f.send([a, ...wide], "advancing first route");
-    const fourth = await f.send([b, ...wide], "advancing second route");
-    const nextCut = await f.cut();
-    expect(nextCut.head).toBeGreaterThan(originalCut.head);
-    const aExpanded = { eligible: [first, third], unread: [first, third], cursor: aPosition };
-    const bExpanded = { eligible: [second, fourth], unread: [second, fourth], cursor: bPosition };
-    const expandedColdA = await count(a, aExpanded);
-    const expandedColdB = await count(b, bExpanded);
-    const expandedWarmA = await count(a, aExpanded);
-    expect(await count(b, bExpanded)).toBe(expandedColdB);
-    expect(expandedWarmA).toBeLessThan(expandedColdA);
-    expect(await f.cut()).toEqual(nextCut);
+    // With two or three routes, each proof fits on its own. The second inbox
+    // cannot evict the first at the same cut. Reverse admission at a new cut.
+    for (const [kept, skipped] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      ids.push(await f.send(to, "another wide route"));
+      const cut = await f.cut();
+      expect(cut.head).toBeGreaterThan(originalCut.head);
+      const coldKept = await count(kept);
+      const coldSkipped = await count(skipped);
+      expect(coldSkipped).toBeGreaterThan(0);
+      expect(await count(kept)).toBeLessThan(coldKept);
+      expect(await count(skipped)).toBe(coldSkipped);
+      expect(await f.cut()).toEqual(cut);
+    }
+
+    // Four routes plus the key exceed 512 KiB even in an empty cache.
+    ids.push(await f.send(to, "oversized proof"));
+    const oversized = await count(a);
+    expect(oversized).toBeGreaterThan(0);
+    expect(await count(a)).toBe(oversized);
+
+    // Replacing subscriptions changes which old mail matches at the same cursor.
+    await f.join(b, ["other"]);
+    expect(await f.run(b)).toEqual({ eligible: [first], unread: [first], cursor: bPosition });
   } finally {
     await f.stop();
   }

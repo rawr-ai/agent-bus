@@ -15,8 +15,29 @@ import {
   MAILBOX_WINDOW,
   type MailboxReader,
 } from "../../../../model/policy/mailbox-read.ts";
-import { type Subscriber } from "../../../../model/policy/subscriptions";
+import { matchesRecipient, type Subscriber } from "../../../../model/policy/subscriptions";
 import { canonicalSubject, scanWake } from "../../../../model/policy/wake-scan.ts";
+
+export type WakeRoute = {
+  readonly end: number;
+  readonly message: Pick<Route["message"], "id" | "to" | "pierce">;
+};
+
+/** Project only after the complete scan has validated and matched the mail.
+ * The proof key binds the subscription. Keep every unread ID and its original
+ * end, even for muted routes. Standing and mutes are evaluated on each pass. */
+export const wakeRoutes = (
+  subscriber: Subscriber,
+  entries: ReadonlyArray<Route>
+): Array<WakeRoute> =>
+  entries.map(({ end, message: { id, to, pierce } }) => ({
+    end,
+    message: {
+      id,
+      to: to.filter((recipient) => matchesRecipient(subscriber, recipient)),
+      ...(pierce?.includes(subscriber.address) ? { pierce: [subscriber.address] } : {}),
+    },
+  }));
 
 type Basis = {
   readonly subscriber: Subscriber;
@@ -34,7 +55,7 @@ type Proof = {
   readonly bytes: number;
 };
 
-export const encodeProof = (routing: ReadonlyArray<Route>, budget: number) => {
+export const encodeProof = (routing: ReadonlyArray<WakeRoute>, budget: number) => {
   const parts: string[] = [];
   let bytes = 2;
   for (const entry of routing) {
@@ -57,7 +78,9 @@ const pack = (raw: Uint8Array<ArrayBuffer>) => {
 };
 
 const decode = ({ routes, packed }: Proof) =>
-  JSON.parse(new TextDecoder().decode(packed ? Bun.inflateSync(routes) : routes)) as Array<Route>;
+  JSON.parse(
+    new TextDecoder().decode(packed ? Bun.inflateSync(routes) : routes)
+  ) as Array<WakeRoute>;
 
 /** One serving process, one explicitly unrestricted provider. The address lock serializes
  * updates for each inbox. Everything retained here is lost on restart. */
@@ -91,7 +114,7 @@ export const advancingWakeReader = (
       // Only complete original windows can be kept. A route before a new type in the
       // open window must still participate, even when it predates the previous head.
       let from = position;
-      let prefix: Array<Route> | undefined;
+      let prefix: Array<WakeRoute> | undefined;
       let prefixUpper = "";
       let evidence: MailboxEvidence | undefined;
       if (
@@ -122,7 +145,8 @@ export const advancingWakeReader = (
       const scanned = yield* remote !== undefined
         ? remote.scan(input, remote.commit, basis)
         : scanWake(ledger, input, evidence);
-      const routing = prefix === undefined ? scanned.routes : prefix.concat(scanned.routes);
+      const current = wakeRoutes(subscriber, scanned.routes);
+      const routing = prefix === undefined ? current : prefix.concat(current);
       const upper =
         scanned.upper !== undefined && prefixUpper > scanned.upper ? prefixUpper : scanned.upper;
       if (commit !== undefined) {
