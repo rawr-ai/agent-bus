@@ -1014,6 +1014,7 @@ describe("codex delivery", () => {
         | "archived",
       /** Removal alone fails, or reports no deletion. */
       remove: "accept" as "accept" | "fail" | "not deleted",
+      clientUserMessageId: undefined as string | undefined,
       opened: 0,
       listing: false,
       removed: [] as Array<string>,
@@ -1072,7 +1073,12 @@ describe("codex delivery", () => {
           );
         }
         added += 1;
-        const item = { id: `q${added}`, clientUserMessageId: `c${added}`, plainText: true, text };
+        const item = {
+          id: `q${added}`,
+          clientUserMessageId: queueState.clientUserMessageId ?? `c${added}`,
+          plainText: true,
+          text,
+        };
         items.set(threadId, [...queued(threadId), item]);
         if (queueState.queue === "lands, then fails") {
           onUnanswered?.(item.clientUserMessageId);
@@ -2182,6 +2188,52 @@ describe("codex delivery", () => {
         yield* sweep;
         expect(fixed.queueState.removed).toEqual(["q1"]);
         expect(ordinary.queueState.removed).toEqual(["q1"]);
+      })
+    ));
+
+  test("fixed Desktop logs an input reference only for a fresh, distinct add", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, fixed, ordinary, sweep } = yield* desktopFixture;
+        const first = Bun.randomUUIDv7();
+        const next = Bun.randomUUIDv7();
+        const text = formatNudge("codex/a");
+        const accepted = "Info: Desktop queue accepted a nudge for codex/a";
+        const observations = () =>
+          logs.filter((line) => line.startsWith(accepted) || line.includes("nudgeRef="));
+        const reference = (client: string) =>
+          createHash("sha256")
+            .update(JSON.stringify(["agent-bus.codex.add.v1", "t-1", client, text]))
+            .digest("hex");
+        fixed.queueState.clientUserMessageId = first;
+        yield* sweep;
+        expect(fixed.waiting("t-1")).toEqual([text]);
+        expect(observations()).toEqual([`${accepted} nudgeRef=${reference(first)}`]);
+        yield* TestClock.adjust("5 minutes");
+        yield* sweep;
+        expect(fixed.queueState.opened).toBe(2);
+        expect(fixed.waiting("t-1")).toEqual([text]);
+        expect(observations()).toEqual([`${accepted} nudgeRef=${reference(first)}`]);
+
+        // The listing is empty. Only the cached receipt exposes the reused client ID.
+        fixed.dropNext("t-1");
+        yield* TestClock.adjust("15 minutes");
+        yield* sweep;
+        fixed.dropNext("t-1");
+        fixed.queueState.clientUserMessageId = next;
+        yield* TestClock.adjust("1 hour");
+        yield* sweep;
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
+        yield* sweep;
+        expect(fixed.queueState.removed).toEqual(["q3"]);
+        expect(ordinary.daemonState.borrows).toEqual([]);
+        expect(observations()).toEqual([
+          `${accepted} nudgeRef=${reference(first)}`,
+          accepted,
+          `${accepted} nudgeRef=${reference(next)}`,
+        ]);
+        for (const raw of ["t-1", first, next, "q1", "q2", "q3", text])
+          expect(logs.join(" ")).not.toContain(raw);
       })
     ));
 

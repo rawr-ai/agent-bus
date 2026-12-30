@@ -80,14 +80,13 @@ const matchesPost = (item: Queued, posted: Posted) =>
 
 // The native add checks the echo of its generated client ID. Only this reply
 // can identify a fresh input. A matching listing or cleanup receipt cannot.
-function addObservation(
+function addReferenceSuffix(
   threadId: string,
   expected: string,
   { id, clientUserMessageId, plainText, text }: Queued,
   previous: Posted | undefined,
   listed: readonly Queued[]
 ) {
-  const observation = "queue add returned";
   if (
     plainText !== true ||
     text !== expected ||
@@ -96,17 +95,17 @@ function addObservation(
     !validEntryId(clientUserMessageId) ||
     id === clientUserMessageId
   )
-    return observation;
+    return "";
   const overlaps = (item: Posted | Queued) =>
     item.id === id ||
     item.id === clientUserMessageId ||
     item.clientUserMessageId === id ||
     item.clientUserMessageId === clientUserMessageId;
-  if ((previous && overlaps(previous)) || listed.some(overlaps)) return observation;
+  if ((previous && overlaps(previous)) || listed.some(overlaps)) return "";
   const ref = inputDigest(
     JSON.stringify(["agent-bus.codex.add.v1", threadId, clientUserMessageId, text])
   );
-  return `${observation} nudgeRef=${ref}`;
+  return ` nudgeRef=${ref}`;
 }
 
 /** What the deliverer has learned about a peer's thread. */
@@ -519,7 +518,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
               const waiting = listed.find(({ text }) =>
                 text.startsWith(nudgeHead(subscriber.address))
               );
-              let observation = "matching nudge listed";
+              let reference = "";
               if (!waiting && early) {
                 // A client may have taken it during a failed or deferred borrow.
                 // Reconcile at the original deadline. This isn't evidence of a read.
@@ -578,14 +577,15 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
                 const item = yield* queue.add(threadId, ours, unanswered, deadline, marks);
                 const previous = current()?.posted;
                 update({ posted: postedOf(item) });
-                if (target.kind === "default")
-                  observation = addObservation(threadId, ours, item, previous, listed);
+                reference = addReferenceSuffix(threadId, ours, item, previous, listed);
               }
               // The resident Desktop alone decides when to consume the item, including after Stop.
               if (target.kind === "desktop") {
                 hold({ covered: { coverage, at: now, reconciles }, queued: undefined });
                 if (!waiting)
-                  yield* Effect.logInfo(`Desktop queue accepted a nudge for ${peer.address}`);
+                  yield* Effect.logInfo(
+                    `Desktop queue accepted a nudge for ${peer.address}${reference}`
+                  );
                 return undefined;
               }
               const posted = current()?.posted;
@@ -599,6 +599,9 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
                   reconciles,
                 },
               });
+              const observation = waiting
+                ? "matching nudge listed"
+                : `queue add returned${reference}`;
               queueObservation = observation;
               const { inspect } = yield* queue.rollout(threadId);
               return { added: !waiting, observation, inspect };
