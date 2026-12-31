@@ -15,13 +15,18 @@ import {
   validSession,
 } from "@agent-bus/protocol/identity";
 import { MAX_INDEXED_FIELD_BYTES, MAX_ORIGIN_CWD_BYTES } from "@agent-bus/protocol/limits";
-import { Message, type Origin, Presence } from "@agent-bus/protocol/messages";
+import { Message, Presence } from "@agent-bus/protocol/messages";
 import { MAX_ENVELOPE_BYTES } from "@agent-bus/protocol/query";
 import type { Ledger } from "@agent-bus/store/contract";
 import type { MailboxStart } from "@agent-bus/store/mailbox";
 import { Effect, Schema } from "effect";
 import type { Ownership } from "../../../../model/policy";
-import { indexable } from "../../../../model/policy/entry-admission";
+import {
+  type EntryOrigin,
+  indexable,
+  type OriginSource,
+  originFields,
+} from "../../../../model/policy/entry-admission";
 import {
   canStartVacancy,
   mailboxInstallationRef,
@@ -100,7 +105,7 @@ export function makeMembership(
   ownership: Ownership,
   ledger: MembershipStore,
   permits: AddressPermits,
-  originFor: (cwd: string | undefined) => Effect.Effect<Origin>
+  originFor: EntryOrigin
 ) {
   const {
     installation,
@@ -141,7 +146,7 @@ export function makeMembership(
     return status === "left" && !indexable(body) ? "An address too long to index left" : body;
   };
 
-  const presenceMessage = (address: string, presence: Presence, cwd: string | undefined) =>
+  const presenceMessage = (address: string, presence: Presence, source: OriginSource) =>
     Effect.gen(function* () {
       return new Message({
         id: Bun.randomUUIDv7(),
@@ -150,7 +155,7 @@ export function makeMembership(
         to: ["*"],
         kind: "presence",
         body: presenceBody(address, presence.status),
-        origin: yield* originFor(cwd),
+        ...(yield* originFields(originFor, ownership.local, source)),
         presence,
       });
     });
@@ -297,7 +302,7 @@ export function makeMembership(
             "A restart at the present requires an unresolved mailbox position; nothing was changed.",
         });
       }
-      const message = yield* presenceMessage(input.address, presence, input.cwd);
+      const message = yield* presenceMessage(input.address, presence, { joinCwd: input.cwd });
       const imported = previous.status === "FOUND" ? previous.current.record : undefined;
       const elsewhere =
         last?.presence.status === "left" &&
@@ -379,7 +384,7 @@ export function makeMembership(
         ...optional("associations", current.presence.associations),
         ...optional("session", current.presence.session),
       });
-      const message = yield* presenceMessage(address, presence, current.cwd);
+      const message = yield* presenceMessage(address, presence, current);
       ownership.invalidateHolding(address);
       const admission = yield* ledger.admit(message, read.cut);
       if (admission.status === "UNKNOWN") return yield* unconfirmed("leave", address);

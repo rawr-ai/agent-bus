@@ -841,6 +841,16 @@ Ordinary Codex wakes use the writer account’s existing `~/.codex` directory. F
 
 Fixed in code, with no setting: `serve` binds only `127.0.0.1`; the MCP path is `/mcp`; the Codex daemon's socket is `~/.codex/app-server-control/app-server-control.sock`; query maximums are 500 raw rows, 65,536 logical result bytes and 32,768 query characters. The query tools share 4 permits, and an operation holds its permit until it ends. Each query request it sends to Fluree (a catalogue query, or `bus_query`'s SPARQL) ends after 10 seconds, and a response over 256 KiB (`bus_query`) or 32 MiB (catalogue) is refused as it arrives. Each pin's incarnation and head requests share a 10-second deadline. [Saved queries](#bus_run_query) have a whole-call deadline; `bus_orient` and a join's orientation end after 20 seconds as a whole. Directory discovery's fetch phase has a separate 10-second deadline. Other query tools do not have a whole-operation deadline. An accepted MCP cancellation interrupts its operation; the permit is released when that operation unwinds. A dropped connection does not guarantee cancellation, and the operation can keep its permit until it finishes or fails. Ending a request says nothing about whether Fluree stops computing. The [delivery table](delivery.md#timeouts-and-schedules) lists the longest wait, the listener’s idle timeout, the CLI call timeout and their owners. The [query contract](../../packages/protocol/src/query.ts) defines the default `bus_history` limit. The [shared version module](../../packages/protocol/src/version.ts) supplies the source version. `BUILD` reports that version with `+source`, or the embedded release id, through CLI `--version` and MCP server information.
 
+#### Private station reads
+
+The optional `stationPeer` in `config.json` is the other installation's lowercase UUIDv4. Omit it in ordinary installations. This development path supports [isolated qualification](../runbooks/operate.md#run-an-isolated-bus-for-checks). It carries no native execution or switch commands.
+
+- The [listener](../../apps/agent-bus/src/station.ts) requires a private `station/` directory under the Bus state directory (0700) and a regular `station/<peer>.key` (0600) owned by the writer account. Use an independent 32-byte random key encoded as 64 lowercase hexadecimal characters. The socket is `station/bus.sock` (0600), with an absolute path up to 103 bytes. A missing key, the resident installation's own ID or an occupied path leaves this route unavailable. The resident listener remains available.
+- Use `POST /station/v1/mcp` with Host `localhost`, a Bearer credential for that enrollment and the stateless MCP revision `2026-07-28`. No Origin or MCP session header is accepted. The request limit is 64 KiB. An unsupported path never falls back to ordinary `/mcp`. The caller must already trust the private channel to the intended authority.
+- The writer checks the key on every request. Removing it refuses subsequent requests, including over a reused connection. Already admitted work may settle. Never retry a lost response under a new ID.
+- The tool list contains only `bus_join` and consuming `bus_read`. The read requires `readId` and `maxResultBytes` from 216 through 4,194,304 inclusive. Use a client that accepts at least 8 MiB per response. A retry must fit the original batch. The standard tool schemas describe the wider resident surface. The private endpoint also advertises these narrower requirements in discovery.
+- [Station and address ownership](topology.md#inside-one-machine) apply independently. Never supply an installation or actor in tool arguments.
+
 #### Fluree request reports
 
 `serve` reads `flureeRequestSummaryStart` once at startup. Omit the key to disable counting. A UTC start in epoch milliseconds selects a two-minute report with 24 five-second bins. Use `{"version":2,"start":S}` or `{"version":3,"start":S}` with an integer start `S` for one 35-minute report with 140 fifteen-second bins. Choose v3 to distinguish history and search phases. No other fields are accepted. The start must be no earlier than startup and no later than 15 minutes after it. Invalid settings leave the ordinary client running without a report. See [operation and interpretation](../runbooks/operate.md#count-fluree-requests-for-one-window).
@@ -949,6 +959,8 @@ Why addresses have owners, why `session` is an argument and optional in the sche
 - [Bun: runtime and TOML](../platforms/bun.md#runtime-and-toml): exact-runtime selection and caller-directory configuration.
 
 ## History
+
+- [Station read](../frames/station-read.md) records a disposable authority update and lost-reply check.
 
 - [Private Rex links](../frames/rex-links.md) records the initial selection and recovery evidence.
 

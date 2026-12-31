@@ -19,6 +19,16 @@ import {
 import type { Ownership } from "./ownership";
 import { runOf, type Subscriber } from "./subscriptions";
 
+export const makeMailboxHints = () =>
+  new Map<
+    string,
+    {
+      readonly basis: string;
+      readonly through: number;
+      readonly nativeCommit: string | undefined;
+    }
+  >();
+
 /** One writer shares empty scans between owner reads and delivery. Only the owner can acknowledge. */
 export function makeMailboxAccess(
   {
@@ -40,7 +50,8 @@ export function makeMailboxAccess(
     | "changeWaits"
   >,
   ledger: MailboxAccess["ledger"],
-  permits: Pick<AddressPermits, "exclusive">
+  permits: Pick<AddressPermits, "exclusive">,
+  hints = makeMailboxHints()
 ) {
   const unprovedSource = () =>
     new LedgerError({
@@ -133,14 +144,6 @@ export function makeMailboxAccess(
       } satisfies MailboxBasis;
     });
 
-  const hints = new Map<
-    string,
-    {
-      readonly basis: string;
-      readonly through: number;
-      readonly nativeCommit: string | undefined;
-    }
-  >();
   const nativeCommitMatches = (cut: Pin, expected: string) =>
     ledger.sourceCommitAt(cut).pipe(
       Effect.map((found) => found === expected),

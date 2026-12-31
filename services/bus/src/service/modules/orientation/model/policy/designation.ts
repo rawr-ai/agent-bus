@@ -1,5 +1,4 @@
 import type { AddressPermits } from "@agent-bus/coordination/contract";
-import type { Native } from "@agent-bus/native/contract";
 import { InvalidQuery } from "@agent-bus/protocol/errors";
 import { Message } from "@agent-bus/protocol/messages";
 import {
@@ -11,7 +10,11 @@ import type { Pin } from "@agent-bus/store/contract";
 import { Clock, Effect } from "effect";
 import type { Ownership } from "../../../../model/policy";
 import { canonicalJson } from "../../../../model/policy/canonical";
-import { admitEntry } from "../../../../model/policy/entry-admission";
+import {
+  admitEntry,
+  type EntryOrigin,
+  originFields,
+} from "../../../../model/policy/entry-admission";
 import {
   type BulletinRecord,
   type DirectoryRecord,
@@ -111,10 +114,10 @@ const liveDirectory = (store: OrientationStore, pin: Pin, scope: BulletinScope) 
   });
 
 export function makeDesignation(
-  { owned }: Pick<Ownership, "owned">,
+  { owned, local }: Pick<Ownership, "owned" | "local">,
   permits: Pick<AddressPermits, "claiming">,
   store: OrientationStore,
-  originFor: Native["originFor"]
+  originFor: EntryOrigin
 ) {
   /** Register or replace a directory under the publisher's existing ownership lock. */
   const updateDirectory = (input: DirectoryUpdate) =>
@@ -146,7 +149,7 @@ export function makeDesignation(
         kind: "message",
         subject: `Directory ${directory.id} updated`,
         body: `Directory ${directory.id} has a new designated revision. Read it with bus_orient.`,
-        origin: yield* originFor(owner.cwd),
+        ...(yield* originFields(originFor, local, owner)),
       });
       yield* admitEntry(notification);
       const record: DirectoryRecord = {
@@ -264,7 +267,7 @@ export function makeDesignation(
             ? "Programme bulletin updated"
             : `Concern ${input.scope.concern} bulletin updated`,
         body: `A ${input.scope.kind} bulletin was ${input.action === "publish" ? "published" : "withdrawn"}. Read its designated state with bus_orient.`,
-        origin: yield* originFor(owner.cwd),
+        ...(yield* originFields(originFor, local, owner)),
       });
       yield* admitEntry(notification);
       const record: BulletinRecord = {

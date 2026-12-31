@@ -1,8 +1,25 @@
+import type { Native } from "@agent-bus/native/contract";
 import { InvalidQuery } from "@agent-bus/protocol/errors";
 import { MAX_ENTRY_CARRIER_BYTES, MAX_INDEXED_FIELD_BYTES } from "@agent-bus/protocol/limits";
 import type { Message } from "@agent-bus/protocol/messages";
 import { Effect } from "effect";
 import { messageCarrierBytes } from "./message-projection";
+import type { Ownership } from "./ownership";
+import type { Subscriber } from "./subscriptions";
+
+export type EntryOrigin = Native["originFor"] | undefined;
+export type OriginSource = Subscriber | { readonly joinCwd: string };
+
+/** A join supplies its own cwd. A stored cwd belongs to the installation that recorded the join. */
+export const originFields = (
+  lookup: EntryOrigin,
+  local: Ownership["local"],
+  source: OriginSource
+): Effect.Effect<Pick<Message, "origin">> => {
+  if (lookup === undefined || ("presence" in source && !local(source))) return Effect.succeed({});
+  const cwd = "joinCwd" in source ? source.joinCwd : source.cwd;
+  return Effect.map(lookup(cwd), (origin) => ({ origin }));
+};
 
 /** Whether one full-text-indexed value fits; the single test every caller and the store share. */
 export const indexable = (text: string | undefined) =>

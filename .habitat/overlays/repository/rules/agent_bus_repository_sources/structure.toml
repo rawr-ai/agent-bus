@@ -90,6 +90,7 @@ required = [
   "habitat-mailbox.test.ts",
   "habitat-participant-support.ts",
   "habitat-query-support.ts",
+  "habitat-station-support.ts",
   "habitat-writer.test.ts",
   "history-windows.test.ts",
   "hosted-identity.ts",

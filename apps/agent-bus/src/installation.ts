@@ -14,6 +14,10 @@ export const checkDesktopFiles = Effect.fn(function* (routes: string) {
   if (message !== undefined) return yield* new InstallationError({ message });
 });
 
+const peerId = Schema.String.check(
+  Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+);
+
 /** `config.json` in the bus directory, which names the Fluree ledger the bus uses. */
 const ConfigJson = Schema.fromJsonString(
   Schema.Struct({
@@ -26,12 +30,11 @@ const ConfigJson = Schema.fromJsonString(
     codexSwitch: Schema.optionalKey(Schema.Unknown),
     codexDesktops: Schema.optionalKey(Schema.Unknown),
     codexOwnerInstance: Schema.optionalKey(Schema.Unknown),
+    stationPeer: Schema.optionalKey(peerId),
     wakeEvidence: Schema.optionalKey(
       Schema.Struct({
         role: Schema.Literals(["serve", "request"]),
-        peer: Schema.String.check(
-          Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
-        ),
+        peer: peerId,
       })
     ),
   })
@@ -61,6 +64,7 @@ const localFluree = Effect.gen(function* () {
     codexSwitch,
     codexDesktops,
     codexOwnerInstance,
+    stationPeer,
     wakeEvidence,
     batchUnfilteredMailboxHistory,
     reuseUnchangedNativeActivity,
@@ -82,6 +86,7 @@ const localFluree = Effect.gen(function* () {
       codexOwnerInstance === undefined || typeof codexOwnerInstance === "string"
         ? codexOwnerInstance
         : "",
+    stationPeer,
     wakeEvidence,
     batchUnfilteredMailboxHistory,
     reuseUnchangedNativeActivity,
