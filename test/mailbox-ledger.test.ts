@@ -801,6 +801,38 @@ test("a late settlement cannot displace a newer hint from the sampled range", ()
 });
 
 describe("mailbox Fluree boundaries", () => {
+  const observedStore = async (
+    name: string,
+    intercept: (url: URL, text: string) => Response | undefined
+  ) => {
+    const config = await freshLedger(name);
+    const observe = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.origin !== config.url) throw new Error("Expected the disposable provider.");
+      const body = init?.body;
+      const text =
+        typeof body === "string"
+          ? body
+          : ArrayBuffer.isView(body)
+            ? new TextDecoder().decode(body)
+            : "";
+      return intercept(url, text) ?? fetch(input, init);
+    };
+    const http = FetchHttpClient.layer.pipe(
+      Layer.provide(
+        Layer.succeed(
+          FetchHttpClient.Fetch,
+          Object.assign(observe, { preconnect: fetch.preconnect })
+        )
+      )
+    );
+    return handle(
+      layerFluree(config).pipe(
+        Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, http))
+      ) as LedgerLayer
+    );
+  };
+
   test("native scheduling discovers fresh recipients once without fetching message bodies", async () => {
     const { one, two } = await backends[0].make();
     await one.hints();
@@ -925,6 +957,65 @@ describe("mailbox Fluree boundaries", () => {
       expect(await reader.cut()).toEqual(damaged);
     }
   });
+
+  test("unavailable ownership reads and contradictory evidence both block admission", async () => {
+    const trace: string[] = [];
+    let fault = "";
+    const store = await observedStore("ownership-read-failure", (url, text) => {
+      if (url.pathname === "/v1/fluree/update") {
+        trace.push("update");
+        if (fault === "confirmation") fault = "marker";
+      }
+      if (fault && url.pathname.startsWith("/v1/fluree/query")) {
+        const era = text.includes('"bus:presenceEra"');
+        const history = url.pathname === "/v1/fluree/query";
+        if (era && !history && fault === "contradiction") {
+          trace.push(fault);
+          return Response.json([["competing", 1, true, "xsd:string"]]);
+        }
+        if (
+          (era && fault === (history ? "history" : "marker")) ||
+          (fault === "edge" && text.includes('"?part"'))
+        ) {
+          trace.push(fault);
+          return new Response("private provider detail", { status: 503 });
+        }
+      }
+      return undefined;
+    });
+    const initial = await store.cut();
+    const owner = presence();
+    expect((await store.start(owner, starting(owner, initial), initial)).status).toBe("ADMITTED");
+    await store.append(message()); // Advance beyond any era history cached by the join.
+    const basis = await store.cut();
+    const send = new Message({ ...message("claude/inbox"), from: address });
+    trace.length = 0;
+    for (const stage of ["marker", "history", "edge", "contradiction"]) {
+      fault = stage;
+      await expect(store.admit(send, basis)).rejects.toMatchObject({
+        _tag: "LedgerError",
+        message:
+          stage === "contradiction"
+            ? expect.stringContaining("ownership fence is missing or inconsistent")
+            : "The ledger ownership fence check is unavailable.",
+      });
+      expect(trace.splice(0)).toEqual([stage]);
+      expect(await store.cut()).toEqual(basis);
+    }
+    fault = "";
+    const sent = await store.admit(send, basis);
+    if (sent.status !== "ADMITTED") throw new Error("The unchanged basis should still authorize");
+    expect(trace.splice(0)).toEqual(["update"]);
+
+    // A presence must prove its ownership links again after the update.
+    fault = "confirmation";
+    const renewal = presence();
+    expect(await store.admit(renewal, sent.cut)).toEqual({ status: "UNKNOWN" });
+    expect(trace).toEqual(["update", "marker"]);
+    fault = "";
+    const after = await store.readAt(sent.cut.head, await store.cut());
+    expect(after.entries.map(({ message }) => message.id)).toEqual([renewal.id]);
+  }, 30_000);
 
   test("both ownership links must still prove the original transition at the decision cut", async () => {
     const config = await freshLedger("damaged-successor");
@@ -1175,13 +1266,10 @@ describe("mailbox Fluree boundaries", () => {
   }, 30_000);
 
   test("a write checks each distinct mailbox pin once and settles at the answered commit", async () => {
-    const config = await freshLedger("mailbox-write-pins");
     const trace: (number | "write")[] = [];
     const reportedHeads: number[] = [];
     let failGuard = false;
-    const observe = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-      const url = new URL(input instanceof Request ? input.url : input);
-      if (url.origin !== config.url) throw new Error("Expected the disposable provider.");
+    const store = await observedStore("mailbox-write-pins", (url, text) => {
       if (url.pathname === "/v1/fluree/update") trace.push("write");
       if (reportedHeads.length && url.pathname.startsWith("/v1/fluree/info/")) {
         return Response.json({ ledger: { t: reportedHeads.shift() } });
@@ -1191,31 +1279,9 @@ describe("mailbox Fluree boundaries", () => {
         return new Response(null, { status: 503 });
       }
       const pin = /@t:(\d+)$/.exec(decodeURIComponent(url.pathname));
-      if (pin !== null) {
-        const body = init?.body;
-        const text =
-          typeof body === "string"
-            ? body
-            : ArrayBuffer.isView(body)
-              ? new TextDecoder().decode(body)
-              : "";
-        if (text.includes('"?headField"')) trace.push(Number(pin[1]));
-      }
-      return fetch(input, init);
-    };
-    const http = FetchHttpClient.layer.pipe(
-      Layer.provide(
-        Layer.succeed(
-          FetchHttpClient.Fetch,
-          Object.assign(observe, { preconnect: fetch.preconnect })
-        )
-      )
-    );
-    const store = await handle(
-      layerFluree(config).pipe(
-        Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, http))
-      ) as LedgerLayer
-    );
+      if (pin !== null && text.includes('"?headField"')) trace.push(Number(pin[1]));
+      return undefined;
+    });
     const initial = await store.cut();
     const owner = presence();
     trace.length = 0;
