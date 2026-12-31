@@ -17,12 +17,12 @@ import {
   acceptsPublish,
   acceptsRead,
   isOperation,
-  manualJoin,
   participantTool,
   publishGuide,
   readGuide,
   readLimit,
   savedQueries,
+  stationJoin,
   stationNames,
 } from "./station-scope";
 import { stationTools } from "./toolkit";
@@ -44,7 +44,6 @@ const StationQueryInput = Schema.Struct({
   name: Schema.NonEmptyString,
 });
 const query = strict(StationQueryInput);
-const orient = strict(stationTools.bus_orient.parametersSchema);
 const joined = strict(stationTools.bus_join.successSchema);
 const batch = strict(stationTools.bus_read.successSchema);
 const acknowledged = strict(stationTools.bus_ack.successSchema);
@@ -54,14 +53,13 @@ const isActivity = Schema.is(stationTools.bus_activity.successSchema);
 const isPage = Schema.is(stationTools.bus_run_query.successSchema);
 const isCatalogue = Schema.is(stationTools.bus_queries.successSchema);
 const isPeers = Schema.is(stationTools.bus_peers.successSchema);
-const isOrientation = Schema.is(stationTools.bus_orient.successSchema);
 
 function matchesJoin(value: unknown, input: typeof JoinInput.Type) {
   const result = joined(value);
   return (
     Option.isSome(result) &&
     result.value.address === input.address &&
-    result.value.hooked === undefined &&
+    (input.runtime === "claude" || result.value.hooked === undefined) &&
     Number.isSafeInteger(result.value.cursor) &&
     result.value.cursor >= 0
   );
@@ -177,9 +175,15 @@ interface Check {
   readonly recovery?: string;
 }
 
-// These lookups have no local policy or recovery key. Reject extra fields in
+// These operations have no local policy or recovery key. Reject extra fields in
 // either direction, including private data outside the public result schema.
-function lookup(tool: typeof stationTools.bus_owned_addresses | typeof stationTools.bus_history) {
+function passthrough(
+  tool:
+    | typeof stationTools.bus_owned_addresses
+    | typeof stationTools.bus_history
+    | typeof stationTools.bus_wake
+    | typeof stationTools.bus_orient
+) {
   const input = strict(tool.parametersSchema);
   const output = strict(tool.successSchema);
   const matches: Check["matches"] = (value, content) =>
@@ -191,8 +195,10 @@ function lookup(tool: typeof stationTools.bus_owned_addresses | typeof stationTo
     Option.isSome(input(args)) ? { matches } : `Invalid ${tool.name} arguments.`;
 }
 
-const ownedAddresses = lookup(stationTools.bus_owned_addresses);
-const history = lookup(stationTools.bus_history);
+const wake = passthrough(stationTools.bus_wake);
+const orient = passthrough(stationTools.bus_orient);
+const ownedAddresses = passthrough(stationTools.bus_owned_addresses);
+const history = passthrough(stationTools.bus_history);
 
 const retry = (operation: string) =>
   `The outcome is uncertain. Retry only the identical call with the same operation ${operation}.`;
@@ -202,13 +208,15 @@ function check(name: string, args: Record<string, unknown>): Check | string {
   switch (name) {
     case "bus_join": {
       const input = join(args);
-      if (Option.isNone(input) || !acceptsJoin(input.value)) return manualJoin;
+      if (Option.isNone(input) || !acceptsJoin(input.value)) return stationJoin;
       return {
         matches: (value) => matchesJoin(value, input.value),
         recovery:
           "The join outcome is uncertain. Ask the operator to check whether this session holds the address before joining again.",
       };
     }
+    case "bus_wake":
+      return wake(args);
     case "bus_read":
     case "bus_wait": {
       const input: Option.Option<typeof ReadInput.Type> =
@@ -274,9 +282,7 @@ function check(name: string, args: Record<string, unknown>): Check | string {
     case "bus_history":
       return history(args);
     case "bus_orient":
-      return Option.isNone(orient(args))
-        ? "Invalid orientation arguments."
-        : { matches: isOrientation };
+      return orient(args);
     case "bus_queries":
     case "bus_peers":
       return Object.keys(args).length > 0
@@ -397,7 +403,8 @@ export function participantMcp(
           const request = check(name, args);
           if (typeof request === "string")
             return Effect.fail(new McpSchema.InvalidParams({ message: request }));
-          const timeout = name === "bus_wait" ? (MAX_WAIT_SECONDS + 5) * 1000 : 30_000;
+          const timeout =
+            name === "bus_wait" || name === "bus_wake" ? (MAX_WAIT_SECONDS + 5) * 1000 : 30_000;
           return client.callTool({ tool, arguments: request.effective ?? args }, { timeout }).pipe(
             Effect.match({
               onFailure: (error) => failure(error, request),

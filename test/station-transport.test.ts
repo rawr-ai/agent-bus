@@ -16,7 +16,7 @@ import { stationLink } from "../apps/agent-bus/src/station-link.ts";
 import { serverIdentity, stationExchange } from "../apps/agent-bus/src/station-transport.ts";
 import { participantMcp } from "../plugins/server/mcp/bus/src/participant.ts";
 import { projectStation } from "../plugins/server/mcp/bus/src/station-scope.ts";
-import { stationTools } from "../plugins/server/mcp/bus/src/toolkit.ts";
+import { BusToolkit, stationTools } from "../plugins/server/mcp/bus/src/toolkit.ts";
 import { installStationIdentity } from "./station-identity.ts";
 
 const target = {
@@ -280,9 +280,19 @@ const fixture = Effect.gen(function* () {
   let corrupt: "extra" | "text" | undefined;
   // A batch without a receipt and a different joined address both fit the success schemas.
   // A newer authority can add tools without changing the station's local surface.
-  const tools = Toolkit.make(...Object.values(stationTools), Query, Directory, Bulletin);
+  const tools = Toolkit.make(
+    ...Object.values(stationTools),
+    Query,
+    Directory,
+    Bulletin,
+    BusToolkit.tools.bus_observe_wake,
+    BusToolkit.tools.bus_check_wake_binding
+  );
   const handlers = tools.toLayer({
     bus_query: () => Effect.die("No raw access"),
+    bus_observe_wake: () => Effect.die("No hosted observation"),
+    bus_check_wake_binding: () => Effect.die("No hosted binding check"),
+    bus_wake: () => Effect.succeed({ addresses: [holder.address], owns: true, superseded: false }),
     bus_directory: () => Effect.die("No directory writes"),
     bus_bulletin: () => Effect.die("No bulletin writes"),
     bus_owned_addresses: () => Effect.succeed({ addresses: [holder.address] }),
@@ -332,19 +342,32 @@ const fixture = Effect.gen(function* () {
         )
       );
     },
-    bus_join: ({ address }) =>
+    bus_join: ({ address, runtime }) =>
       Effect.succeed({
+        ...(runtime === "claude" && address === holder.address ? { hooked: true as const } : {}),
         address: fault === "mismatch" ? "fixture/other" : address,
         cursor: 0,
         associations: [],
         nextReadId,
       }),
   });
-  const remote = yield* inProcess(
+  let remote = yield* inProcess(
     "/station/v1/mcp",
     McpServer.toolkit(tools).pipe(
       Layer.provide(handlers),
       Layer.updateService(McpServer.McpServer, projectStation)
+    )
+  );
+  const replacement = Toolkit.make(stationTools.bus_wake);
+  const next = yield* inProcess(
+    "/station/v1/mcp",
+    McpServer.toolkit(replacement).pipe(
+      Layer.provide(
+        replacement.toLayer({
+          bus_wake: () =>
+            Effect.succeed({ addresses: ["fixture/replacement"], owns: true, superseded: false }),
+        })
+      )
     )
   );
   const link = yield* stationLink(async (request) => {
@@ -384,6 +407,7 @@ const fixture = Effect.gen(function* () {
     }
     if (fault !== "lost") return response;
     dropped = await response.json();
+    if (params.name === "bus_wake") remote = next;
     throw new Error("private-detail");
   });
   const plugin = participantMcp(link.client, link.tools, Effect.never);
@@ -403,10 +427,10 @@ const fixture = Effect.gen(function* () {
     Effect.sync(() => new Client({ name: "participant", version: "1" })),
     (client) => Effect.promise(() => client.close())
   );
+  const transport = new StreamableHTTPClientTransport(new URL("http://station.invalid/mcp"), {
+    fetch: (input, init) => local(new Request(input.toString(), init)),
+  });
   const catalog = yield* Effect.promise(async () => {
-    const transport = new StreamableHTTPClientTransport(new URL("http://station.invalid/mcp"), {
-      fetch: (input, init) => local(new Request(input.toString(), init)),
-    });
     await client.connect(transport);
     expect(transport.protocolVersion).toBe(McpProtocol.v2025_11_25.protocolVersion);
     expect(transport.sessionId).toBeDefined();
@@ -421,6 +445,7 @@ const fixture = Effect.gen(function* () {
     // In-process HTTP reports a client abort as 499, where fetch would reject.
     if (response.status === 499) signal?.throwIfAborted();
     expect(response.status).toBe(200);
+    expect(response.headers.has("mcp-session-id")).toBe(false);
     const rpc = (await response.json()) as { result?: unknown };
     return CallToolResultSchema.parse(rpc.result);
   };
@@ -476,6 +501,18 @@ const fixture = Effect.gen(function* () {
     corruptNext: (mode: "extra" | "text") => {
       corrupt = mode;
     },
+    sessionId: () => transport.sessionId,
+    loseWake: async (call: typeof november | typeof july, args: Args) => {
+      fault = "lost";
+      const result = await call("bus_wake", args);
+      fault = undefined;
+      expect(dropped).toMatchObject({
+        result: {
+          structuredContent: { addresses: [holder.address], owns: true, superseded: false },
+        },
+      });
+      return result;
+    },
     lose: async () => {
       fault = "lost";
       const result = await november("bus_peers", {});
@@ -494,8 +531,17 @@ const withStation = (run: (s: Effect.Success<typeof fixture>) => Promise<void>) 
 
 test("station filters discovery and preserves declared failures and recovery guidance", () =>
   withStation(async ({ catalog, holder, november, calls, uncertain, lose }) => {
-    expect(catalog.tools).toHaveLength(13);
-    for (const name of ["bus_query", "bus_directory", "bus_bulletin"])
+    expect(catalog.tools).toHaveLength(14);
+    expect(
+      catalog.tools.find((tool) => tool.name === "bus_join")?.inputSchema.properties?.runtime
+    ).toMatchObject({ enum: ["other", "human", "claude"] });
+    for (const name of [
+      "bus_query",
+      "bus_directory",
+      "bus_bulletin",
+      "bus_observe_wake",
+      "bus_check_wake_binding",
+    ])
       expect(catalog.tools.some((tool) => tool.name === name)).toBe(false);
     expect(
       catalog.tools.find((tool) => tool.name === "bus_publish")?.inputSchema.required
@@ -616,6 +662,45 @@ for (const revision of ["november", "july"] as const) {
         content: [{ type: "text", text: "Narrow the history request" }],
       });
       expect(refused.structuredContent).toBeUndefined();
+    }));
+
+  test(`${revision} preserves Claude join evidence and leaves wake recovery to the hook`, () =>
+    withStation(async (station) => {
+      const { holder, calls, loseWake, sessionId } = station;
+      const call = station[revision];
+      const original = sessionId();
+      const join = { ...holder, runtime: "claude", cwd: "/fixture" };
+      expect((await call("bus_join", { ...join, runtime: "codex" })).isError).toBe(true);
+      expect((await call("bus_join", { ...join, codexThreadId: holder.session })).isError).toBe(
+        true
+      );
+      expect((await call("bus_wake", { ...holder })).isError).toBe(true);
+      expect(calls).toHaveLength(0);
+      const manual = await call("bus_join", { ...join, address: "fixture/unobserved" });
+      expect(manual.structuredContent).toMatchObject({ address: "fixture/unobserved" });
+      expect(manual.structuredContent).not.toHaveProperty("hooked");
+      const observed = await call("bus_join", join);
+      expect(observed.structuredContent).toMatchObject({ address: holder.address, hooked: true });
+
+      const before = calls.length;
+      const compact = { session: holder.session, fresh: true };
+      const failed = await loseWake(call, compact);
+      expect(failed.isError).toBe(true);
+      expect(failed.structuredContent).toBeUndefined();
+      expect(JSON.stringify(failed)).not.toMatch(/private-|readId|join|fresh|retry|repeat/i);
+      expect(calls).toHaveLength(before + 1);
+      const ordinary = { session: holder.session };
+      const recovered = await call("bus_wake", ordinary);
+      expect(recovered.structuredContent).toEqual({
+        addresses: ["fixture/replacement"],
+        owns: true,
+        superseded: false,
+      });
+      expect(calls.slice(before)).toEqual([
+        { name: "bus_wake", arguments: compact },
+        { name: "bus_wake", arguments: ordinary },
+      ]);
+      expect(sessionId()).toBe(original);
     }));
 
   test(`${revision} exposes the effective key after private loss and forwards an explicit retry unchanged`, () =>
