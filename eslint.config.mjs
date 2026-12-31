@@ -43,6 +43,10 @@ export default [
     /(?:\.\.\/){2,3}plugins\/server\/(?:local\/reconcile|mcp\/bus|api\/(?:paired|switch))\/src\/index\.ts/
   ),
   boundaries(
+    ["apps/agent-bus/src/participant-station.ts"],
+    /(?:\.\.\/){3}plugins\/server\/mcp\/bus\/src\/participant\.ts/
+  ),
+  boundaries(
     ["apps/viewer/{viewer.app,web}.ts"],
     /(?:\.\.\/){2}plugins\/(?:server\/internal|web\/app)\/viewer\/src\/index\.ts/
   ),

@@ -53,6 +53,7 @@ import {
 } from "./habitat-station-support.ts";
 import { verifyServeHistory } from "./installation-fixture.ts";
 import { createFixtureLedger } from "./serve-binding-fixture.ts";
+import { installStationIdentity } from "./station-identity.ts";
 
 test("Bus callers see only refusals available to their procedure", () => {
   expect(Object.keys(contract.mailbox.read["~orpc"].errorMap).sort()).toEqual([
@@ -207,7 +208,7 @@ async function fixture(scenario?: Scenario) {
   const held = Deferred.makeUnsafe<void>();
   const release = Deferred.makeUnsafe<void>();
   const done = Promise.withResolvers<Exit.Exit<void, unknown>>();
-  const ackGate = { address: inbox, held, release, appends: 0, finished: false };
+  const ackGate = { address: inbox, held, release, reads: 0, appends: 0, finished: false };
   const observedPositions: number[] = [];
   const desktopVisits: string[] = [];
   const signals = await Effect.runPromise(Queue.unbounded<void>());
@@ -302,8 +303,9 @@ async function fixture(scenario?: Scenario) {
               Effect.andThen(ledger.presenceAt(at)),
               Effect.tap(() =>
                 Effect.gen(function* () {
-                  if ((yield* RequestOrigin) === "codex_delivery")
-                    yield* Deferred.succeed(initial, undefined);
+                  const origin = yield* RequestOrigin;
+                  if (origin === "bus_read") ackGate.reads++;
+                  if (origin === "codex_delivery") yield* Deferred.succeed(initial, undefined);
                 })
               )
             ),
@@ -407,6 +409,7 @@ async function fixture(scenario?: Scenario) {
           const url = yield* Effect.promise(() => listening.promise);
           return yield* stationHttpProof(
             remote,
+            binding,
             modernHttp(url, "resident", {}, server),
             owner,
             ledger,
@@ -1217,7 +1220,7 @@ async function fixture(scenario?: Scenario) {
     station: remote && {
       root: remote.stationRoot,
       peer: remote.peer,
-      installation: binding.installation,
+      binding,
     },
     onListening(url) {
       if (!serving) events.push("listening");
@@ -1355,6 +1358,7 @@ test("an authenticated station recovers the committed read after losing its priv
   try {
     const peer = crypto.randomUUID();
     const key = randomBytes(32).toString("hex");
+    installStationIdentity(stationRoot);
     writeFileSync(join(stationRoot, `${peer}.key`), key, { mode: 0o600 });
     await exercise({ stationRoot, peer, key });
     // Start without the revoked key. The resident catalogue still works.

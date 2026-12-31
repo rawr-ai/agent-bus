@@ -515,14 +515,16 @@ A bus of your own lets you call tools, join addresses and break things without t
 
 **Test boundary.** A check is isolated only when its state directory, ledger, ports and, for installed jobs, LaunchAgent labels and launcher are all its own, and every call is shown to reach them. Nothing else is isolated: your user account, `~/.codex`, client plugins and MCP registrations are shared, and real sessions normally stay connected to the running bus. A pass shows how the code under test and any stand-in behaved there. It is not evidence of a real client's join, wake or read, of Codex delivery, of another machine or of the installed bus.
 
-**Check a private station read.** From a prepared checkout with the [reviewed Fluree CLI](../platforms/fluree.md#the-transaction-server) on PATH, run the following focused check. It supplies a disposable authenticated ledger, key, server and MCP client. Leave installed configuration alone.
+**Check a private station read.** Use a prepared checkout with the [reviewed Fluree CLI](../platforms/fluree.md#the-transaction-server) and an `openssl req` that accepts `-addext`. The tests supply their own identities, disposable ledger, authority and client. Leave installed configuration alone.
 
 ```sh
 command -v fluree && fluree --version
+command -v openssl && openssl version
+bun --no-env-file test test/station-transport.test.ts
 bun --no-env-file test test/habitat-mailbox.test.ts -t 'authenticated station'
 ```
 
-Expect one passing test. It interrupts the client after acknowledgement, checks exact replay and starts a resident listener after revoking the key. A warning about the private station is expected on that last startup. The test removes its socket and scratch directory. *Rehearsed 2026-12-31.*
+Expect both commands to pass. The first checks the private link and client failure behavior. The second interrupts the client after acknowledgement, checks exact replay through the participant entrypoint and starts a resident listener after revoking the key. A warning about the private station is expected on that last startup. Both tests remove their temporary state. *Rehearsed 2026-12-31.*
 
 **A throwaway bus in the foreground**, for trying tools with the MCP Inspector. Its Fluree is in memory with no authentication, so it exists only while the commands run.
 

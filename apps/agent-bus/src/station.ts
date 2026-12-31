@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { chmodSync, lstatSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { readPrivateInstallationRecord } from "@agent-bus/installation-files/private-record";
+import type { ServeBinding } from "@agent-bus/installation-files/contract";
 import { BUILD } from "@agent-bus/protocol/version";
 import { BunHttpServer } from "@effect/platform-bun";
 import { Cause, type Context, Effect, Exit, Layer, Scope } from "effect";
@@ -9,9 +9,18 @@ import { McpProtocol, McpServer } from "effect/ai";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { IDLE_TIMEOUT_SECONDS } from "./listener";
 
+import {
+  credential,
+  expectedTarget,
+  serverIdentity,
+  stationHost,
+  stationPath,
+  targetHeader,
+} from "./station-transport";
+
 export interface Station {
   readonly root: string;
-  readonly installation: string;
+  readonly binding: ServeBinding;
   readonly peer: string;
 }
 
@@ -20,28 +29,10 @@ interface StationEndpoint extends Station {
   readonly caller: (installation: string) => Context.Context<never>;
 }
 
-const path = "/station/v1/mcp";
 const protocol = McpProtocol.v2026_07_28;
 
-// A station key is independent of the database token and the old paired scan key.
-// Reopen on each request so revocation applies even on an existing connection.
-async function credential({ root, peer }: Station) {
-  const directory = lstatSync(root);
-  const file = join(root, `${peer}.key`);
-  const uid = process.getuid?.();
-  if (
-    !directory.isDirectory() ||
-    directory.uid !== uid ||
-    (directory.mode & 0o777) !== 0o700 ||
-    lstatSync(file).uid !== uid
-  )
-    throw new Error("Invalid station enrollment.");
-  const key = (await readPrivateInstallationRecord(file))?.trim();
-  if (!key || !/^[0-9a-f]{64}$/.test(key)) throw new Error("Invalid station key.");
-  return Buffer.from(`Bearer ${key}`);
-}
-
-const admission = (station: StationEndpoint) =>
+// Removing an enrollment closes the next request even on an existing link.
+const admission = (station: StationEndpoint, expected: string) =>
   HttpRouter.middleware(
     Effect.succeed((next) =>
       Effect.gen(function* () {
@@ -49,8 +40,8 @@ const admission = (station: StationEndpoint) =>
         const { headers } = request;
         if (
           request.method !== "POST" ||
-          request.url !== path ||
-          headers.host !== "localhost" ||
+          request.url !== stationPath ||
+          headers.host !== stationHost ||
           headers.origin !== undefined ||
           headers["mcp-session-id"] !== undefined ||
           headers["mcp-protocol-version"] !== protocol.protocolVersion
@@ -58,14 +49,17 @@ const admission = (station: StationEndpoint) =>
           return HttpServerResponse.empty({ status: 400 });
         }
         const provided = Buffer.from(headers.authorization ?? "");
-        const allowed = yield* Effect.tryPromise(() => credential(station)).pipe(
+        const allowed = yield* Effect.tryPromise(async () =>
+          Buffer.from(await credential(station.root, station.peer))
+        ).pipe(
           Effect.match({
             onFailure: () => false,
-            onSuccess: (expected) =>
-              provided.length === expected.length && timingSafeEqual(provided, expected),
+            onSuccess: (bearer) =>
+              provided.length === bearer.length && timingSafeEqual(provided, bearer),
           })
         );
         if (!allowed) return HttpServerResponse.empty({ status: 403 });
+        if (headers[targetHeader] !== expected) return HttpServerResponse.empty({ status: 412 });
         return yield* Effect.provideContext(next, station.caller(station.peer));
       })
     ),
@@ -79,30 +73,36 @@ const mount = <R, E>(station: StationEndpoint, registrations: Layer.Layer<never,
     if (
       !isAbsolute(station.root) ||
       Buffer.byteLength(unix) > 103 ||
-      station.installation === station.peer ||
       lstatSync(unix, { throwIfNoEntry: false })
     ) {
       return yield* Effect.die(new Error("Invalid or occupied station socket."));
     }
-    yield* Effect.tryPromise(() => credential(station)).pipe(
-      Effect.catch(() => Effect.die(new Error("Cannot verify station enrollment.")))
-    );
+    const expected = expectedTarget({
+      ...station.binding,
+      authority: station.binding.installation,
+      station: station.peer,
+    });
+    const tls = yield* Effect.tryPromise(async () => {
+      await credential(station.root, station.peer);
+      return serverIdentity(station.root);
+    }).pipe(Effect.catch(() => Effect.die(new Error("Cannot verify station enrollment."))));
     const endpoint = McpServer.layerHttp({
       name: "agent-bus",
       version: BUILD,
       instructions: station.instructions,
-      path,
+      path: stationPath,
       protocols: [protocol],
       allowSubscriptions: false,
       registrations,
     });
     yield* Layer.build(
-      HttpRouter.serve(Layer.mergeAll(endpoint, admission(station)), {
+      HttpRouter.serve(Layer.mergeAll(endpoint, admission(station, expected)), {
         disableLogger: true,
       }).pipe(
         Layer.provide(
           BunHttpServer.layer({
             unix,
+            tls,
             development: false,
             maxRequestBodySize: 64 * 1024,
             idleTimeout: IDLE_TIMEOUT_SECONDS,
