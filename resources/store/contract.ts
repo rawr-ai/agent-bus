@@ -3,6 +3,7 @@ import type { AddressCommand } from "@agent-bus/protocol/activity";
 import type { InvalidQuery, LedgerError } from "@agent-bus/protocol/errors";
 import type { Message } from "@agent-bus/protocol/messages";
 import type { WakeScanResult as Evidence, WakeRange } from "@agent-bus/protocol/paired";
+import type { DispatchKey } from "@agent-bus/protocol/wake";
 import {
   Context,
   Duration,
@@ -36,6 +37,11 @@ export interface Pin {
   /** The first commit's ID. Two diverging histories can share this ancestor. */
   readonly incarnation: string;
 }
+
+/** The guard is evidence for exclusion and retirement. Reading it never grants a write. */
+export type DispatchState =
+  | { readonly status: "CLOSED"; readonly revision: string | null }
+  | { readonly status: "OPEN"; readonly key: DispatchKey };
 
 /** The selected position and its full digest, resolved from the provider. */
 export interface Snapshot {
@@ -284,7 +290,20 @@ export class Ledger extends Context.Service<
      * checked together; prior history and unlinked orphan receipts are not audited by this read.
      * Damage, deadline or response-budget exhaustion fails instead of returning an older position.
      */
-    readonly mailboxAt: (address: string, cut: Pin) => Effect.Effect<MailboxState, LedgerError>;
+    readonly mailboxAt: (
+      address: string,
+      cut: Pin,
+      requireClosed?: boolean
+    ) => StoreIO<MailboxState>;
+    /** Backends without these methods cannot dispatch. A null revision means first absence. */
+    readonly dispatchAt?: (address: string, cut: Pin) => StoreIO<DispatchState>;
+    /** Only the original live request can use OPENED. A repeated key cannot recover permission. */
+    readonly openDispatch?: (
+      key: DispatchKey,
+      basis: Pin
+    ) => StoreIO<"OPENED" | "REFUSED" | "UNKNOWN">;
+    /** Requires irreversible retirement. Also fences an open still in flight at key.prior. */
+    readonly closeDispatch?: (key: DispatchKey) => StoreIO<"CLOSED" | "REFUSED" | "UNKNOWN">;
     /** A raw immutable receipt at the supplied cut. This is not an authorization check. */
     readonly mailboxReceiptAt: (
       address: string,
@@ -433,6 +452,9 @@ export type AdmissionMethods = Pick<
   | "admit"
   | "mailboxAt"
   | "mailboxReceiptAt"
+  | "dispatchAt"
+  | "openDispatch"
+  | "closeDispatch"
   | "admitWithStart"
   | "appendMailboxAck"
 >;

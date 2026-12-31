@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "server.api.station"
+ownerProject = "@agent-bus/plugin-station"
+blueprint = "plugin"
+blueprintVersion = 1
+
+[roots]
+project = "plugins/server/api/station"
+
+[selections]

@@ -195,6 +195,17 @@
       }
     },
     {
+      "owner": "@agent-bus/plugin-station",
+      "root": "plugins/server/api/station",
+      "instance": {
+        "id": "server.api.station",
+        "blueprint": "plugin",
+        "version": 1,
+        "source": "@habitat-ai/sdk",
+        "sha256": "d8f309fc5322c0a103eb2604461a1e5acd2e5db87e039df078be2f9ce3b0786b"
+      }
+    },
+    {
       "owner": "@agent-bus/plugin-switch",
       "root": "plugins/server/api/switch",
       "instance": {
@@ -247,6 +258,17 @@
         "version": 1,
         "source": "@habitat-ai/sdk",
         "sha256": "d5cc7b6f6b3c75f9a6a66d614305f9c106442b768b1acc47253a543af72ded2a"
+      }
+    },
+    {
+      "owner": "@agent-bus/station",
+      "root": "services/station",
+      "instance": {
+        "id": "@agent-bus/station",
+        "blueprint": "service",
+        "version": 11,
+        "source": "@habitat-ai/sdk",
+        "sha256": "30fd375bc260d7c7ade3a7ddf06c4ddbac124b3fe370c89126cce51bf0f02719"
       }
     },
     {
@@ -318,7 +340,7 @@
     {
       "owner": "agent-bus",
       "root": ".",
-      "overlay": "af5171dbe726cab25560fb468b7dd748a6807de92a29221457073c832e12ff55"
+      "overlay": "456243ed704431925dbc684cbf3caf0a5203218b825accec2bb1f0503ac9b24b"
     },
     {
       "owner": "provider-coordination-memory",

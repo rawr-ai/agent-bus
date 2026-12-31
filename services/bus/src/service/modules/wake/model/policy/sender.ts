@@ -6,9 +6,8 @@ import type {
   SenderChange,
   SenderStorage,
 } from "@agent-bus/native/contract";
-import type { WakeBinding } from "@agent-bus/protocol/wake";
+import { formatNudge, nudgeHead, type WakeBinding } from "@agent-bus/protocol/wake";
 import { Effect, Exit, Schema, Scope, Semaphore } from "effect";
-import { formatNudge, nudgeHead } from "./codex";
 import type { WakePending } from "./delivery";
 import {
   conflict,

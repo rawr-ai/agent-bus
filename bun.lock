@@ -68,6 +68,7 @@
         "@agent-bus/plugin-installation": "workspace:*",
         "@agent-bus/plugin-participant": "workspace:*",
         "@agent-bus/protocol": "workspace:*",
+        "@agent-bus/station": "workspace:*",
         "@agent-bus/store": "workspace:*",
         "@agent-bus/upstream": "workspace:*",
         "@effect/platform-bun": "4.2.2",
@@ -276,6 +277,20 @@
         "typebox": "1.4.9",
       },
     },
+    "services/station": {
+      "name": "@agent-bus/station",
+      "dependencies": {
+        "@agent-bus/native": "workspace:*",
+        "@agent-bus/protocol": "workspace:*",
+        "@habitat-ai/sdk": "0.43.2",
+        "@orpc/client": "2.0.0-beta.54",
+        "@orpc/contract": "2.0.0-beta.54",
+        "@orpc/effect": "2.0.0-beta.54",
+        "@orpc/server": "2.0.0-beta.54",
+        "effect": "4.2.2",
+        "typebox": "1.4.9",
+      },
+    },
     "services/viewer": {
       "name": "@agent-bus/viewer",
       "dependencies": {
@@ -332,6 +347,8 @@
     "@agent-bus/private-peer": ["@agent-bus/private-peer@workspace:apps/private-peer"],
 
     "@agent-bus/protocol": ["@agent-bus/protocol@workspace:packages/protocol"],
+
+    "@agent-bus/station": ["@agent-bus/station@workspace:services/station"],
 
     "@agent-bus/store": ["@agent-bus/store@workspace:resources/store"],
 

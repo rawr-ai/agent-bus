@@ -138,5 +138,7 @@ export type MailboxState =
       readonly status: "FOUND";
       readonly position: number;
       readonly initialT: number;
+      /** Only a guarded read supplies this. Null is verified first absence. */
+      readonly dispatchRevision?: string | null;
       readonly current: StoredMailboxRecord;
     };

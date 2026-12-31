@@ -136,3 +136,101 @@ export const sameWakeBinding = (a: WakeBinding, b: WakeBinding) =>
   a.installation === b.installation &&
   a.incarnation === b.incarnation &&
   a.run === b.run;
+
+/** Complete private dispatch message, including the exact decision key and all marks. */
+export const MAX_DISPATCH_BYTES = 128 * 1024;
+
+/** Private dispatch only. Possession of a key is never permission to act. */
+const dispatchDigest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
+export const DispatchKey = Schema.Struct({
+  binding: WakeBinding,
+  joinId: Identity,
+  generation: Identity,
+  operation: Schema.String.check(Schema.isUUID(7), Schema.isLowercased()),
+  action: Schema.Literals(["add", "remove"]),
+  targetDigest: dispatchDigest,
+  prior: Schema.NullOr(Identity),
+});
+export type DispatchKey = typeof DispatchKey.Type;
+
+/** Only the original live request can use a new grant. Recovery can only retire it. */
+export const DispatchDecision = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("GRANTED"),
+    key: DispatchKey,
+    marks: Schema.Array(dispatchDigest),
+  }),
+  Schema.Struct({ status: Schema.Literal("REFUSED") }),
+  Schema.Struct({ status: Schema.Literal("UNKNOWN") }),
+]);
+export type DispatchDecision = typeof DispatchDecision.Type;
+
+export const DispatchReturn = Schema.Struct({
+  key: DispatchKey,
+  outcome: Schema.Literals(["unused", "confirmed", "unknown"]),
+});
+export type DispatchReturn = typeof DispatchReturn.Type;
+
+export const sameDispatchKey = (a: DispatchKey, b: DispatchKey) =>
+  sameWakeBinding(a.binding, b.binding) &&
+  a.joinId === b.joinId &&
+  a.generation === b.generation &&
+  a.operation === b.operation &&
+  a.action === b.action &&
+  a.targetDigest === b.targetDigest &&
+  a.prior === b.prior;
+
+/** Local intent comes from a current observation, never from a recovered command. */
+export const DispatchObservation = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("ACTION"),
+    action: Schema.Literals(["add", "remove"]),
+    marks: Schema.Array(dispatchDigest),
+    prior: Schema.NullOr(Identity),
+  }),
+  Schema.Struct({ status: Schema.Literal("IDLE") }),
+  Schema.Struct({ status: Schema.Literal("BLOCKED") }),
+  Schema.Struct({ status: Schema.Literal("UNKNOWN") }),
+]);
+export type DispatchObservation = typeof DispatchObservation.Type;
+
+export const DispatchSettlement = Schema.Struct({
+  status: Schema.Literals(["CLOSED", "REFUSED", "UNKNOWN"]),
+});
+export type DispatchSettlement = typeof DispatchSettlement.Type;
+
+export const DispatchRequest = Schema.Union([
+  Schema.Struct({ method: Schema.Literal("observe"), binding: WakeBinding, joinId: Identity }),
+  Schema.Struct({ method: Schema.Literal("decide"), key: DispatchKey }),
+  Schema.Struct({ method: Schema.Literal("retire"), terminal: DispatchReturn }),
+]);
+export type DispatchRequest = typeof DispatchRequest.Type;
+
+/** Reserve space for the largest terminal before recording intent or opening a guard. */
+export const fitsDispatchReturn = (key: DispatchKey) =>
+  Buffer.byteLength(
+    JSON.stringify({
+      method: "retire",
+      terminal: { key, outcome: "confirmed" },
+    } satisfies DispatchRequest)
+  ) <= MAX_DISPATCH_BYTES;
+
+export const DispatchResult = Schema.Union([
+  DispatchObservation,
+  DispatchDecision,
+  DispatchSettlement,
+]);
+export type DispatchResult = typeof DispatchResult.Type;
+
+/** Keep this first sentence stable: an older nudge may still be waiting across a deploy. */
+export const nudgeHead = (address: string) =>
+  `[agent-bus] New messages for ${JSON.stringify(address)}.`;
+
+/**
+ * The turn input that tells a Codex thread it has mail. It carries no text
+ * from other sessions (bodies, subjects or sender addresses): a queued item
+ * runs as the owner's own input, so their text stays in `bus_read`'s result.
+ * The read tool, not each queued turn, describes retry and recovery.
+ */
+export const formatNudge = (address: string) =>
+  `${nudgeHead(address)} Use bus_read unless your task requires keeping mail unread. session=$CODEX_THREAD_ID (shell). Empty or not yours: end this turn quietly.`;

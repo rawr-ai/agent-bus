@@ -1,0 +1,77 @@
+import {
+  DispatchDecision,
+  DispatchObservation,
+  type DispatchRequest,
+  DispatchSettlement,
+  MAX_DISPATCH_BYTES,
+} from "@agent-bus/protocol/wake";
+import { createClient, type Deps } from "@agent-bus/station/client";
+import { Effect, Schema } from "effect";
+import { dispatchExchange, dispatchUrl, type StationLink } from "./station-transport";
+
+const unknown = { status: "UNKNOWN" } as const;
+
+async function responseBody(response: Response) {
+  if (response.status !== 200 || !response.body) {
+    await response.body?.cancel();
+    throw new Error("Dispatch unavailable.");
+  }
+  const stream = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const next = await stream.read();
+      if (next.done) break;
+      size += next.value.byteLength;
+      if (size > MAX_DISPATCH_BYTES) throw new Error("Dispatch response too large.");
+      chunks.push(next.value);
+    }
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+  } finally {
+    await stream.cancel();
+  }
+}
+
+// Only the live callback can consume a grant. A transport error, including
+// a lost successful response, never asks the authority to issue it again.
+export function dispatchAuthority(
+  exchange: (request: Request) => Promise<Response>
+): Deps["authority"] {
+  const call = <A>(request: DispatchRequest, schema: Schema.Codec<A>) =>
+    Effect.tryPromise(async (signal) => {
+      const body = JSON.stringify(request);
+      if (Buffer.byteLength(body) > MAX_DISPATCH_BYTES)
+        throw new Error("Dispatch request too large.");
+      const response = await exchange(
+        new Request(dispatchUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          signal,
+          body,
+        })
+      );
+      return Schema.decodeUnknownSync(schema, { onExcessProperty: "error" })(
+        await responseBody(response)
+      );
+    }).pipe(
+      Effect.timeout("6 seconds"),
+      Effect.orElseSucceed(() => unknown)
+    );
+  return {
+    observe: (binding, joinId) => call({ method: "observe", binding, joinId }, DispatchObservation),
+    decide: (key) => call({ method: "decide", key }, DispatchDecision),
+    retire: (terminal) => call({ method: "retire", terminal }, DispatchSettlement),
+  };
+}
+
+/** One fixed route per lifetime. The resource owner supplies the local enrollment. */
+export function openFixedDispatch(
+  link: StationLink,
+  route: Parameters<typeof createClient>[0]["route"]
+) {
+  if (route.binding.installation !== link.target.station)
+    throw new Error("Unexpected dispatch installation.");
+  const authority = dispatchAuthority(dispatchExchange(link));
+  return createClient({ route, authority }).dispatch.dispatch;
+}

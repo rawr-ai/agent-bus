@@ -1,4 +1,5 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
+import type { Message } from "@agent-bus/protocol/messages";
 import type { GuardedSource, Pin } from "@agent-bus/store/contract";
 import {
   columns,
@@ -12,8 +13,11 @@ import {
 } from "@agent-bus/store/format";
 import { Effect, Schema } from "effect";
 import { messageIri } from "../../model/policy/entry-identity.ts";
+import { mailboxIri } from "../../model/policy/mailbox-record";
+import { decodeDispatch, dispatchField, dispatchIri, readDispatch } from "./dispatch";
 
 export interface Transition {
+  readonly message: Message;
   readonly id: string;
   readonly previous: string | null;
   readonly t: number;
@@ -61,11 +65,11 @@ export const makeOwnership = (
   at: (head: number, query: Query) => IO<unknown>,
   eraAt: GuardedSource["eraAt"],
   transition: (address: string, basis: Pin) => IO<Transition | undefined>
-): Ownership => {
+) => {
   const term = readTerm(at);
   // Preparation knows both subjects from the validated transition. Read them in
-  // one snapshot. A third row or two rows from one side disprove the pair.
-  const checkEdge = (address: string, last: Transition, cut: Pin) =>
+  // one snapshot. For a change of owner include the dispatch fact as a third arm.
+  const checkEdge = (address: string, last: Transition, cut: Pin, presence: boolean) =>
     Effect.gen(function* () {
       const previous = slot(address, last.previous);
       const response = yield* at(cut.head, {
@@ -75,9 +79,10 @@ export const makeOwnership = (
             "union",
             branch(messageIri(last.id), "bus:presencePredecessor", 1),
             branch(previous, "bus:presenceSuccessor", 2),
+            ...(presence ? [branch(dispatchIri(mailboxIri(address)), dispatchField, 3)] : []),
           ],
         ],
-        limit: 3,
+        limit: presence ? 4 : 3,
       }).pipe(Effect.mapError(unavailableFence));
       const rows = yield* Schema.decodeUnknownEffect(EdgeRows)(response).pipe(
         Effect.mapError(invalid)
@@ -85,7 +90,7 @@ export const makeOwnership = (
       const link = rows.find(([part]) => part === 1);
       const edge = rows.find(([part]) => part === 2);
       if (
-        rows.length !== 2 ||
+        rows.filter(([part]) => part !== 3).length !== 2 ||
         last.t > cut.head ||
         link?.[1] !== previous ||
         link[2] !== last.t ||
@@ -93,6 +98,11 @@ export const makeOwnership = (
         edge[2] !== last.t
       )
         return yield* invalid();
+      return yield* decodeDispatch(
+        mailboxIri(address),
+        cut,
+        rows.filter(([part]) => part === 3).map(([, value, t]) => [value, t] as const)
+      );
     });
   // Confirmation may have to discover the successor subject from the stored link.
   const matchesEdge: Ownership["proves"] = (address, id, t, cut, expected) =>
@@ -108,19 +118,30 @@ export const makeOwnership = (
       const edge = yield* term(link.value, "bus:presenceSuccessor", cut);
       return edge.value === hash(JSON.stringify(id)) && edge.t === t;
     });
-  return {
+  const prepare = (address: string, basis: Pin, presence: boolean) =>
+    Effect.gen(function* () {
+      const era = yield* eraAt(basis);
+      const last = yield* transition(address, basis);
+      if (last?.t === era) return yield* invalid();
+      const dispatch =
+        last && last.t > era
+          ? yield* checkEdge(address, last, basis, presence)
+          : presence
+            ? yield* readDispatch(at, address, basis)
+            : null;
+      return { slot: slot(address, last?.id ?? null), dispatch };
+    });
+  const ownership: Ownership = {
     proves: (address, id, t, cut, expected) =>
       Effect.gen(function* () {
         if (t <= (yield* eraAt(cut))) return false;
         return yield* matchesEdge(address, id, t, cut, expected);
       }),
     prepare: (address, basis) =>
-      Effect.gen(function* () {
-        const era = yield* eraAt(basis);
-        const last = yield* transition(address, basis);
-        if (last?.t === era) return yield* invalid();
-        if (last && last.t > era) yield* checkEdge(address, last, basis);
-        return slot(address, last?.id ?? null);
-      }),
+      Effect.map(prepare(address, basis, false), (result) => result.slot),
+  };
+  return {
+    ...ownership,
+    preparePresence: (address: string, basis: Pin) => prepare(address, basis, true),
   };
 };

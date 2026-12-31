@@ -526,6 +526,21 @@ bun --no-env-file test test/habitat-mailbox.test.ts -t 'authenticated station'
 
 Expect both test commands to pass. The first checks private transport, query limits and viewer errors. The second uses a real CLI and the four viewer procedures, interrupts a read after acknowledgement, checks exact replay and starts a resident listener after key revocation. A warning about the private station is expected on that last startup. The tests remove their temporary state. *Rehearsed 2026-12-31.*
 
+**Check private dispatch across a writer restart.** Use the same prepared
+checkout. The fixture supplies its own enrollment, disposable queue and
+Fluree ledger. No signed-in Desktop is involved.
+
+```sh
+command -v fluree && fluree --version
+bun --no-env-file test test/habitat-mailbox.test.ts -t 'an open station action'
+bun --no-env-file test test/codex-home-recovery.test.ts test/mailbox-ledger.test.ts
+```
+
+Expect a refused replay while the dispatch is open, progress for a sibling,
+one native issue despite a lost retirement reply and the original receipt
+after closure. Two checks after simulated consumption leave the ledger head
+unchanged. Fresh mail can prompt a new add. *Rehearsed 2026-12-31.*
+
 **A throwaway bus in the foreground**, for trying tools with the MCP Inspector. Its Fluree is in memory with no authentication, so it exists only while the commands run.
 
 1. Start a throwaway Fluree and a `serve` against it, from the checkout.

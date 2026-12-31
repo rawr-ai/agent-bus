@@ -22,6 +22,7 @@ import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import { writerTelemetry } from "../apps/agent-bus/runtime/telemetry.ts";
 import { localHost } from "../apps/agent-bus/src/local-host.ts";
 import { pairedApi } from "../plugins/server/api/paired/src/index.ts";
+import { stationApi } from "../plugins/server/api/station/src/index.ts";
 import { switchApi } from "../plugins/server/api/switch/src/index.ts";
 import { reconcile } from "../plugins/server/local/reconcile/src/index.ts";
 import { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
@@ -53,6 +54,7 @@ import {
 } from "./habitat-station-support.ts";
 import { verifyServeHistory } from "./installation-fixture.ts";
 import { createFixtureLedger } from "./serve-binding-fixture.ts";
+import { dispatchProof } from "./station-dispatch.ts";
 import { installStationIdentity } from "./station-identity.ts";
 
 test("Bus callers see only refusals available to their procedure", () => {
@@ -80,6 +82,7 @@ test("Bus callers see only refusals available to their procedure", () => {
       expect(Object.hasOwn(codes, "FORBIDDEN")).toBe(
         procedure === contract.wake.reconcile ||
           procedure === contract.wake.scan ||
+          procedure === contract.wake.dispatch ||
           procedure === contract.wake.switchHome
       );
       expect(Object.hasOwn(codes, "QUERY_CAPACITY")).toBe(
@@ -127,15 +130,10 @@ interface Activation {
   readonly effects: string[];
 }
 
-function enrolledNative(
-  { mode, effects, scenario }: Activation,
-  installation: string,
-  codex: ReturnType<typeof fakeCodex>,
-  current: () => boolean
-) {
+function localStore(installation: string, effects: string[]): SwitchStore {
   const home = { instanceId: "main", oldGenerationId: "g1", aliases: [], home: "/fixture" };
   const journal = new Map<string, string>();
-  const store: SwitchStore = {
+  return {
     installation,
     defaultHome: home.home,
     enrollment: { version: 1, installation, homes: [home] },
@@ -155,6 +153,15 @@ function enrolledNative(
     verifyHelper: () => false,
     retirement: () => Effect.die("Unexpected retirement"),
   };
+}
+
+function enrolledNative(
+  { mode, effects, scenario }: Activation,
+  installation: string,
+  codex: ReturnType<typeof fakeCodex>,
+  current: () => boolean
+) {
+  const store = localStore(installation, effects);
   const held = [{ address: inbox, session: Bun.randomUUIDv7() }];
   const routes = { version: 1, assignments: [], held };
   const options =
@@ -167,7 +174,7 @@ function enrolledNative(
 }
 
 type Scenario =
-  | StationFixture
+  | (StationFixture & { readonly dispatch?: ReturnType<typeof dispatchProof> })
   | { readonly listenerRoot: string }
   | Activation
   | ReturnType<typeof queryProof>
@@ -183,14 +190,7 @@ type Scenario =
   | "observation"
   | "position";
 
-async function fixture(scenario?: Scenario) {
-  const activation = typeof scenario === "object" && "mode" in scenario ? scenario : undefined;
-  const query = typeof scenario === "object" && "layer" in scenario ? scenario : undefined;
-  const remote = typeof scenario === "object" && "stationRoot" in scenario ? scenario : undefined;
-  const serving =
-    typeof scenario === "object" && "listenerRoot" in scenario
-      ? { role: "serve" as const, root: scenario.listenerRoot, peer: crypto.randomUUID() }
-      : undefined;
+async function newWriter() {
   const config = await freshLedger("habitat-mailbox");
   const pin = await createFixtureLedger(config);
   const binding: ServeBinding = {
@@ -202,6 +202,20 @@ async function fixture(scenario?: Scenario) {
     era: 1,
     anchor: { head: pin.head, commit: pin.commit },
   };
+  return { config, pin, binding };
+}
+
+type WriterSeed = Awaited<ReturnType<typeof newWriter>>;
+
+async function fixture(scenario?: Scenario, seed?: WriterSeed) {
+  const activation = typeof scenario === "object" && "mode" in scenario ? scenario : undefined;
+  const query = typeof scenario === "object" && "layer" in scenario ? scenario : undefined;
+  const remote = typeof scenario === "object" && "stationRoot" in scenario ? scenario : undefined;
+  const serving =
+    typeof scenario === "object" && "listenerRoot" in scenario
+      ? { role: "serve" as const, root: scenario.listenerRoot, peer: crypto.randomUUID() }
+      : undefined;
+  const { config, pin, binding } = seed ?? (await newWriter());
   const events: string[] = [];
   const listening = Promise.withResolvers<URL>();
   const server = { name: "agent-bus", version: BUILD };
@@ -309,9 +323,9 @@ async function fixture(scenario?: Scenario) {
                 })
               )
             ),
-          mailboxAt: (address, cut) =>
+          mailboxAt: (address, cut, requireClosed) =>
             Effect.gen(function* () {
-              const state = yield* ledger.mailboxAt(address, cut);
+              const state = yield* ledger.mailboxAt(address, cut, requireClosed);
               if (activation?.mode === "desktop" && (yield* RequestOrigin) === "codex_delivery")
                 desktopVisits.push(address);
               if (scenario === "observation" && (yield* RequestOrigin) === "bus_observe_wake")
@@ -407,6 +421,7 @@ async function fixture(scenario?: Scenario) {
         if (!activation) yield* Deferred.await(initial);
         if (remote) {
           const url = yield* Effect.promise(() => listening.promise);
+          if (remote.dispatch) return yield* remote.dispatch(clients.bus, ledger, binding);
           return yield* stationHttpProof(
             remote,
             binding,
@@ -1219,6 +1234,7 @@ async function fixture(scenario?: Scenario) {
   const host = localHost(0, Deferred.makeUnsafe<void>(), undefined, {
     station: remote && {
       root: remote.stationRoot,
+      dispatch: remote.dispatch !== undefined,
       peer: remote.peer,
       binding,
     },
@@ -1232,7 +1248,7 @@ async function fixture(scenario?: Scenario) {
   const background = activation ? [] : [reconcile];
   const app = defineApp({
     id: "agent-bus",
-    plugins: [local, ...background, busMcp, pairedApi, switchApi],
+    plugins: [local, ...background, busMcp, pairedApi, stationApi, switchApi],
   });
   const { writer: processDefinition } = defineProcessCatalog({
     writer: {
@@ -1243,6 +1259,7 @@ async function fixture(scenario?: Scenario) {
         ...background.map(({ id }) => ({ pluginId: id })),
         { pluginId: busMcp.id },
         { pluginId: pairedApi.id },
+        { pluginId: stationApi.id },
         { pluginId: switchApi.id },
       ],
     },
@@ -1333,8 +1350,8 @@ async function fixture(scenario?: Scenario) {
   };
 }
 
-async function exercise(scenario?: Scenario) {
-  const { events, binding, start, done, release, codex, proof } = await fixture(scenario);
+async function exercise(scenario?: Scenario, seed?: WriterSeed) {
+  const { events, binding, start, done, release, codex, proof } = await fixture(scenario, seed);
   const started = await start(binding);
   try {
     const outcome = await Effect.runPromise(
@@ -1352,6 +1369,25 @@ async function exercise(scenario?: Scenario) {
   }
   return { events, codex };
 }
+
+test("an open station action survives authority restart and a lost retirement reply", async () => {
+  const stationRoot = mkdtempSync("/tmp/bus-dispatch-");
+  try {
+    const peer = crypto.randomUUID();
+    installStationIdentity(stationRoot);
+    writeFileSync(join(stationRoot, peer + ".key"), randomBytes(32).toString("hex"), {
+      mode: 0o600,
+    });
+    const remote = { stationRoot, peer };
+    const scenario = { ...remote, dispatch: dispatchProof(remote, localStore(peer, [])) };
+    const seed = await newWriter();
+    await exercise(scenario, seed);
+    expect(existsSync(join(stationRoot, "bus.sock"))).toBe(false);
+    await exercise(scenario, seed);
+  } finally {
+    rmSync(stationRoot, { recursive: true, force: true });
+  }
+}, 45_000);
 
 test("an authenticated station recovers the committed read after losing its private MCP reply", async () => {
   const stationRoot = mkdtempSync("/tmp/bus-station-");

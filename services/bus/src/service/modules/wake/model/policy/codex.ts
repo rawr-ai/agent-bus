@@ -9,7 +9,12 @@ import {
   timedOut,
   timeLimit,
 } from "@agent-bus/native/contract";
-import { sameWakeBinding, type WakeBinding } from "@agent-bus/protocol/wake";
+import {
+  formatNudge,
+  nudgeHead,
+  sameWakeBinding,
+  type WakeBinding,
+} from "@agent-bus/protocol/wake";
 import { type Ledger, POLL_INTERVAL } from "@agent-bus/store/contract";
 import { Clock, Duration, Effect } from "effect";
 import type { Ownership } from "../../../../model/policy";
@@ -28,19 +33,6 @@ import {
   RESIDENT_RECHECK,
   UNREAD_WARNING_AGE,
 } from "./timing.ts";
-
-/** Keep this first sentence stable: an older nudge may still be waiting across a deploy. */
-export const nudgeHead = (address: string) =>
-  `[agent-bus] New messages for ${JSON.stringify(address)}.`;
-
-/**
- * The turn input that tells a Codex thread it has mail. It carries no text
- * from other sessions (bodies, subjects or sender addresses): a queued item
- * runs as the owner's own input, so their text stays in `bus_read`'s result.
- * The read tool, not each queued turn, describes retry and recovery.
- */
-export const formatNudge = (address: string) =>
-  `${nudgeHead(address)} Use bus_read unless your task requires keeping mail unread. session=$CODEX_THREAD_ID (shell). Empty or not yours: end this turn quietly.`;
 
 /**
  * Only this installation's Codex peers with a thread to wake.

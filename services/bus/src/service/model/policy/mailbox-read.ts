@@ -104,6 +104,7 @@ export interface MailboxBasis {
   readonly cut: Pin;
   readonly position: number;
   readonly positionOperation: string;
+  readonly dispatchRevision?: string | null | undefined;
 }
 
 export const hintBasis = ({ subscriber, cut, positionOperation }: MailboxBasis) =>

@@ -11,6 +11,7 @@ import { IDLE_TIMEOUT_SECONDS } from "./listener";
 
 import {
   credential,
+  dispatchPath,
   expectedTarget,
   serverIdentity,
   stationHost,
@@ -23,9 +24,12 @@ export interface Station {
   readonly root: string;
   readonly binding: ServeBinding;
   readonly peer: string;
+  /** Enable only after unguarded writers have retired. A manual station never opts in. */
+  readonly dispatch?: boolean;
 }
 
 interface StationEndpoint extends Station {
+  readonly handle: (request: Request) => Promise<Response | undefined>;
   readonly instructions: string;
   readonly caller: (installation: string) => Context.Context<never>;
 }
@@ -39,13 +43,16 @@ const admission = (station: StationEndpoint, expected: string) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
         const { headers } = request;
+        const dispatch = station.dispatch === true && request.url === dispatchPath;
         if (
           request.method !== "POST" ||
-          request.url !== stationPath ||
+          (!dispatch && request.url !== stationPath) ||
           headers.host !== stationHost ||
           headers.origin !== undefined ||
           headers["mcp-session-id"] !== undefined ||
-          headers["mcp-protocol-version"] !== protocol.protocolVersion
+          (dispatch
+            ? Object.keys(headers).some((name) => name.startsWith("mcp-"))
+            : headers["mcp-protocol-version"] !== protocol.protocolVersion)
         ) {
           return HttpServerResponse.empty({ status: 400 });
         }
@@ -67,7 +74,33 @@ const admission = (station: StationEndpoint, expected: string) =>
     { global: true }
   );
 
-/** A separate, stateless MCP surface with the same Habitat service lifetime. */
+// This route is private to the station process. Rebuild the request for the
+// selected plugin after admission. Nothing from the caller can set installation.
+const dispatchRoute = (station: StationEndpoint) =>
+  HttpRouter.add(
+    "POST",
+    dispatchPath,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      if (!station.dispatch || request.headers["content-type"] !== "application/json")
+        return HttpServerResponse.empty({ status: 400 });
+      const input = yield* request.json;
+      const response = yield* Effect.tryPromise((signal) =>
+        station.handle(
+          new Request("http://localhost/dispatch", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ installation: station.peer, request: input }),
+            signal,
+          })
+        )
+      );
+      if (!response?.ok) return HttpServerResponse.empty({ status: 503 });
+      return HttpServerResponse.fromWeb(response);
+    }).pipe(Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 400 }))))
+  );
+
+/** A private MCP surface and an optional dispatch route on the same authenticated listener. */
 const mount = <R, E>(station: StationEndpoint, registrations: Layer.Layer<never, E, R>) =>
   Effect.gen(function* () {
     const unix = join(station.root, "bus.sock");
@@ -97,9 +130,12 @@ const mount = <R, E>(station: StationEndpoint, registrations: Layer.Layer<never,
       registrations,
     });
     yield* Layer.build(
-      HttpRouter.serve(Layer.mergeAll(endpoint, admission(station, expected)), {
-        disableLogger: true,
-      }).pipe(
+      HttpRouter.serve(
+        Layer.mergeAll(endpoint, dispatchRoute(station), admission(station, expected)),
+        {
+          disableLogger: true,
+        }
+      ).pipe(
         Layer.provide(
           BunHttpServer.layer({
             unix,

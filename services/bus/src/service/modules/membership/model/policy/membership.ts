@@ -279,7 +279,7 @@ export function makeMembership(
       const holdings = latestPresences(read.entries);
       const last = holdings.get(input.address);
       const { presence, mine, takeover } = yield* decideJoin(input, session, holdings);
-      const previous = yield* ledger.mailboxAt(input.address, read.cut);
+      const previous = yield* ledger.mailboxAt(input.address, read.cut, true);
       const restart = input.restartPosition === true;
       const classified = previous.status === "UNRESOLVED" ? previous.current.record : undefined;
       const vacant =

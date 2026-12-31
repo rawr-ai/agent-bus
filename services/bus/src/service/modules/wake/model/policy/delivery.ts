@@ -130,12 +130,40 @@ export function makeDelivery(
       return routing;
     }).pipe(Effect.withSpan("Bus.wakeEntries"));
 
-  const deliverWith =
+  // Both the resident callback and the station decision use this under the address
+  // permit. Suppressed mail must never authorize removing an existing input.
+  const inspectWith =
     <M extends WakeMessage>(
       read: (basis: MailboxBasis) => Effect.Effect<ReadonlyArray<DeliveryEntry<M>>, LedgerError>,
       confirm: (cut: Pin) => Effect.Effect<void, LedgerError> = () => Effect.void,
       shareEmpty = true
     ) =>
+    (subscriber: Subscriber, cut: Pin) =>
+      Effect.gen(function* () {
+        const basis = yield* mailboxBasis(subscriber, cut);
+        const prior = basis.dispatchRevision;
+        const entries = yield* read(basis);
+        if (entries.length === 0) {
+          yield* confirm(cut);
+          if (shareEmpty) yield* rememberEmpty(basis);
+          return { prior, pending: "idle" } as const;
+        }
+        const eligible = yield* eligibleOf(subscriber, entries, cut);
+        yield* confirm(cut);
+        if (eligible.length === 0) return { prior, pending: "suppressed" } as const;
+        return {
+          prior,
+          pending: {
+            subscriber,
+            messages: eligible,
+            unread: entries.map((entry) => entry.message.id),
+            cursor: basis.position,
+          } satisfies Pending<M>,
+        };
+      });
+
+  const deliverWith =
+    <M extends WakeMessage>(inspect: ReturnType<typeof inspectWith<M>>) =>
     <A, E, E2 = never>(
       address: string,
       nudge: (
@@ -153,35 +181,22 @@ export function makeDelivery(
         if (subscriber?.presence.status !== "joined" || !local(subscriber)) return undefined;
         const binding = wakeBinding(subscriber, cut);
         if (accepts?.(subscriber, binding) === false) return undefined;
-        const basis = yield* mailboxBasis(subscriber, cut);
-        const entries = yield* read(basis);
-        if (entries.length > 0) {
-          const eligible = yield* eligibleOf(subscriber, entries, cut);
-          yield* confirm(cut);
-          if (eligible.length > 0) {
-            const pending = {
-              subscriber,
-              messages: eligible,
-              unread: entries.map((entry) => entry.message.id),
-              cursor: basis.position,
-            };
-            return yield* nudge(
-              pending,
-              (previous) => cover(previous, pending),
-              binding,
-              watchHolding(address)
-            );
-          }
-          // Suppressed: nothing wakes it, and its unread mail stays unread and unacknowledged.
+        const { pending } = yield* inspect(subscriber, cut);
+        if (pending === "suppressed") return undefined;
+        if (pending === "idle") {
+          if (idle !== undefined) yield* idle(subscriber, binding, watchHolding(address));
           return undefined;
         }
-        yield* confirm(cut);
-        if (shareEmpty) yield* rememberEmpty(basis);
-        if (idle !== undefined) yield* idle(subscriber, binding, watchHolding(address));
-        return undefined;
+        return yield* nudge(
+          pending,
+          (previous) => cover(previous, pending),
+          binding,
+          watchHolding(address)
+        );
       }).pipe(permits.exclusive(address), Effect.withSpan("Bus.deliver"));
-  const deliver = deliverWith(wholeRead);
-  const deliverWake = deliverWith(wakeEntries, confirmNativeCut, advancing === undefined);
+  const deliver = deliverWith(inspectWith(wholeRead));
+  const inspectWake = inspectWith(wakeEntries, confirmNativeCut, advancing === undefined);
+  const deliverWake = deliverWith(inspectWake);
   const deliverClaude: typeof deliverWake =
     advancing === undefined
       ? deliver
@@ -190,6 +205,6 @@ export function makeDelivery(
             Effect.provideService(NativePresenceRead, true)
           );
 
-  return { deliver, deliverWake, deliverClaude };
+  return { deliver, deliverWake, deliverClaude, inspectWake };
 }
 export type NativeDelivery = ReturnType<typeof makeDelivery>;
