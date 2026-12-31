@@ -93,6 +93,28 @@ const userItem = Schema.decodeUnknownOption(
         item: Schema.Struct({ ...userMessage, completedAtMs: timestamp }),
       }),
     }),
+    // A paginated rollout stores both identities on the completed item event.
+    // A legacy user_message alone cannot identify its thread or turn.
+    Schema.Struct({
+      timestamp: Schema.String.check(
+        Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+      ),
+      ordinal: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      type: Schema.Literal("event_msg"),
+      payload: Schema.Struct({
+        type: Schema.Literal("item_completed"),
+        thread_id: Schema.NonEmptyString,
+        turn_id: Schema.NonEmptyString,
+        started_at_ms: Schema.Int,
+        completed_at_ms: Schema.Int,
+        item: Schema.Struct({
+          type: Schema.Literal("UserMessage"),
+          id: Schema.NonEmptyString,
+          client_id: userMessage.clientId,
+          content: userMessage.content,
+        }),
+      }),
+    }),
   ]),
   { onExcessProperty: "error" }
 );
@@ -178,14 +200,13 @@ function matchesInput(input: string, value: unknown) {
     return false;
   const found = userItem(value);
   if (Option.isNone(found) || members(input) !== members(JSON.stringify(value))) return false;
-  const { threadId, turnId, item } = found.value.params;
-  if (threadId !== values.thread || turnId !== values.turn) return false;
-  const bytes = JSON.stringify([
-    "agent-bus.codex.add.v1",
-    threadId,
-    item.clientId,
-    item.content[0].text,
-  ]);
+  const event = "params" in found.value ? found.value.params : found.value.payload;
+  const thread = "threadId" in event ? event.threadId : event.thread_id;
+  const turn = "turnId" in event ? event.turnId : event.turn_id;
+  if (thread !== values.thread || turn !== values.turn) return false;
+  const { item } = event;
+  const client = "clientId" in item ? item.clientId : item.client_id;
+  const bytes = JSON.stringify(["agent-bus.codex.add.v1", thread, client, item.content[0].text]);
   return new Bun.CryptoHasher("sha256").update(bytes).digest("hex") === values.match;
 }
 

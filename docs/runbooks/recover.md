@@ -396,15 +396,19 @@ Start here for a read-only diagnosis; do not start the parent recovery procedure
 
    Match a queue entry to a turn only when the evidence identifies both uniquely on the original thread. Compare the exact input, enqueue time and turn start. Match `clientUserMessageId` to `userMessage.clientId` when available. The [queue entry’s `id` is absent from the turn](../platforms/codex.md#the-shared-queue), and the turn item’s `id` can change in history. Two identical entries can share a client ID. If another entry or turn could fit, or evidence conflicts, report the observed turn separately and leave the entry’s execution unknown.
 
-   If the ordinary wake attempt or fixed Desktop acceptance line contains `nudgeRef`, compare that add with the owner’s existing [user item event](../platforms/codex.md#the-shared-queue). For identical reminders, use the reference from the specific add under review. This offline check needs no journal access or new native request. Keep the reference, IDs and event local. Supply one original `item/started` or `item/completed` JSON notification on standard input, up to 16 KiB. Do not copy it into a ticket or gather a transcript for this check.
+   If the ordinary wake attempt or fixed Desktop acceptance line contains `nudgeRef`, use the reference from the specific add under review. Compare it with one [original user item](../platforms/codex.md#the-shared-queue) the verified owner already has. Supply up to 16 KiB of UTF-8 JSON on standard input in either form.
+
+   - A live `item/started` or `item/completed` notification.
+   - One unchanged `event_msg` line from the original’s paginated history, with an `item_completed` payload for a `UserMessage`. A legacy `user_message` line alone cannot establish the thread and turn.
+
+   Keep the reference, IDs and record local. Do not gather a transcript, open the running journal or reconstruct a notification. The command reads only standard input.
 
    ```sh
    bun --no-env-file scripts/inspect-codex-wake.ts --owner --thread "$thread_id" --turn "$turn_id" \
      --match "$nudge_ref" < "$item_record"
    ```
 
-   Expect `nudgeInput: "matched"` for the same thread, client ID and exact plain text on the specified turn. The operator establishes the owner connection. The turn ID selects the event and is absent from the [reference](../architecture/delivery.md#what-it-does). Start and completion of one item count once. A match alone cannot establish which process started the turn, how it ended or whether the owner read mail. Treat `unverified`, missing evidence and a second plausible match as unknown. *Rehearsed 2026-12-29 with disposable owners.*
-
+   Expect `nudgeInput: "matched"` for the same thread, client ID and exact plain text on the specified turn. The operator establishes the record’s origin. The command checks the turn ID separately because the [reference](../architecture/delivery.md#what-it-does) omits it. Count all observations of the same item once. A match alone cannot establish which process started the turn, how it ended or whether the owner read mail. Treat `unverified`, missing evidence and a second plausible match as unknown. *Rehearsed 2026-12-31 with disposable owners.*
 
    For a unique match, record the turn ID and select its existing `turn/completed` notification if available. Do not request whole transcripts or poll status. If Desktop doesn't expose the observation, leave its status unknown. *Checked with the owner/independent reader and recorded-turn fixtures; unverified for arbitrary Desktop access.*
 
