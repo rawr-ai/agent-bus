@@ -15,7 +15,11 @@ import type {
 } from "./model/policy";
 import type { OrientationStore } from "./model/policy/orientation-store";
 import type { makeQueryExecution } from "./model/policy/query-execution.ts";
-import type { makeStationDispatch, makeWriterWake } from "./modules/wake/model/policy";
+import type {
+  makeSessionWake,
+  makeStationDispatch,
+  makeWriterWake,
+} from "./modules/wake/model/policy";
 
 const invocation = Type.Object(
   {
@@ -62,6 +66,7 @@ export const switchDefinition = defineService({ id: "bus.switch", ...writer });
 type Empty = Readonly<Record<PropertyKey, never>>;
 export type Station = {
   readonly ownership: Ownership;
+  readonly sessionWake: ReturnType<typeof makeSessionWake>;
   readonly dispatch: ReturnType<typeof makeStationDispatch> | undefined;
   readonly mailbox: ReturnType<typeof makeMailboxAccess>["mailbox"];
 };

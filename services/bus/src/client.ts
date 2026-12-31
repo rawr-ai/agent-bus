@@ -23,6 +23,7 @@ import { makeQueryExecution } from "./service/model/policy/query-execution.ts";
 import { makeRecipientHints } from "./service/model/policy/recipient-hints";
 import {
   makeDelivery,
+  makeSessionWake,
   makeStationDispatch,
   makeWriterWake,
 } from "./service/modules/wake/model/policy";
@@ -56,7 +57,7 @@ function createWriterScope({ store, coordination, native }: Context["deps"]): Co
   // Stop new notifications during drain. An in-flight acknowledgement still settles.
   const changes = ledger.changes.pipe(Stream.interruptWhen(coordination.draining));
   const writer = Ledger.of({ ...ledger, changes });
-  // Every station shares address invalidation and scan evidence. Only the resident drives delivery.
+  // Share address invalidation and mailbox hints. Only the resident drives reconciliation.
   const resident = { installation: store.installation, holdings: new Map<string, symbol>() };
   const hints = makeMailboxHints();
   const { orientation, records } = writerStores(ledger, gateway);
@@ -66,22 +67,20 @@ function createWriterScope({ store, coordination, native }: Context["deps"]): Co
     const ownership = makeOwnership(installation, ledger, resident);
     const { mailbox, delivery } = makeMailboxAccess(ownership, writer, coordination.permits, hints);
     const wake = makeWakeAccess(ownership, standing, writer, coordination.permits, delivery);
+    const { deliverClaude, deliverWake, inspectWake } = makeDelivery(wake, writer, delivery);
+    // Hook waiters, marks and join observations all belong to this installation.
+    const sessionWake = makeSessionWake(ownership, writer.changes, deliverClaude);
     const dispatch =
       installation === store.installation
         ? undefined
-        : makeStationDispatch(
-            installation,
-            wake,
-            writer,
-            makeDelivery(wake, writer, delivery).inspectWake
-          );
-    const station = { ownership, mailbox, dispatch };
+        : makeStationDispatch(installation, wake, writer, inspectWake);
+    const station = { ownership, mailbox, dispatch, sessionWake };
     stations.set(installation, station);
-    return { station, delivery, wake };
+    return { station, deliverWake, wake };
   };
   const {
     station: { ownership },
-    delivery,
+    deliverWake,
     wake,
   } = openStation(store.installation);
   return {
@@ -91,7 +90,7 @@ function createWriterScope({ store, coordination, native }: Context["deps"]): Co
       stations.get(installation) ?? openStation(installation).station,
     standing,
     noteDirect: recipients.note,
-    wake: makeWriterWake(ownership, wake, writer, delivery, native, recipients.take),
+    wake: makeWriterWake(ownership, wake, writer, deliverWake, native, recipients.take),
     timedOrient: orientationReader(gateway, coordination.pool, records),
     queries: makeQueryExecution(gateway, coordination.pool, records),
   };

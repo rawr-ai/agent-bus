@@ -93,6 +93,7 @@ export const stationTools = Struct.pick(BusToolkit.tools, [
   "bus_attention",
   "bus_read",
   "bus_wait",
+  "bus_wake",
   "bus_ack",
   "bus_owned_addresses",
   "bus_peers",

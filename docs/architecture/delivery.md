@@ -131,7 +131,7 @@ The agent-bus plugin (`plugin/`) preserves the asynchronous mail wake alongside 
 sequenceDiagram
   participant Sender as Sending session
   participant Ledger as Fluree ledger
-  participant Serve as serve, recipient's machine
+  participant Serve as Bus authority
   participant Host as Claude Code
   participant Hook as claude-wake hook
   participant Model as The session
@@ -148,10 +148,16 @@ sequenceDiagram
   Host->>Hook: the turn ends, and Stop starts the next hook
 ```
 
-- **What the hook does.** It calls `bus_wake` with the session id from its input, again and again while each call times out empty. `serve` holds a call until an address the session holds as `claude`, joined from this machine, has unread mail other than what it last woke the session for. The hook then prints one fixed line per address (`formatWake` in `apps/agent-bus/src/claude.ts`) and exits 2. The line names the address and asks the owner to use `bus_read` unless the task requires keeping mail unread. It includes no message text or ID. An empty or refused check is not a reason to rejoin; [the skill](../../plugin/skills/agent-bus/SKILL.md#when-a-wake-arrives) covers recovery after a lost result. The woken turn's end starts the next hook, so the session runs nothing itself.
+The hook always calls its local endpoint. A [participant station](interfaces.md#private-station-reads)
+forwards that call once. The authority selects the installation from the
+authenticated request. Each installation keeps its own hook observations,
+waiters and wake marks. Address permits and the change feed are shared.
+Only the local hook can signal Claude Code.
+
+- **What the hook does.** It calls `bus_wake` with the session id from its input, again and again while each call times out empty. The authority holds a call until an address the session holds as `claude`, joined from the calling installation, has unread mail other than what it last woke the session for. The hook then prints one fixed line per address (`formatWake` in `apps/agent-bus/src/claude.ts`) and exits 2. The line names the address and asks the owner to use `bus_read` unless the task requires keeping mail unread. It includes no message text or ID. An empty or refused check is not a reason to rejoin; [the skill](../../plugin/skills/agent-bus/SKILL.md#when-a-wake-arrives) covers recovery after a lost result. The woken turn's end starts the next hook, so the session runs nothing itself.
 - **The woken mark.** For each address, `serve` keeps in memory the join and the mail it last woke the session for: the ids of the mail that could wake it, while they stay unread, and the read position then. Mail that could wake it but isn't in the mark, or a read since (a partial read), wakes the session again; ordinary hooks suppress mail left unread (rule 5). A rejoin or a takeover changes the join, and a `serve` restart forgets the mark, which costs at most one extra wake per address. A mark moves only with a result that is returned; a call that ends without returning puts its marks back.
 - **After compaction.** Compaction can discard an earlier wake from context without reading its mail. Only a hook whose input says `hook_event_name: SessionStart` and `source: compact` calls `bus_wake` with `fresh: true`. That call bypasses suppression of unchanged mail, but still checks ownership, uses the address locks and commits ordinary wake marks. Empty/error retries remain fresh because they have emitted nothing; the hook prints at most one response and exits. The following ordinary Stop hook stays suppressed for that same unread mail. There is no timer-based reminder, generation cache, cursor reset or rejoin. Resume, startup and clear retain their existing behavior.
-- **One hook per session.** A newer `bus_wake` call from the same session ends the older one, and a hook whose session has gone stops (rule 15). A session that holds no address costs one short call at each arming point.
+- **One hook per session on each installation.** A newer `bus_wake` call replaces the matching waiter (rule 15). A session that holds no address costs one short call at each arming point.
 - **`hooked`.** Once `serve` has seen a session's hook, that session's Claude joins return `hooked: true`. `serve` keeps this in memory, so after a restart it returns once the hook calls again.
 - **After `/clear`,** the new id holds nothing until it joins again. The hook from before `/clear` keeps waiting under the old id, and fires at most once.
 - **The launcher.** The hook runs `~/.local/bin/agent-bus`, the link to the checkout, with `~/.local/bin` and then `~/.bun/bin` put ahead of Claude Code's `PATH`, so it finds `bun` even when Claude Code's `PATH` lacks it. It runs the checkout's code, so a deploy reaches it at once. It reaches `serve` on `AGENT_BUS_PORT`, so it needs the same value as `serve`, or neither set ([interfaces](interfaces.md)).
@@ -498,7 +504,10 @@ The optional private hosted [Events program](interfaces.md#hosted-events) consum
 
     A managed status marked `drained` reports these five counts for the original sender. Even an idle sender needs current evidence about attached children. A change of connection or roster invalidates the observation. A conflict prevents further sends and leaves all five counts unknown, while the original owner can still close. The instance manager checks other holders and controls each placement separately.
 
-15. **One hook waits per Claude session.** A newer `bus_wake` call from the same session ends the older one, and a hook whose session has gone stops.
+15. **One hook waits per Claude session on each installation.** A newer
+    `bus_wake` ends the previous wait for the same installation and session.
+    The same session ID on a different installation keeps its own wait.
+    A hook stops when its parent session goes away.
 16. **Compaction recovers knowledge, not ownership.** The compact ownership lookup/helper is read-only. It supplies fixed context only after one complete exact-session/runtime observation, without joining or reading mail. Session holdings do not assign every inbox to the current agent's role. Later ownership refusals remain authoritative; unavailable, malformed, timed-out or oversized recovery emits nothing.
 17. **The wake law decides which unread mail wakes.** It is applied per address and message after the read that collects unread mail, never in routing, so mail it holds back stays unread rather than being passed over. Direct mail wakes, and reactivates an inactive address; a stored pierce wakes without reactivating; other mail wakes only an active or unknown address through an unmuted ambient route. Activity is read at the pass's cut and mute coverage at each message's commit. When the address's standing can't be read, only its direct and pierced mail wakes; ambient mail stays unread, and a pass with nothing else fails. The Claude hook, the compact hook's fresh response and the Codex nudge all apply it; `bus_read` and `bus_wait` don't.
 18. **A pass with only held-back mail does nothing.** When unread mail is pending but none of it may wake, the pass acknowledges nothing, posts no nudge, records no Codex coverage and leaves the cursor and the Claude wake mark where they were. A Codex nudge already queued stays queued.

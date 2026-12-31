@@ -21,11 +21,11 @@ import {
   acceptsJoin,
   acceptsPublish,
   acceptsRead,
-  manualJoin,
   projectStation,
   publishGuide,
   readGuide,
   savedQueries,
+  stationJoin,
   stationNames,
 } from "./station-scope";
 import { BusToolkit as tools } from "./toolkit.ts";
@@ -93,7 +93,7 @@ const BusCaller = Context.Reference<Caller | undefined>("agent-bus/mcp/caller", 
 export const residentCaller = BusCaller.context("resident");
 export const stationMcp = {
   project: projectStation,
-  instructions: [manualJoin, readGuide, publishGuide, savedQueries].join(" "),
+  instructions: [stationJoin, readGuide, publishGuide, savedQueries].join(" "),
   caller: (installation: string) => BusCaller.context({ installation }),
 };
 
@@ -121,7 +121,7 @@ export const busMcp = defineServerMcpPlugin({
       bus_join: (args) =>
         Effect.flatMap(BusCaller, (caller) =>
           caller !== "resident" && !acceptsJoin(args)
-            ? Effect.fail(new InvalidQuery({ message: manualJoin }))
+            ? Effect.fail(new InvalidQuery({ message: stationJoin }))
             : invoke((client) => client.membership.join(args))
         ),
       bus_takeover: (args) => invoke((client) => client.membership.takeover(args)),

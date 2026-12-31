@@ -1,25 +1,21 @@
 import type { Native, SwitchHandler } from "@agent-bus/native/contract";
 import type { Ledger } from "@agent-bus/store/contract";
 import { Effect } from "effect";
-import type { makeMailboxAccess, Ownership, WakeAccess } from "../../../../model/policy";
+import type { Ownership, WakeAccess } from "../../../../model/policy";
 import { type CodexDestinations, deliverOnce, type Holds } from "./codex";
-import { makeDelivery } from "./delivery";
+import type { NativeDelivery } from "./delivery";
 import { makeWakeObserver } from "./observation";
-import { wakeOperations } from "./operations";
-import { makeSessionWake } from "./session";
 import { desktopInventory, residentSwitch } from "./switch";
 
-/** Share scan evidence, marks and retry state across invocations for this writer. */
+/** Only the resident owns observation, reconciliation and the native switch. */
 export function makeWriterWake(
   ownership: Ownership,
   wake: WakeAccess,
   writer: Ledger["Service"],
-  delivery: ReturnType<typeof makeMailboxAccess>["delivery"],
+  deliverWake: NativeDelivery["deliverWake"],
   native: Native,
   takeDirect: () => Iterable<string>
 ) {
-  const { deliverWake, deliverClaude } = makeDelivery(wake, writer, delivery);
-  const sessionWake = makeSessionWake(ownership, writer.changes, deliverClaude);
   const holds: Holds = new Map();
   const hints = { takeDirect, unserved: new Set<string>(), repeats: new Set<string>() };
   const local = { localPeers: ownership.localPeers, deliverWake };
@@ -33,7 +29,7 @@ export function makeWriterWake(
   };
   let destinations: CodexDestinations | undefined;
   return {
-    ...wakeOperations(sessionWake, makeWakeObserver(wake)),
+    observer: makeWakeObserver(wake),
     resolveSwitch,
     reconcile: Effect.fnUntraced(function* () {
       if (destinations === undefined) {

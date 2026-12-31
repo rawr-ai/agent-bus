@@ -13,14 +13,15 @@ export const savedQueries =
 // The carrier includes both result channels. Reserve the rest of the 8 MiB
 // transport budget for framing so a committed read can always be replayed.
 export const readLimit = 4 * 1024 * 1024;
-export const manualJoin =
-  "Use bus_join with your own address and session and runtime other or human. This station has no native wake. Set orient to true for current guidance.";
+const joinRuntimes: ReadonlyArray<typeof JoinInput.Type.runtime> = ["other", "human", "claude"];
+export const stationJoin =
+  "Use bus_join with your own address, session and runtime (other, human or claude). Claude Code uses the Agent Bus plugin hook for wake. Other and human sessions read manually. Set orient to true for current guidance.";
 export const readGuide = `For bus_read and bus_wait, maxResultBytes defaults to ${readLimit} (range ${MIN_READ_RESULT_BYTES} to ${readLimit}). The station supplies a missing readId. To recover even if the station reply is lost, pass your last nextReadId as readId before calling. Retry an uncertain call with the same readId and maxResultBytes.`;
 export const publishGuide =
   "The station supplies a missing operation. To recover even if the station reply is lost, choose a lowercase UUIDv7 operation before sending. Retry only the identical send with that operation.";
 
 export const acceptsJoin = (input: typeof JoinInput.Type) =>
-  (input.runtime === "other" || input.runtime === "human") && input.codexThreadId === undefined;
+  joinRuntimes.includes(input.runtime) && input.codexThreadId === undefined;
 
 export const acceptsRead = (input: typeof ReadInput.Type) =>
   input.readId !== undefined &&
@@ -52,8 +53,8 @@ function describe(tool: McpSchema.Tool) {
   switch (tool.name) {
     case "bus_join":
       delete properties.codexThreadId;
-      properties.runtime = { type: "string", enum: ["other", "human"] };
-      description = manualJoin;
+      properties.runtime = { type: "string", enum: joinRuntimes };
+      description = stationJoin;
       break;
     case "bus_read":
     case "bus_wait": {

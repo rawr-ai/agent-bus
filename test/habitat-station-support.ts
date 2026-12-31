@@ -35,7 +35,7 @@ import type { Native } from "../resources/native/contract.ts";
 import { hookCalls } from "../resources/upstream/providers/loopback/hooks.ts";
 import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
 import { mailboxServedDigest } from "../services/bus/src/service/model/policy/mailbox-record.ts";
-import { cliProof } from "./habitat-cli-support.ts";
+import { cliProof, stationWakeProof } from "./habitat-cli-support.ts";
 import { stationHistoryProof } from "./habitat-query-support.ts";
 
 type BoundBus = ServerLocalPluginContext<typeof busMcp.services>["clients"]["bus"];
@@ -833,6 +833,7 @@ export function stationHttpProof(
       "bus_read",
       "bus_run_query",
       "bus_wait",
+      "bus_wake",
     ];
     expect(tools.map((t) => t.name).sort()).toEqual(expected);
     const listed = (yield* Effect.promise(() => participant.listTools())).tools;
@@ -843,7 +844,7 @@ export function stationHttpProof(
     expect(readSchema?.properties).toHaveProperty("peek");
     const joinSchema = listed.find((tool) => tool.name === "bus_join")?.inputSchema;
     expect(joinSchema?.properties).not.toHaveProperty("codexThreadId");
-    expect(joinSchema?.properties?.runtime).toMatchObject({ enum: ["other", "human"] });
+    expect(joinSchema?.properties?.runtime).toMatchObject({ enum: ["other", "human", "claude"] });
     expect(listed.find((tool) => tool.name === "bus_queries")?.description).toContain("resident");
     const queries = yield* Effect.promise(() =>
       participant.callTool({ name: "bus_queries", arguments: {} })
@@ -1043,6 +1044,7 @@ export function stationHttpProof(
       body: "Fixture handoff",
     });
     yield* cliProof(url, ledger, remote.peer);
+    yield* stationWakeProof(url, local, ledger);
     rmSync(join(remote.stationRoot, `${remote.peer}.key`));
     expect(yield* refused({})).toBe(403);
     const unavailable = yield* Effect.promise(() =>
@@ -1134,11 +1136,16 @@ export function stationServiceProof(
     for (const denied of [
       yield* Effect.flip(first.wake.observeWake(local)),
       yield* Effect.flip(first.wake.checkWakeBinding({ ...local, expectedBinding })),
-      yield* Effect.flip(first.wake.wake({ session: local.session })),
     ]) {
       expect(isDefinedError(denied)).toBe(true);
       expect(denied).toMatchObject({ code: "NOT_OWNER" });
     }
+
+    expect(yield* first.wake.wake({ session: local.session })).toEqual({
+      addresses: [],
+      owns: false,
+      superseded: false,
+    });
 
     // A second binding of A sees the open wait. B must never report it as local.
     const wait = yield* first.mailbox
