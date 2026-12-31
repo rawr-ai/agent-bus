@@ -31,6 +31,7 @@ import {
   WakeBindingCheck,
   WakeObservation,
 } from "@agent-bus/protocol/wake";
+import { Struct } from "effect";
 import { Tool, Toolkit } from "effect/ai";
 
 const ObserveWake = Tool.make("bus_observe_wake", {
@@ -82,3 +83,18 @@ export const BusToolkit = Toolkit.make(
   Queries,
   Leave
 );
+
+// Both local revisions use the same subset of the authority's Effect tools.
+export const stationTools = Struct.pick(BusToolkit.tools, [
+  "bus_join",
+  "bus_publish",
+  "bus_activity",
+  "bus_orient",
+  "bus_attention",
+  "bus_read",
+  "bus_wait",
+  "bus_ack",
+  "bus_peers",
+  "bus_run_query",
+  "bus_queries",
+]);

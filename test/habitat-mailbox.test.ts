@@ -50,6 +50,7 @@ import {
   retainedOriginProof,
   type StationFixture,
   stationHttpProof,
+  stationMailboxProof,
   stationServiceProof,
   stationWriteProof,
 } from "./habitat-station-support.ts";
@@ -349,7 +350,7 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
                 yield* Deferred.await(release);
               }
               const status = yield* ledger.appendMailboxAck(record, basis);
-              if (first && remote) {
+              if (first && remote && !remote.writes) {
                 // Lose the HTTP reply only after a real acknowledgement is durable.
                 expect(status.status).toBe("APPLIED");
                 yield* Deferred.succeed(held, undefined);
@@ -1395,34 +1396,39 @@ test("an open station action survives authority restart and a lost retirement re
   }
 }, 45_000);
 
-test("original station clients recover committed publish and activity after authority replacement", async () => {
-  const stationRoot = mkdtempSync("/tmp/bus-writes-");
-  try {
-    const peer = crypto.randomUUID();
-    installStationIdentity(stationRoot);
-    writeFileSync(join(stationRoot, `${peer}.key`), randomBytes(32).toString("hex"), {
-      mode: 0o600,
-    });
-    const seed = await newWriter();
-    const remote = { stationRoot, peer, writes: true };
-    const open = Effect.gen(function* () {
-      const writer = yield* Effect.promise(() => fixture(remote, seed));
-      yield* Effect.acquireRelease(
-        Effect.promise(() => writer.start(writer.binding)),
-        (started) => Effect.promise(() => started.stop())
+for (const [name, proof] of [
+  ["committed publish and activity", stationWriteProof],
+  ["lost acknowledgement and wait replies", stationMailboxProof],
+] as const) {
+  test(`original station clients recover ${name} after authority replacement`, async () => {
+    const stationRoot = mkdtempSync("/tmp/bus-writes-");
+    try {
+      const peer = crypto.randomUUID();
+      installStationIdentity(stationRoot);
+      writeFileSync(join(stationRoot, `${peer}.key`), randomBytes(32).toString("hex"), {
+        mode: 0o600,
+      });
+      const seed = await newWriter();
+      const remote = { stationRoot, peer, writes: true };
+      const open = Effect.gen(function* () {
+        const writer = yield* Effect.promise(() => fixture(remote, seed));
+        yield* Effect.acquireRelease(
+          Effect.promise(() => writer.start(writer.binding)),
+          (started) => Effect.promise(() => started.stop())
+        );
+        const outcome = yield* Effect.promise(() => writer.done);
+        if (Exit.isFailure(outcome)) throw Cause.squash(outcome.cause);
+        expect(writer.proof.writers).toBe(1);
+        return { binding: writer.binding, ledger: writer.stationLedger(), appends: writer.appends };
+      });
+      await Effect.runPromise(
+        proof(remote, open).pipe(Effect.scoped, Effect.timeout("20 seconds"))
       );
-      const outcome = yield* Effect.promise(() => writer.done);
-      if (Exit.isFailure(outcome)) throw Cause.squash(outcome.cause);
-      expect(writer.proof.writers).toBe(1);
-      return { binding: writer.binding, ledger: writer.stationLedger() };
-    });
-    await Effect.runPromise(
-      stationWriteProof(remote, open).pipe(Effect.scoped, Effect.timeout("20 seconds"))
-    );
-  } finally {
-    rmSync(stationRoot, { recursive: true, force: true });
-  }
-}, 30_000);
+    } finally {
+      rmSync(stationRoot, { recursive: true, force: true });
+    }
+  }, 30_000);
+}
 
 test("an authenticated station recovers the committed read after losing its private MCP reply", async () => {
   const stationRoot = mkdtempSync("/tmp/bus-station-");

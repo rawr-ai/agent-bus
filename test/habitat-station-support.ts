@@ -1,7 +1,7 @@
 import { expect, spyOn } from "bun:test";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { ReadResult } from "@agent-bus/protocol/mailbox";
+import { AckResult, MIN_READ_RESULT_BYTES, ReadResult } from "@agent-bus/protocol/mailbox";
 import { Message, Origin, Presence } from "@agent-bus/protocol/messages";
 import { QueryEnvelope } from "@agent-bus/protocol/query";
 import { BUILD } from "@agent-bus/protocol/version";
@@ -31,6 +31,7 @@ import type { AddressPermits } from "../resources/coordination/contract.ts";
 import type { ServeBinding } from "../resources/installation/contract.ts";
 import type { Native } from "../resources/native/contract.ts";
 import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
+import { mailboxServedDigest } from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { cliProof } from "./habitat-cli-support.ts";
 
 type BoundBus = ServerLocalPluginContext<typeof busMcp.services>["clients"]["bus"];
@@ -53,6 +54,7 @@ interface AckGate {
   readonly finished: boolean;
 }
 
+const stationReadLimit = 4 * 1024 * 1024;
 const sender = "fixture/sender";
 const sessionFor = (address: string) => "owner-" + address;
 
@@ -160,7 +162,7 @@ export interface StationFixture {
 
 // Discard one complete response for each write on the private leg. Counting
 // sends here also catches automatic retries that the ledger would deduplicate.
-function loseReplies() {
+function loseReplies(names: readonly string[]) {
   const exchange = transport.stationExchange;
   const sent: string[] = [];
   const lost = new Map<string, unknown>();
@@ -168,7 +170,7 @@ function loseReplies() {
     const send = exchange(link);
     return async (request) => {
       const name = request.headers.get("mcp-name");
-      if (name !== "bus_publish" && name !== "bus_activity") return send(request);
+      if (!name || !names.includes(name)) return send(request);
       sent.push(name);
       const response = await send(request);
       if (lost.has(name)) return response;
@@ -179,16 +181,28 @@ function loseReplies() {
   return { sent, lost, intercept };
 }
 
-export function stationWriteProof(
+type OpenStationWriter = Effect.Effect<
+  {
+    ledger: Ledger["Service"];
+    binding: ServeBinding;
+    appends: () => number;
+  },
+  never,
+  Scope.Scope
+>;
+
+function stationWithLoss(
   remote: StationFixture,
-  open: Effect.Effect<{ ledger: Ledger["Service"]; binding: ServeBinding }, never, Scope.Scope>
+  open: OpenStationWriter,
+  names: readonly string[]
 ) {
   return Effect.gen(function* () {
     const first = yield* Scope.fork(yield* Scope.Scope);
-    const { ledger, binding } = yield* open.pipe(Scope.provide(first));
+    const writer = yield* open.pipe(Scope.provide(first));
+    const { ledger, binding } = writer;
     const target = { ...binding, station: remote.peer, authority: binding.installation };
     const link = { root: remote.stationRoot, target };
-    const { sent, lost, intercept } = loseReplies();
+    const { sent, lost, intercept } = loseReplies(names);
     const ready = Promise.withResolvers<URL>();
     yield* Effect.acquireUseRelease(
       Effect.sync(() => spyOn(transport, "stationExchange").mockImplementation(intercept)),
@@ -209,7 +223,26 @@ export function stationWriteProof(
     const catalogue = yield* Effect.promise(() => november.listTools());
     expect(
       catalogue.tools.find((tool) => tool.name === "bus_publish")?.inputSchema.required
-    ).toContain("operation");
+    ).not.toContain("operation");
+    const restart = Effect.gen(function* () {
+      yield* Scope.close(first, Exit.void);
+      expect(existsSync(join(remote.stationRoot, "bus.sock"))).toBe(false);
+
+      // Keep both local clients and the station running across a fresh Habitat
+      // writer opening on the original installation and Fluree history.
+      const next = yield* open;
+      expect(next.binding).toEqual(binding);
+      expect(next.ledger).not.toBe(ledger);
+      return next;
+    });
+    return { ...writer, july, november, connection, session, sent, lost, restart };
+  });
+}
+
+export function stationWriteProof(remote: StationFixture, open: OpenStationWriter) {
+  return Effect.gen(function* () {
+    const { ledger, binding, july, november, sent, lost, connection, session, restart } =
+      yield* stationWithLoss(remote, open, ["bus_publish", "bus_activity"]);
     const holder = { address: sender, session: sessionFor(sender) };
     const joined = yield* Effect.promise(() =>
       july.callTool({
@@ -274,14 +307,7 @@ export function stationWriteProof(
     expect(lost.get("bus_publish")).toMatchObject({ result: { structuredContent: posted } });
     expect(lost.get("bus_activity")).toMatchObject({ result: { structuredContent: applied } });
     expect(yield* ledger.end).toBe(applied.cut.head);
-    yield* Scope.close(first, Exit.void);
-    expect(existsSync(join(remote.stationRoot, "bus.sock"))).toBe(false);
-
-    // Keep both local clients and the station running across a fresh Habitat
-    // writer opening on the original installation and Fluree history.
-    const next = yield* open;
-    expect(next.binding).toEqual(binding);
-    expect(next.ledger).not.toBe(ledger);
+    const next = yield* restart;
     expect(yield* next.ledger.end).toBe(applied.cut.head);
     const newer = { ...command, operation: Bun.randomUUIDv7(), activity: "active" };
     const head = applied.cut.head + 1;
@@ -326,6 +352,213 @@ export function stationWriteProof(
         command: { ...intent, run: entries[0]?.id },
       }))
     );
+  });
+}
+
+// Each batch below exhausts a single direct message. Its receipt must
+// describe that message at the data cut immediately preceding the append.
+const savedAck = (from: number, through: number, id: string) => ({
+  status: "FOUND",
+  t: through + 1,
+  record: {
+    kind: "ack",
+    from,
+    through,
+    dataCut: { head: through },
+    servedCount: 1,
+    servedDigest: mailboxServedDigest([id]),
+  },
+});
+
+// Keep later mail pending across both retries so a fresh read is observable.
+export function stationMailboxProof(remote: StationFixture, open: OpenStationWriter) {
+  return Effect.gen(function* () {
+    const { july, november, ledger, appends, lost, sent, restart, binding, session, connection } =
+      yield* stationWithLoss(remote, open, ["bus_ack", "bus_wait"]);
+    const inbox = "fixture/inbox";
+    const holder = { address: inbox, session: sessionFor(inbox) };
+    const call = (name: string, args: object) =>
+      Effect.promise(() => july.callTool({ name, arguments: args }));
+    for (const address of [sender, holder.address]) {
+      const join = yield* call("bus_join", {
+        address,
+        session: sessionFor(address),
+        runtime: "other",
+        cwd: "/station",
+      });
+      expect(join.structuredContent).toMatchObject({ address });
+    }
+    const publish = (body: string) =>
+      Effect.gen(function* () {
+        const reply = yield* call("bus_publish", {
+          from: sender,
+          session: sessionFor(sender),
+          to: [holder.address],
+          body,
+        });
+        const id = reply.structuredContent?.id;
+        if (typeof id !== "string") throw new Error("Missing station publication");
+        return id;
+      });
+    const read = (extra: object = {}) =>
+      call("bus_read", { ...holder, ...extra }).pipe(
+        Effect.flatMap((reply) => Schema.decodeUnknownEffect(ReadResult)(reply.structuredContent))
+      );
+    const attention = () => call("bus_attention", holder);
+    const initial = yield* ledger.mailboxAt(inbox, (yield* ledger.presenceAt()).cut);
+    if (initial.status !== "FOUND") throw new Error("Missing initial station mailbox");
+    const direct = yield* publish("ordinary wake");
+    const before = yield* ledger.end;
+    expect((yield* attention()).structuredContent).toMatchObject({
+      items: [{ reason: "direct", message: { id: direct } }],
+    });
+    const small = yield* call("bus_read", { ...holder, maxResultBytes: MIN_READ_RESULT_BYTES });
+    expect(small).toMatchObject({
+      isError: true,
+      _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "failure", tag: "InvalidQuery" } },
+      content: [{ type: "text", text: expect.stringContaining("allowance") }],
+    });
+    expect(yield* ledger.end).toBe(before);
+    expect(appends()).toBe(0);
+
+    // A native wake prompt supplies only the address and session.
+    const ordinary = yield* read();
+    expect(ordinary.messages.map((m) => m.id)).toEqual([direct]);
+    if (!ordinary.receipt) throw new Error("Missing ordinary read receipt");
+    const { readId, through } = ordinary.receipt;
+    expect(ordinary.receipt).toEqual({
+      readId,
+      from: initial.position,
+      through: before,
+      replayed: false,
+    });
+    const { cut } = yield* ledger.presenceAt();
+    expect(cut.head).toBe(before + 1);
+    expect(yield* ledger.mailboxReceiptAt(inbox, readId, cut)).toMatchObject(
+      savedAck(ordinary.receipt.from, through, direct)
+    );
+    expect(yield* ledger.mailboxAt(inbox, cut)).toMatchObject({
+      status: "FOUND",
+      position: through,
+    });
+    expect((yield* attention()).structuredContent).toEqual({ items: [] });
+    const empty = yield* read();
+    expect(empty.messages).toEqual([]);
+    expect(empty.receipt).toBeUndefined();
+    expect(yield* ledger.end).toBe(cut.head);
+
+    const second = yield* publish("peek");
+    const peekHead = yield* ledger.end;
+    const peek = yield* read({ peek: true });
+    expect(peek.messages.map((m) => m.id)).toEqual([second]);
+    if (!peek.receipt) throw new Error("Missing station peek receipt");
+    const receipt = peek.receipt;
+    expect(receipt).toMatchObject({
+      from: through,
+      through: peekHead,
+      replayed: false,
+      basis: { ledger: binding.incarnation, t: peekHead },
+      served: { count: 1, digest: mailboxServedDigest([second]) },
+    });
+    expect(receipt.readId).not.toBe(readId);
+    const peekCut = (yield* ledger.presenceAt()).cut;
+    expect(yield* ledger.mailboxAt(inbox, peekCut)).toMatchObject({
+      status: "FOUND",
+      position: through,
+    });
+    expect(yield* ledger.mailboxReceiptAt(inbox, receipt.readId, peekCut)).toMatchObject({
+      status: "ABSENT",
+    });
+    expect(yield* ledger.end).toBe(peekHead);
+    expect(appends()).toBe(1);
+    const ack = () =>
+      Effect.promise(() =>
+        november.callTool({
+          name: "bus_ack",
+          arguments: { ...holder, receipt },
+        })
+      );
+    const missing = yield* ack();
+    expect(missing).toMatchObject({
+      isError: true,
+      _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "internal" } },
+      content: [{ type: "text", text: expect.stringMatching(/receipt/i) }],
+    });
+    expect(missing.structuredContent).toBeUndefined();
+    const recorded = { readId: receipt.readId, from: through, through: peekHead };
+    expect(lost.get("bus_ack")).toMatchObject({
+      result: { structuredContent: { receipt: { ...recorded, replayed: false } } },
+    });
+    expect(yield* ledger.end).toBe(peekHead + 1);
+    expect(appends()).toBe(2);
+
+    // Use already queued mail to isolate ambiguous settlement from wait timing.
+    const third = yield* publish("wait");
+    const waitHead = yield* ledger.end;
+    const wait = (extra: object = {}) =>
+      call("bus_wait", { ...holder, timeoutSeconds: 5, ...extra });
+    const uncertain = yield* wait();
+    expect(sent).toEqual(["bus_ack", "bus_wait"]);
+    expect(appends()).toBe(3);
+    const {
+      result: { structuredContent: batch },
+    } = yield* Schema.decodeUnknownEffect(
+      Schema.Struct({ result: Schema.Struct({ structuredContent: ReadResult }) })
+    )(lost.get("bus_wait"));
+    expect(batch.messages.map((m) => m.id)).toEqual([third]);
+    if (!batch.receipt) throw new Error("Missing committed wait receipt");
+    const waitId = batch.receipt.readId;
+    expect(waitId).not.toBe(receipt.readId);
+    expect(batch.receipt).toEqual({
+      readId: waitId,
+      from: peekHead,
+      through: waitHead,
+      replayed: false,
+    });
+    expect(uncertain).toMatchObject({
+      isError: true,
+      _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "internal" } },
+      content: [{ type: "text", text: expect.stringContaining(waitId) }],
+    });
+    expect(uncertain.structuredContent).toBeUndefined();
+    expect(uncertain.content[0]).toMatchObject({
+      text: expect.stringContaining(String(stationReadLimit)),
+    });
+    expect(yield* ledger.end).toBe(waitHead + 1);
+
+    const next = yield* restart;
+    const later = yield* publish("later");
+    const after = (yield* next.ledger.presenceAt()).cut;
+    expect(after.head).toBe(waitHead + 2);
+    expect(yield* next.ledger.mailboxReceiptAt(inbox, receipt.readId, after)).toMatchObject(
+      savedAck(through, peekHead, second)
+    );
+    expect(yield* next.ledger.mailboxReceiptAt(inbox, waitId, after)).toMatchObject(
+      savedAck(peekHead, waitHead, third)
+    );
+    const replayed = yield* Schema.decodeUnknownEffect(AckResult)((yield* ack()).structuredContent);
+    expect(replayed.receipt).toEqual({ ...recorded, replayed: true });
+    expect(connection.sessionId).toBe(session);
+    const retry = yield* Schema.decodeUnknownEffect(ReadResult)(
+      (yield* wait({ readId: waitId, maxResultBytes: stationReadLimit })).structuredContent
+    );
+    expect(retry.messages).toEqual(batch.messages);
+    expect(retry.receipt).toEqual({ ...batch.receipt, replayed: true });
+    expect(sent).toEqual(["bus_ack", "bus_wait", "bus_ack", "bus_wait"]);
+    const again = yield* read({ readId: waitId, peek: true });
+    expect(again.messages).toEqual(batch.messages);
+    expect(again.receipt).toEqual(retry.receipt);
+    expect(next.appends()).toBe(0);
+    expect(yield* next.ledger.end).toBe(after.head);
+    const fresh = yield* read({ readId: retry.nextReadId });
+    expect(fresh.messages.map((m) => m.id)).toEqual([later]);
+    expect(fresh.receipt).toMatchObject({
+      readId: retry.nextReadId,
+      from: waitHead,
+      replayed: false,
+    });
+    expect(next.appends()).toBe(1);
+    expect(yield* next.ledger.end).toBe(after.head + 1);
   });
 }
 
@@ -446,7 +679,9 @@ export function stationHttpProof(
     const url = yield* Effect.promise(() => ready.promise);
     const participant = modernHttp(url, "participant", {}, { name: "agent-bus", version: BUILD });
     const expected = [
+      "bus_ack",
       "bus_activity",
+      "bus_attention",
       "bus_join",
       "bus_orient",
       "bus_peers",
@@ -454,13 +689,15 @@ export function stationHttpProof(
       "bus_queries",
       "bus_read",
       "bus_run_query",
+      "bus_wait",
     ];
     expect(tools.map((t) => t.name).sort()).toEqual(expected);
     const listed = (yield* Effect.promise(() => participant.listTools())).tools;
     expect(listed.map((tool) => tool.name).sort()).toEqual(expected);
     const readSchema = listed.find((tool) => tool.name === "bus_read")?.inputSchema;
-    expect(readSchema?.required).toEqual(expect.arrayContaining(["readId", "maxResultBytes"]));
-    expect(readSchema?.properties).not.toHaveProperty("peek");
+    expect(readSchema?.required).not.toContain("readId");
+    expect(readSchema?.required).not.toContain("maxResultBytes");
+    expect(readSchema?.properties).toHaveProperty("peek");
     const joinSchema = listed.find((tool) => tool.name === "bus_join")?.inputSchema;
     expect(joinSchema?.properties).not.toHaveProperty("codexThreadId");
     expect(joinSchema?.properties?.runtime).toMatchObject({ enum: ["other", "human"] });
@@ -593,11 +830,11 @@ export function stationHttpProof(
     });
     for (const args of [
       { ...holder, maxResultBytes: input.maxResultBytes },
-      { ...input, peek: true },
       { ...holder, readId: input.readId },
-      { ...input, maxResultBytes: 4 * 1024 * 1024 + 1 },
+      { ...input, maxResultBytes: stationReadLimit + 1 },
     ]) {
       expect((yield* call("bus_read", args)).isError).toBe(true);
+      expect((yield* call("bus_wait", { ...args, timeoutSeconds: 0 })).isError).toBe(true);
     }
     expect(yield* ledger.end).toBe(before);
     const reading = yield* call("bus_read", input).pipe(Effect.forkChild);
