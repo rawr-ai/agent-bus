@@ -16,9 +16,13 @@ For an eligible change to instructions or skill files only, follow [guidance-onl
 
 ## Refresh directly connected MCP tools
 
-After deploying a changed tool contract, refresh the existing direct connection. In the observed Business UI, open the installed plugin's **More actions > Manage for workspace > Tools > Refresh**; the retained Enterprise/Edu app UI documents **Manage Legacy Apps > Enabled > Tool control**. Review workspace changes and apply them through the existing approval flow without changing unrelated tool policy. For the observed Personal UI, use **Settings > Manage app > Refresh tools**, then open the attached app under **View details > Apps**.
+After deploying a changed tool contract, refresh the existing direct connection. Keep the original app and saved connection. A Git marketplace sync updates the package separately.
 
-Confirm that the fetched tool description and schema match the served contract. For Business, use the [hosted tools acceptance check](deploy-hosted-peer.md#accept-hosted-tools-in-work) for the fresh conversation and member call. For Personal, exercise the changed call from a new conversation with the existing app. Record a missing metadata view or unavailable refresh control rather than inferring freshness from a working call or a package listing. Do not recreate the app or substitute a Git marketplace sync. See the [platform distinction](../platforms/mcp-openapi.md#chatgpt-plugin-source-and-update-routes) for the separate public directory path. *Observed live 2026-11-29 UTC for Business and Personal description readback; the full sequence remains unverified.*
+- **Business administrator.** Open the installed plugin's **More actions > Manage for workspace > Tools > Refresh**. Review and publish changes through the existing approval flow. Preserve unrelated tool policy. If refresh is scheduled for next use, recheck the preview after the member call. The retained Enterprise/Edu app UI documents **Manage Legacy Apps > Enabled > Tool control**.
+- **Work member.** In **Settings**, select the original app and use **Refresh** if available. This control is separate from workspace approval. Follow the [hosted tools acceptance check](deploy-hosted-peer.md#accept-hosted-tools-in-work) in a fresh conversation.
+- **Personal.** Use **Settings > Manage app > Refresh tools**, then reopen the attached app under **View details > Apps**. Exercise the changed call in a fresh conversation with the original app.
+
+Compare the fetched description and schema with the served contract. Record missing controls and clipped or stale previews. Mark any unseen metadata as unverified. Keep authenticated discovery, member calls and skill readback separate. A successful call or a revised reference cannot establish which schema the client loaded. See [observed refresh results and the public directory route](../platforms/mcp-openapi.md#chatgpt-plugin-source-and-update-routes). *Observed live 2026-12-30 UTC on Work and Personal. The full acceptance sequence remains unverified.*
 
 ## Update the existing hosted plugin's skill
 
