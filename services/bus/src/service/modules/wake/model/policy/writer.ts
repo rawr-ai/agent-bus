@@ -21,7 +21,7 @@ export function makeWriterWake(
   const { deliverWake, deliverClaude } = makeDelivery(wake, writer, delivery);
   const sessionWake = makeSessionWake(ownership, writer.changes, deliverClaude);
   const holds: Holds = new Map();
-  const hints = { takeDirect, unserved: new Set<string>() };
+  const hints = { takeDirect, unserved: new Set<string>(), repeats: new Set<string>() };
   const local = { localPeers: ownership.localPeers, deliverWake };
   // Both authorized entry points share the binding, including an unavailable
   // handler. A failed enrollment stays closed for the life of this writer.
