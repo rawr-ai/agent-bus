@@ -21,6 +21,13 @@ participant.
 | [Agent Experience](../../.codex/agents/agent-bus-experience-lead.toml) | Can a participant discover the right tools, use them here and tell what to do next? |
 | [Reliability & Operations](../../.codex/agents/agent-bus-reliability-lead.toml) | Will the service keep working under load or during a change? What can we recover safely? |
 
+Work with [Architecture](../../.codex/agents/agent-bus-architecture-steward.toml)
+when an action crosses domains and the contract between them needs to change.
+For example, if the mailbox reader moves to another machine, how can the
+original holder recover a lost reply without giving that machine's other
+callers access to the batch? Architecture can own that change through
+verification. Routine work within an agreed contract stays with its lead.
+
 **A review arrives twice.** Coordination & Feed checks the origin and retry
 identity before changing routing. If one event led to two native openings,
 Sessions & Activation follows the dispatches. History & Search establishes

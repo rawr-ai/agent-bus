@@ -193,6 +193,7 @@ describe("native steward translation", () => {
 
   test("approved repository identities have exact counterparts and decoded parity", async () => {
     const approved = [
+      "agent-bus-architecture-steward",
       "agent-bus-coordination-lead",
       "agent-bus-effect-steward",
       "agent-bus-experience-lead",
