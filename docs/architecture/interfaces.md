@@ -540,7 +540,7 @@ A refusal comes back as the tool's error result, carrying the message as text. I
 | "The ledger was replaced since this cursor was issued; start the traversal again." | A `cursor` from a ledger since replaced under the same name | Start again without the cursor |
 | "This cursor predates commit verification." | A continuation from before the bus verified commit identity | Start over without a cursor and keep the earlier partial result separate |
 | "The ledger was replaced while the query ran; run it again." | The ledger was replaced between the call's two pins | Run it again |
-| "The entry `<row>` alone exceeds the `<bytes>`-byte result limit; read it with bus_query, selecting fewer fields." | A saved-query page whose first row cannot fit alone | Read that entry's fields with `bus_query` |
+| "The entry `<row>` alone exceeds the `<bytes>`-byte result limit. On the resident Bus, use bus_query to select fewer fields. Raw SELECT is unavailable at the station." | A saved-query page whose first row cannot fit alone | Ask a resident client to select fewer fields with `bus_query` |
 | "Message `<id>` is not in the ledger at t=`<t>`." | `thread` with an id absent at `t` | Check the id, or read at a later `t` |
 | "Message `<id>` has damaged identity at t=`<t>`." | `thread` focus has a missing or conflicting stored identity | Report the damage; reading again does not repair it |
 | "Queries need the Fluree ledger." | A query tool on a store without a query engine (the tests' JSONL ledger) | Use a Fluree-backed `serve` |
@@ -845,13 +845,15 @@ Fixed in code, with no setting: `serve` binds only `127.0.0.1`; the MCP path is 
 
 The optional `stationPeer` in `config.json` is the other installation's lowercase UUIDv4. Omit it in ordinary installations. This development path supports [isolated qualification](../runbooks/operate.md#run-an-isolated-bus-for-checks). It carries no native execution or switch commands.
 
-The [participant entrypoint](../../apps/agent-bus/src/participant-station.ts) takes a port, a private directory and an expected target. It discovers the two tools before opening loopback `/mcp`. Local clients can negotiate MCP `2025-11-25` or `2026-07-28`. This is a scoped programmatic entrypoint. No installed command starts it.
+The [participant entrypoint](../../apps/agent-bus/src/participant-station.ts) takes a port, a private directory and an expected target. It checks the six required tools before opening loopback `/mcp`. Local clients can negotiate MCP `2025-11-25` or `2026-07-28`. This is a scoped programmatic entrypoint. No installed command starts it.
 
 - Each end owns its own directory (0700) and regular enrollment files (0600). The [authority listener](../../apps/agent-bus/src/station.ts) uses `station/` under its Bus state directory. Each end has `<peer>.key` named for the participant installation, containing the same 32 random bytes encoded as 64 lowercase hex characters. Both have the independently provisioned public TLS leaf `authority.pem` for `bus-authority.test`. Only the authority holds `authority.key`.
 - The [link](../../apps/agent-bus/src/station-transport.ts) uses HTTPS over `bus.sock` in the respective directories. The authority socket is 0600 with an absolute path up to 103 bytes. Supply a private forward when the directories are on different machines. A missing identity, the same installation at both ends or an occupied authority socket leaves the private path unavailable. The resident listener remains available.
 - Send only `POST /station/v1/mcp` with Host `bus-authority.test`, the enrollment bearer and stateless MCP revision `2026-07-28`. No Origin or MCP session header is accepted. The authority checks the key on every request. Removal refuses later calls, including replay. Already admitted work may settle.
 - The required `agent-bus-target` header is the unpadded base64url encoding of UTF-8 `JSON.stringify([station, authority, ledger, incarnation, era, anchor.head, anchor.commit])`. The authority compares it with its own enrollment and admitted store binding. A mismatch returns HTTP 412 before dispatch. A compatible application update can preserve that binding. A changed target requires a new operator decision. The link follows no redirects and never falls back to resident MCP.
-- The request limit is 64 KiB. The private client accepts up to 8 MiB per MCP message. The two discovered tools are `bus_join` with runtime `other` or `human` and no `codexThreadId`, and consuming `bus_read` with a `readId` and `maxResultBytes` from 216 through 4,194,304 inclusive. The standard schemas describe the wider resident surface. Both ends enforce the private restrictions.
+- Local requests may occupy 64 KiB. The private POST allows 128 KiB for the same arguments and the station's own MCP metadata. The private client accepts 8 MiB per MCP message.
+- A station offers manual `bus_join` (runtime `other` or `human`, no `codexThreadId`), consuming `bus_read` (supply `readId` and `maxResultBytes` from 216 through 4,194,304), `bus_orient`, `bus_peers`, `bus_queries` and `bus_run_query`. The resident endpoint also accepts raw SELECT. The station hides any extra tools an authority advertises.
+- The station's `bus_peers` refuses an aggregate above 8,323,072 bytes across the text and structured channels. This leaves 64 KiB for framing. To recover the roster, call `bus_run_query` with name `peers` and follow each `next` cursor at the same commit. An empty page can still have a continuation.
 - [Station and address ownership](topology.md#inside-one-machine) apply independently. Never supply an installation or actor in tool arguments. A lost reply causes no automatic reissue. Check the actual holding before repeating an uncertain join. For an uncertain read, use the same ID and allowance in the same run of joins.
 
 #### Fluree request reports
@@ -965,6 +967,7 @@ Why addresses have owners, why `session` is an argument and optional in the sche
 
 - [Station read](../frames/station-read.md) records a disposable authority update and lost-reply check.
 - [Participant station](../frames/station-client.md) records the independent client, binding and two-machine check.
+- [Station queries](../frames/station-queries.md) records a viewer and CLI sharing a writer with resident clients.
 
 - [Private Rex links](../frames/rex-links.md) records the initial selection and recovery evidence.
 

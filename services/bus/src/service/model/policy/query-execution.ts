@@ -1,3 +1,4 @@
+import { carrierBytes } from "@agent-bus/protocol/carrier";
 import { InvalidQuery, LedgerError, QueryCapacity } from "@agent-bus/protocol/errors";
 import { SAVED_QUERY_DEADLINE_SECONDS } from "@agent-bus/protocol/limits";
 import {
@@ -83,8 +84,13 @@ export const historyPreset = (input: {
     Effect.provideServiceEffect(RankedSelections, callScoped(input.limit ?? DEFAULT_HISTORY_LIMIT))
   );
 
+// Leave 64 KiB of the station's 8 MiB response for JSON-RPC framing and metadata.
+const STATION_PEERS_BYTES = 8 * 1024 * 1024 - 64 * 1024;
+const emptyRosterBytes = carrierBytes({ peers: [] });
+
 /** bus_peers: every page of peers at head, joined addresses only. */
-const peersPreset = Effect.gen(function* () {
+const peersPreset = Effect.fnUntraced(function* (station: boolean) {
+  let bytes = emptyRosterBytes;
   const peers: Array<(typeof Peers.Type)["peers"][number]> = [];
   let cursor: string | undefined;
   do {
@@ -93,7 +99,7 @@ const peersPreset = Effect.gen(function* () {
       .run({ limit: 500 }, { cursor }, undefined)
       .pipe(Effect.catchTag("QueryCapacity", Effect.die));
     for (const row of page.rows) {
-      peers.push({
+      const peer = {
         address: row.address,
         runtime: row.runtime,
         topics: row.topics,
@@ -104,7 +110,19 @@ const peersPreset = Effect.gen(function* () {
         ...(row.activeSince === undefined ? {} : { activeSince: row.activeSince }),
         ...(row.activityReason === undefined ? {} : { activityReason: row.activityReason }),
         mutes: row.mutes,
-      });
+      };
+      if (station) {
+        // Both copies add a comma after the first peer. Charge the escaped text
+        // and the structured row without serializing the accumulated list again.
+        bytes += carrierBytes({ peers: [peer] }) - emptyRosterBytes + (peers.length ? 2 : 0);
+        if (bytes > STATION_PEERS_BYTES) {
+          return yield* new InvalidQuery({
+            message:
+              "The joined peer list exceeds the station response limit. Use bus_run_query with name peers and follow each next cursor at the same commit.",
+          });
+        }
+      }
+      peers.push(peer);
     }
     cursor = page.next;
   } while (cursor !== undefined);
@@ -127,8 +145,11 @@ export const makeQueryExecution = (
       Effect.provideService(OrientationRecords, records),
       pool.withPermits(1)
     );
+  const peers = (station: boolean) =>
+    queries(peersPreset(station)).pipe(withRequestOrigin("bus_peers"));
   const operations = {
-    peers: () => queries(peersPreset).pipe(withRequestOrigin("bus_peers")),
+    peers: () => peers(false),
+    stationPeers: () => peers(true),
     history: (params: typeof HistoryInput.Type) =>
       queries(historyPreset(params)).pipe(
         withRequestOrigin(params.query === undefined ? "bus_history" : "bus_history_text")

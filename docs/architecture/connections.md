@@ -125,6 +125,7 @@ The commit ID establishes which history the reader requested. It cannot certify 
 ## History
 
 - [Shared query capacity](../frames/station-client.md#shared-query-capacity) compares one pool with two.
+- [Station queries](../frames/station-queries.md) records cancellation and concurrent use of the shared pool.
 
 - [Local MCP revisions](../frames/habitat-protocols.md) records the client comparisons and minimum local offer.
 

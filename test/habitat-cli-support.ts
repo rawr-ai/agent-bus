@@ -6,7 +6,7 @@ import type { Ledger } from "@agent-bus/store/contract";
 import { Effect } from "effect";
 
 /** Run the participant commands in fresh processes with only the fixture writer available. */
-export function cliProof(url: URL, ledger: Ledger["Service"]) {
+export function cliProof(url: URL, ledger: Ledger["Service"], station?: string) {
   return Effect.gen(function* () {
     expect(url.hostname).toBe("127.0.0.1");
     expect(url.port).not.toBe("");
@@ -83,6 +83,16 @@ export function cliProof(url: URL, ledger: Ledger["Service"]) {
       concern: { id: "delivery", state: "REGISTERED" },
     });
     expect(yield* ledger.end).toBe(before + 1);
+
+    // Stations stop after the manual join and reader commands. Publishing is resident-only.
+    if (station !== undefined) {
+      expect(existsSync(dir)).toBe(false);
+      expect(
+        (yield* ledger.presenceAt()).entries.find((entry) => entry.from === address)?.presence
+          ?.installation
+      ).toBe(station);
+      return;
+    }
 
     // Omit runtime and session so publish has to discover the address's runtime first.
     const absent = "fixture/absent";

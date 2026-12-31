@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { InvalidQuery } from "@agent-bus/protocol/errors";
-import { Join, Read } from "@agent-bus/protocol/mcp";
+import { Join, ListPeers, Orient, Queries, Query, Read, RunQuery } from "@agent-bus/protocol/mcp";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Effect, Layer } from "effect";
@@ -177,8 +177,14 @@ test("SDK callers can recover uncertain station calls without an automatic repla
     type Fault = "rpc" | "internal" | "lost" | "mismatch";
     let fault: Fault | undefined;
     // A batch without a receipt and a different joined address both fit the success schemas.
-    const tools = Toolkit.make(Join, Read);
+    // A newer authority can add tools without changing the station's local surface.
+    const tools = Toolkit.make(Join, Read, RunQuery, Queries, ListPeers, Orient, Query);
     const handlers = tools.toLayer({
+      bus_query: () => Effect.die("No raw access"),
+      bus_run_query: () => Effect.fail(new InvalidQuery({ message: "Rejected by query policy" })),
+      bus_peers: () => Effect.succeed({ peers: [] }),
+      bus_queries: () => Effect.die("Unexpected catalogue call"),
+      bus_orient: () => Effect.die("Unexpected orientation call"),
       bus_read: () =>
         fault === "mismatch"
           ? Effect.succeed({ messages: [message], nextReadId })
@@ -237,6 +243,8 @@ test("SDK callers can recover uncertain station calls without an automatic repla
         // The SDK caches success validators here. Error data presented as structured
         // success would throw at callTool and lose the recovery instructions.
         const catalog = await client.listTools();
+        expect(catalog.tools).toHaveLength(6);
+        expect(catalog.tools.some((tool) => tool.name === "bus_query")).toBe(false);
         expect(
           catalog.tools.find((tool) => tool.name === "bus_read")?.outputSchema?.required
         ).toContain("messages");
@@ -270,6 +278,51 @@ test("SDK callers can recover uncertain station calls without an automatic repla
         await uncertain("bus_read", "mismatch");
         await uncertain("bus_join", "mismatch");
         await uncertain("bus_join", "lost");
+
+        const before = calls;
+        const unavailable = await client.callTool({ name: "bus_peers", arguments: {} });
+        expect(calls).toBe(before + 1);
+        expect(unavailable).toMatchObject({
+          isError: true,
+          _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "internal" } },
+        });
+        expect(JSON.stringify(unavailable)).not.toMatch(/join|readId|private-detail/i);
+
+        // The consumer and the private client supply different request metadata.
+        // A valid near-limit request must reach the authority exactly once.
+        fault = undefined;
+        const version = McpProtocol.v2026_07_28.protocolVersion;
+        const frame = (text: string) =>
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: "bus_run_query",
+              arguments: { name: "search", args: { text, limit: 1 } },
+              _meta: {
+                "io.modelcontextprotocol/protocolVersion": version,
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": { name: "participant", version: "1.0.0" },
+              },
+            },
+          });
+        const body = frame("k".repeat(64 * 1024 - Buffer.byteLength(frame(""))));
+        const response = await local(
+          new Request("http://station.invalid/mcp", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              "mcp-protocol-version": version,
+              "mcp-method": "tools/call",
+              "mcp-name": "bus_run_query",
+            },
+            body,
+          })
+        );
+        expect(await response.text()).toContain("Rejected by query policy");
+        expect(calls).toBe(before + 2);
       } finally {
         await client.close();
       }

@@ -2,7 +2,7 @@ import { BUILD } from "@agent-bus/protocol/version";
 import { Effect } from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
-import { stationUrl } from "./station-transport";
+import { stationRequestBytes, stationUrl } from "./station-transport";
 
 export const inputBytes = 64 * 1024;
 const protocol = McpProtocol.v2026_07_28;
@@ -25,7 +25,7 @@ export const stationLink = Effect.fnUntraced(function* (
           headers["mcp-session-id"] !== undefined ||
           body._tag !== "Uint8Array" ||
           body.text === undefined ||
-          body.contentLength > inputBytes
+          body.contentLength > stationRequestBytes
         )
           throw new Error("Invalid private station request.");
         // Effect can retry a contradictory version rejection during discovery.
@@ -65,6 +65,7 @@ export const stationLink = Effect.fnUntraced(function* (
   const client = yield* McpClient.make({ name: "agent-bus-station", version: BUILD, timeout }).pipe(
     Effect.provideService(McpClient.Transport, transport)
   );
-  const tools = yield* client.listTools({ timeout, limits: { maxPages: 1, maxItems: 2 } });
+  // Allow a newer authority to advertise more tools within one bounded page.
+  const tools = yield* client.listTools({ timeout, limits: { maxPages: 1, maxItems: 32 } });
   return { client, tools };
 });

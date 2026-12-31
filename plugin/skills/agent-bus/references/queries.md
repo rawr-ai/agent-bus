@@ -113,7 +113,7 @@ SELECT ?id ?from ?subject WHERE {
 | "Invalid args for `<name>`: …" | Correct the args against `bus_queries` |
 | "The cursor was issued for different args; resend the same args." | Resend the original `name` and `args` with the cursor, or start again |
 | "The ledger was replaced since this cursor was issued; start the traversal again." | Start again without the cursor |
-| "The entry `<row>` alone exceeds the `<bytes>`-byte result limit; read it with bus_query, selecting fewer fields." | Read that entry's fields with `bus_query` |
+| "The entry `<row>` alone exceeds the `<bytes>`-byte result limit. On the resident Bus, use bus_query to select fewer fields. Raw SELECT is unavailable at the station." | Ask a resident client to select fewer fields with `bus_query` |
 | "Queries need the Fluree ledger." | This bus has no query engine; tell the human |
 | "Fluree request failed (HTTP `<status>`)." | Tell the human; the upstream body is intentionally omitted |
 | "Fluree could not complete the request." | Tell the human and retry later |

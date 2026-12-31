@@ -12,6 +12,7 @@ import type { ViewerClient } from "@agent-bus/viewer-contract/rpc";
 import { createORPCClient, isDefinedError, ORPCError, ResponseError } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import { Deferred, Effect, Schema, Semaphore } from "effect";
+import { McpSchema } from "effect/ai";
 import { createViewer } from "../apps/viewer/web.ts";
 import { referenceFits, requestBytes } from "../plugins/web/app/viewer/src/browser/request-size.ts";
 import { borrowed } from "./viewer-pages.ts";
@@ -58,6 +59,7 @@ type Mode =
   | "short-limit-after-cursor"
   | "malformed"
   | "tool-error"
+  | "internal"
   | "outage";
 
 /** A viewer whose upstream answers each call as the bus would, at the arguments it was sent. */
@@ -107,6 +109,13 @@ const setup = async (timeoutMillis = 2_000) => {
         });
       }
       if (mode === "outage") return new Response(marker, { status: 503 });
+      if (mode === "internal") {
+        return respond({
+          isError: true,
+          _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "internal" } },
+          content: [{ type: "text", text: marker }],
+        });
+      }
       if (mode === "tool-error") {
         return respond({ isError: true, content: [{ type: "text", text: marker }] });
       }
@@ -293,6 +302,7 @@ test("upstream answers become typed failures that never carry bus text", async (
       ["other-ledger", "IDENTITY_MISMATCH", 502, { field: "ledger" }],
       ["malformed", "PAGE_REJECTED", 502, undefined],
       ["tool-error", "BUS_ERROR", 502, undefined],
+      ["internal", "UPSTREAM_UNAVAILABLE", 503, undefined],
       ["outage", "UPSTREAM_UNAVAILABLE", 503, undefined],
     ];
     for (const [mode, code, status, data] of expectations) {
