@@ -22,6 +22,7 @@ import {
   mailboxReceiptIri,
   validMailboxFactAt,
 } from "../../model/policy/mailbox-record.ts";
+import { decodeDispatch, dispatchField, dispatchIri, dispatchWhere } from "./dispatch";
 import { toGuardedNode } from "./message-entry";
 import { type Ownership, predecessor, successor, vacantSuccessor } from "./ownership";
 
@@ -122,6 +123,7 @@ type ReceiptNode =
   | { readonly status: "MALFORMED" }
   | { readonly status: "FOUND"; readonly record: MailboxFact; readonly t: number };
 interface Head {
+  readonly dispatch: Parameters<typeof dispatchWhere>[1];
   readonly state: MailboxState;
   readonly markerT: number | null;
   readonly pointerT: number | null;
@@ -458,34 +460,56 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
     });
 
   /** The marker, single pointer and named receipt, at one immutable cut. */
-  const headAt = (key: string, cut: Pin, checked?: Extract<ReceiptNode, { status: "FOUND" }>) =>
+  const headAt = (
+    key: string,
+    cut: Pin,
+    withDispatch: boolean,
+    checked?: Extract<ReceiptNode, { status: "FOUND" }>
+  ) =>
     Effect.gen(function* () {
       const absent: Head = {
         state: { status: "ABSENT" },
         markerT: null,
         pointerT: null,
         operation: null,
+        dispatch: null,
       };
       if (cut.head === 0) return absent;
-      // At an earlier cut the two OPTIONAL joins can lose a replaced pointer.
-      // Scan the concrete subject once. Keep each value with its own assertion.
-      const rows = yield* transport
+      // Keep the independent subject scans and assertion times in separate UNION
+      // arms. Joining the optional guard can hide a replaced pointer at an older cut.
+      const arm = (subject: string, filter: string) => [
+        { "@id": subject, "?headField": { "@value": "?value", "@t": "?assertionT" } },
+        ["filter", filter],
+        ["filter", "(>= (coalesce (t ?value) 0) 0)"],
+        ["bind", "?literal", "(isLiteral ?value)"],
+        ["bind", "?datatype", "(datatype ?value)"],
+      ];
+      const mailbox = arm(
+        key,
+        `(or (= ?headField <${BUS}mailboxMarker>) (= ?headField <${BUS}mailboxHead>))`
+      );
+      const fields = yield* transport
         .at(cut.head, {
           select: ["?headField", "?value", "?assertionT", "?literal", "?datatype"],
-          where: [
-            { "@id": key, "?headField": { "@value": "?value", "@t": "?assertionT" } },
-            [
-              "filter",
-              `(or (= ?headField <${BUS}mailboxMarker>) (= ?headField <${BUS}mailboxHead>))`,
-            ],
-            ["bind", "?literal", "(isLiteral ?value)"],
-            ["bind", "?datatype", "(datatype ?value)"],
-          ],
+          where: withDispatch
+            ? [["union", mailbox, arm(dispatchIri(key), `(= ?headField <${BUS}dispatchGuard>)`)]]
+            : mailbox,
+          limit: 4,
         })
         .pipe(Effect.flatMap(decode(HeadRows)));
+      if (fields.some(([, , , literal, datatype]) => !literal || !stringType(datatype)))
+        return yield* invalid();
+      const isGuard = ([p]: readonly [string, ...unknown[]]) =>
+        p === dispatchField || p === `${BUS}dispatchGuard`;
+      const dispatch = yield* decodeDispatch(
+        key,
+        cut,
+        fields.filter(isGuard).map(([, v, t]) => [v, t] as const)
+      );
+      const rows = fields.filter((row) => !isGuard(row));
       if (rows.length === 0) {
         if ((yield* predicatesAt(key, cut)).length !== 0) return yield* invalid();
-        return absent;
+        return { ...absent, dispatch };
       }
       const initial = rows.find(([p]) => p === "bus:mailboxMarker" || p === `${BUS}mailboxMarker`);
       const pointer = rows.find(([p]) => p === "bus:mailboxHead" || p === `${BUS}mailboxHead`);
@@ -496,8 +520,7 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
         initial[1] !== marker ||
         initial[2] < 1 ||
         pointer[2] < initial[2] ||
-        pointer[2] > cut.head ||
-        rows.some(([, , , literal, datatype]) => !literal || !stringType(datatype))
+        pointer[2] > cut.head
       )
         return yield* invalid();
       const [, , markerT] = initial;
@@ -527,22 +550,29 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
                 receipt.record.kind === "start" ? receipt.record.position : receipt.record.through,
               current,
             };
-      return { state, markerT, pointerT, operation } satisfies Head;
+      return { state, markerT, pointerT, operation, dispatch } satisfies Head;
     });
 
-  const mailboxAt = (address: string, cut: Pin) =>
+  const mailboxAt = (address: string, cut: Pin, requireClosed = false) =>
     bounded(
       Effect.gen(function* () {
         yield* present(cut);
-        const head = yield* headAt(mailboxIri(address), cut);
+        const head = yield* headAt(mailboxIri(address), cut, requireClosed);
         yield* present(cut);
+        if (!requireClosed) return head.state;
+        if (head.dispatch?.status === "OPEN")
+          return yield* new LedgerError({
+            message: "A station action is still open for this address. Retry after it retires.",
+          });
+        if (head.state.status === "FOUND")
+          return { ...head.state, dispatchRevision: head.dispatch?.revision ?? null };
         return head.state;
       })
     ).pipe(Effect.withSpan("Ledger.mailboxAt"));
 
   // To report absence we must still validate the current mailbox. A writer can use
   // that head within this attempt, after the final check that the cut is present.
-  const inspectReceipt = (address: string, operation: string, cut: Pin) =>
+  const inspectReceipt = (address: string, operation: string, cut: Pin, forWrite = false) =>
     bounded(
       Effect.gen(function* () {
         if (!validOperation(operation))
@@ -553,7 +583,7 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
         if (receipt.status === "MALFORMED")
           return { status: "MALFORMED", cut } satisfies MailboxReceiptRead;
         if (receipt.status === "ABSENT") {
-          const head = yield* headAt(mailboxIri(address), cut);
+          const head = yield* headAt(mailboxIri(address), cut, forWrite);
           if (cut.head !== 0) yield* present(cut);
           return { status: "ABSENT", cut, head } as const;
         }
@@ -562,6 +592,7 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
         const original = yield* headAt(
           receipt.record.mailbox,
           { head: receipt.t, incarnation: cut.incarnation },
+          false,
           receipt.t === cut.head ? receipt : undefined
         );
         if (original.operation !== operation || original.pointerT !== receipt.t) {
@@ -637,6 +668,20 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
           ];
     return [["values", ["?mailbox", [iri(key)]]], ...current, ...vacantSuccessor(slot)];
   };
+  const dispatchConditions = (address: string, basis: Pin, prior: string | null) =>
+    Effect.gen(function* () {
+      yield* present(basis);
+      const head = yield* headAt(mailboxIri(address), basis, true);
+      if (
+        head.state.status !== "FOUND" ||
+        head.dispatch?.status === "OPEN" ||
+        (head.dispatch?.revision ?? null) !== prior
+      )
+        return undefined;
+      const slot = yield* transport.ownership.prepare(address, basis);
+      yield* present(basis);
+      return guard(address, slot, head);
+    });
   const update = (
     record: MailboxAck | MailboxStart,
     prior: Head,
@@ -647,7 +692,12 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
     const receipt = mailboxReceiptIri(record.operation);
     const fact = mailboxFactOf(record, prior.operation);
     return {
-      where: [...guard(record.address, slot, prior), ...absence(receipt, "receipt"), ...extra],
+      where: [
+        ...guard(record.address, slot, prior),
+        ...dispatchWhere(record.address, prior.dispatch),
+        ...absence(receipt, "receipt"),
+        ...extra,
+      ],
       ...(prior.operation === null
         ? {}
         : {
@@ -701,7 +751,7 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
   const inspectWrite = (record: MailboxAck | MailboxStart, basis: Pin) =>
     Effect.gen(function* () {
       const current = { head: yield* present(basis), incarnation: basis.incarnation };
-      const existing = yield* inspectReceipt(record.address, record.operation, current);
+      const existing = yield* inspectReceipt(record.address, record.operation, current, true);
       return { current, existing };
     });
 
@@ -727,8 +777,10 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
       const prior =
         current.head === basis.head
           ? existing.head
-          : yield* headAt(mailboxIri(record.address), basis);
-      if (!sameHead(prior, existing.head))
+          : yield* headAt(mailboxIri(record.address), basis, false);
+      // A fresh ACK of an earlier peek still uses that peek's position and presence.
+      // Only the dispatch predecessor is captured at this new write attempt.
+      if (existing.head.dispatch?.status === "OPEN" || !sameHead(prior, existing.head))
         return { status: "CONFLICT", cut: current } satisfies MailboxWrite;
       if (
         prior.state.status !== "FOUND" ||
@@ -746,7 +798,7 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
       )
         return { status: "CONFLICT", cut: current } satisfies MailboxWrite;
       const response = yield* transport
-        .update(update(record, prior, slot))
+        .update(update(record, existing.head, slot))
         .pipe(Effect.withSpan("Ledger.ack.update"), Effect.option);
       return yield* Effect.gen(function* () {
         const answered =
@@ -833,10 +885,10 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
       const prior =
         current.head === basis.head
           ? existing.head
-          : yield* headAt(mailboxIri(start.address), basis);
+          : yield* headAt(mailboxIri(start.address), basis, true);
       if (!admitsMailboxStart(prior.state, start, basis.head, message.presence))
         return { status: "REFUSED", cut: basis } satisfies Admission;
-      if (!sameHead(prior, existing.head))
+      if (prior.dispatch?.status === "OPEN" || !sameHead(prior, existing.head))
         return { status: "REFUSED", cut: current } satisfies Admission;
       const fact = mailboxFactOf(start, prior.operation);
       if (!validMailboxFactAt(fact, basis.head + 1, basis.incarnation)) return yield* invalid();
@@ -903,6 +955,7 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
 
   return {
     mailboxAt,
+    dispatchConditions,
     mailboxReceiptAt,
     knownEntry,
     admitWithStart,

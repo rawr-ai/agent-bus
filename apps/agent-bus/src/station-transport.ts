@@ -9,6 +9,8 @@ import { readPrivateInstallationRecord } from "@agent-bus/installation-files/pri
 export const stationRequestBytes = 128 * 1024;
 export const stationHost = "bus-authority.test";
 export const stationPath = "/station/v1/mcp";
+export const dispatchPath = "/station/v1/dispatch";
+export const dispatchUrl = `https://${stationHost}${dispatchPath}`;
 export const stationUrl = `https://${stationHost}${stationPath}`;
 export const targetHeader = "agent-bus-target";
 
@@ -76,12 +78,15 @@ export async function serverIdentity(root: string) {
 
 // No HTTP to an unverified host, no redirects or reused connections across
 // key changes. Read the current records at the point of each private call.
-export function stationExchange({ root, target }: StationLink) {
+export const stationExchange = (link: StationLink) => privateExchange(link, stationUrl);
+export const dispatchExchange = (link: StationLink) => privateExchange(link, dispatchUrl);
+
+function privateExchange({ root, target }: StationLink, endpoint: string) {
   const expected = expectedTarget(target);
   const { station } = target;
   const unix = join(root, "bus.sock");
   return async (request: Request) => {
-    if (request.url !== stationUrl || request.method !== "POST")
+    if (request.url !== endpoint || request.method !== "POST")
       throw new Error("Invalid station request.");
     request.signal.throwIfAborted();
     const [ca, bearer] = await Promise.all([certificate(root), credential(root, station)]);

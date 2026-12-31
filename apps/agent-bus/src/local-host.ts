@@ -8,6 +8,7 @@ import type { McpMountRecord } from "@habitat-ai/sdk/runtime/harnesses/mcp";
 import { Context, Deferred, Effect, Layer, Scope } from "effect";
 import { HttpServer } from "effect/http";
 import { pairedApi } from "../../../plugins/server/api/paired/src/index.ts";
+import { stationApi } from "../../../plugins/server/api/station/src/index.ts";
 import { switchApi } from "../../../plugins/server/api/switch/src/index.ts";
 import { busMcp, residentCaller, stationMcp } from "../../../plugins/server/mcp/bus/src/index.ts";
 import { listener } from "./listener";
@@ -31,6 +32,7 @@ export function localHost(
     async mount({ processAccess, requiredResources, mountReadyPayloads, launchIdentity }) {
       const record = mountReadyPayloads.find((r) => r.payload.kind === "server/mcp");
       const peer = mountReadyPayloads.find((r) => r.capability === pairedApi.capability);
+      const station = mountReadyPayloads.find((r) => r.capability === stationApi.capability);
       const control = mountReadyPayloads.find((r) => r.capability === switchApi.capability);
       if (
         control &&
@@ -46,7 +48,12 @@ export function localHost(
       if (
         !requiredResources.ready ||
         !record ||
-        mountReadyPayloads.length !== (control ? 3 : 2) ||
+        mountReadyPayloads.length !== (control ? 4 : 3) ||
+        !station ||
+        station.payload.kind !== "server/api" ||
+        station.harnessId !== "mcp" ||
+        station.instance !== stationApi.instance ||
+        station.payload.routeBase !== "/" ||
         !peer ||
         peer.payload.kind !== "server/api" ||
         peer.harnessId !== "mcp" ||
@@ -61,6 +68,7 @@ export function localHost(
         throw new Error("Expected the local Agent Bus MCP and private peer plugins.");
 
       const api = peer.payload;
+      const dispatchApi = station.payload;
       const controller = new AbortController();
       const ready = Promise.withResolvers<void>();
       let closed = false;
@@ -77,7 +85,14 @@ export function localHost(
               );
               if (options.station)
                 yield* listenStation(
-                  { ...options.station, ...stationMcp },
+                  {
+                    ...options.station,
+                    ...stationMcp,
+                    handle: async (request) => {
+                      const result = await dispatchApi.handle(request);
+                      return result.matched ? result.response : undefined;
+                    },
+                  },
                   registrations,
                   listeners
                 );

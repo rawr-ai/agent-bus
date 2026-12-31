@@ -52,6 +52,12 @@ On an explicitly configured [station socket](interfaces.md#private-station-reads
 
 The optional [participant station](../../apps/agent-bus/src/participant-station.ts) exposes manual participation and saved queries to local clients. Its CLI and viewer calls share the resident query pool and retained rankings. It holds one private MCP client and the tool descriptions for the lifetime of its loopback listener. The authority owns the writer, the ledger binding and the decision to accept each request. The station can survive a compatible authority replacement at the same binding. During an outage the station cannot answer from local state. Deployments still use the resident path by default.
 
+The [station service](../../services/station/src/client.ts) can exercise
+[private dispatch](interfaces.md#private-station-dispatch) for a fixed local
+route. It owns local intent, execution and proof that an attempt has ended.
+The authority owns eligibility, address exclusion and the shared ledger. The
+ordinary participant listener cannot grant native queue operations.
+
 A remote working directory has no meaning on the writer's filesystem. A private join omits origin. When a resident request uses an existing join, the service looks up its stored path only if the join belongs to this installation.
 
 The four clients share one writer. The [coordination provider](../../resources/coordination/providers/memory/index.ts) supplies one object per writer. The service uses that object to share the mailbox locks, wake evidence, ranked query state and native switch binding across clients. Clients sharing it must use the same store and native provider.
@@ -201,6 +207,8 @@ Each LaunchAgent keeps its process alive (`KeepAlive`, restarted at most every 1
 - [Owned direct-tool MCP host](../platforms/mcp-openapi.md#direct-host-and-http-admission) (the hosted peer's host library, as observed).
 
 ## History
+
+- [Fixed station dispatch](../frames/station-dispatch.md) records the split between local execution and shared authority.
 
 The frames that made these choices are indexed in [frames](../frames/README.md):
 

@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type DispatchKey, MAX_DISPATCH_BYTES } from "@agent-bus/protocol/wake";
 import { Deferred, Effect, Fiber } from "effect";
 import {
   type CodexConnections,
@@ -24,6 +25,8 @@ import {
   type CodexTurn,
   type DesktopWakes,
   type HomeActivity,
+  type Queue,
+  type Queued,
   SWITCH_PROOF_BYTES,
   type SwitchStore,
 } from "../resources/native/contract.ts";
@@ -37,8 +40,10 @@ import {
   desktopInventory,
   residentSwitch,
 } from "../services/bus/src/service/modules/wake/model/policy/switch.ts";
+import { makeFixedExecutor } from "../services/station/src/service/modules/dispatch/model/policy";
 import { helperDescriptor, installation, openWriter } from "./codex-home-writer.ts";
 import { ownership } from "./processes.ts";
+import { fixedQueue } from "./station-dispatch.ts";
 
 const key = { instanceId: "desk", oldGenerationId: "g1", attemptId: "one" };
 const next = { ...key, oldGenerationId: "g2", attemptId: "two" };
@@ -1396,3 +1401,278 @@ test("a held live turn can finish after restart only under its original turn ID"
   expect(await fresh.act(command)).toMatchObject({ ...pair, phase: "released" });
   expect(await f.start().act(status)).toMatchObject({ ...pair, phase: "released" });
 });
+
+// Deliberately independent lifetime and journal controls. Opening the journal
+// does not imply that a child of the old executor has stopped writing.
+function dispatchFixture(pause?: Deferred.Deferred<() => boolean>) {
+  const f = residentFixture();
+  const { route } = desktopFixture(f);
+  return fixedQueue(f.store, { ...route, binding: { ...route.binding, runtime: "codex" } }, pause);
+}
+const observeDispatch = (action: DispatchKey["action"], prior: string | null = null) => ({
+  status: "ACTION" as const,
+  action,
+  prior,
+  marks: action === "add" ? [digest("message")] : [],
+});
+const grantDispatch = (key: DispatchKey) =>
+  Effect.succeed({
+    status: "GRANTED" as const,
+    key,
+    marks: key.action === "add" ? [digest("message")] : [],
+  });
+
+test("fixed dispatch binds the grant to the original and consumes it once", async () => {
+  const f = dispatchFixture();
+  const a = f.start();
+  const wrong = makeFixedExecutor({ ...f.fixed, threadId: Bun.randomUUIDv7() });
+  expect(await run(wrong.execute(observeDispatch("add"), grantDispatch))).toBeUndefined();
+  const stale = await run(
+    a.execute(observeDispatch("add"), (k) => grantDispatch({ ...k, targetDigest: digest("wrong") }))
+  );
+  if (!stale || stale === "idle") throw new Error("missing return");
+  expect(stale.outcome).toBe("unused");
+  await run(a.settled(stale.key));
+  const add = await run(
+    a.execute(observeDispatch("add", "closed"), (k) =>
+      Effect.gen(function* () {
+        expect(
+          (yield* Effect.result(f.start().execute(observeDispatch("add", "closed"), grantDispatch)))
+            ._tag
+        ).toBe("Failure");
+        return yield* grantDispatch(k);
+      })
+    )
+  );
+  if (!add || add === "idle") throw new Error("missing add");
+  expect(add.outcome).toBe("confirmed");
+  expect(f.late()).toBe(false);
+  expect((await run(Effect.result(a.settled(stale.key))))._tag).toBe("Failure");
+  expect(await run(a.pending)).toEqual(add.key);
+  expect(await run(f.start().recover(add.key))).toEqual(add);
+  await run(a.settled(add.key));
+  const edited = await run(
+    a.execute(observeDispatch("remove", "next"), (k) => {
+      f.edit();
+      return grantDispatch(k);
+    })
+  );
+  if (!edited || edited === "idle") throw new Error("missing removal");
+  expect(edited.outcome).toBe("unused");
+  await run(a.settled(edited.key));
+  f.edit(f.fixed.nudge);
+  expect(await run(a.execute(observeDispatch("remove", "later"), grantDispatch))).toBe("idle");
+  expect(f.writes()).toBe(1);
+});
+
+test("spent observation skips intent, but a changed decision rechecks fresh marks", async () => {
+  const f = dispatchFixture();
+  const spent = digest("spent");
+  const seen: string[][] = [];
+  let listed = 0;
+  const executor = makeFixedExecutor({
+    ...f.fixed,
+    native: {
+      ...f.fixed.native,
+      openQueue: Effect.map(f.fixed.native.openQueue, (queue) => ({
+        ...queue,
+        list: (thread: string) =>
+          queue.list(thread).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                listed++;
+              })
+            )
+          ),
+        covered: (marks: readonly string[]) => {
+          expect(listed).toBe(seen.length + 1);
+          seen.push([...marks]);
+          return marks.every((m) => m === spent);
+        },
+      })),
+    },
+  });
+  const hint = observeDispatch("add");
+  const skip = () => Effect.die("unexpected grant request");
+  expect(await run(executor.execute({ ...hint, marks: [spent] }, skip))).toBe("idle");
+  expect(await run(executor.pending)).toBeUndefined();
+  expect(await run(executor.execute(observeDispatch("remove"), skip))).toBe("idle");
+  const terminal = await run(
+    executor.execute(hint, (key) =>
+      Effect.succeed({ status: "GRANTED" as const, key, marks: [spent] })
+    )
+  );
+  expect(terminal).toMatchObject({ outcome: "unused" });
+  expect(seen).toEqual([[spent], hint.marks, [spent]]);
+  expect(f.writes()).toBe(0);
+});
+
+test("a dispatch too large to retire cannot record intent or request a grant", async () => {
+  const f = dispatchFixture();
+  // A key can fit the decision request but strand the larger retirement envelope.
+  const key: DispatchKey = {
+    binding: f.fixed.binding,
+    joinId: f.fixed.joinId,
+    generation: "",
+    operation: Bun.randomUUIDv7(),
+    action: "add",
+    targetDigest: digest("target"),
+    prior: null,
+  };
+  const decisionBytes = (key: DispatchKey) =>
+    Buffer.byteLength(JSON.stringify({ method: "decide", key }));
+  const generation = "é".repeat(Math.floor((MAX_DISPATCH_BYTES - decisionBytes(key)) / 2));
+  const large = { ...key, generation };
+  expect(decisionBytes(large)).toBeLessThanOrEqual(MAX_DISPATCH_BYTES);
+  expect(
+    Buffer.byteLength(
+      JSON.stringify({ method: "retire", terminal: { key: large, outcome: "confirmed" } })
+    )
+  ).toBeGreaterThan(MAX_DISPATCH_BYTES);
+  const executor = makeFixedExecutor({ ...f.fixed, generation });
+  const attempt = executor.execute(observeDispatch("add"), () =>
+    Effect.die("unexpected grant request")
+  );
+  expect((await run(Effect.result(attempt)))._tag).toBe("Failure");
+  expect(await run(executor.pending)).toBeUndefined();
+  expect(f.writes()).toBe(0);
+});
+
+test("a fixed dispatch must use the same lifetime witness as its selected home", async () => {
+  const f = dispatchFixture();
+  const wrong = makeFixedExecutor({
+    ...f.fixed,
+    store: { ...f.fixed.store, shared: () => 42 },
+  });
+  expect(
+    (await run(Effect.result(wrong.execute(observeDispatch("add"), grantDispatch))))._tag
+  ).toBe("Failure");
+  expect(await run(wrong.pending)).toBeUndefined();
+  expect(f.writes()).toBe(0);
+});
+
+test("withdrawal or a lost permission cannot revive an old fixed dispatch", async () => {
+  for (const lost of [true, false]) {
+    const f = dispatchFixture();
+    const a = f.start();
+    const done = await run(
+      a.execute(observeDispatch("add"), (k) => {
+        if (lost) return Effect.succeed({ status: "UNKNOWN" as const });
+        f.withdraw();
+        return grantDispatch(k);
+      })
+    );
+    if (!done || done === "idle") throw new Error("expected a terminal proof");
+    expect(done.outcome).toBe("unused");
+    expect(await run(f.start().recover(done.key))).toEqual(done);
+    expect(f.writes()).toBe(0);
+  }
+});
+
+test("a restarted fixed executor must fence the helper before returning the old action", async () => {
+  const f = dispatchFixture();
+  const a = f.start();
+  f.block(true);
+  expect((await run(Effect.result(a.execute(observeDispatch("add"), grantDispatch))))._tag).toBe(
+    "Failure"
+  );
+  const restart = makeFixedExecutor({ ...f.fixed, generation: "new-boot" });
+  const open = await run(restart.pending);
+  if (!open) throw new Error("intent missing");
+  expect((await run(Effect.result(restart.recover(open))))._tag).toBe("Failure");
+  expect(await run(restart.execute(observeDispatch("add"), grantDispatch))).toBeUndefined();
+  f.block(false);
+  expect(await run(restart.recover(open))).toEqual({ key: open, outcome: "unknown" });
+  expect(f.writes()).toBe(1);
+  expect(f.late()).toBe(false);
+});
+
+test("a wording update can retire the original add without acquiring cleanup authority", async () => {
+  for (const pending of [true, false]) {
+    const f = dispatchFixture();
+    const original = f.start();
+    f.block(pending);
+    const result = await run(
+      Effect.result(original.execute(observeDispatch("add"), grantDispatch))
+    );
+    expect(result._tag).toBe(pending ? "Failure" : "Success");
+    const key = await run(original.pending);
+    if (!key) throw new Error("missing original intent");
+    const updated = makeFixedExecutor({
+      ...f.fixed,
+      generation: "new-boot",
+      nudge: "test revised wording",
+      native: { ...f.fixed.native, openQueue: Effect.die("recovery opened a native helper") },
+    });
+    expect(await run(updated.pending)).toEqual(key);
+    if (pending) {
+      expect((await run(Effect.result(updated.recover(key))))._tag).toBe("Failure");
+      f.block(false);
+    }
+    expect(await run(updated.recover(key))).toEqual({
+      key,
+      outcome: pending ? "unknown" : "confirmed",
+    });
+    await run(updated.settled(key));
+    expect(await run(updated.pending)).toBeUndefined();
+    expect(await run(updated.execute(observeDispatch("remove", "closed"), grantDispatch))).toBe(
+      "idle"
+    );
+    expect(f.writes()).toBe(1);
+    expect(f.late()).toBe(false);
+  }
+});
+
+test("a changed target, invalid enrollment or different home generation blocks retirement", async () => {
+  const f = dispatchFixture();
+  f.block(true);
+  const original = f.start();
+  expect(
+    (await run(Effect.result(original.execute(observeDispatch("add"), grantDispatch))))._tag
+  ).toBe("Failure");
+  const key = await run(original.pending);
+  if (!key) throw new Error("missing original intent");
+  f.block(false);
+  for (const change of [
+    { store: { ...f.fixed.store, enrollment: {} } },
+    { generationId: "g2" },
+    { home: "/other" },
+  ]) {
+    const invalid = makeFixedExecutor({ ...f.fixed, ...change });
+    expect((await run(Effect.result(invalid.recover(key))))._tag).toBe("Failure");
+    expect(await run(original.pending)).toEqual(key);
+  }
+  await run(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const slot = yield* f.fixed.store.dispatch();
+        const raw = slot.read();
+        if (!raw) throw new Error("missing stored intent");
+        slot.write(raw.replace(digest(f.fixed.nudge), digest("different")));
+      })
+    )
+  );
+  expect((await run(Effect.result(original.recover(key))))._tag).toBe("Failure");
+  expect(f.writes()).toBe(1);
+});
+
+test("interrupting a granted dispatch permanently retires the unused write callback", () =>
+  run(
+    Effect.gen(function* () {
+      const pause = Deferred.makeUnsafe<() => boolean>();
+      const f = dispatchFixture(pause);
+      const original = yield* Effect.forkChild(
+        f.start().execute(observeDispatch("add"), grantDispatch)
+      );
+      const admit = yield* Deferred.await(pause);
+      yield* Fiber.interrupt(original);
+      expect(admit()).toBe(false);
+      const restart = f.start();
+      const pending = yield* restart.pending;
+      if (!pending) throw new Error("missing original intent");
+      expect(yield* restart.recover(pending)).toEqual({ key: pending, outcome: "unknown" });
+      yield* restart.settled(pending);
+      expect(admit()).toBe(false);
+      expect(f.writes()).toBe(0);
+    })
+  ));

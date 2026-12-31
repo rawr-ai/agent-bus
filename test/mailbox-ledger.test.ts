@@ -3,6 +3,7 @@ import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Message, MessageJson, Origin, Presence } from "@agent-bus/protocol/messages";
+import type { DispatchKey } from "@agent-bus/protocol/wake";
 import { Ledger, type Pin } from "@agent-bus/store/contract";
 import { ownershipEra } from "@agent-bus/store/format";
 import type { MailboxAck, MailboxStart, MailboxUnresolved } from "@agent-bus/store/mailbox";
@@ -66,7 +67,13 @@ const handle = async (layer: LedgerLayer) => {
     start: (message: Message, value: MailboxStart, cut: Pin) =>
       use((ledger) => ledger.admitWithStart(message, value, cut)),
     ack: (value: MailboxAck, cut: Pin) => use((ledger) => ledger.appendMailboxAck(value, cut)),
-    mailbox: (value: string, cut: Pin) => use((ledger) => ledger.mailboxAt(value, cut)),
+    mailbox: (value: string, cut: Pin, requireClosed = false) =>
+      use((ledger) => ledger.mailboxAt(value, cut, requireClosed)),
+    dispatch: (cut: Pin) =>
+      use((l) => l.dispatchAt?.(address, cut) ?? Effect.die("missing dispatch")),
+    open: (key: DispatchKey, cut: Pin) =>
+      use((l) => l.openDispatch?.(key, cut) ?? Effect.die("missing open")),
+    close: (key: DispatchKey) => use((l) => l.closeDispatch?.(key) ?? Effect.die("missing close")),
     receipt: (operation: string, cut: Pin, sender = address) =>
       use((ledger) => ledger.mailboxReceiptAt(sender, operation, cut)),
     read: (from: number) => use((ledger) => ledger.read(from)),
@@ -1177,6 +1184,229 @@ describe("mailbox Fluree boundaries", () => {
       expect((await store.admit(posted, basis)).status).toBe("ADMITTED");
     }
   }, 30_000);
+
+  const dispatchFixture = async () => {
+    const config = await freshLedger("dispatch");
+    const connect = (url: string) =>
+      handle(layerFluree({ ...config, url }).pipe(Layer.provide(platform)) as LedgerLayer);
+    const store = await connect(config.url);
+    const session = Bun.randomUUIDv7();
+    const installation = "fixture-station";
+    const owner = new Message({
+      ...presence(),
+      presence: new Presence({
+        status: "joined",
+        runtime: "codex",
+        topics: [],
+        session,
+        codexThreadId: session,
+        installation,
+      }),
+    });
+    const initial = await store.cut();
+    expect((await store.start(owner, starting(owner, initial), initial)).status).toBe("ADMITTED");
+    await store.append(message());
+    const basis = await store.cut();
+    const key = (prior: string | null = null): DispatchKey => ({
+      binding: {
+        address,
+        session,
+        installation,
+        runtime: "codex",
+        run: owner.id,
+        incarnation: basis.incarnation,
+      },
+      joinId: owner.id,
+      generation: "executor-1",
+      operation: Bun.randomUUIDv7(),
+      action: prior === null ? "add" : "remove",
+      targetDigest: "a".repeat(64),
+      prior,
+    });
+    const ack = () => acknowledgement(owner.id, initial.head, basis.head, basis);
+    // Only the serialized updates are held. A preflight refusal or timeout is a test failure.
+    const delayed = async <A>(
+      count: number,
+      start: (slow: typeof store) => Promise<A>,
+      during: () => Promise<void>
+    ) => {
+      const arrived = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let waiting = 0;
+      const relay = boundary(config.url, {
+        beforeUpdate: () => {
+          if (++waiting === count) arrived.resolve();
+          return release.promise;
+        },
+      });
+      cleanups.push(() => relay.stop());
+      const pending = start(await connect(relay.url));
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          arrived.promise,
+          pending.then(() => {
+            throw new Error("updates did not reach the gate");
+          }),
+          new Promise<never>((_, reject) => {
+            deadline = setTimeout(() => reject(new Error("missing prepared updates")), 5000);
+          }),
+        ]);
+        await during();
+      } finally {
+        clearTimeout(deadline);
+        release.resolve();
+        await pending;
+      }
+      expect(waiting).toBe(count);
+      return pending;
+    };
+    return { store, basis, key, ack, delayed, config, connect };
+  };
+
+  test("dispatch fences delayed presence, start and ACK during open and after close", async () => {
+    const { store, key, basis, ack, delayed } = await dispatchFixture();
+    const a = key();
+    let prior: string | null = null;
+    for (const afterClose of [false, true]) {
+      const cut = await store.cut();
+      const active = afterClose ? key(prior) : a;
+      const change = presence(address, "renewal");
+      const replay = presence(address, "replacement");
+      const stale = ack();
+      let expected = cut;
+      const outcomes = await delayed(
+        3,
+        (slow) =>
+          Promise.all([
+            slow.admit(change, cut),
+            slow.start(replay, { ...starting(replay, cut, "replay"), position: 0 }, cut),
+            slow.ack(stale, basis),
+          ]),
+        async () => {
+          expect(await store.open(active, cut)).toBe("OPENED");
+          const open = await store.cut();
+          expect(await store.dispatch(open)).toEqual({ status: "OPEN", key: active });
+          await expect(store.mailbox(address, open, true)).rejects.toThrow("station action");
+          expect((await store.admit(presence(), open)).status).toBe("REFUSED");
+          expect((await store.ack(ack(), basis)).status).toBe("CONFLICT");
+          expect(await store.open(active, cut)).toBe("REFUSED");
+          if (afterClose) {
+            expect(await store.close(a)).toBe("REFUSED");
+            expect(await store.dispatch(await store.cut())).toEqual({
+              status: "OPEN",
+              key: active,
+            });
+            expect(await store.close(active)).toBe("CLOSED");
+          }
+          expected = await store.cut();
+        }
+      );
+      expect(outcomes.map((r) => r.status)).toEqual(["REFUSED", "REFUSED", "CONFLICT"]);
+      expect(await store.cut()).toEqual(expected);
+      expect((await store.receipt(stale.operation, expected)).status).toBe("ABSENT");
+      expect((await store.receipt(replay.id, expected)).status).toBe("ABSENT");
+      expect((await store.readAt(cut.head, expected)).entries).toEqual([]);
+      if (!afterClose) expect(await store.close(active)).toBe("CLOSED");
+      const closed = await store.cut();
+      expect(await store.close(active)).toBe("CLOSED");
+      expect(await store.cut()).toEqual(closed);
+      const state = await store.dispatch(closed);
+      if (state.status !== "CLOSED" || !state.revision) throw new Error("missing closed revision");
+      expect(state.revision).not.toBe(prior);
+      prior = state.revision;
+    }
+    // A fresh ACK of the same peek can use the new closed guard without changing its basis.
+    expect((await store.ack(ack(), basis)).status).toBe("APPLIED");
+    expect((await store.admit(presence(), await store.cut())).status).toBe("ADMITTED");
+    const next = presence();
+    const cut = await store.cut();
+    expect(
+      (await store.start(next, { ...starting(next, cut, "replay"), position: 0 }, cut)).status
+    ).toBe("ADMITTED");
+  }, 30000);
+
+  test.each(["presence", "ACK"] as const)(
+    "a %s committed before dispatch defeats a prepared open",
+    async (kind) => {
+      const { store, basis, key, ack, delayed } = await dispatchFixture();
+      const result = await delayed(
+        1,
+        (slow) => slow.open(key(), basis),
+        async () => {
+          if (kind === "presence")
+            expect((await store.admit(presence(), basis)).status).toBe("ADMITTED");
+          else expect((await store.ack(ack(), basis)).status).toBe("APPLIED");
+        }
+      );
+      expect(result).toBe("REFUSED");
+      expect(await store.dispatch(await store.cut())).toEqual({ status: "CLOSED", revision: null });
+    },
+    15000
+  );
+
+  test("a prepared dispatch return cannot clear the next open", async () => {
+    const { store, basis, key, delayed } = await dispatchFixture();
+    const a = key();
+    expect(await store.open({ ...a, joinId: Bun.randomUUIDv7() }, basis)).toBe("REFUSED");
+    expect(
+      await store.open({ ...a, binding: { ...a.binding, installation: "other" } }, basis)
+    ).toBe("REFUSED");
+    expect(await store.open(a, basis)).toBe("OPENED");
+    const posted = new Message({ ...message(), from: address });
+    expect((await store.admit(posted, await store.cut())).status).toBe("ADMITTED");
+    let b = a;
+    let opened = basis;
+    const result = await delayed(
+      1,
+      (slow) => slow.close(a),
+      async () => {
+        expect(await store.close(a)).toBe("CLOSED");
+        const closed = await store.cut();
+        const state = await store.dispatch(closed);
+        if (state.status !== "CLOSED" || !state.revision) throw new Error("missing predecessor");
+        b = key(state.revision);
+        expect(await store.open(b, closed)).toBe("OPENED");
+        opened = await store.cut();
+      }
+    );
+    expect(result).toBe("UNKNOWN");
+    expect(await store.cut()).toEqual(opened);
+    expect(await store.dispatch(opened)).toEqual({ status: "OPEN", key: b });
+    expect(await store.close(b)).toBe("CLOSED");
+  }, 15000);
+
+  test("withdrawal fences an in-flight first open and an unanswered grant is never reissued", async () => {
+    const { store, basis, key, config, connect, delayed } = await dispatchFixture();
+    const first = key();
+    expect(
+      await store.close({ ...first, binding: { ...first.binding, installation: "other" } })
+    ).toBe("REFUSED");
+    expect(await store.cut()).toEqual(basis);
+    expect(
+      await delayed(
+        1,
+        (slow) => slow.open(first, basis),
+        async () => {
+          expect(await store.close(first)).toBe("CLOSED");
+        }
+      )
+    ).toBe("REFUSED");
+    const cut = await store.cut();
+    const prior = await store.dispatch(cut);
+    if (prior.status !== "CLOSED" || !prior.revision) throw new Error("missing withdrawal");
+    const next = key(prior.revision);
+    const relay = boundary(config.url);
+    cleanups.push(() => relay.stop());
+    const slow = await connect(relay.url);
+    const lost = relay.loseNextUpdate();
+    expect(await slow.open(next, cut)).toBe("UNKNOWN");
+    expect(await lost).toEqual({ status: 200 });
+    expect(await store.dispatch(await store.cut())).toEqual({ status: "OPEN", key: next });
+    expect(await store.open(next, cut)).toBe("REFUSED");
+    expect(await store.close(first)).toBe("REFUSED");
+    expect(await store.close(next)).toBe("CLOSED");
+  }, 15000);
 
   test("an indexed takeover fences stale acknowledgements and replay without blocking a fresh read", async () => {
     const server = await startFileFlureeServer();

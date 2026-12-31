@@ -130,6 +130,7 @@ interface RequestProgress {
   readonly onRefusal?: () => boolean;
   readonly reserve?: () => boolean;
   readonly reservation?: ReservedAdd;
+  readonly admit?: () => boolean;
   /** Last synchronous check on the owner observation or connection before writing. */
   ownerCurrent?: () => boolean;
   /** A list may finish after the deadline, before the timeout fiber runs. */
@@ -248,6 +249,12 @@ const rpc = (
             progress.ownerCurrent?.() === false ||
             progress.expired?.())
         ) {
+          progress.onRefusal?.();
+          pending.delete(id);
+          resume(Effect.fail(gate.refused));
+          return;
+        }
+        if (progress?.admit && !progress.admit()) {
           progress.onRefusal?.();
           pending.delete(id);
           resume(Effect.fail(gate.refused));
@@ -1039,15 +1046,18 @@ export const appServerQueue = (
       onUnanswered?: (id: string, issuedAt?: number) => void,
       reservation?: ReservedAdd,
       deadlineNanos?: bigint,
-      marks?: readonly string[]
+      marks?: readonly string[],
+      fixed?: ReservedAdd
     ) =>
       Effect.clockWith((clock) => {
         let issuedAt: number | undefined;
-        const clientUserMessageId = reservation?.clientUserMessageId ?? Bun.randomUUIDv7();
+        const clientUserMessageId =
+          fixed?.clientUserMessageId ?? reservation?.clientUserMessageId ?? Bun.randomUUIDv7();
         const progress: RequestProgress = {
           sent: false,
           answered: false,
           ...(reservation && { reservation }),
+          ...(fixed && { admit: fixed.admit }),
           ...(deadlineNanos !== undefined && {
             expired: () => clock.monotonicTimeNanosUnsafe() >= deadlineNanos,
           }),
@@ -1137,7 +1147,44 @@ export const appServerQueue = (
         return yield* gate.refused;
       return { items, needsHistory };
     });
+    const remove = (threadId: string, id: string, admit?: () => boolean) =>
+      Effect.suspend(() => {
+        const progress: RequestProgress = {
+          sent: false,
+          answered: false,
+          ...(admit && { admit }),
+          reserve: () => gate.record((activity) => activity.hazard?.("remove")),
+          accepts: (result) => typeof field(result, "deleted") === "boolean",
+          onSuccess: (result) =>
+            field(result, "deleted") !== true ||
+            gate.record((journal) => journal.removed(threadId, id)),
+        };
+        return server
+          .request("thread/queue/delete", { threadId, queuedSubmissionId: id }, timeout, progress)
+          .pipe(
+            Effect.map((answer) => field(answer, "deleted") === true),
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (progress.sent && !progress.answered) gate.unanswered.removals++;
+              })
+            )
+          );
+      });
     return {
+      ...(owner &&
+        "desktop" in owner &&
+        gate.shared && {
+          fixed: {
+            boundTo: (store, instance, expectedHome) =>
+              home === expectedHome &&
+              owner.instance === instance &&
+              gate.shared === store.shared &&
+              gate.record((journal) => journal.verifyHelper?.(codex) === true),
+            add: (threadId, text, reservation, deadline, marks) =>
+              add(threadId, text, undefined, undefined, deadline, marks, reservation),
+            remove,
+          },
+        }),
       ...(gate.enrolled && {
         awaitingCompletion: (threadId: string) =>
           gate.record((journal) => journal.needsHistory?.(threadId) === true),
@@ -1175,28 +1222,7 @@ export const appServerQueue = (
       add: (threadId, text, onUnanswered?, deadlineNanos?, marks?) =>
         add(threadId, text, onUnanswered, undefined, deadlineNanos, marks),
       addReserved: (threadId, text, reservation) => add(threadId, text, undefined, reservation),
-      remove: (threadId, id) =>
-        Effect.suspend(() => {
-          const progress: RequestProgress = {
-            sent: false,
-            answered: false,
-            reserve: () => gate.record((activity) => activity.hazard?.("remove")),
-            accepts: (result) => typeof field(result, "deleted") === "boolean",
-            onSuccess: (result) =>
-              field(result, "deleted") !== true ||
-              gate.record((journal) => journal.removed(threadId, id)),
-          };
-          return server
-            .request("thread/queue/delete", { threadId, queuedSubmissionId: id }, timeout, progress)
-            .pipe(
-              Effect.map((answer) => field(answer, "deleted") === true),
-              Effect.ensuring(
-                Effect.sync(() => {
-                  if (progress.sent && !progress.answered) gate.unanswered.removals++;
-                })
-              )
-            );
-        }),
+      remove,
       rollout: (threadId) =>
         server.request("thread/read", { threadId }).pipe(
           Effect.map((read) => {

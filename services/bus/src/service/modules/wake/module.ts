@@ -12,6 +12,7 @@ export const module = service.wake.use(({ context, next }) =>
     context: {
       withDeadlineLog: withDeadlineLog(context.deps.telemetry),
       actor: context.invocation.actor,
+      dispatch: context.station.dispatch,
       wake:
         context.invocation.installation === undefined
           ? context.scope.wake

@@ -148,7 +148,7 @@ export const makeActivityStore = (
             return yield* new LedgerError({
               message: "Ambiguous address transitions in one ledger commit.",
             });
-          latest.set(message.from, { id: message.id, previous: prior?.id ?? null, t });
+          latest.set(message.from, { id: message.id, previous: prior?.id ?? null, t, message });
         }
         transitions.set(cut, latest);
         if (

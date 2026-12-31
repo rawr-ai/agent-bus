@@ -4,6 +4,7 @@ import { Stream } from "effect";
 import {
   type Context,
   definition,
+  dispatchDefinition,
   pairedDefinition,
   reconcileDefinition,
   type Station,
@@ -20,7 +21,11 @@ import {
 } from "./service/model/policy";
 import { makeQueryExecution } from "./service/model/policy/query-execution.ts";
 import { makeRecipientHints } from "./service/model/policy/recipient-hints";
-import { makeWriterWake } from "./service/modules/wake/model/policy";
+import {
+  makeDelivery,
+  makeStationDispatch,
+  makeWriterWake,
+} from "./service/modules/wake/model/policy";
 import { router } from "./service/router";
 
 // Habitat constructs each managed handle separately. The coordination provider
@@ -54,21 +59,31 @@ function createWriterScope({ store, coordination, native }: Context["deps"]): Co
   // Every station shares address invalidation and scan evidence. Only the resident drives delivery.
   const resident = { installation: store.installation, holdings: new Map<string, symbol>() };
   const hints = makeMailboxHints();
+  const { orientation, records } = writerStores(ledger, gateway);
+  const standing = makeStanding(ledger, orientation);
   const stations = new Map<string, Station>();
   const openStation = (installation: string) => {
     const ownership = makeOwnership(installation, ledger, resident);
     const { mailbox, delivery } = makeMailboxAccess(ownership, writer, coordination.permits, hints);
-    const station = { ownership, mailbox };
+    const wake = makeWakeAccess(ownership, standing, writer, coordination.permits, delivery);
+    const dispatch =
+      installation === store.installation
+        ? undefined
+        : makeStationDispatch(
+            installation,
+            wake,
+            writer,
+            makeDelivery(wake, writer, delivery).inspectWake
+          );
+    const station = { ownership, mailbox, dispatch };
     stations.set(installation, station);
-    return { station, delivery };
+    return { station, delivery, wake };
   };
   const {
     station: { ownership },
     delivery,
+    wake,
   } = openStation(store.installation);
-  const { orientation, records } = writerStores(ledger, gateway);
-  const standing = makeStanding(ledger, orientation);
-  const wake = makeWakeAccess(ownership, standing, writer, coordination.permits, delivery);
   return {
     ledger,
     orientation,
@@ -140,6 +155,17 @@ export const busService = sealService(definition, {
   },
   project,
   captureInvocation,
+});
+
+// A separate projection keeps native decisions off the participant surface.
+export const dispatchService = sealService(dispatchDefinition, {
+  view: { wake: { dispatch: router.wake.dispatch } },
+  project,
+  captureInvocation: ({ actor, installation }) => {
+    if (actor !== "dispatch" || !installation.trim())
+      throw new TypeError("Missing dispatch caller.");
+    return { actor, installation };
+  },
 });
 
 export const pairedService = sealService(pairedDefinition, {

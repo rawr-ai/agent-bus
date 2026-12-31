@@ -4,6 +4,7 @@ import { defineProcessCatalog } from "@habitat-ai/sdk/app";
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
 import { TelemetryRuntimeResource } from "@habitat-ai/sdk/telemetry";
 import { pairedApi } from "../../../plugins/server/api/paired/src/index.ts";
+import { stationApi } from "../../../plugins/server/api/station/src/index.ts";
 import { switchApi } from "../../../plugins/server/api/switch/src/index.ts";
 
 import { reconcile } from "../../../plugins/server/local/reconcile/src/index.ts";
@@ -20,6 +21,7 @@ export const processes = defineProcessCatalog({
     pluginIdentities: [
       { pluginId: busMcp.id },
       { pluginId: pairedApi.id },
+      { pluginId: stationApi.id },
       { pluginId: switchApi.id },
       { pluginId: reconcile.id },
     ],

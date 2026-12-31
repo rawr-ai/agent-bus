@@ -150,7 +150,34 @@ function claim(root: string, installation: string) {
     throw error;
   }
   const pin = (enrollment as { helperSha256?: unknown } | null)?.helperSha256;
+  const prefix = "@dispatch/";
+  const active = new Set<string>();
   const store: SwitchStore = {
+    dispatch: (address) => {
+      const key = prefix + address;
+      const read = () => db.entries().find((row) => row.key === key)?.value;
+      const current = () => active.has(key) && owned() && lock.current();
+      return Effect.acquireRelease(
+        Effect.try({
+          try: () => {
+            if (active.has(key) || !owned() || !lock.current()) throw invalid();
+            active.add(key);
+            return {
+              read,
+              write: (value: string | undefined) => {
+                const change = value ?? { removeIfEqual: read() ?? "" };
+                db.commit(new Map([[key, change]]), current);
+              },
+            };
+          },
+          catch: invalid,
+        }),
+        () =>
+          Effect.sync(() => {
+            active.delete(key);
+          })
+      );
+    },
     installation,
     enrollment,
     defaultHome,
@@ -169,7 +196,7 @@ function claim(root: string, installation: string) {
     },
     verified: (instance, generation) =>
       JSON.parse(record(join(root, `verified.${instance}.${generation}.json`), SWITCH_PROOF_BYTES)),
-    read: () => db.entries().filter(({ key }) => key !== "@lifetime"),
+    read: () => db.entries().filter(({ key }) => key !== "@lifetime" && !key.startsWith(prefix)),
     commit: (changes, current) =>
       db.commit(changes, () => owned() && lock.current() && (!current || current())),
     shared: () => lock.acquire(false),

@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../../node_modules/nx/schemas/project-schema.json",
+  "name": "@agent-bus/plugin-station",
+  "projectType": "library",
+  "tags": ["type:plugin"],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
+}

@@ -285,6 +285,35 @@ A `held` receipt means that local operations have settled. Its `unanswered` coun
 
 Release requires the held receipt, a fresh verified generation and matching terminal evidence for every outstanding input. The writer retains earlier wake marks and refuses a second add for the same coverage. A confirmed deletion settles only the recorded item. A stale request cannot retire or reopen the successor. The original managed sender's stricter inventory checks in rule 14 still apply to that sender.
 
+#### Dispatch from a separate station
+
+In the [private qualification path](interfaces.md#private-station-dispatch)
+the authority makes the eligibility decision and the station alone can change
+its enrolled Codex queue. The installed resident writer still performs both.
+
+```mermaid
+sequenceDiagram
+  participant S as Station
+  participant A as Authority
+  participant Q as Native queue
+  S->>A: Observe holding and unread mail
+  A-->>S: Proposed action and closed revision
+  S->>Q: Check original, prior input and coverage
+  S->>S: Save local intent
+  S->>A: Request one action against that revision
+  A->>A: Verify current mail and open address guard
+  A-->>S: Exact grant and fresh coverage
+  S->>Q: Recheck then issue at most once
+  S->>S: End callback and exclude surviving helpers
+  S->>A: Retire exact key with observed outcome
+  A->>A: Close with a distinct revision
+  A-->>S: Confirm closure
+```
+
+A station with an outstanding intent starts at retirement. It cannot resume
+at the grant. A missing reply can leave execution uncertain even after
+retirement. The home journal retains that uncertainty separately.
+
 #### A Codex address's wake state
 
 `serve` keeps what it knows about each Codex address in memory: the unread mail the last attempt covered (rule 19), the nudge it last added, the reason it last logged, and, for the join alone, a subagent refusal and the back-off. It belongs to the current run of joins (rule 11), and a `serve` restart forgets this in-memory schedule. The [switch journal](#holding-one-codex-home) independently retains enrolled submissions and wake marks. A cycle runs on every ledger change and on the 15 s tick.
@@ -412,6 +441,14 @@ The optional private hosted [Events program](interfaces.md#hosted-events) consum
 12. **Mail the bus can't wake for is held, never dropped.** A failed Codex attempt (a missing CLI, a thread with no rollout yet, the queue or the daemon not answering) is retried after 30 s, then after a delay that doubles to 5 minutes, with the mail kept unread. After a listener comparison or [home status](#pausing-ordinary-dispatch) defers the action, the first delay is one poll (15 s). Further failures on that join double the delay up to the same cap. When the enrolled queue confirms a post and the daemon socket has no listener, only the next borrow backs off. An unchanged queued nudge waits for that deadline. Fresh mail can reach the queue after the previous acceptance settles, even within that delay. Back-off still permits removal. The Claude hook retries a failing call every 5 s, for up to 10 minutes. A refusal or an unreachable bus ends a CLI command with its message.
 13. **A subagent's refused nudge holds that join.** Its mail stays unread for `bus_read`, and it is nudged again only after a rejoin, ordinary or not, or a `serve` restart.
 14. **The address's lock bounds the post and the removal.** Joins, leaves, reads, posts and removals for one address run one at a time. The writer selects one verified Codex home per attempt. It allows 6 s for the native work of a post or removal under the lock. The ledger read before it and the queue helper's shutdown after it (500 ms, then a kill) add to that hold. Reading the rollout and borrowing run after the lock is released, so the owner's read never waits on the daemon.
+    When the writer and queue run separately, the same address stays
+    protected across a disconnect. Each current read, including receipt
+    replay, checks for an outstanding dispatch at its cut. Presence, atomic
+    start and acknowledgement transactions compare the closed predecessor.
+    Closing consumes that predecessor even if a delayed opening request
+    has yet to arrive. Unrelated addresses and new publications can proceed.
+    Holding a guard never advances a mailbox.
+
     Closing a Codex home fences new native requests while allowing handback. Local drain waits for queue helper exit, rollout inspection and daemon cleanup, including a resume whose caller stopped waiting. Unanswered adds, removals and resumes are counted separately. Local drain establishes neither remote completion nor permission to switch homes. Manual mailbox reads stay available.
 
     The private recovery policy stores immutable close, bind and release receipts in installation files. Each names one installation, instance, retiring generation and attempt. Bind and release also name the replacement. An exact retry returns the original decision. Status checks the current hold and any successor before marking a receipt current. A local successor overrides stale release evidence. Missing authority or partial history keeps the home closed.
@@ -519,6 +556,13 @@ A loaded listing describes one daemon at one instant. A thread can change state 
 
 ### For Codex threads
 
+The separate station check uses fixed accounts, an exact original and direct
+queue access. It does not borrow a thread. A withdrawn assignment still needs
+its pinned recovery identity to close an outstanding dispatch. An interrupted
+native home may need independent reconciliation before new submissions.
+Keep unguarded writers and their delayed writes out of any deployment that
+enables this path.
+
 | Limit | Status |
 | --- | --- |
 | **An unresolved managed add can block retirement indefinitely.** Once a queue row disappears, an empty queue and a completed turn cannot establish the missing receipt. Neither a timer nor a fresh placement ID authorizes a resend. | Internal managed sender only. No automatic recovery from conflicting evidence. |
@@ -583,6 +627,8 @@ Antigravity ([platforms: Antigravity](../platforms/antigravity.md)):
 The [Fluree event stream](../platforms/fluree.md#the-event-stream) signals ledger changes. [Mailbox history visibility](../platforms/fluree.md#mailbox-history-visibility) determines which assertions and retractions a fresh scan can see.
 
 ## History
+
+- [Fixed station dispatch](../frames/station-dispatch.md) records the delayed-write and recovery checks.
 
 - [Guarded wake history](../frames/guarded-wake-history.md) compares the cost of checking the previous wake separately and in the short history request.
 - [Fixed Desktop delivery](../frames/fixed-desktop-delivery.md) records the queue-only implementation and the limits of the two-backend check.

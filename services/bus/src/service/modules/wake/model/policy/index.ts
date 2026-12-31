@@ -1,13 +1,14 @@
+export { formatNudge } from "@agent-bus/protocol/wake";
 export {
   type CodexAssignment,
   type CodexDestinations,
   type CodexHome,
   type CodexInventory,
   deliverOnce,
-  formatNudge,
   type Holds,
 } from "./codex";
 export { makeDelivery } from "./delivery";
+export { makeStationDispatch } from "./dispatch";
 export type { SenderFact } from "./inventory";
 export { makeWakeObserver } from "./observation";
 export { wakeOperations } from "./operations";

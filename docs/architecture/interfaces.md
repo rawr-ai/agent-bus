@@ -856,6 +856,27 @@ The [participant entrypoint](../../apps/agent-bus/src/participant-station.ts) ta
 - The station's `bus_peers` refuses an aggregate above 8,323,072 bytes across the text and structured channels. This leaves 64 KiB for framing. To recover the roster, call `bus_run_query` with name `peers` and follow each `next` cursor at the same commit. An empty page can still have a continuation.
 - [Station and address ownership](topology.md#inside-one-machine) apply independently. Never supply an installation or actor in tool arguments. A lost reply causes no automatic reissue. Check the actual holding before repeating an uncertain join. For an uncertain read, use the same ID and allowance in the same run of joins.
 
+#### Private station dispatch
+
+The [station link](../../apps/agent-bus/src/station-dispatch.ts) uses the same
+enrolled authority and expected ledger as [station reads](#private-station-reads).
+An explicit programmatic mount accepts JSON at `POST /station/v1/dispatch` on
+the private socket. Neither the installed command nor `stationPeer` enables
+that mount. It has no public tool. The trusted listener supplies the station
+identity to the [API plugin](../../plugins/server/api/station/src/index.ts).
+
+- `observe` returns an action with the closed predecessor and evidence of
+  eligible mail, or reports idle, blocked or unknown. It never grants a write.
+- `decide` checks the proposed action against a fresh cut. Only a matching
+  `GRANTED` reply to the original request can authorize one native operation.
+  Both peers check that its largest possible return will fit before starting.
+- `retire` reports an unused, confirmed or unknown native change. A `CLOSED`
+  response releases that dispatch obligation. It confers no further rights.
+  The [delivery rules](delivery.md#rules) define what remains held.
+
+Each direction permits a complete 128 KiB message. Never truncate the evidence,
+forward a command from the ledger or include native input text.
+
 #### Fluree request reports
 
 `serve` reads `flureeRequestSummaryStart` once at startup. Omit the key to disable counting. A UTC start in epoch milliseconds selects a two-minute report with 24 five-second bins. Use `{"version":2,"start":S}` or `{"version":3,"start":S}` with an integer start `S` for one 35-minute report with 140 fifteen-second bins. Choose v3 to distinguish history and search phases. No other fields are accepted. The start must be no earlier than startup and no later than 15 minutes after it. Invalid settings leave the ordinary client running without a report. See [operation and interpretation](../runbooks/operate.md#count-fluree-requests-for-one-window).
@@ -964,6 +985,8 @@ Why addresses have owners, why `session` is an argument and optional in the sche
 - [Bun: runtime and TOML](../platforms/bun.md#runtime-and-toml): exact-runtime selection and caller-directory configuration.
 
 ## History
+
+- [Fixed station dispatch](../frames/station-dispatch.md) records the private action protocol.
 
 - [Station read](../frames/station-read.md) records a disposable authority update and lost-reply check.
 - [Participant station](../frames/station-client.md) records the independent client, binding and two-machine check.

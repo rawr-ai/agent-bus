@@ -125,7 +125,7 @@ export function makeMailboxAccess(
         (purpose === "delivery" || subscriber.presence.installation !== undefined)
       )
         return yield* notLocal();
-      const state = yield* ledger.mailboxAt(address, cut);
+      const state = yield* ledger.mailboxAt(address, cut, true);
       if (state.status === "UNRESOLVED") return yield* unresolvedMailbox(state.reason);
       if (state.status !== "FOUND") {
         if (!local(subscriber)) return yield* unprovedSource();
@@ -141,6 +141,7 @@ export function makeMailboxAccess(
         cut,
         position: state.position,
         positionOperation: state.current.record.operation,
+        dispatchRevision: state.dispatchRevision,
       } satisfies MailboxBasis;
     });
 

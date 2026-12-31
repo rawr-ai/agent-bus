@@ -135,6 +135,22 @@ export interface SenderStorage {
 
 /** A thread's queue: whichever app-server has the thread loaded runs its items as turns, in order. */
 export interface Queue {
+  /** Fixed-account writes keep the original Desktop check and spend one admission at issue. */
+  readonly fixed?: {
+    readonly boundTo: (store: SwitchStore, instance: string, home: string) => boolean;
+    readonly add: (
+      threadId: string,
+      text: string,
+      reservation: ReservedAdd,
+      deadlineNanos: bigint,
+      marks: readonly string[]
+    ) => Effect.Effect<Queued, CodexError>;
+    readonly remove: (
+      threadId: string,
+      id: string,
+      admit: () => boolean
+    ) => Effect.Effect<boolean, CodexError>;
+  };
   /** Healthy suppression of mail already reserved under the same exact read position. */
   readonly covered?: (marks: readonly string[]) => boolean;
   /** After a complete listing, an earlier acceptance still needs terminal evidence. */
@@ -281,6 +297,15 @@ export interface RetirementGuard {
 
 /** Local enrollment is separate from the caller's request. Writes are synchronous with dispatch. */
 export interface SwitchStore {
+  /** Private to a station. The address claim also excludes overlapping recovery on this open journal. */
+  readonly dispatch?: (address: string) => Effect.Effect<
+    {
+      readonly read: () => string | undefined;
+      readonly write: (value: string | undefined) => void;
+    },
+    CodexError,
+    Scope.Scope
+  >;
   readonly installation: string;
   readonly defaultHome: string;
   readonly enrollment: unknown;

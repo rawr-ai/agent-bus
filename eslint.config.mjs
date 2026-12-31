@@ -40,7 +40,7 @@ export default [
   boundaries(["resources/store/providers/fluree/*.ts"], parent, /\.\.\/\.\.\/observation\.ts/),
   boundaries(
     ["apps/agent-bus/{agent-bus.app,runtime/processes,src/local-host}.ts"],
-    /(?:\.\.\/){2,3}plugins\/server\/(?:local\/reconcile|mcp\/bus|api\/(?:paired|switch))\/src\/index\.ts/
+    /(?:\.\.\/){2,3}plugins\/server\/(?:local\/reconcile|mcp\/bus|api\/(?:paired|station|switch))\/src\/index\.ts/
   ),
   boundaries(
     ["apps/agent-bus/src/participant-station.ts"],

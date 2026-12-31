@@ -10,6 +10,7 @@ import type {
 import { Effect, Option, Schema } from "effect";
 import { messageIri, validEntryId } from "../../model/policy/entry-identity.ts";
 import type { makeActivityStore } from "./activity";
+import { dispatchWhere, makeDispatch } from "./dispatch";
 import { makeMailboxReceipts } from "./mailbox-receipts";
 import { encodeStorable, toGuardedNode, toNode } from "./message-entry";
 import { makeOwnership, predecessor, successor, vacantSuccessor } from "./ownership";
@@ -37,7 +38,7 @@ export const makeAdmission: AdmissionFactory = (source) => {
     update,
   } = source;
   const ownership = makeOwnership(source.at, source.eraAt, source.transition);
-  const { knownEntry, ...receipts } = makeMailboxReceipts({
+  const { knownEntry, dispatchConditions, ...receipts } = makeMailboxReceipts({
     ownership,
     instance: source.instance,
     timeout: source.timeout,
@@ -113,7 +114,11 @@ export const makeAdmission: AdmissionFactory = (source) => {
       const node = toGuardedNode(entry, json);
       // Narrows, without closing, the window in which a replaced ledger takes the insert.
       if ((yield* bounded(guardedIncarnation)) !== basis.incarnation) return yield* replaced();
-      const slot = yield* ownership.prepare(entry.from, basis);
+      const { slot, dispatch } =
+        entry.kind === "presence"
+          ? yield* ownership.preparePresence(entry.from, basis)
+          : { slot: yield* ownership.prepare(entry.from, basis), dispatch: null };
+      if (dispatch?.status === "OPEN") return { status: "REFUSED", cut: basis } satisfies Admission;
       const before = yield* bounded(guardedHead);
       if (before < basis.head) return yield* replaced();
       const current = { head: before, incarnation: basis.incarnation };
@@ -123,6 +128,7 @@ export const makeAdmission: AdmissionFactory = (source) => {
       const transaction = {
         where: [
           ...vacantSuccessor(slot),
+          ...(entry.kind === "presence" ? dispatchWhere(entry.from, dispatch) : []),
           ["optional", { "@id": messageIri(entry.id), "?predicate": "?object" }],
           ["filter", "(not (bound ?object))"],
         ],
@@ -177,6 +183,7 @@ export const makeAdmission: AdmissionFactory = (source) => {
 
   return {
     ...receipts,
+    ...makeDispatch(source, dispatchConditions),
     append,
     appendGuarded,
     admit: (entry, basis) => admitEntry(entry, basis, false),

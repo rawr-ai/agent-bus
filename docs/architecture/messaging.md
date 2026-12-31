@@ -180,6 +180,12 @@ The presence read that decides ownership reads every typed presence node under t
 
 Each `serve` has two locks per address. One serializes reads, deliveries and anything else that moves the cursor. The other serializes ownership changes with sends. A join or leave takes both, ownership first. Across machines, a write checks the unused successor slot of the last presence at its decision commit, including a leave. An address with no prior presence has its own initial slot. A presence consumes the slot atomically with its entry; a send or mailbox acknowledgement checks the slot without consuming it. Two transitions from the same predecessor cannot both commit. The bus confirms a presence by reading its entry and matching successor fact at the same commit, not from the HTTP status (rule 8; [Fluree](../platforms/fluree.md#conditional-updates)).
 
+With [a separate station](delivery.md#dispatch-from-a-separate-station),
+the queue helper can outlive the connection. Current reads check the
+dispatch record even for an exact replay. A presence change, atomic start
+or acknowledgement must still see the same closed revision when it commits.
+A new message can arrive while the queue action is outstanding.
+
 The Bus service constructs one ownership proof cache per admitted ledger. The same service stores prepare the successor slot for guarded sends, acknowledgements and presence changes. A join that starts a run writes its presence, successor, initial receipt and mailbox reference together. The Fluree provider executes the conditional update once and bounds each response. After an uncertain result the service checks the original entry or receipt before it reports an outcome.
 
 A failed request for the marker, its history or a pair of ownership links makes the ownership check unavailable. A successful answer with missing, malformed or conflicting evidence makes the fence inconsistent. Either failure during preparation blocks the write. If a write has already gone out, a failed confirmation can leave its outcome unknown. [Look up the original write](#looking-up-a-write) before deciding whether to repeat it.
@@ -328,6 +334,8 @@ A shared fact could expose a private native session ID through query history eve
 - **Fluree's history visibility.** An active policy can consult data at the request's upper endpoint, so changing that endpoint can change which rows are visible. [Fluree mailbox history visibility](../platforms/fluree.md#mailbox-history-visibility)
 
 ## History
+
+- [Fixed station dispatch](../frames/station-dispatch.md) explains exclusion across a lost connection.
 
 - [Private Rex links](../frames/rex-links.md) records the selection, replay and interrupted-write checks.
 

@@ -15,7 +15,7 @@ import type {
 } from "./model/policy";
 import type { OrientationStore } from "./model/policy/orientation-store";
 import type { makeQueryExecution } from "./model/policy/query-execution.ts";
-import type { makeWriterWake } from "./modules/wake/model/policy";
+import type { makeStationDispatch, makeWriterWake } from "./modules/wake/model/policy";
 
 const invocation = Type.Object(
   {
@@ -27,6 +27,11 @@ const invocation = Type.Object(
       Type.Literal("switch"),
     ]),
   },
+  { additionalProperties: false }
+);
+
+const dispatchCaller = Type.Object(
+  { actor: Type.Literal("dispatch"), installation: Type.String({ minLength: 1 }) },
   { additionalProperties: false }
 );
 
@@ -45,6 +50,11 @@ export const definition = defineService({
   ...writer,
   invocation: RuntimeSchema.fromTypeBox(invocation),
 });
+export const dispatchDefinition = defineService({
+  id: "bus.dispatch",
+  ...writer,
+  invocation: RuntimeSchema.fromTypeBox(dispatchCaller),
+});
 export const pairedDefinition = defineService({ id: "bus.paired", ...writer });
 export const reconcileDefinition = defineService({ id: "bus.reconcile", ...writer });
 export const switchDefinition = defineService({ id: "bus.switch", ...writer });
@@ -52,6 +62,7 @@ export const switchDefinition = defineService({ id: "bus.switch", ...writer });
 type Empty = Readonly<Record<PropertyKey, never>>;
 export type Station = {
   readonly ownership: Ownership;
+  readonly dispatch: ReturnType<typeof makeStationDispatch> | undefined;
   readonly mailbox: ReturnType<typeof makeMailboxAccess>["mailbox"];
 };
 
@@ -68,7 +79,7 @@ export type Context = {
     readonly queries: ReturnType<typeof makeQueryExecution>;
   };
   readonly config: Empty;
-  readonly invocation: Type.Static<typeof invocation>;
+  readonly invocation: Type.Static<typeof invocation> | Type.Static<typeof dispatchCaller>;
   readonly provided: { readonly orientation?: OrientationStore };
 };
 
