@@ -1,3 +1,4 @@
+import type { Queued } from "@agent-bus/protocol/home-journal";
 import type { Origin } from "@agent-bus/protocol/messages";
 import { Context, Duration, Effect, Schema, type Scope } from "effect";
 
@@ -63,14 +64,22 @@ export interface Daemon {
   readonly blocked?: (threadId: string) => "pending" | "full" | undefined;
 }
 
-/** An item waiting in a thread's queue: Codex's ids for it, which an edit keeps, and its text. */
-export interface Queued {
-  readonly id: string | undefined;
-  readonly clientUserMessageId: string | undefined;
-  /** True only for a single plain text input without spans or submission metadata. */
-  readonly plainText: boolean;
-  readonly text: string;
-}
+export type { Queued } from "@agent-bus/protocol/home-journal";
+
+/** The caller owns the exclusive Bus lifetime through inspection and commit. */
+export type FixedInspection = (
+  instanceId: string,
+  home: string,
+  fd: number,
+  current: () => boolean
+) => Effect.Effect<
+  {
+    readonly current: () => boolean;
+    readonly list: (threadId: string) => Effect.Effect<readonly Queued[], CodexError>;
+  },
+  CodexError,
+  Scope.Scope
+>;
 
 /** A managed sender reserves this identity before the first possible queue write. */
 export interface ReservedAdd {

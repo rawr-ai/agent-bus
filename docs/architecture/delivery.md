@@ -457,6 +457,15 @@ The optional private hosted [Events program](interfaces.md#hosted-events) consum
     closure. This releases the mailbox. The native home still owes any
     outstanding reconciliation before the next submission.
 
+    A fixed home can settle an interrupted lifetime after every outstanding
+    station action has retired. A confirmed add needs no new queue read.
+    A reserved add needs exactly one matching client ID, input and native
+    queue ID from the original home. Record it as pending. Absence leaves
+    the reservation intact. Keep the installation's exclusive lifetime
+    and any configured instance manager admission through the commit.
+    Settlement preserves exclusions and wake marks. It cannot authorize
+    another post, account change or resumption of a stopped turn.
+
     Closing a Codex home fences new native requests while allowing handback. Local drain waits for queue helper exit, rollout inspection and daemon cleanup, including a resume whose caller stopped waiting. Unanswered adds, removals and resumes are counted separately. Local drain establishes neither remote completion nor permission to switch homes. Manual mailbox reads stay available.
 
     The private recovery policy stores immutable close, bind and release receipts in installation files. Each names one installation, instance, retiring generation and attempt. Bind and release also name the replacement. An exact retry returns the original decision. Status checks the current hold and any successor before marking a receipt current. A local successor overrides stale release evidence. Missing authority or partial history keeps the home closed.
@@ -637,6 +646,7 @@ The [Fluree event stream](../platforms/fluree.md#the-event-stream) signals ledge
 ## History
 
 - [Station recovery](../frames/station-recovery.md) covers a lost writer and a withdrawn assignment.
+- [Fixed home recovery](../frames/fixed-home-recovery.md) covers the interrupted native lifetime after retirement.
 - [Fixed station dispatch](../frames/station-dispatch.md) records the delayed-write and recovery checks.
 
 - [Guarded wake history](../frames/guarded-wake-history.md) compares the cost of checking the previous wake separately and in the short history request.

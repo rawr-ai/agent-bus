@@ -10,6 +10,7 @@ import {
   CodexRouteCurrent,
   type CodexTurn,
   type Daemon,
+  type FixedInspection,
   type HomeActivity,
   helperDeferred,
   NOT_LISTENING,
@@ -19,12 +20,13 @@ import {
   RELEASE_SECONDS,
   type ReservedAdd,
   type ReservedQueue,
+  type SwitchStore,
   timedOut,
   timeLimit,
 } from "../../contract.ts";
 import { type Admission, makeAdmission } from "./admission.ts";
 import { defaultCodex } from "./helper.ts";
-import type { HelperGate } from "./helper-admission.ts";
+import { type HelperGate, helperAdmissions } from "./helper-admission.ts";
 import {
   APP_SERVER_EXIT_GRACE,
   BORROW_TIMEOUT,
@@ -306,7 +308,12 @@ const appServer = (
   home: string,
   timeout: Duration.Duration,
   gate: Admission,
-  probe?: { readonly fd: number; clean: boolean; readonly verify: () => boolean }
+  probe?: {
+    readonly fd: number;
+    readonly lifetime?: number | undefined;
+    clean: boolean;
+    readonly verify: () => boolean;
+  }
 ) =>
   Effect.gen(function* () {
     const current = yield* CodexRouteCurrent;
@@ -325,6 +332,7 @@ const appServer = (
             lifetime = gate.helper();
             if (lifetime === undefined) throw helperDeferred;
           }
+          const inherited = probe?.lifetime ?? lifetime;
           if (!(probe ? probe.verify() : gate.verifyHelper(codex))) throw gate.refused;
           if (gate.admission.isClosed() || !current()) throw gate.refused;
           // The queue needs no plugins; a startup marketplace lookup can outlive this child.
@@ -335,7 +343,7 @@ const appServer = (
               "pipe",
               "pipe",
               ...(fd === undefined ? [] : [fd]),
-              ...(lifetime === undefined ? [] : [lifetime]),
+              ...(inherited === undefined ? [] : [inherited]),
             ],
           });
         } finally {
@@ -998,11 +1006,12 @@ export const recoverQueue = (
   threadId: string,
   fd: number,
   current: () => boolean,
-  verify: () => boolean = () => true
+  verify: () => boolean = () => true,
+  lifetime?: number
 ): Effect.Effect<readonly Queued[], CodexError> =>
   Effect.gen(function* () {
     const gate = makeAdmission();
-    const probe = { fd, clean: false, verify };
+    const probe = { fd, lifetime, clean: false, verify };
     const guarded = () => {
       try {
         return current() === true;
@@ -1020,6 +1029,65 @@ export const recoverQueue = (
     );
     if (!probe.clean || !guarded()) return yield* gate.refused;
     return items;
+  });
+
+/** Hold CIM admission across the decision. The list-only helper borrows both
+ * descriptors, so neither lifetime can end early if this parent disappears. */
+export const fixedInspection = (
+  store: SwitchStore,
+  desktops: unknown,
+  executable?: string
+): FixedInspection =>
+  Effect.fnUntraced(function* (instanceId, home, fd, current) {
+    const refused = new CodexError({ method: "inspection", message: "Cannot verify fixed home" });
+    let active = true;
+    const lease = yield* Effect.acquireRelease(
+      Effect.try({
+        try: () => {
+          if (!current() || !store.current(home)) throw refused;
+          if (desktops === true) return;
+          const gate = helperAdmissions(desktops)?.(home, instanceId);
+          const lifetime = gate?.();
+          if (!gate || lifetime === undefined) throw refused;
+          return { gate, lifetime };
+        },
+        catch: () => refused,
+      }),
+      (held) =>
+        Effect.sync(() => {
+          active = false;
+          if (held) closeSync(held.lifetime);
+        })
+    );
+    // A confirmed receipt may need only its scope closed, with no executable available.
+    let usedHelper = false;
+    const verify = () => {
+      usedHelper = true;
+      return store.verifyHelper(executable);
+    };
+    const valid = (checkHelper = false) => {
+      try {
+        active &&=
+          current() &&
+          store.current(home) &&
+          (!lease || lease.gate(lease.lifetime) === lease.lifetime) &&
+          (!checkHelper || verify());
+      } catch {
+        active = false;
+      }
+      return active;
+    };
+    return {
+      current: () => valid(usedHelper),
+      list: (threadId: string) =>
+        recoverQueue(executable, home, threadId, fd, valid, verify, lease?.lifetime).pipe(
+          Effect.onError(() =>
+            Effect.sync(() => {
+              active = false;
+            })
+          )
+        ),
+    };
   });
 
 /**

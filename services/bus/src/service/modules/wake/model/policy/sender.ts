@@ -6,19 +6,21 @@ import type {
   SenderChange,
   SenderStorage,
 } from "@agent-bus/native/contract";
+import {
+  inputDigest,
+  matchesAdd,
+  type Submission,
+  validToken,
+} from "@agent-bus/protocol/home-journal";
 import { formatNudge, nudgeHead, type WakeBinding } from "@agent-bus/protocol/wake";
 import { Effect, Exit, Schema, Scope, Semaphore } from "effect";
 import type { WakePending } from "./delivery";
 import {
   conflict,
-  inputDigest,
   inventory,
-  matchesAdd,
   restoreSubmissions,
   type SenderFact,
-  type Submission,
   seal,
-  validToken,
   wakeMarks,
 } from "./inventory";
 import {

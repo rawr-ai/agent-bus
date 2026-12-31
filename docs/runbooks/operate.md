@@ -544,6 +544,15 @@ reopens the original journal without a routes file. Two checks after
 simulated consumption leave the ledger head unchanged. Fresh mail can prompt
 a new add on a separately admitted route. *Rehearsed 2026-12-31.*
 
+**Check the fixed home after retirement.** Run the home recovery test
+above. An outstanding dispatch or stale revision must prevent settlement.
+A confirmed submission must retain its bytes without a queue lookup. For
+a reserved submission, an absent or ambiguous item or lost inspection
+guard must leave the journal unchanged. A unique late match must record
+the original queue ID as pending. Pickup still needs execution evidence.
+A dated Stop must suppress a repeat of that input while allowing new mail.
+*Rehearsed 2026-12-31.*
+
 **A throwaway bus in the foreground**, for trying tools with the MCP Inspector. Its Fluree is in memory with no authentication, so it exists only while the commands run.
 
 1. Start a throwaway Fluree and a `serve` against it, from the checkout.

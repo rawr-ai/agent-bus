@@ -1,31 +1,12 @@
-import type {
-  CodexConnections,
-  Queued,
-  RetirementRequest,
-  SwitchStore,
-} from "@agent-bus/native/contract";
-import { Effect, Schema } from "effect";
-import { inputDigest, matchesAdd, type Submission } from "./inventory";
-
-const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
-const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-export const counters = Schema.Struct({
-  adds: count,
-  removals: count,
-  resumes: count,
-  helpers: count,
-});
-export const clear = { adds: 0, removals: 0, resumes: 0, helpers: 0 };
-export const marker = Schema.Struct({
-  active: Schema.Boolean,
-  unanswered: counters,
-  revision: digest,
-  comparisons: count,
-  cohortId: Schema.NullOr(digest),
-  hazard: Schema.NullOr(Schema.Literals(["remove", "resume", "unsupported", "conflict"])),
-});
-export const scopeKey = (instance: string) => "@scope:" + instance;
-export const nonce = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
+import type { CodexConnections, RetirementRequest, SwitchStore } from "@agent-bus/native/contract";
+import {
+  acceptedId,
+  inputDigest,
+  marker,
+  recoverable,
+  type Submission,
+} from "@agent-bus/protocol/home-journal";
+import { Effect } from "effect";
 
 type Case = Pick<RetirementRequest, "caseId" | "cohortId">;
 type Binding = Omit<RetirementRequest, "caseId" | "cohortId" | "challenge">;
@@ -37,47 +18,12 @@ export function recoveryCase(
   scope: typeof marker.Type,
   reservations: readonly Submission[]
 ): Case | undefined {
-  const { cohortId, hazard, unanswered, revision } = scope;
-  if (
-    !cohortId ||
-    scope.comparisons ||
-    hazard ||
-    unanswered.removals ||
-    unanswered.resumes ||
-    reservations.length > 1 ||
-    unanswered.adds > reservations.length
-  )
-    return;
+  const { cohortId, revision } = scope;
+  if (!cohortId || !recoverable(scope, reservations)) return;
   return {
     cohortId,
     caseId: inputDigest(JSON.stringify([binding, cohortId, revision])),
   };
-}
-
-/** Only one complete queue identity can satisfy a reservation. No terminal
- * projection, queue position or matching nudge text can supply its native ID. */
-function acceptedId(row: Submission, items: readonly Queued[], rows: readonly Submission[]) {
-  const found = items.filter((item) => item.clientUserMessageId === row.clientUserMessageId);
-  const item = found[0];
-  if (
-    !item ||
-    found.length !== 1 ||
-    !matchesAdd(row, item) ||
-    items.some(
-      (other) =>
-        other.id === row.clientUserMessageId ||
-        other.clientUserMessageId === item.id ||
-        (other !== item && other.id === item.id)
-    ) ||
-    rows.some(
-      (other) =>
-        other.queueId === item.id ||
-        other.clientUserMessageId === item.id ||
-        other.wake?.includes(item.id)
-    )
-  )
-    return;
-  return item.id;
 }
 
 /** CIM holds external admission closed even if this connection disappears.

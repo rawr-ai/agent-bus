@@ -1,4 +1,4 @@
-import { recoverDesktopStore } from "@agent-bus/native/providers/codex";
+import { fixedInspection, recoverDesktopStore } from "@agent-bus/native/providers/codex";
 import {
   DispatchDecision,
   DispatchObservation,
@@ -82,4 +82,16 @@ export const openFixedRecovery = Effect.fnUntraced(function* (link: StationLink,
   const store = yield* recoverDesktopStore(root, link.target.station);
   const { retire } = dispatchAuthority(dispatchExchange(link));
   return createClient({ store, authority: { retire } }).dispatch;
+});
+
+/** Use the local installation's fixed configuration. The case carries no home path or routing rights. */
+export const openHomeRecovery = Effect.fnUntraced(function* (
+  root: string,
+  installation: string,
+  desktops: unknown,
+  executable?: string
+) {
+  const journal = yield* recoverDesktopStore(root, installation);
+  const inspection = fixedInspection(journal, desktops, executable);
+  return createClient({ journal, inspection }).homes;
 });

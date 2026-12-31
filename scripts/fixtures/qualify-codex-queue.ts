@@ -1,11 +1,11 @@
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { validToken } from "@agent-bus/protocol/home-journal";
 import { Effect } from "effect";
 import {
   appServerQueue,
   codexConnections,
 } from "../../resources/native/providers/codex/connections.ts";
-import { validToken } from "../../services/bus/src/service/modules/wake/model/policy/inventory.ts";
 import { qualifyHandback } from "./qualify-codex-handback.ts";
 
 const home = process.env.CODEX_HOME;

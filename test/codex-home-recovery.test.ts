@@ -45,6 +45,7 @@ import {
   desktopInventory,
   residentSwitch,
 } from "../services/bus/src/service/modules/wake/model/policy/switch.ts";
+import { createClient } from "../services/station/src/client.ts";
 import { makeFixedExecutor } from "../services/station/src/service/modules/dispatch/model/policy";
 import { helperDescriptor, installation, openWriter } from "./codex-home-writer.ts";
 import { ownership } from "./processes.ts";
@@ -842,8 +843,115 @@ function desktopAttempt() {
   const { threadId, clientUserMessageId, turnId, itemId } = accept(a, "first", binding.session);
   const user = { itemId, clientId: clientUserMessageId, plainText: true, text: "nudge" };
   const turn = { turnId, status: "interrupted", completedAt: 100, users: [user] } as const;
-  return { fixture, a, threadId, turn, user, restart };
+  return { fixture, a, address: binding.address, threadId, turn, user, restart };
 }
+
+test("a confirmed fixed add survives recovery without a lookup and a later Stop prevents repost", async () => {
+  const { fixture, address, threadId, turn, restart } = desktopAttempt();
+  const { instanceId } = enrolled;
+  const before = fixture.journal.get(instanceId);
+  const exclusions = fixture.journal.get("@desktops");
+  let pending = [address];
+  const homes = createClient({
+    journal: { ...fixture.store, dispatchAddresses: () => pending },
+    inspection: () =>
+      Effect.succeed({
+        current: () => true,
+        list: () => Effect.die("A confirmed add cannot need a probe"),
+      }),
+  }).homes;
+  const unresolved = { status: "unresolved" } as const;
+  expect(await homes.inspect({ instanceId })).toEqual(unresolved);
+  pending = [];
+  const state = await homes.inspect({ instanceId });
+  if (state.status !== "required") throw new Error("Missing interrupted fixed home");
+  const { request } = state;
+  const count = fixture.writes.length;
+  expect(await homes.settle({ ...request, revision: digest("stale") })).toEqual(unresolved);
+  expect(fixture.writes).toHaveLength(count);
+  expect(await homes.settle(request)).toEqual({ status: "settled" });
+  expect(await homes.settle(request)).toEqual(unresolved);
+  expect(await homes.inspect({ instanceId })).toEqual({ status: "clear" });
+  expect(fixture.journal.get(instanceId)).toBe(before);
+  expect(fixture.journal.get("@desktops")).toBe(exclusions);
+  const next = restart();
+  next.listed?.(threadId, []);
+  next.observed?.(threadId, [{ ...turn, completedAt: null }]);
+  expect(next.needsHistory?.(threadId)).toBe(true);
+  next.observed?.(threadId, [turn]);
+  expect(next.reserve(threadId, "old", "nudge", [digest("first")])).toBe(false);
+  expect(next.reserve(threadId, "fresh", "nudge", [digest("second")])).toBe(true);
+});
+
+test("a late fixed add requires its original queue identity through an authorized commit", async () => {
+  const fixture = residentFixture();
+  const { open, activities, binding, snapshot } = desktopFixture(fixture);
+  const { instanceId } = enrolled;
+  const { session } = binding;
+  const exact = { id: "item", clientUserMessageId: "client", text: "nudge", plainText: true };
+  open(snapshot)();
+  const first = activities[0];
+  if (!first || !first.enter()) throw new Error("Missing Desktop admission");
+  const marks = [digest("message")];
+  expect(first.reserve(session, exact.clientUserMessageId, exact.text, marks)).toBe(true);
+  const before = [...fixture.journal];
+  let items: Queued[] = [];
+  let lost = false;
+  const homes = createClient({
+    journal: { ...fixture.store, dispatchAddresses: () => [] },
+    inspection: (instance, home, fd) =>
+      Effect.sync(() => {
+        expect([instance, home, fd]).toEqual([instanceId, enrolled.home, 3]);
+        let current = true;
+        return {
+          current: () => current,
+          list: (thread) =>
+            Effect.sync(() => {
+              expect(thread).toBe(session);
+              current = !lost;
+              const result = items;
+              items = []; // The Desktop may pick up the item after this observation.
+              return result;
+            }),
+        };
+      }),
+  }).homes;
+  const state = await homes.inspect({ instanceId });
+  if (state.status !== "required") throw new Error("Missing fixed reservation");
+  const settle = () => homes.settle(state.request);
+  const unresolved = { status: "unresolved" } as const;
+  expect(await settle()).toEqual(unresolved);
+  items = [exact, { ...exact, id: "ambiguous" }];
+  expect(await settle()).toEqual(unresolved);
+  items = [exact];
+  lost = true;
+  expect(await settle()).toEqual(unresolved);
+  expect([...fixture.journal]).toEqual(before);
+  lost = false;
+  items = [exact];
+  expect(await settle()).toEqual({ status: "settled" });
+  expect([...(fixture.writes.at(-1)?.keys() ?? [])].sort()).toEqual(["@scope:desk", "desk"]);
+  const stored = fixture.journal.get(instanceId);
+  if (!stored) throw new Error("Missing fixed submission");
+  expect(JSON.parse(stored).submissions).toEqual([
+    {
+      disposition: "pending",
+      threadId: session,
+      queueId: exact.id,
+      clientUserMessageId: exact.clientUserMessageId,
+      input: digest(exact.text),
+      wake: marks,
+      execution: null,
+    },
+  ]);
+  open(snapshot)();
+  const next = activities[1];
+  if (!next || !next.enter()) throw new Error("Missing new Desktop admission");
+  expect(items).toEqual([]);
+  next.listed?.(session, items);
+  expect(next.needsHistory?.(session)).toBe(true);
+  expect(next.reserve(session, "retry", "nudge", marks)).toBe(false);
+});
 
 for (const status of ["interrupted", "failed"] as const) {
   test(`fixed Desktop retains a spent ${status} nudge across restart and admits fresh mail`, () => {
