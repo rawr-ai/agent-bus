@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@agent-bus/protocol": "workspace:*",
-    "@habitat-ai/sdk": "0.43.1",
+    "@habitat-ai/sdk": "0.43.2",
     "effect": "4.2.2",
     "@agent-bus/installation-files": "workspace:*"
   }
