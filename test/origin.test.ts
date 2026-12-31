@@ -83,3 +83,115 @@ test("an interrupted lookup pauses retries, ordinary absence stays local and a b
       expect((yield* locate(project)).repo).toBeUndefined();
     }).pipe(Effect.provide(TestClock.layer()))
   ));
+
+test("one proven directory gets fresh Git fields without resetting a sibling's delay", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const roots: string[] = [];
+      let branch: string | undefined;
+      let stall = false;
+      let missingRoot = false;
+      const locate = makeOriginFor(
+        () => "fixture",
+        (cwd, args) =>
+          Effect.gen(function* () {
+            if (args[0] === "branch") return branch;
+            roots.push(cwd);
+            if (cwd === other && missingRoot) return undefined;
+            return stall ? yield* Effect.never : cwd;
+          }),
+        documents
+      );
+      const timeout = Effect.gen(function* () {
+        stall = true;
+        const child = yield* Effect.forkChild(locate(project));
+        yield* TestClock.adjust(250);
+        expect((yield* Fiber.join(child)).repo).toBeUndefined();
+        stall = false;
+      });
+      expect(yield* locate(other)).toEqual({ host: "fixture", cwd: other, repo: other });
+      yield* timeout;
+      branch = "new";
+      expect((yield* locate(other)).branch).toBe("new");
+      expect((yield* locate(other + "/.")).repo).toBeUndefined();
+      expect((yield* locate(project)).repo).toBeUndefined();
+      yield* TestClock.adjust("30 seconds");
+      branch = "switched";
+      expect((yield* locate(other)).branch).toBe("switched");
+      yield* timeout;
+      yield* TestClock.adjust("4 minutes");
+      expect((yield* locate(project)).repo).toBeUndefined();
+      missingRoot = true;
+      expect(yield* locate(other)).toEqual({ host: "fixture", cwd: other });
+      missingRoot = false;
+      expect(roots).toEqual([other, project, other, other, project, other]);
+
+      // Losing the root revokes the exception without moving the five-minute retry.
+      yield* TestClock.adjust(59_999);
+      expect((yield* locate(other)).repo).toBeUndefined();
+      expect((yield* locate(project)).repo).toBeUndefined();
+      expect(roots).toHaveLength(6);
+      yield* TestClock.adjust(1);
+      expect((yield* locate(project)).repo).toBe(project);
+      expect((yield* locate(other)).branch).toBe("switched");
+    }).pipe(Effect.provide(TestClock.layer()))
+  ));
+
+for (const failure of ["deadline", "interrupt"] as const) {
+  test(`a sibling ${failure} closes the exception for all Documents writes`, () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const roots: string[] = [];
+        let stalled = false;
+        const locate = makeOriginFor(
+          () => "fixture",
+          (cwd, args) =>
+            Effect.gen(function* () {
+              if (args[0] === "branch") return undefined;
+              roots.push(cwd);
+              return stalled ? yield* Effect.never : cwd;
+            }),
+          documents
+        );
+        expect((yield* locate(other)).repo).toBe(other);
+        stalled = true;
+        const first = yield* Effect.forkChild(locate(project));
+        yield* TestClock.adjust(250);
+        yield* Fiber.join(first);
+        const sibling = yield* Effect.forkChild(locate(other));
+        yield* TestClock.adjust(1);
+        expect(roots).toEqual([other, project, other]);
+        expect((yield* locate(other)).repo).toBeUndefined();
+        if (failure === "interrupt") yield* Fiber.interrupt(sibling);
+        else {
+          yield* TestClock.adjust(249);
+          expect((yield* Fiber.join(sibling)).repo).toBeUndefined();
+        }
+        stalled = false;
+        yield* TestClock.adjust("4 minutes");
+        for (const cwd of [other, project, documents + "/three"]) {
+          expect((yield* locate(cwd)).repo).toBeUndefined();
+        }
+        expect(roots).toHaveLength(3);
+        yield* TestClock.adjust("1 minute");
+        expect((yield* locate(other)).repo).toBe(other);
+      }).pipe(Effect.provide(TestClock.layer()))
+    ));
+}
+
+test("a failed equivalent spelling revokes an exact directory allowance", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const alias = documents + "//folder/../two/";
+      const locate = makeOriginFor(
+        () => "fixture",
+        (cwd) => (cwd === alias ? Effect.never : Effect.succeed(cwd)),
+        documents
+      );
+      expect((yield* locate(other)).repo).toBe(other);
+      const child = yield* Effect.forkChild(locate(alias));
+      yield* TestClock.adjust(250);
+      yield* Fiber.join(child);
+      expect((yield* locate(other)).repo).toBeUndefined();
+    }).pipe(Effect.provide(TestClock.layer()))
+  ));
