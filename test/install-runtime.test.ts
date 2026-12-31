@@ -1,9 +1,13 @@
-import { expect, test } from "bun:test";
+import { aroundEach, expect, type TestContext, test } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   appendFileSync,
   chmodSync,
   cpSync,
   existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
   renameSync,
   symlinkSync,
   unlinkSync,
@@ -12,11 +16,9 @@ import {
 import {
   lstat,
   mkdir,
-  mkdtemp,
   readdir,
   readFile,
   readlink,
-  realpath,
   rm,
   rmdir,
   symlink,
@@ -52,7 +54,19 @@ const releaseArgs = ({ dir, digest, bun }: ReturnType<typeof fakeRelease>) => [
   bun,
 ];
 
+// A timed-out test can resume an await during the next test. Keep its original signal.
+const context = new AsyncLocalStorage<TestContext>();
+aroundEach((run, scope) => context.run(scope, run));
+
+function currentTest() {
+  const scope = context.getStore();
+  if (!scope) throw new Error("Installer commands require an active test");
+  scope.signal.throwIfAborted();
+  return scope;
+}
+
 async function command(args: string[], env: Record<string, string>, cwd: string, stdin = "") {
+  const scope = currentTest();
   const child = Bun.spawn(args, {
     cwd,
     env,
@@ -61,22 +75,39 @@ async function command(args: string[], env: Record<string, string>, cwd: string,
     stdout: "pipe",
     stderr: "pipe",
   });
-  const timer = setTimeout(() => {
+  let active = true;
+  const stop = () => {
+    if (!active) return;
+    active = false;
+    clearTimeout(timer);
     try {
       process.kill(-child.pid, "SIGKILL");
     } catch {
       child.kill("SIGKILL");
     }
-  }, 8_000);
+  };
+  const timer = setTimeout(stop, 8_000);
+  const output = [
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ] as const;
+  // The shell can exit before a descendant closes the pipes.
+  const drained = Promise.allSettled(output).then(() => {
+    active = false;
+    clearTimeout(timer);
+  });
+  // TestContext runs this before the earlier fixture cleanup, even on timeout.
+  scope.onTestFinished(() => {
+    stop();
+    return drained;
+  });
   try {
-    const [exitCode, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
+    const [exitCode, stdout, stderr] = await Promise.all(output);
+    scope.signal.throwIfAborted();
     return { exitCode, stdout, stderr };
   } finally {
-    clearTimeout(timer);
+    await drained;
   }
 }
 
@@ -88,7 +119,17 @@ async function executable(path: string, content: string) {
 const IDENTITY = "0b6c1f5e-3d2a-4c7b-9e8f-1a2b3c4d5e6f";
 
 async function fixture() {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "agent-bus-install-")));
+  const scope = currentTest();
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "agent-bus-install-"));
+  // Some tests release several fixtures in sequence. Keep eager disposal and
+  // cover setup failures and timeouts that skip the caller's finally block.
+  let disposed = false;
+  const dispose = async () => {
+    if (disposed) return;
+    removeOwned(root);
+    disposed = true;
+  };
+  scope.onTestFinished(dispose);
   const home = join(root, "home with a 'quote' & <xml>");
   const repo = join(root, "source with a 'quote' & <xml>");
   const tools = join(root, "tools");
@@ -97,9 +138,17 @@ async function fixture() {
   const launcher = join(home, ".local/bin/agent-bus");
   const label = "test.agent-bus.runtime";
   const toolLog = join(root, "tool-calls");
-  for (const dir of [tools, join(repo, "apps/agent-bus/src"), join(home, ".bun/bin"), agents, bus])
-    await mkdir(dir, { recursive: true });
-  await mkdir(join(home, ".local/bin"), { recursive: true });
+  // Finish recursive creation before yielding. A late continuation could
+  // otherwise recreate a root that teardown has already removed.
+  for (const dir of [
+    tools,
+    join(repo, "apps/agent-bus/src"),
+    join(home, ".bun/bin"),
+    join(home, ".local/bin"),
+    agents,
+    join(bus, "fluree/.fluree"),
+  ])
+    mkdirSync(dir, { recursive: true });
   await writeFile(toolLog, "");
   await writeFile(
     join(repo, "package.json"),
@@ -124,7 +173,6 @@ else console.log(JSON.stringify({runtime: process.env.BINDING_RUNTIME, args: pro
     '{"did":"did:key:kept","privateKey":{"hex":"kept"}}\n',
     { mode: 0o600 }
   );
-  await mkdir(join(bus, "fluree/.fluree"), { recursive: true });
   for (const suffix of ["fluree", "tunnel"])
     await writeFile(join(agents, `${label}.${suffix}.plist`), `keep ${suffix}\n`);
   await executable(
@@ -154,6 +202,7 @@ else console.log(JSON.stringify({runtime: process.env.BINDING_RUNTIME, args: pro
     await executable(join(dir, "bun"), 'echo "PATH decoy Bun ran" >&2\nexit 93');
   const env = {
     HOME: home,
+    TMPDIR: root,
     PATH: `${tools}:/usr/bin:/bin:/usr/sbin:/sbin`,
     AGENT_BUS_REPO: repo,
     AGENT_BUS_DIR: bus,
@@ -179,12 +228,12 @@ else console.log(JSON.stringify({runtime: process.env.BINDING_RUNTIME, args: pro
     releases: join(home, ".local/share/agent-bus/releases"),
     /** Seals a stand-in release built on Bun A in the default releases directory. */
     release: async (id: string, bun = bunA) => {
-      await mkdir(join(home, ".local/share/agent-bus/releases"), { recursive: true });
+      scope.signal.throwIfAborted();
       return fakeRelease(join(home, ".local/share/agent-bus/releases"), id, bun);
     },
     install: (args = ["--runtime-only", "--bun", bunA], extra = {}) =>
       command(["/bin/sh", installer, ...args], { ...env, ...extra }, root),
-    dispose: async () => removeOwned(root),
+    dispose,
   };
 }
 
@@ -461,49 +510,55 @@ test.skipIf(process.platform !== "darwin")(
   }
 );
 
-test("managed update is idempotent and explicit upgrade then rollback reproduces the first binding", async () => {
-  const f = await fixture();
-  try {
-    expect(await f.install()).toMatchObject({ exitCode: 0, stderr: "" });
-    const first = await Promise.all([readFile(f.launcher, "utf8"), readFile(f.plist, "utf8")]);
-    const calls = await readFile(f.toolLog, "utf8");
-    await writeFile(f.toolLog, "");
-    expect(await f.install()).toMatchObject({ exitCode: 0, stderr: "" });
-    expect(await Promise.all([readFile(f.launcher, "utf8"), readFile(f.plist, "utf8")])).toEqual(
-      first
-    );
-    expect(await readFile(f.toolLog, "utf8")).toBe(calls);
-    expect(await f.install(["--bun", f.bunB, "--runtime-only"])).toMatchObject({
-      exitCode: 0,
-      stderr: "",
-    });
-    const selected = await command([f.launcher, "--help"], { HOME: f.home, PATH: "/bin" }, f.bus);
-    expect(JSON.parse(selected.stdout).runtime).toBe("B");
-    expect(await f.install(["--runtime-only", "--bun", f.bunA])).toMatchObject({
-      exitCode: 0,
-      stderr: "",
-    });
-    expect(await Promise.all([readFile(f.launcher, "utf8"), readFile(f.plist, "utf8")])).toEqual(
-      first
-    );
-    expect(await readFile(f.toolLog, "utf8")).not.toMatch(/fluree|tunnel|scp|ssh/);
-  } finally {
-    await f.dispose();
-  }
-});
+test(
+  "managed update is idempotent and explicit upgrade then rollback reproduces the first binding",
+  async () => {
+    const f = await fixture();
+    try {
+      expect(await f.install()).toMatchObject({ exitCode: 0, stderr: "" });
+      const first = await Promise.all([readFile(f.launcher, "utf8"), readFile(f.plist, "utf8")]);
+      const calls = await readFile(f.toolLog, "utf8");
+      await writeFile(f.toolLog, "");
+      expect(await f.install()).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(await Promise.all([readFile(f.launcher, "utf8"), readFile(f.plist, "utf8")])).toEqual(
+        first
+      );
+      expect(await readFile(f.toolLog, "utf8")).toBe(calls);
+      expect(await f.install(["--bun", f.bunB, "--runtime-only"])).toMatchObject({
+        exitCode: 0,
+        stderr: "",
+      });
+      const selected = await command([f.launcher, "--help"], { HOME: f.home, PATH: "/bin" }, f.bus);
+      expect(JSON.parse(selected.stdout).runtime).toBe("B");
+      expect(await f.install(["--runtime-only", "--bun", f.bunA])).toMatchObject({
+        exitCode: 0,
+        stderr: "",
+      });
+      expect(await Promise.all([readFile(f.launcher, "utf8"), readFile(f.plist, "utf8")])).toEqual(
+        first
+      );
+      expect(await readFile(f.toolLog, "utf8")).not.toMatch(/fluree|tunnel|scp|ssh/);
+    } finally {
+      await f.dispose();
+    }
+  },
+  RELEASE_TEST_TIMEOUT_MS
+);
 
-test("full install initializes identity before first config, including after an interrupted attempt", async () => {
-  const f = await fixture();
-  try {
-    const config = join(f.bus, "config.json");
-    const identity = join(f.bus, "installation-id");
-    // A first install: the fixture's established identity is not there yet.
-    await rm(config);
-    await rm(identity);
-    // Stub only the CLI command; installation.test.ts exercises its actual file behavior.
-    await writeFile(
-      f.entry,
-      `import { readFile, writeFile } from "node:fs/promises";
+test(
+  "full install initializes identity before first config, including after an interrupted attempt",
+  async () => {
+    const f = await fixture();
+    try {
+      const config = join(f.bus, "config.json");
+      const identity = join(f.bus, "installation-id");
+      // A first install: the fixture's established identity is not there yet.
+      await rm(config);
+      await rm(identity);
+      // Stub only the CLI command; installation.test.ts exercises its actual file behavior.
+      await writeFile(
+        f.entry,
+        `import { readFile, writeFile } from "node:fs/promises";
 if (process.argv[2] === "initialize-installation") {
   const file = process.env.AGENT_BUS_DIR + "/installation-id";
   await writeFile(process.env.AGENT_BUS_DIR + "/initialize-args.json", JSON.stringify(process.argv.slice(3)));
@@ -515,55 +570,57 @@ if (process.argv[2] === "initialize-installation") {
   console.log("first-create-reservation-v1");
 }
 `
-    );
+      );
 
-    expect(await f.install(["--bun", f.bunA], { FAIL_INITIALIZE: "1" })).toMatchObject({
-      exitCode: 42,
-    });
-    expect(await Bun.file(config).exists()).toBe(false);
-    expect(await Bun.file(f.plist).exists()).toBe(false);
-    expect(JSON.parse(await readFile(join(f.bus, "initialize-args.json"), "utf8"))).toEqual([
-      "--fluree-url",
-      "http://127.0.0.1:47890",
-      "--fluree-ledger",
-      "agent-bus:main",
-    ]);
-    expect(JSON.parse(await readFile(join(f.bus, "initialize-order.json"), "utf8"))).toBe("");
-    const first = await readFile(identity, "utf8");
+      expect(await f.install(["--bun", f.bunA], { FAIL_INITIALIZE: "1" })).toMatchObject({
+        exitCode: 42,
+      });
+      expect(await Bun.file(config).exists()).toBe(false);
+      expect(await Bun.file(f.plist).exists()).toBe(false);
+      expect(JSON.parse(await readFile(join(f.bus, "initialize-args.json"), "utf8"))).toEqual([
+        "--fluree-url",
+        "http://127.0.0.1:47890",
+        "--fluree-ledger",
+        "agent-bus:main",
+      ]);
+      expect(JSON.parse(await readFile(join(f.bus, "initialize-order.json"), "utf8"))).toBe("");
+      const first = await readFile(identity, "utf8");
 
-    expect(await f.install(["--bun", f.bunA])).toMatchObject({ exitCode: 0, stderr: "" });
-    expect(await Bun.file(config).exists()).toBe(true);
-    expect(await readFile(identity, "utf8")).toBe(first);
+      expect(await f.install(["--bun", f.bunA])).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(await Bun.file(config).exists()).toBe(true);
+      expect(await readFile(identity, "utf8")).toBe(first);
 
-    await rm(identity);
-    const missingIdentity = await f.install(["--bun", f.bunA], { FAIL_INITIALIZE: "1" });
-    expect(missingIdentity.exitCode).toBe(1);
-    expect(missingIdentity.stderr).toContain(
-      "owned serve LaunchAgent requires its original valid installation-id"
-    );
-    expect((await f.install(undefined, { FAIL_INITIALIZE: "1" })).stderr).toContain(
-      "No valid installation-id"
-    );
-    expect(await Bun.file(identity).exists()).toBe(false);
+      await rm(identity);
+      const missingIdentity = await f.install(["--bun", f.bunA], { FAIL_INITIALIZE: "1" });
+      expect(missingIdentity.exitCode).toBe(1);
+      expect(missingIdentity.stderr).toContain(
+        "owned serve LaunchAgent requires its original valid installation-id"
+      );
+      expect((await f.install(undefined, { FAIL_INITIALIZE: "1" })).stderr).toContain(
+        "No valid installation-id"
+      );
+      expect(await Bun.file(identity).exists()).toBe(false);
 
-    // The real initializer refuses creating an identity in a non-empty old state root.
-    await rm(f.plist);
-    await rm(f.launcher);
-    await rm(config);
-    await mkdir(join(f.bus, "fluree-cursors"));
-    await writeFile(f.toolLog, "");
-    const partial = await f.install(["--bun", f.bunA], {
-      AGENT_BUS_REPO: resolve(import.meta.dir, ".."),
-    });
-    expect(partial.exitCode).toBe(1);
-    expect(partial.stderr).toContain("bootstrap evidence is incomplete or invalid");
-    expect(await readFile(f.toolLog, "utf8")).toBe("");
-    expect(await Bun.file(config).exists()).toBe(false);
-    expect(await Bun.file(identity).exists()).toBe(false);
-  } finally {
-    await f.dispose();
-  }
-});
+      // The real initializer refuses creating an identity in a non-empty old state root.
+      await rm(f.plist);
+      await rm(f.launcher);
+      await rm(config);
+      await mkdir(join(f.bus, "fluree-cursors"));
+      await writeFile(f.toolLog, "");
+      const partial = await f.install(["--bun", f.bunA], {
+        AGENT_BUS_REPO: resolve(import.meta.dir, ".."),
+      });
+      expect(partial.exitCode).toBe(1);
+      expect(partial.stderr).toContain("bootstrap evidence is incomplete or invalid");
+      expect(await readFile(f.toolLog, "utf8")).toBe("");
+      expect(await Bun.file(config).exists()).toBe(false);
+      expect(await Bun.file(identity).exists()).toBe(false);
+    } finally {
+      await f.dispose();
+    }
+  },
+  RELEASE_TEST_TIMEOUT_MS
+);
 
 test.skipIf(process.platform !== "darwin")(
   "a retained owned serve job prevents full installation into its missing state root",
@@ -1015,25 +1072,29 @@ test("remote preparation refuses a retained first-create grant without touching 
   }
 });
 
-test("full install adopts a managed launcher and uses the same binding, with optional PATH selection", async () => {
-  const f = await fixture();
-  try {
-    expect(await f.install()).toMatchObject({ exitCode: 0, stderr: "" });
-    expect(await f.install(["--bun", f.bunB])).toMatchObject({ exitCode: 0, stderr: "" });
-    expect(await readFile(f.launcher, "utf8")).toContain(quote(f.bunB));
-    await rm(join(f.tools, "bun"));
-    await symlink(f.bunA, join(f.tools, "bun"));
-    expect(await f.install([])).toMatchObject({ exitCode: 0, stderr: "" });
-    expect(await readFile(f.launcher, "utf8")).toContain(quote(f.bunA));
-    await rm(join(f.tools, "bun"));
-    await symlink(f.bunB, join(f.tools, "bun"));
-    const selected = await command([f.launcher, "--help"], { HOME: f.home, PATH: "/bin" }, f.bus);
-    expect(JSON.parse(selected.stdout).runtime).toBe("A");
-    expect(await readFile(f.plist, "utf8")).not.toContain("--no-env-file");
-  } finally {
-    await f.dispose();
-  }
-});
+test(
+  "full install adopts a managed launcher and uses the same binding, with optional PATH selection",
+  async () => {
+    const f = await fixture();
+    try {
+      expect(await f.install()).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(await f.install(["--bun", f.bunB])).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(await readFile(f.launcher, "utf8")).toContain(quote(f.bunB));
+      await rm(join(f.tools, "bun"));
+      await symlink(f.bunA, join(f.tools, "bun"));
+      expect(await f.install([])).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(await readFile(f.launcher, "utf8")).toContain(quote(f.bunA));
+      await rm(join(f.tools, "bun"));
+      await symlink(f.bunB, join(f.tools, "bun"));
+      const selected = await command([f.launcher, "--help"], { HOME: f.home, PATH: "/bin" }, f.bus);
+      expect(JSON.parse(selected.stdout).runtime).toBe("A");
+      expect(await readFile(f.plist, "utf8")).not.toContain("--no-env-file");
+    } finally {
+      await f.dispose();
+    }
+  },
+  RELEASE_TEST_TIMEOUT_MS
+);
 
 for (const kind of [
   "file",

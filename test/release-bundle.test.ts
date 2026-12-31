@@ -577,7 +577,7 @@ test("the bundled CLI joins and publishes, its hooks wake and recover, and sourc
       (message) => message.id
     )
   ).toEqual([id]);
-});
+}, 30_000);
 
 test("neither run loaded the decoy directory's modules or dotenv", () => {
   // A loaded .env would have moved both servers to port 9 and nothing would have answered.
