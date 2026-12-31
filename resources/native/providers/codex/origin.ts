@@ -1,5 +1,5 @@
 import { homedir, hostname } from "node:os";
-import { join, normalize, sep } from "node:path";
+import { join, sep } from "node:path";
 import { Origin } from "@agent-bus/protocol/messages";
 import { Clock, Effect, Option, Semaphore } from "effect";
 
@@ -27,21 +27,23 @@ export const makeOriginFor = (
   const probe = Semaphore.makeUnsafe(1);
   let retryAt = 0;
   let stage = 0;
-  const pause = Effect.gen(function* () {
-    retryAt = (yield* Clock.currentTimeMillis) + RETRY_MS[stage]!;
-    stage = Math.min(stage + 1, RETRY_MS.length - 1);
-  });
+  // Only the exact last working directory may try during a shared pause. A
+  // failure under an equivalent spelling must also revoke that allowance.
+  let proven: string | undefined;
+  const matches = (path: string) => proven !== undefined && join(proven, ".") === path;
+  const pause = (path: string) =>
+    Effect.gen(function* () {
+      if (matches(path)) proven = undefined;
+      retryAt = (yield* Clock.currentTimeMillis) + RETRY_MS[stage]!;
+      stage = Math.min(stage + 1, RETRY_MS.length - 1);
+    });
 
   return Effect.fn("Bus.originFor")(function* (cwd: string | undefined) {
     const host = hostOf();
     if (cwd === undefined) return new Origin({ host });
-    const path = normalize(cwd);
+    const path = join(cwd, "."); // Normalize dot segments and trailing separators.
     const guarded =
       documents !== undefined && (path === documents || path.startsWith(documents + sep));
-    if (guarded && (yield* Clock.currentTimeMillis) < retryAt) {
-      yield* Effect.annotateCurrentSpan("origin.git", "cooldown");
-      return new Origin({ host, cwd });
-    }
 
     const lookup = Effect.gen(function* () {
       const root = yield* Effect.timeoutOption(
@@ -55,11 +57,17 @@ export const makeOriginFor = (
           : yield* Effect.timeoutOption(run(cwd, ["branch", "--show-current"]), GIT_TIMEOUT_MS);
       const branch = Option.getOrUndefined(head);
       if (Option.isNone(root) || Option.isNone(head)) {
-        if (guarded) yield* pause;
+        if (guarded) yield* pause(path);
         yield* Effect.annotateCurrentSpan("origin.git", "deadline");
       } else if (guarded && repo !== undefined) {
-        stage = 0;
-        retryAt = 0;
+        // The same healthy sibling says nothing about recovery, even after expiry.
+        if (!matches(path)) {
+          stage = 0;
+          retryAt = 0;
+        }
+        proven = cwd;
+      } else if (guarded && matches(path)) {
+        proven = undefined;
       }
       return new Origin({
         host,
@@ -69,10 +77,13 @@ export const makeOriginFor = (
       });
     });
     if (!guarded) return yield* lookup;
-    const attempt = yield* lookup.pipe(
-      Effect.onInterrupt(() => pause),
-      probe.withPermitsIfAvailable(1)
-    );
+    const attempt = yield* Effect.gen(function* () {
+      if (proven !== cwd && (yield* Clock.currentTimeMillis) < retryAt) {
+        yield* Effect.annotateCurrentSpan("origin.git", "cooldown");
+        return new Origin({ host, cwd });
+      }
+      return yield* lookup.pipe(Effect.onInterrupt(() => pause(path)));
+    }).pipe(probe.withPermitsIfAvailable(1));
     if (Option.isSome(attempt)) return attempt.value;
     yield* Effect.annotateCurrentSpan("origin.git", "busy");
     return new Origin({ host, cwd });
