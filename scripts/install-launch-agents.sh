@@ -590,24 +590,25 @@ valid_token() {
 # server being replaced can still answer briefly, so it is given half a minute; anything
 # still open after that (another server holding the port) must not be used.
 require_auth() {
-  header=$(mktemp)
-  (umask 077 && printf 'Authorization: Bearer %s\n' "$(cat "$token_file")" > "$header")
+  # Drop any inherited export attribute before reading the token once for all attempts.
+  unset probe_token
+  probe_token=$(cat "$token_file") || fail "Cannot read the Fluree token."
   probe="$url/v1/fluree/exists/agent-bus%3Amain"
   attempt=0
   while :; do
     open=$(curl -s -o /dev/null -w '%{http_code}' "$probe")
-    allowed=$(curl -s -o /dev/null -w '%{http_code}' -H "@$header" "$probe")
+    allowed=$(printf 'Authorization: Bearer %s\n' "$probe_token" |
+      curl -s -o /dev/null -w '%{http_code}' -H @- "$probe")
     [ "$open" = 401 ] && [ "$allowed" = 200 ] && break
     attempt=$((attempt + 1))
     if [ "$attempt" -ge 75 ]; then
-      rm -f "$header"
       echo "The Fluree server at $url does not enforce the bus token (without: $open, with: $allowed)." >&2
       echo "Stop whatever else holds port $port, then rerun." >&2
       exit 1
     fi
     sleep 0.4
   done
-  rm -f "$header"
+  unset probe_token
 }
 
 # wait_for URL LOG waits for a server's health endpoint.
