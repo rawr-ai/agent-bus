@@ -49,6 +49,7 @@ const READ_METADATA_BYTES =
   }) - carrierWidth({ messages: [] });
 const VERSION = "carrier-fixture";
 const HOST = "fixture-host";
+const INSTALLATION = "fixture";
 const READ_REFUSAL =
   "The oldest unread messages cannot fit this read's limits without splitting a commit; the cursor was not advanced.";
 
@@ -65,7 +66,7 @@ const busPort = freePort();
 const hostPort = freePort();
 const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer);
 const busOn = (ledger: Layer.Layer<Ledger | QueryGateway, unknown, never>) =>
-  layerBus("fixture", () => HOST).pipe(Layer.provideMerge(ledger), Layer.provide(platform));
+  layerBus(INSTALLATION, () => HOST).pipe(Layer.provideMerge(ledger), Layer.provide(platform));
 const carrierLedger = await freshLedger("carrier");
 const store = layerFluree(carrierLedger).pipe(Layer.provide(platform));
 const server = ManagedRuntime.make(
@@ -380,7 +381,7 @@ test("a hosted publish is refused with the same reason, and an over-wide join cw
 }, 300_000);
 
 test("directory and bulletin notices that cannot fit commit nothing, and every message is its own commit", async () => {
-  // An owner whose presence predates the cwd bound, written directly to the disposable ledger.
+  // The join predates the cwd bound. Its local installation makes the wide cwd part of each new carrier.
   const legacy = "fixture/carrier-legacy-wide";
   const wideCwd = `/${'"'.repeat(180_000)}`;
   await server.runPromise(
@@ -401,6 +402,7 @@ test("directory and bulletin notices that cannot fit commit nothing, and every m
             status: "joined",
             topics: [],
             session: legacy,
+            installation: INSTALLATION,
           }),
         }),
         read.cut

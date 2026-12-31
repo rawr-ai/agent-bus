@@ -109,7 +109,14 @@ export const serve = (input: { readonly codex: Option.Option<string> }, port: nu
         },
       ],
       serving.writerTrace,
-      "mount" in options ? options.mount : undefined
+      "mount" in options ? options.mount : undefined,
+      serving.stationPeer === undefined
+        ? undefined
+        : {
+            root: join(busDir, "station"),
+            installation: serving.installation,
+            peer: serving.stationPeer,
+          }
     ).pipe(
       Effect.catchTag("UnknownError", ({ cause: error }) => {
         if (

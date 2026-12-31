@@ -12,11 +12,14 @@ const sessionHelp =
 export interface Seen {
   last?: string;
   waits: number;
-  membership?: symbol;
 }
 
-/** One writer observes the same holders, hooks and open waits across all invocations. */
-export function makeOwnership(installation: string, ledger: Pick<Ledger["Service"], "presenceAt">) {
+/** Waits and hooks belong to one station. A change from any station invalidates a borrow. */
+export function makeOwnership(
+  installation: string,
+  ledger: Pick<Ledger["Service"], "presenceAt">,
+  resident = { installation, holdings: new Map<string, symbol>() }
+) {
   const now = Effect.map(Clock.currentTimeMillis, (millis) => new Date(millis).toISOString());
 
   /** Each address's latest presence, joined or left. */
@@ -26,6 +29,7 @@ export function makeOwnership(installation: string, ledger: Pick<Ledger["Service
     Array.from(all.values()).filter((peer) => peer.presence.status === "joined")
   ).pipe(Effect.withSpan("Bus.peers"));
 
+  const { holdings } = resident;
   const local = (peer: Subscriber) => peer.presence.installation === installation;
   const localPeers = Effect.map(peers, (all) => all.filter(local));
 
@@ -98,6 +102,8 @@ export function makeOwnership(installation: string, ledger: Pick<Ledger["Service
     peers,
     localPeers,
     local,
+    // Direct scheduling feeds the resident reconciler regardless of which station published.
+    onResident: (peer: Subscriber) => peer.presence.installation === resident.installation,
     ownedIn,
     owned,
     noSession,
@@ -108,12 +114,11 @@ export function makeOwnership(installation: string, ledger: Pick<Ledger["Service
     // A default borrow can outlive the address permit. Invalidate before a possible
     // presence write, including one whose outcome the ledger cannot confirm.
     invalidateHolding: (address: string) => {
-      seenOf(address).membership = Symbol();
+      holdings.set(address, Symbol());
     },
     watchHolding: (address: string) => {
-      const seen = seenOf(address);
-      const membership = seen.membership;
-      return () => seen.membership === membership;
+      const membership = holdings.get(address);
+      return () => holdings.get(address) === membership;
     },
     changeWaits: (address: string, delta: 1 | -1) => {
       seenOf(address).waits += delta;

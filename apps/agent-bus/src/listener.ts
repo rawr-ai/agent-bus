@@ -2,7 +2,7 @@ import { busSkill, mailGuidance } from "@agent-bus/protocol/guidance";
 import { MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
 import { writerMcpPath } from "@agent-bus/protocol/version";
 import { BunHttpServer } from "@effect/platform-bun";
-import { Effect, Layer } from "effect";
+import { Context, Effect, Layer } from "effect";
 import { McpProtocol, McpServer } from "effect/ai";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 
@@ -14,7 +14,7 @@ export const IDLE_TIMEOUT_SECONDS = MAX_WAIT_SECONDS + 15;
  * rebinds a domain to 127.0.0.1 cannot reach the bus. Refuse browser MCP
  * requests here so the transport cannot echo the supplied Origin in its error.
  */
-const localOnly = (version: string) =>
+const localOnly = (version: string, caller: Context.Context<never>) =>
   HttpRouter.middleware(
     Effect.gen(function* () {
       const approvedPath = writerMcpPath(version);
@@ -31,13 +31,14 @@ const localOnly = (version: string) =>
           if (browserMcp || !hosts.has(request.headers.host ?? ""))
             return HttpServerResponse.empty({ status: 403 });
           // Only this release's exact path reaches the same MCP endpoint. Other paths stay unrouted.
+          const admitted = Effect.provideContext(httpEffect, caller);
           return approved
             ? yield* Effect.provideService(
-                httpEffect,
+                admitted,
                 HttpServerRequest.HttpServerRequest,
                 request.modify({ url: "/mcp" })
               )
-            : yield* httpEffect;
+            : yield* admitted;
         });
     }),
     { global: true }
@@ -52,7 +53,8 @@ ${mailGuidance}`;
 /** Share one guarded HTTP surface across the selected writer and the injected test catalogue. */
 export const listener = <R, E>(
   options: { readonly port: number; readonly version: string },
-  registrations: Layer.Layer<never, E, R>
+  registrations: Layer.Layer<never, E, R>,
+  caller = Context.empty()
 ) => {
   const endpoint = McpServer.layerHttp({
     name: "agent-bus",
@@ -64,10 +66,10 @@ export const listener = <R, E>(
     allowSubscriptions: false,
     registrations: Layer.mergeAll(registrations, McpServer.skill(busSkill)),
   });
-  return HttpRouter.serve(Layer.mergeAll(endpoint, health, localOnly(options.version)), {
+  return HttpRouter.serve(Layer.mergeAll(endpoint, health, localOnly(options.version, caller)), {
     disableLogger: true,
   }).pipe(
-    Layer.provide(
+    Layer.provideMerge(
       BunHttpServer.layer({
         hostname: "127.0.0.1",
         port: options.port,

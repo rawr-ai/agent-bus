@@ -6,11 +6,13 @@ import {
   definition,
   pairedDefinition,
   reconcileDefinition,
+  type Station,
   switchDefinition,
 } from "./service/base";
 import { makeLedger, writerStores } from "./service/middleware/stores";
 import {
   makeMailboxAccess,
+  makeMailboxHints,
   makeOwnership,
   makeStanding,
   makeWakeAccess,
@@ -49,17 +51,30 @@ function createWriterScope({ store, coordination, native }: Context["deps"]): Co
   // Stop new notifications during drain. An in-flight acknowledgement still settles.
   const changes = ledger.changes.pipe(Stream.interruptWhen(coordination.draining));
   const writer = Ledger.of({ ...ledger, changes });
-  const ownership = makeOwnership(store.installation, ledger);
-  const { mailbox, delivery } = makeMailboxAccess(ownership, writer, coordination.permits);
+  // Every station shares address invalidation and scan evidence. Only the resident drives delivery.
+  const resident = { installation: store.installation, holdings: new Map<string, symbol>() };
+  const hints = makeMailboxHints();
+  const stations = new Map<string, Station>();
+  const openStation = (installation: string) => {
+    const ownership = makeOwnership(installation, ledger, resident);
+    const { mailbox, delivery } = makeMailboxAccess(ownership, writer, coordination.permits, hints);
+    const station = { ownership, mailbox };
+    stations.set(installation, station);
+    return { station, delivery };
+  };
+  const {
+    station: { ownership },
+    delivery,
+  } = openStation(store.installation);
   const { orientation, records } = writerStores(ledger, gateway);
   const standing = makeStanding(ledger, orientation);
   const wake = makeWakeAccess(ownership, standing, writer, coordination.permits, delivery);
   return {
     ledger,
     orientation,
-    ownership,
+    station: (installation = store.installation) =>
+      stations.get(installation) ?? openStation(installation).station,
     standing,
-    mailbox,
     noteDirect: recipients.note,
     wake: makeWriterWake(ownership, wake, writer, delivery, native, recipients.take),
     timedOrient: orientationReader(gateway, coordination.pool, records),
@@ -72,8 +87,18 @@ function project({ deps }: Pick<Context, "deps">) {
 }
 
 // A caller can reuse its invocation object before the Effect runs.
-function captureInvocation({ actor }: Context["invocation"]) {
-  return { actor };
+function captureLocal(value: Context["invocation"]) {
+  if ("installation" in value) throw new TypeError("This service only accepts local invocations.");
+  return { actor: value.actor };
+}
+
+// Only trusted interactive ingress supplies a station. Never downgrade a bad binding to local.
+function captureInvocation(value: Context["invocation"]) {
+  if (!("installation" in value)) return captureLocal(value);
+  const { actor, installation } = value;
+  if (actor !== "interactive" || typeof installation !== "string" || !installation.trim())
+    throw new TypeError("Invalid station invocation.");
+  return { actor, installation };
 }
 
 // New procedures stay private until a caller explicitly needs them.
@@ -120,17 +145,17 @@ export const busService = sealService(definition, {
 export const pairedService = sealService(pairedDefinition, {
   view: { wake: { scan: router.wake.scan } },
   project,
-  captureInvocation,
+  captureInvocation: captureLocal,
 });
 
 export const reconcileService = sealService(reconcileDefinition, {
   view: { wake: { reconcile: router.wake.reconcile } },
   project,
-  captureInvocation,
+  captureInvocation: captureLocal,
 });
 
 export const switchService = sealService(switchDefinition, {
   view: { wake: { switchHome: router.wake.switchHome } },
   project,
-  captureInvocation,
+  captureInvocation: captureLocal,
 });

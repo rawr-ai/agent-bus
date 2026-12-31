@@ -5,18 +5,24 @@ import type {
   ServerMountRecord,
 } from "@habitat-ai/sdk/runtime/harnesses";
 import type { McpMountRecord } from "@habitat-ai/sdk/runtime/harnesses/mcp";
-import { Deferred, Effect, Layer } from "effect";
+import { Context, Deferred, Effect, Layer, Scope } from "effect";
+import { HttpServer } from "effect/http";
 import { pairedApi } from "../../../plugins/server/api/paired/src/index.ts";
 import { switchApi } from "../../../plugins/server/api/switch/src/index.ts";
-import { busMcp } from "../../../plugins/server/mcp/bus/src/index.ts";
+import { busMcp, residentCaller, stationMcp } from "../../../plugins/server/mcp/bus/src/index.ts";
 import { listener } from "./listener";
+import { listenStation, type Station } from "./station";
 import type { SwitchMount } from "./switch-socket";
 
 /** The installer and MCP share one guarded port. The stock MCP listener only serves /mcp. */
 export function localHost(
   port: number,
   drain: Deferred.Deferred<void>,
-  mountSwitch?: SwitchMount
+  mountSwitch?: SwitchMount,
+  options: {
+    readonly station?: Station | undefined;
+    readonly onListening?: (url: URL) => void;
+  } = {}
 ): NativeIntegrationHarness<McpMountRecord | ServerMountRecord> {
   return {
     id: "mcp",
@@ -62,7 +68,19 @@ export function localHost(
         (registrations) =>
           Effect.scoped(
             Effect.gen(function* () {
-              yield* Layer.build(listener({ port, version: BUILD }, registrations));
+              // Bind the resident port first. Drain the two independent listeners
+              // together so a second silent client cannot double the grace period.
+              const listeners = yield* Scope.fork(yield* Effect.scope, "parallel");
+              const local = yield* Layer.buildWithScope(
+                listener({ port, version: BUILD }, registrations, residentCaller),
+                yield* Scope.fork(listeners)
+              );
+              if (options.station)
+                yield* listenStation(
+                  { ...options.station, ...stationMcp },
+                  registrations,
+                  listeners
+                );
               const listen = pairedListener(processAccess, async (request) => {
                 const result = await api.handle(request);
                 return result.matched ? result.response : undefined;
@@ -83,6 +101,11 @@ export function localHost(
                   const result = await switchHandler.handle(request);
                   return result.matched ? result.response : undefined;
                 });
+              }
+              if (options.onListening) {
+                const { address } = Context.get(local, HttpServer.HttpServer);
+                if (address._tag === "UnixPathAddress") throw new Error("Expected a TCP listener.");
+                options.onListening(new URL(`http://127.0.0.1:${address.port}/mcp`));
               }
               ready.resolve();
               return yield* Effect.never;

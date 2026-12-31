@@ -13,6 +13,7 @@ import { processes } from "./runtime/processes";
 import { type WriterCodex, type WriterStore, writerProfile } from "./runtime/profiles/writer";
 import { type WriterTrace, writerTelemetry } from "./runtime/telemetry";
 import { localHost } from "./src/local-host";
+import type { Station } from "./src/station";
 import type { SwitchMount } from "./src/switch-socket";
 
 export const HEALTH_INTERVAL = Duration.seconds(15);
@@ -41,7 +42,8 @@ const launch = (
   codex: WriterCodex,
   store: WriterStore,
   trace?: WriterTrace,
-  mount?: SwitchMount
+  mount?: SwitchMount,
+  station?: Station
 ) => {
   const drain = Deferred.makeUnsafe<void>();
   const entrypoint = defineEntrypoint({
@@ -58,7 +60,7 @@ const launch = (
     },
   });
   const owner = new AbortController();
-  const host = localHost(port, drain, mount);
+  const host = localHost(port, drain, mount, { station });
   const pending = startApp(entrypoint, {
     signal: owner.signal,
     sources: { appRoot: import.meta.dir, memory: { telemetry: writerTelemetry(trace) } },
@@ -77,10 +79,11 @@ export const run = (
   codex: WriterCodex,
   store: WriterStore,
   trace?: WriterTrace,
-  mount?: SwitchMount
+  mount?: SwitchMount,
+  station?: Station
 ) =>
   Effect.acquireUseRelease(
-    Effect.sync(() => launch(port, codex, store, trace, mount)),
+    Effect.sync(() => launch(port, codex, store, trace, mount, station)),
     ({ pending }) => Effect.tryPromise(() => pending).pipe(Effect.flatMap(supervise)),
     ({ pending, drain, owner }, exit) =>
       Effect.promise(async () => {

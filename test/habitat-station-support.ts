@@ -1,0 +1,452 @@
+import { expect, spyOn } from "bun:test";
+import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { ReadResult } from "@agent-bus/protocol/mailbox";
+import { Message, Origin, Presence } from "@agent-bus/protocol/messages";
+import type { Ledger } from "@agent-bus/store/contract";
+import { RequestOrigin } from "@agent-bus/store/observation";
+import type { ServerLocalPluginContext } from "@habitat-ai/sdk/plugins/server/local";
+import { isDefinedError } from "@orpc/client";
+import { Deferred, Effect, Fiber, Schema } from "effect";
+import { McpClient, McpProtocol } from "effect/ai";
+import { FetchHttpClient } from "effect/http";
+import type { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
+import type { AddressPermits } from "../resources/coordination/contract.ts";
+import type { Native } from "../resources/native/contract.ts";
+import type { ModernHttp } from "../scripts/private-modern-http.ts";
+
+type BoundBus = ServerLocalPluginContext<typeof busMcp.services>["clients"]["bus"];
+type Owner = ReturnType<BoundBus["withInvocation"]>;
+interface ResidentWriter {
+  readonly owner: Owner;
+  readonly ledger: Ledger["Service"];
+  readonly native: Native;
+  readonly installation: string;
+}
+
+// The fixture pauses the first acknowledgement before append for the permit race
+// and after commit for the lost HTTP reply.
+interface AckGate {
+  readonly address: string;
+  readonly held: Deferred.Deferred<void>;
+  readonly release: Deferred.Deferred<void>;
+  readonly appends: number;
+  readonly finished: boolean;
+}
+
+const sender = "fixture/sender";
+const sessionFor = (address: string) => "owner-" + address;
+
+export function retainedOriginProof(
+  { owner, ledger, native, installation: resident }: ResidentWriter,
+  scenario: "retained-local" | "retained-foreign" | "retained-unknown"
+) {
+  return Effect.gen(function* () {
+    const inbox = "fixture/inbox";
+    // Before migration, either installation could have recorded the same host and path.
+    const local = scenario === "retained-local";
+    const installation = local
+      ? resident
+      : scenario === "retained-foreign"
+        ? crypto.randomUUID()
+        : undefined;
+    const session = sessionFor(sender);
+    const origin = new Origin({ host: "same-host", cwd: "/retained/repo" });
+    const row = new Message({
+      id: Bun.randomUUIDv7(),
+      ts: new Date().toISOString(),
+      from: sender,
+      to: ["*"],
+      body: "retained join",
+      kind: "presence",
+      origin,
+      presence: new Presence({
+        runtime: "other",
+        session,
+        ...(installation === undefined ? {} : { installation }),
+        status: "joined",
+        topics: [],
+      }),
+    });
+    const { cut } = yield* ledger.presenceAt();
+    const admitted = yield* ledger.admitWithStart(
+      row,
+      {
+        version: 1,
+        kind: "start",
+        operation: row.id,
+        address: sender,
+        run: row.id,
+        origin: "join",
+        position: cut.head,
+      },
+      cut
+    );
+    expect(admitted.status).toBe("ADMITTED");
+    const retained = yield* ledger.presenceAt();
+    const recorded = retained.entries.at(-1);
+    expect(recorded).toMatchObject({ origin, presence: { session } });
+    expect(recorded?.presence?.installation).toBe(installation);
+    const lookup = yield* Effect.acquireRelease(
+      Effect.sync(() => spyOn(native, "originFor").mockReturnValue(Effect.succeed(origin))),
+      (spy) => Effect.sync(() => spy.mockRestore())
+    );
+
+    // Existing session authority still allows these writes through the resident client.
+    const publisher = { from: sender, session };
+    const sent = yield* owner.messaging.publish({
+      ...publisher,
+      to: [inbox],
+      body: "retained",
+    });
+    const directory = yield* owner.orientation.directory({
+      ...publisher,
+      operation: Bun.randomUUIDv7(),
+      expected: null,
+      audience: [inbox],
+      directory: { id: "retained", name: "Retained", aliases: ["/repo"], concerns: [] },
+    });
+    const bulletin = yield* owner.orientation.bulletin({
+      ...publisher,
+      operation: Bun.randomUUIDv7(),
+      expected: null,
+      scope: { kind: "programme" },
+      action: "publish",
+      body: "Update",
+    });
+    if (!sent.id || !directory.notification || !bulletin.notification)
+      throw new Error("Missing retained holder publication or notification");
+    yield* owner.membership.leave({ address: sender, session });
+    const { entries } = yield* ledger.read(retained.cut.head);
+    expect(entries.map(({ message }) => message.presence?.status ?? message.id)).toEqual([
+      sent.id,
+      directory.notification.id,
+      bulletin.notification.id,
+      "left",
+    ]);
+    expect(lookup.mock.calls).toEqual(local ? Array(4).fill([origin.cwd]) : []);
+    for (const { message } of entries) {
+      if (local) expect(message.origin).toEqual(origin);
+      else expect(Object.hasOwn(message, "origin")).toBe(false);
+    }
+  });
+}
+
+export interface StationFixture {
+  readonly stationRoot: string;
+  readonly key?: string;
+  readonly peer: string;
+}
+
+// Apply the Unix transport only to the station client. The actual authority
+// and its Fluree client must keep using their own request contexts.
+const link = (stationRoot: string, key: string) => {
+  const options = { unix: join(stationRoot, "bus.sock"), redirect: "manual" as const };
+  const url = "http://localhost/station/v1/mcp";
+  const headers = { authorization: `Bearer ${key}` };
+  const create = Effect.gen(function* () {
+    const transport = yield* McpClient.http({
+      url,
+      protocol: McpProtocol.v2026_07_28,
+      headers,
+      maxMessageBytes: 8 * 1024 * 1024,
+    });
+    const client = yield* McpClient.make({ name: "station", version: "1" }).pipe(
+      Effect.provideService(McpClient.Transport, transport)
+    );
+    const tools = yield* client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual(["bus_join", "bus_read"]);
+    const descriptor = tools.find((t) => t.name === "bus_read");
+    if (!descriptor) throw new Error("Missing read tool");
+    return (name: string, args: Record<string, unknown>) =>
+      client.callTool({
+        tool: tools.find((t) => t.name === name) ?? { ...descriptor, name },
+        arguments: args,
+      });
+  });
+  const call = (name: string, args: Record<string, unknown>) =>
+    create.pipe(
+      Effect.flatMap((call) => call(name, args)),
+      Effect.scoped,
+      Effect.provideService(FetchHttpClient.RequestInit, options),
+      Effect.provide(FetchHttpClient.layer)
+    );
+  const refused = (extra: Record<string, string>) =>
+    Effect.promise(async (signal) => {
+      const response = await fetch(url, {
+        ...options,
+        signal,
+        method: "POST",
+        headers: {
+          ...headers,
+          "mcp-protocol-version": McpProtocol.v2026_07_28.protocolVersion,
+          ...extra,
+        },
+      });
+      await response.body?.cancel();
+      return response.status;
+    });
+  return { call, refused };
+};
+
+export function stationHttpProof(
+  remote: StationFixture,
+  local: ModernHttp,
+  owner: Owner,
+  ledger: Ledger["Service"],
+  gate: AckGate
+) {
+  return Effect.gen(function* () {
+    const { address: inbox, held, release } = gate;
+    if (!remote.key) {
+      expect(existsSync(join(remote.stationRoot, "bus.sock"))).toBe(false);
+      expect((yield* Effect.promise(() => local.listTools())).tools).toHaveLength(21);
+      return;
+    }
+    const { call, refused } = link(remote.stationRoot, remote.key);
+    const holder = { address: inbox, session: sessionFor(inbox) };
+    const input = { ...holder, readId: Bun.randomUUIDv7(), maxResultBytes: 1_000_000 };
+    const member = { runtime: "other" as const, cwd: "/station" };
+    expect((yield* call("bus_join", { ...holder, ...member })).isError).not.toBe(true);
+    expect((yield* ledger.presenceAt()).entries[0]?.presence?.installation).toBe(remote.peer);
+    yield* owner.membership.join({ ...member, address: sender, session: sessionFor(sender) });
+    const publish = (body: string) =>
+      owner.messaging.publish({
+        from: sender,
+        session: sessionFor(sender),
+        to: [inbox],
+        body,
+      });
+    const first = yield* publish("first");
+    const second = yield* publish("second");
+    if (!first.id || !second.id) throw new Error("Missing station message");
+    const before = yield* ledger.end;
+    const residentRead = () =>
+      Effect.promise(() => local.callTool({ name: "bus_read", arguments: input }));
+    expect((yield* residentRead()).isError).toBe(true);
+    expect(yield* refused({ authorization: "" })).toBe(403);
+    expect(yield* refused({ authorization: `Bearer ${"0".repeat(64)}` })).toBe(403);
+    expect(yield* refused({ "mcp-session-id": "unrelated" })).toBe(400);
+    expect(yield* refused({ "mcp-protocol-version": "2025-11-25" })).toBe(400);
+    expect(yield* Effect.flip(call("bus_leave", holder))).toMatchObject({
+      reason: { code: -32602 },
+    });
+    for (const args of [
+      { ...holder, maxResultBytes: input.maxResultBytes },
+      { ...input, peek: true },
+      { ...holder, readId: input.readId },
+      { ...input, maxResultBytes: 4 * 1024 * 1024 + 1 },
+    ]) {
+      expect((yield* call("bus_read", args)).isError).toBe(true);
+    }
+    expect(yield* ledger.end).toBe(before);
+    const reading = yield* call("bus_read", input).pipe(Effect.forkChild);
+    yield* Effect.raceFirst(
+      Deferred.await(held),
+      Fiber.join(reading).pipe(Effect.andThen(Effect.die("Read returned before commit gate")))
+    );
+    const { cut } = yield* ledger.presenceAt();
+    expect(cut.head).toBe(before + 1);
+    const saved = yield* ledger.mailboxReceiptAt(inbox, input.readId, cut);
+    if (saved.status !== "FOUND" || saved.record.kind !== "ack")
+      throw new Error("Missing acknowledgement");
+    const { from, through, servedCount } = saved.record;
+    expect(servedCount).toBe(2);
+    expect(yield* ledger.mailboxAt(inbox, cut)).toMatchObject({
+      status: "FOUND",
+      position: through,
+    });
+    yield* Fiber.interrupt(reading);
+    yield* Deferred.succeed(release, undefined);
+    const later = yield* publish("later");
+    if (!later.id) throw new Error("Missing later station message");
+    expect((yield* residentRead()).isError).toBe(true);
+    const head = yield* ledger.end;
+    const read = (readId: string) =>
+      call("bus_read", { ...input, readId }).pipe(
+        Effect.flatMap((reply) => Schema.decodeUnknownEffect(ReadResult)(reply.structuredContent))
+      );
+    const replay = yield* read(input.readId);
+    expect(replay.messages.map((m) => m.id)).toEqual([first.id, second.id]);
+    expect(replay.receipt).toMatchObject({
+      readId: input.readId,
+      from,
+      through,
+      replayed: true,
+    });
+    expect(yield* ledger.end).toBe(head);
+    expect(gate.appends).toBe(1);
+    expect((yield* read(replay.nextReadId)).messages.map((m) => m.id)).toEqual([later.id]);
+    rmSync(join(remote.stationRoot, `${remote.peer}.key`));
+    expect(yield* refused({})).toBe(403);
+  });
+}
+
+function observePermit(permits: AddressPermits, gate: AckGate) {
+  return Effect.gen(function* () {
+    // Observe B both attempting and acquiring the same permit while A is mid-ACK.
+    const attempted = yield* Deferred.make<void>();
+    const exclusive = permits.exclusive;
+    let entered = false;
+    const observed: typeof exclusive = (address) => {
+      const enter = exclusive(address);
+      return <A, E, R>(work: Effect.Effect<A, E, R>) =>
+        Effect.gen(function* () {
+          if (address !== gate.address || (yield* RequestOrigin) !== "bus_read")
+            return yield* enter(work);
+          yield* Deferred.succeed(attempted, undefined);
+          return yield* enter(
+            Effect.suspend(() => {
+              entered = true;
+              expect(gate.finished).toBe(true);
+              return work;
+            })
+          );
+        });
+    };
+    yield* Effect.acquireRelease(
+      Effect.sync(() => spyOn(permits, "exclusive").mockImplementation(observed)),
+      (spy) => Effect.sync(() => spy.mockRestore())
+    );
+    return { attempted: Deferred.await(attempted), entered: () => entered };
+  });
+}
+
+export function stationServiceProof(
+  { owner, ledger, native, installation }: ResidentWriter,
+  bus: BoundBus,
+  permits: AddressPermits,
+  waiting: Deferred.Deferred<void>,
+  gate: AckGate
+) {
+  return Effect.gen(function* () {
+    const { address: inbox, held, release } = gate;
+    const neighbor = "fixture/neighbor";
+    const a = crypto.randomUUID();
+    const b = crypto.randomUUID();
+    const station = (installation: string) =>
+      bus.withInvocation({ invocation: { actor: "interactive", installation } });
+    const first = station(a);
+    const invocation = { actor: "interactive" as const, installation: b };
+    const second = bus.withInvocation({ invocation });
+    invocation.installation = a;
+    expect(() => station(" ")).toThrow();
+    const member = (address: string) => ({
+      address,
+      session: sessionFor(address),
+      runtime: "other" as const,
+      cwd: "/repo",
+    });
+    const holder = { address: inbox, session: sessionFor(inbox) };
+    const sibling = { address: neighbor, session: sessionFor(neighbor) };
+    const lookup = yield* Effect.acquireRelease(
+      Effect.sync(() => spyOn(native, "originFor")),
+      (spy) => Effect.sync(() => spy.mockRestore())
+    );
+    const joined = yield* first.membership.join({ ...member(inbox), topics: ["old"] });
+    yield* second.membership.join(member(neighbor));
+    expect(lookup).not.toHaveBeenCalled();
+    yield* owner.membership.join(member(sender));
+    const { entries } = yield* ledger.presenceAt();
+    expect(entries.map(({ from, presence }) => [from, presence?.installation])).toEqual([
+      [inbox, a],
+      [neighbor, b],
+      [sender, installation],
+    ]);
+    expect(entries.map((entry) => Object.hasOwn(entry, "origin"))).toEqual([false, false, true]);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    const local = { address: sender, session: sessionFor(sender) };
+    const { binding: expectedBinding } = yield* owner.wake.observeWake(local);
+    for (const denied of [
+      yield* Effect.flip(first.wake.observeWake(local)),
+      yield* Effect.flip(first.wake.checkWakeBinding({ ...local, expectedBinding })),
+      yield* Effect.flip(first.wake.wake({ session: local.session })),
+    ]) {
+      expect(isDefinedError(denied)).toBe(true);
+      expect(denied).toMatchObject({ code: "NOT_OWNER" });
+    }
+
+    // A second binding of A sees the open wait. B must never report it as local.
+    const wait = yield* first.mailbox
+      .wait({ ...holder, timeoutSeconds: 30 })
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(waiting);
+    const conflict = (installation: string) =>
+      Effect.flip(
+        station(installation).membership.join({
+          ...member(inbox),
+          session: "another-session",
+        })
+      );
+    expect((yield* conflict(a)).message).toContain("a wait open now");
+    expect((yield* conflict(b)).message).toContain("no wait open");
+    yield* Fiber.interrupt(wait);
+    expect((yield* conflict(a)).message).toContain("no wait open");
+
+    const publish = (to: string[], body: string) =>
+      owner.messaging.publish({ from: sender, session: local.session, to, body });
+    yield* publish(["#new"], "earlier decoy");
+    const old = yield* publish(["#old", neighbor], "original");
+    if (!old.id) throw new Error("Missing original message id");
+    const input = { ...holder, readId: joined.nextReadId };
+    const reading = yield* first.mailbox.read(input).pipe(Effect.forkChild);
+    yield* Deferred.await(held);
+    const permit = yield* observePermit(permits, gate);
+    const wrong = yield* second.mailbox.read(input).pipe(Effect.flip, Effect.forkChild);
+    yield* permit.attempted;
+    const other = yield* second.mailbox.read(sibling);
+    expect(other.messages.map(({ id }) => id)).toEqual([old.id]);
+    expect(permit.entered()).toBe(false);
+    yield* Deferred.succeed(release, undefined);
+    const served = yield* Fiber.join(reading);
+    const refused = yield* Fiber.join(wrong);
+    expect(permit.entered()).toBe(true);
+    expect(isDefinedError(refused)).toBe(true);
+    expect(refused).toMatchObject({ code: "NOT_JOINED" });
+    expect(served.messages.map(({ id }) => id)).toEqual([old.id]);
+    if (!served.receipt) throw new Error("Missing original read receipt");
+    expect(served.receipt).toMatchObject({ readId: input.readId, replayed: false });
+
+    // Renew under different topics. Only A can recover the batch from the old subscription.
+    lookup.mockClear();
+    const renewed = yield* first.membership.join({ ...member(inbox), topics: ["new"] });
+    expect(renewed).toMatchObject({ topics: ["new"], cursor: served.receipt.through });
+    const later = yield* second.messaging.publish({
+      from: sibling.address,
+      session: sibling.session,
+      to: ["#new"],
+      body: "new mail",
+    });
+    if (!later.id) throw new Error("Missing new message id");
+    const saved = yield* ledger.readEntry(later.id);
+    if (saved.status !== "FOUND") throw new Error("Missing station publication");
+    expect(Object.hasOwn(saved.message, "origin")).toBe(false);
+    const directory = yield* second.orientation.directory({
+      from: sibling.address,
+      session: sibling.session,
+      operation: Bun.randomUUIDv7(),
+      expected: null,
+      directory: { id: "station", name: "Station", aliases: ["/repo"], concerns: [] },
+      audience: [sender],
+    });
+    expect(directory.status).toBe("APPLIED");
+    yield* second.membership.leave(sibling);
+    expect(lookup).not.toHaveBeenCalled();
+    const head = yield* ledger.end;
+    const injected = { ...input, installation: a };
+    expect(yield* Effect.flip(second.mailbox.read(injected))).toMatchObject({
+      code: "BAD_REQUEST",
+    });
+    expect(yield* Effect.flip(second.mailbox.read(input))).toMatchObject({
+      code: "NOT_JOINED",
+    });
+    const retry = station(a);
+    const recovered = yield* retry.mailbox.read(input);
+    expect(recovered.messages).toEqual(served.messages);
+    expect(recovered.receipt).toEqual({ ...served.receipt, replayed: true });
+    const fresh = yield* retry.mailbox.read({ ...holder, peek: true });
+    expect(fresh.messages.map(({ id }) => id)).toEqual([later.id]);
+    expect(gate.appends).toBe(1);
+    expect(yield* ledger.end).toBe(head);
+  });
+}

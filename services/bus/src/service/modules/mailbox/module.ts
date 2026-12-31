@@ -6,7 +6,7 @@ export const module = service.mailbox.use(({ context, next }) =>
   next({
     context: {
       withDeadlineLog: withDeadlineLog(context.deps.telemetry),
-      mailbox: mailboxOperations(makeMailboxReader(context.scope.mailbox)),
+      mailbox: mailboxOperations(makeMailboxReader(context.station.mailbox)),
     },
   })
 );

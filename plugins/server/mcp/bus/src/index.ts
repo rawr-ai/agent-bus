@@ -15,7 +15,7 @@ import {
   useService,
 } from "@habitat-ai/sdk/plugins/server/mcp";
 import { isDefinedError } from "@orpc/client";
-import { Effect, Layer, Schema } from "effect";
+import { Context, Effect, Layer, Schema } from "effect";
 import { McpServer } from "effect/ai";
 import { BusToolkit as tools } from "./toolkit.ts";
 
@@ -73,36 +73,81 @@ function toolFailure(
   return Effect.die(new Error("The Bus service returned an unexpected failure."));
 }
 
+/** Set by the admitting HTTP listener for this request only. A missing caller has no tools. */
+type Caller = "resident" | { readonly installation: string };
+const BusCaller = Context.Reference<Caller | undefined>("agent-bus/mcp/caller", {
+  defaultValue: () => undefined,
+});
+
+// The carrier counts both copies of the result. Leave room for MCP framing on
+// the 8 MiB station transport. Refuse oversize requests before they can commit.
+const stationReadLimit = 4 * 1024 * 1024;
+const stationInstructions = `Use bus_join for this installation. A consuming bus_read requires a readId and maxResultBytes up to ${stationReadLimit}. Use the nextReadId from your previous result. On a lost reply retry with the same readId and allowance. Peek is unavailable.`;
+
+export const residentCaller = BusCaller.context("resident");
+export const stationMcp = {
+  instructions: stationInstructions,
+  caller: (installation: string) => BusCaller.context({ installation }),
+};
+
+const visible = McpServer.visibility(({ target }) =>
+  Effect.map(
+    BusCaller,
+    (caller) =>
+      caller === "resident" ||
+      (caller !== undefined && (target === "bus_join" || target === "bus_read"))
+  )
+);
+
 export const busMcp = defineServerMcpPlugin({
   capability: "bus",
   services,
   register({ clients }) {
-    const client = () => clients.bus.withInvocation({ invocation: { actor: "interactive" } });
-    const invoke = <A, E extends ServiceError>(run: () => Effect.Effect<A, E>) =>
-      Effect.suspend(run).pipe(Effect.catch(toolFailure));
+    const invoke = <A, E extends ServiceError>(run: (client: View) => Effect.Effect<A, E>) =>
+      Effect.flatMap(BusCaller, (caller) => {
+        if (caller === undefined) return Effect.die(new Error("Missing Bus caller."));
+        const invocation =
+          caller === "resident"
+            ? { actor: "interactive" as const }
+            : { actor: "interactive" as const, installation: caller.installation };
+        return run(clients.bus.withInvocation({ invocation }));
+      }).pipe(Effect.catch(toolFailure));
     const handlers = tools.toLayer({
-      bus_join: (args) => invoke(() => client().membership.join(args)),
-      bus_takeover: (args) => invoke(() => client().membership.takeover(args)),
-      bus_owned_addresses: (args) => invoke(() => client().membership.ownedAddresses(args)),
-      bus_leave: (args) => invoke(() => client().membership.leave(args)),
-      bus_publish: (args) => invoke(() => client().messaging.publish(args)),
-      bus_activity: (args) => invoke(() => client().messaging.activity(args)),
-      bus_directory: (args) => invoke(() => client().orientation.directory(args)),
-      bus_bulletin: (args) => invoke(() => client().orientation.bulletin(args)),
-      bus_orient: (args) => invoke(() => client().orientation.orient(args)),
-      bus_wake: (args) => invoke(() => client().wake.wake(args)),
-      bus_observe_wake: (args) => invoke(() => client().wake.observeWake(args)),
-      bus_check_wake_binding: (args) => invoke(() => client().wake.checkWakeBinding(args)),
-      bus_ack: (args) => invoke(() => client().mailbox.ack(args)),
-      bus_attention: (args) => invoke(() => client().mailbox.attention(args)),
-      bus_read: (args) => invoke(() => client().mailbox.read(args)),
-      bus_wait: (args) => invoke(() => client().mailbox.wait(args)),
-      bus_peers: () => invoke(() => client().queries.peers()),
-      bus_history: (args) => invoke(() => client().queries.history(args)),
-      bus_query: (args) => invoke(() => client().queries.sparql(args)),
-      bus_run_query: (args) => invoke(() => client().queries.run(args)),
-      bus_queries: () => invoke(() => client().queries.list()),
+      bus_join: (args) => invoke((client) => client.membership.join(args)),
+      bus_takeover: (args) => invoke((client) => client.membership.takeover(args)),
+      bus_owned_addresses: (args) => invoke((client) => client.membership.ownedAddresses(args)),
+      bus_leave: (args) => invoke((client) => client.membership.leave(args)),
+      bus_publish: (args) => invoke((client) => client.messaging.publish(args)),
+      bus_activity: (args) => invoke((client) => client.messaging.activity(args)),
+      bus_directory: (args) => invoke((client) => client.orientation.directory(args)),
+      bus_bulletin: (args) => invoke((client) => client.orientation.bulletin(args)),
+      bus_orient: (args) => invoke((client) => client.orientation.orient(args)),
+      bus_wake: (args) => invoke((client) => client.wake.wake(args)),
+      bus_observe_wake: (args) => invoke((client) => client.wake.observeWake(args)),
+      bus_check_wake_binding: (args) => invoke((client) => client.wake.checkWakeBinding(args)),
+      bus_ack: (args) => invoke((client) => client.mailbox.ack(args)),
+      bus_attention: (args) => invoke((client) => client.mailbox.attention(args)),
+      bus_read: (args) =>
+        Effect.flatMap(BusCaller, (caller) =>
+          caller !== "resident" &&
+          (!args.readId ||
+            args.peek ||
+            args.maxResultBytes === undefined ||
+            args.maxResultBytes > stationReadLimit)
+            ? Effect.fail(
+                new InvalidQuery({
+                  message: stationInstructions,
+                })
+              )
+            : invoke((client) => client.mailbox.read(args))
+        ),
+      bus_wait: (args) => invoke((client) => client.mailbox.wait(args)),
+      bus_peers: () => invoke((client) => client.queries.peers()),
+      bus_history: (args) => invoke((client) => client.queries.history(args)),
+      bus_query: (args) => invoke((client) => client.queries.sparql(args)),
+      bus_run_query: (args) => invoke((client) => client.queries.run(args)),
+      bus_queries: () => invoke((client) => client.queries.list()),
     });
-    return McpServer.toolkit(tools).pipe(Layer.provide(handlers));
+    return McpServer.toolkit(tools).pipe(Layer.provide(handlers), Layer.provide(visible.layer));
   },
 });

@@ -48,9 +48,13 @@ The writer gives each plugin a separate client. [Local MCP](../../plugins/server
 
 The plugin supplies its actor when it calls `withInvocation`. The service copies the actor at that point and checks it on each privileged operation. Reusing or changing the caller’s object cannot change the role of a bound client. The paired listener verifies the signed request and the switch listener restricts access to its local socket.
 
+On an explicitly configured [station socket](interfaces.md#private-station-reads), the same MCP plugin receives the verified installation for this request. A station is the machine where the participant runs. The resident station runs beside the writer. The service checks the join separately. It shares one address lock and one record of holding changes across stations. Open waits and hook observations belong to the requesting station. Only the resident drives native delivery and receives local scheduling hints.
+
+A remote working directory has no meaning on the writer's filesystem. A private join omits origin. When a resident request uses an existing join, the service looks up its stored path only if the join belongs to this installation.
+
 The four clients share one writer. The [coordination provider](../../resources/coordination/providers/memory/index.ts) supplies one object per writer. The service uses that object to share the mailbox locks, wake evidence, ranked query state and native switch binding across clients. Clients sharing it must use the same store and native provider.
 
-The [local host](../../apps/agent-bus/src/local-host.ts) binds HTTP before attempting the private Unix socket. A socket conflict leaves HTTP available. On shutdown the socket stops accepting work and waits for the active scan to finish cleanup before the provider releases the store.
+The [local host](../../apps/agent-bus/src/local-host.ts) binds HTTP before attempting the optional private sockets. A socket conflict leaves HTTP available. The resident and station HTTP listeners drain concurrently. The paired scanner must finish cleanup before the provider releases the store.
 
 Each machine runs the clients its users need. A desktop SSH project opens a Codex thread on the SSH host through Codex's own proxy. The thread then reaches the remote machine's local Bus.
 
@@ -199,6 +203,7 @@ Each LaunchAgent keeps its process alive (`KeepAlive`, restarted at most every 1
 The frames that made these choices are indexed in [frames](../frames/README.md):
 
 - [One authority, local execution](../frames/one-authority.md) compares this installation with a proposed replacement. The two writers remain in service during development.
+- [Station read](../frames/station-read.md) records a disposable authority update and lost-reply check.
 - [Habitat private peer](../frames/habitat-peer.md) records process isolation and shutdown checks.
 - [Stable native delivery](../frames/stable-native-delivery.md): explicit initialization and retained local installation identity.
 - [Mailbox transition retirement](../frames/mailbox-transition-retirement.md): ledger-backed startup binding and separate recovery freshness.

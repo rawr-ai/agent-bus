@@ -12,14 +12,17 @@ import {
   Message,
   MessageReferences,
   messageReferences,
-  type Origin,
   type RecipientStanding,
 } from "@agent-bus/protocol/messages";
 import type { Ledger, Pin } from "@agent-bus/store/contract";
 import { Effect, Option, Schema } from "effect";
 import type { Ownership, StandingPolicy } from "../../../../model/policy";
 import { canonicalJson } from "../../../../model/policy/canonical";
-import { admitEntry } from "../../../../model/policy/entry-admission";
+import {
+  admitEntry,
+  type EntryOrigin,
+  originFields,
+} from "../../../../model/policy/entry-admission";
 import { validEntryId } from "../../../../model/policy/entry-identity.ts";
 import { isFor, latestPresences, type Subscriber } from "../../../../model/policy/subscriptions";
 import { readableEntry } from "./stored-entry";
@@ -133,15 +136,16 @@ export function makePublish(
   {
     ownedIn,
     local,
+    onResident,
     peers,
     touch,
     now,
     conflict,
-  }: Pick<Ownership, "ownedIn" | "local" | "peers" | "touch" | "now" | "conflict">,
+  }: Pick<Ownership, "ownedIn" | "local" | "onResident" | "peers" | "touch" | "now" | "conflict">,
   ledger: Pick<Ledger["Service"], "presenceAt" | "admit" | "readEntry" | "end">,
   permits: Pick<AddressPermits, "claiming">,
   standing: StandingPolicy,
-  originFor: (cwd: string | undefined) => Effect.Effect<Origin>,
+  originFor: EntryOrigin,
   storedEntryBytes: number,
   noteDirect?: (address: string, t: number) => void
 ) {
@@ -253,7 +257,7 @@ export function makePublish(
         const peer = all.get(address);
         if (
           peer?.presence.status !== "joined" ||
-          !local(peer) ||
+          !onResident(peer) ||
           peer.presence.runtime !== "codex" ||
           peer.presence.codexThreadId === undefined
         ) {
@@ -339,7 +343,7 @@ export function makePublish(
         id: operation ?? Bun.randomUUIDv7(),
         ts: yield* now,
         ...intent,
-        origin: yield* originFor(sender.cwd),
+        ...(yield* originFields(originFor, local, sender)),
       });
       yield* admitEntry(draft);
       if (input.pierce === undefined) return yield* store(draft);

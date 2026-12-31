@@ -26,6 +26,10 @@ export const makeLedger = (
 export const middleware = base.middleware(({ context, next }) =>
   next({
     context: {
+      station: context.scope.station(context.invocation.installation),
+      // A station's cwd belongs to its own filesystem. Only resident writes may probe this host.
+      originFor:
+        context.invocation.installation === undefined ? context.deps.native.originFor : undefined,
       provided: { ...context.provided, orientation: context.scope.orientation },
     },
   })

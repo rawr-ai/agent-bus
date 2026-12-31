@@ -5,13 +5,13 @@ import { join } from "node:path";
 import { run as runWriter } from "@agent-bus/app/server";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { AckInput, AckResult, ReadResult } from "@agent-bus/protocol/mailbox";
+import { BUILD } from "@agent-bus/protocol/version";
 import { Ledger, StoreOpening } from "@agent-bus/store/contract";
 import { RequestOrigin } from "@agent-bus/store/observation";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
 import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "@habitat-ai/sdk/app";
 import { defineServerLocalPlugin } from "@habitat-ai/sdk/plugins/server/local";
 import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
-import { createMcpHarness } from "@habitat-ai/sdk/runtime/harnesses/mcp";
 import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
 import { defineOpenTelemetryNodeRuntimeProvider } from "@habitat-ai/sdk/telemetry";
@@ -30,6 +30,7 @@ import { coordinationResource } from "../resources/coordination/runtime.ts";
 import type { ServeBinding } from "../resources/installation/contract.ts";
 import type { SwitchStore } from "../resources/native/contract.ts";
 import { codexProvider } from "../resources/native/providers/codex/index.ts";
+import { nativeResource } from "../resources/native/runtime.ts";
 import { openFluree } from "../resources/store/providers/fluree/adapter.ts";
 import { changesProvider, flureeProvider } from "../resources/store/providers/fluree/index.ts";
 import { attachRequester } from "../resources/store/providers/fluree/wake-evidence.ts";
@@ -44,6 +45,12 @@ import { freshLedger, insertRaw } from "./fluree-server.ts";
 import { cliProof } from "./habitat-cli-support.ts";
 import { participantProof } from "./habitat-participant-support.ts";
 import { queryProof } from "./habitat-query-support.ts";
+import {
+  retainedOriginProof,
+  type StationFixture,
+  stationHttpProof,
+  stationServiceProof,
+} from "./habitat-station-support.ts";
 import { verifyServeHistory } from "./installation-fixture.ts";
 import { createFixtureLedger } from "./serve-binding-fixture.ts";
 
@@ -105,13 +112,17 @@ const writer = requireResource({
   resource: coordinationResource,
   reason: "Observe shared writer permits",
 });
+const originHost = requireResource({
+  resource: nativeResource,
+  reason: "Observe local origin lookups",
+});
 const store = requireResource({ resource: storeResource, reason: "Check durable position" });
 
 const feed = requireResource({ resource: storeChanges, reason: "Observe the change subscription" });
 
 interface Activation {
   readonly mode: "desktop" | "switch";
-  readonly scenario: "failMount" | "reconcile" | "status" | "failAttach";
+  readonly scenario: "failMount" | "reconcile" | "status" | "failAttach" | "remotePublisher";
   readonly effects: string[];
 }
 
@@ -155,9 +166,14 @@ function enrolledNative(
 }
 
 type Scenario =
+  | StationFixture
   | { readonly listenerRoot: string }
   | Activation
   | ReturnType<typeof queryProof>
+  | "retained-local"
+  | "retained-foreign"
+  | "retained-unknown"
+  | "authority"
   | "orientation"
   | "participant"
   | "membership"
@@ -169,6 +185,7 @@ type Scenario =
 async function fixture(scenario?: Scenario) {
   const activation = typeof scenario === "object" && "mode" in scenario ? scenario : undefined;
   const query = typeof scenario === "object" && "layer" in scenario ? scenario : undefined;
+  const remote = typeof scenario === "object" && "stationRoot" in scenario ? scenario : undefined;
   const serving =
     typeof scenario === "object" && "listenerRoot" in scenario
       ? { role: "serve" as const, root: scenario.listenerRoot, peer: crypto.randomUUID() }
@@ -186,12 +203,11 @@ async function fixture(scenario?: Scenario) {
   };
   const events: string[] = [];
   const listening = Promise.withResolvers<URL>();
-  const server = { name: "agent-bus", version: "test" };
+  const server = { name: "agent-bus", version: BUILD };
   const held = Deferred.makeUnsafe<void>();
   const release = Deferred.makeUnsafe<void>();
   const done = Promise.withResolvers<Exit.Exit<void, unknown>>();
-  let appends = 0;
-  let firstAppendFinished = false;
+  const ackGate = { address: inbox, held, release, appends: 0, finished: false };
   const observedPositions: number[] = [];
   const desktopVisits: string[] = [];
   const signals = await Effect.runPromise(Queue.unbounded<void>());
@@ -308,14 +324,21 @@ async function fixture(scenario?: Scenario) {
             }),
           appendMailboxAck: (record, basis) =>
             Effect.gen(function* () {
-              if (record.address === inbox && ++appends === 1) {
+              const first = record.address === inbox && ++ackGate.appends === 1;
+              if (first && !remote) {
                 // Pause before the write so this never holds a Fluree transaction open.
                 expect(yield* RequestOrigin).toBe("bus_read");
                 yield* Deferred.succeed(held, undefined);
                 yield* Deferred.await(release);
               }
               const status = yield* ledger.appendMailboxAck(record, basis);
-              if (record.address === inbox) firstAppendFinished = true;
+              if (first && remote) {
+                // Lose the HTTP reply only after a real acknowledgement is durable.
+                expect(status.status).toBe("APPLIED");
+                yield* Deferred.succeed(held, undefined);
+                yield* Deferred.await(release);
+              }
+              if (record.address === inbox) ackGate.finished = true;
               return status;
             }),
         });
@@ -369,7 +392,7 @@ async function fixture(scenario?: Scenario) {
       paired: pairedApi.services.bus,
       control: switchApi.services.bus,
     },
-    resourceRequirements: [writer, store, feed],
+    resourceRequirements: [writer, store, feed, originHost],
     subscribe: () => Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown),
     run: ({ clients, resources }) =>
       Effect.gen(function* () {
@@ -380,6 +403,42 @@ async function fixture(scenario?: Scenario) {
         const ledger = writerLedger;
         if (!ledger) throw new Error("No constructed writer");
         if (!activation) yield* Deferred.await(initial);
+        if (remote) {
+          const url = yield* Effect.promise(() => listening.promise);
+          return yield* stationHttpProof(
+            remote,
+            modernHttp(url, "resident", {}, server),
+            owner,
+            ledger,
+            ackGate
+          );
+        }
+        if (
+          scenario === "retained-local" ||
+          scenario === "retained-foreign" ||
+          scenario === "retained-unknown" ||
+          scenario === "authority"
+        ) {
+          const residentWriter = {
+            owner,
+            ledger,
+            native: resources.get(originHost),
+            installation: binding.installation,
+          };
+          if (scenario !== "authority") return yield* retainedOriginProof(residentWriter, scenario);
+
+          const remoteId = crypto.randomUUID();
+          // Even a structurally compatible object cannot carry a station onto a local handle.
+          const peer = { actor: "peer", installation: remoteId } as const;
+          const resident = { actor: "reconcile", installation: remoteId } as const;
+          const control = { actor: "switch", installation: remoteId } as const;
+          expect(() => clients.bus.withInvocation({ invocation: peer })).toThrow();
+          expect(() => clients.paired.withInvocation({ invocation: peer })).toThrow();
+          expect(() => clients.resident.withInvocation({ invocation: resident })).toThrow();
+          expect(() => clients.control.withInvocation({ invocation: control })).toThrow();
+
+          return yield* stationServiceProof(residentWriter, clients.bus, permits, waiting, ackGate);
+        }
         if (serving || activation) {
           expect(resources.get(feed)).toBe(opening.changes);
           if (serving) expect(lstatSync(join(serving.root, "scan.sock")).isSocket()).toBe(true);
@@ -445,28 +504,32 @@ async function fixture(scenario?: Scenario) {
             yield* resident.wake.reconcile({});
             expect(activation.effects).toEqual(expected);
             if (activation.mode === "desktop") {
+              const remote = clients.bus.withInvocation({
+                invocation: { actor: "interactive", installation: crypto.randomUUID() },
+              });
+              const publishing = activation.scenario === "remotePublisher" ? remote : owner;
               const publisher = { address: sender, session: sessionFor(sender) };
-              yield* owner.membership.join({ ...publisher, runtime: "other", cwd: "/repo" });
-              const deliver = Effect.fnUntraced(function* (address: string) {
+              yield* publishing.membership.join({ ...publisher, runtime: "other", cwd: "/repo" });
+              const send = Effect.fnUntraced(function* (
+                address: string,
+                destination: typeof owner
+              ) {
                 const recipient = { address, session: Bun.randomUUIDv7() };
-                yield* owner.membership.join({
+                yield* destination.membership.join({
                   ...recipient,
                   runtime: "codex",
                   codexThreadId: recipient.session,
                   cwd: "/repo",
                 });
-                const { id } = yield* owner.messaging.publish({
+                const { id } = yield* publishing.messaging.publish({
                   from: sender,
                   session: publisher.session,
                   to: [address],
                   body: "ordinary delivery",
                 });
-                yield* resident.wake.reconcile({});
                 return { recipient, id };
               });
-              // The interactive sender and resident reconciler share one writer.
-              // The local hint advances the visit before the first sample.
-              // The ordinary slot still checks for later mail from another writer.
+              // A direct hint promotes a resident recipient and preserves its ordinary slot.
               for (const address of ["fixture/earlier", "fixture/middle"]) {
                 const session = Bun.randomUUIDv7();
                 yield* owner.membership.join({
@@ -477,22 +540,29 @@ async function fixture(scenario?: Scenario) {
                   cwd: "/repo",
                 });
               }
-              const before = yield* deliver(neighbor);
+              const foreign = yield* send("fixture/remote", remote);
+              const before = yield* send(neighbor, owner);
+              // Sampling suppresses only recipients already noted by a direct hint.
+              if (!ledger.recentRecipients) throw new Error("Missing recipient sample");
+              const sample = yield* ledger.recentRecipients;
+              expect(sample).toContain(foreign.recipient.address);
+              expect(sample).not.toContain(neighbor);
+              yield* resident.wake.reconcile({});
               expect(desktopVisits).toEqual([
                 "fixture/earlier",
                 neighbor,
                 "fixture/middle",
                 neighbor,
               ]);
-              if (!ledger.recentRecipients) throw new Error("Missing recipient sample");
-              expect(yield* ledger.recentRecipients).not.toContain(neighbor);
+              expect(codex.waiting(foreign.recipient.session)).toEqual([]);
               expect(codex.waiting(before.recipient.session)).toEqual([formatNudge(neighbor)]);
               expect(codex.state.opened).toBe(1);
               expect(codex.adds()).toBe(1);
 
               // A fresh peer has no previous nudge or retry delay to hide a stale inventory.
               routesCurrent = false;
-              const after = yield* deliver("fixture/after");
+              const after = yield* send("fixture/after", owner);
+              yield* resident.wake.reconcile({});
               expect(codex.state.opened).toBe(1);
               expect(codex.adds()).toBe(1);
               expect(yield* owner.mailbox.read(after.recipient)).toMatchObject({
@@ -936,7 +1006,7 @@ async function fixture(scenario?: Scenario) {
               );
               const result = yield* enter(
                 Effect.suspend(() => {
-                  if (!firstAppendFinished) earlyEntries.push(origin);
+                  if (!ackGate.finished) earlyEntries.push(origin);
                   return work;
                 })
               );
@@ -1011,7 +1081,7 @@ async function fixture(scenario?: Scenario) {
         const refused = yield* read("other-session");
         expect(refused.isError).toBe(true);
         expect(JSON.stringify(refused.content)).toContain("belongs to another session");
-        expect(appends).toBe(0);
+        expect(ackGate.appends).toBe(0);
         expect(yield* ledger.end).toBe(prior);
         const reading = yield* read(input.session).pipe(Effect.forkChild);
         yield* Effect.raceFirst(
@@ -1089,7 +1159,7 @@ async function fixture(scenario?: Scenario) {
         expect(replay.messages).toEqual([...batch.messages]);
         expect(replay.receipt).toEqual({ ...batch.receipt, replayed: true });
         expect(yield* ledger.end).toBe(before);
-        expect(appends).toBe(1);
+        expect(ackGate.appends).toBe(1);
         const fresh = yield* owner.mailbox.read({
           ...input,
           readId: replay.nextReadId,
@@ -1137,17 +1207,29 @@ async function fixture(scenario?: Scenario) {
         ).toMatchObject({ messages: [] });
         expect(yield* ledger.end).toBe(confirmed);
       }).pipe(
+        Effect.scoped,
         Effect.timeout("15 seconds"),
         Effect.exit,
         Effect.tap((exit) => Effect.sync(() => done.resolve(exit)))
       ),
   });
-  const host = localHost(0, Deferred.makeUnsafe<void>());
+  const host = localHost(0, Deferred.makeUnsafe<void>(), undefined, {
+    station: remote && {
+      root: remote.stationRoot,
+      peer: remote.peer,
+      installation: binding.installation,
+    },
+    onListening(url) {
+      if (!serving) events.push("listening");
+      if (activation?.scenario === "failMount") throw new Error("Controlled MCP mount failure");
+      listening.resolve(url);
+    },
+  });
   // The activation cases drive the first reconciliation through the managed handle.
   const background = activation ? [] : [reconcile];
   const app = defineApp({
     id: "agent-bus",
-    plugins: [local, ...background, busMcp, ...(serving ? [pairedApi, switchApi] : [])],
+    plugins: [local, ...background, busMcp, pairedApi, switchApi],
   });
   const { writer: processDefinition } = defineProcessCatalog({
     writer: {
@@ -1157,7 +1239,8 @@ async function fixture(scenario?: Scenario) {
         { pluginId: local.id },
         ...background.map(({ id }) => ({ pluginId: id })),
         { pluginId: busMcp.id },
-        ...(serving ? [{ pluginId: pairedApi.id }, { pluginId: switchApi.id }] : []),
+        { pluginId: pairedApi.id },
+        { pluginId: switchApi.id },
       ],
     },
   });
@@ -1204,34 +1287,8 @@ async function fixture(scenario?: Scenario) {
         sources: { appRoot: import.meta.dir, memory: { telemetry: writerTelemetry(undefined) } },
         integrations: [
           { surface: "server/local", harness: createLocalHarness({ id: "local" }) },
-          ...(serving
-            ? [
-                { surface: "server/mcp" as const, harness: host },
-                { surface: "server/api" as const, harness: host },
-              ]
-            : [
-                {
-                  surface: "server/mcp" as const,
-                  harness: createMcpHarness({
-                    id: "mcp",
-                    ...server,
-                    protocols: [McpProtocol.v2026_07_28],
-                    transport: {
-                      kind: "http",
-                      hostname: "127.0.0.1",
-                      port: 0,
-                      path: "/mcp",
-                      admit: () => true,
-                      onListening: (url) => {
-                        events.push("listening");
-                        if (activation?.scenario === "failMount")
-                          throw new Error("Controlled MCP mount failure");
-                        listening.resolve(url);
-                      },
-                    },
-                  }),
-                },
-              ]),
+          { surface: "server/mcp", harness: host },
+          { surface: "server/api", harness: host },
         ],
         finalization: { policy: "waitForNativeStop", deadlineMs: 5000 },
       }
@@ -1250,7 +1307,7 @@ async function fixture(scenario?: Scenario) {
     waiting,
     finalizing,
     finish,
-    appends: () => appends,
+    appends: () => ackGate.appends,
     request: () =>
       Effect.gen(function* () {
         if (!serving) throw new Error("Expected paired fixture");
@@ -1293,6 +1350,21 @@ async function exercise(scenario?: Scenario) {
   return { events, codex };
 }
 
+test("an authenticated station recovers the committed read after losing its private MCP reply", async () => {
+  const stationRoot = mkdtempSync("/tmp/bus-station-");
+  try {
+    const peer = crypto.randomUUID();
+    const key = randomBytes(32).toString("hex");
+    writeFileSync(join(stationRoot, `${peer}.key`), key, { mode: 0o600 });
+    await exercise({ stationRoot, peer, key });
+    // Start without the revoked key. The resident catalogue still works.
+    await exercise({ stationRoot, peer });
+    expect(existsSync(join(stationRoot, "bus.sock"))).toBe(false);
+  } finally {
+    rmSync(stationRoot, { recursive: true, force: true });
+  }
+}, 30_000);
+
 for (const mode of ["desktop", "switch"] as const) {
   test(`Habitat defers ${mode} activation until authorized use`, async () => {
     const effects: string[] = [];
@@ -1306,6 +1378,10 @@ for (const mode of ["desktop", "switch"] as const) {
     await exercise({ mode, effects, scenario: "reconcile" });
   }, 30_000);
 }
+
+test("Habitat promotes only resident direct recipients for a remote publisher", async () => {
+  await exercise({ mode: "desktop", effects: [], scenario: "remotePublisher" });
+}, 30_000);
 
 test("Habitat defers switch activation to an authorized status before reconciliation", async () => {
   await exercise({ mode: "switch", effects: [], scenario: "status" });
@@ -1398,6 +1474,18 @@ test("Habitat carries unread mail through a guarded takeover and serves the part
 
 test("Habitat shares ranked continuations and four query permits across HTTP and local callers", async () => {
   const { events } = await exercise(queryProof());
+  expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
+}, 30_000);
+
+for (const scenario of ["retained-local", "retained-foreign", "retained-unknown"] as const) {
+  test(`Habitat checks retained installation before local origin lookup (${scenario})`, async () => {
+    const { events } = await exercise(scenario);
+    expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
+  }, 30_000);
+}
+
+test("Habitat isolates station observations and replay while sharing address permits", async () => {
+  const { events } = await exercise("authority");
   expect(events.slice(3)).toEqual(["unsubscribed", "released"]);
 }, 30_000);
 
