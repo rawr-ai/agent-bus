@@ -22,7 +22,7 @@ const ended = (state: string, codexErrorInfo: string) => ({
   },
 });
 
-const inspect = (input: unknown, ...args: ReadonlyArray<string>): unknown => {
+const inspectRaw = (input: string, ...args: ReadonlyArray<string>): unknown => {
   const { exitCode, stdout, stderr } = Bun.spawnSync(
     [
       process.execPath,
@@ -33,13 +33,16 @@ const inspect = (input: unknown, ...args: ReadonlyArray<string>): unknown => {
       "--synthetic",
       ...args,
     ],
-    { stdin: Buffer.from(input === undefined ? "" : JSON.stringify(input)) }
+    { stdin: Buffer.from(input) }
   );
   expect(exitCode).toBe(0);
   expect(stderr.toString()).toBe("");
   expect(stdout.toString()).not.toContain("private error text");
   return JSON.parse(stdout.toString());
 };
+
+const inspect = (input: unknown, ...args: ReadonlyArray<string>) =>
+  inspectRaw(input === undefined ? "" : JSON.stringify(input), ...args);
 
 test("an identified owner's observed idle, running and waiting are distinct", () => {
   expect(inspect(status("idle"), "--owner")).toMatchObject({ runtime: "idle" });
@@ -120,16 +123,21 @@ test("an exact policy-refusal record is distinct from a limit or a model access 
   });
 });
 
-test("only an owner's exact user input matches one of two identical reminders", () => {
+const plainNudge = () => {
   const text = 'private error text — "read"';
   const part = { type: "text", text, text_elements: [] };
-  const item = { type: "userMessage", id: other, clientId: Bun.randomUUIDv7(), content: [part] };
-  const params = { threadId: thread, turnId: turn, item };
-  const event = { method: "item/started", params };
   const reference = (client: string, id = thread) =>
     createHash("sha256")
       .update(JSON.stringify(["agent-bus.codex.add.v1", id, client, text]))
       .digest("hex");
+  return { text, part, reference };
+};
+
+test("only an owner's exact user input matches one of two identical reminders", () => {
+  const { text, part, reference } = plainNudge();
+  const item = { type: "userMessage", id: other, clientId: Bun.randomUUIDv7(), content: [part] };
+  const params = { threadId: thread, turnId: turn, item };
+  const event = { method: "item/started", params };
   const args = ["--turn", turn, "--match"];
   const first = reference(item.clientId);
   const match = (input: unknown, ref = first) => inspect(input, "--owner", ...args, ref);
@@ -181,4 +189,76 @@ test("only an owner's exact user input matches one of two identical reminders", 
     synthetic: true,
     nudgeInput: "unverified",
   });
+});
+
+test("only a self-contained paginated user item identifies the saved nudge", () => {
+  const { text, part, reference } = plainNudge();
+  const item = { type: "UserMessage", id: other, client_id: Bun.randomUUIDv7(), content: [part] };
+  const payload = {
+    type: "item_completed",
+    thread_id: thread,
+    turn_id: turn,
+    item,
+    started_at_ms: 1_790_000_000_000,
+    completed_at_ms: 1_790_000_000_001,
+  };
+  const record = {
+    timestamp: new Date(payload.completed_at_ms).toISOString(),
+    ordinal: 17,
+    type: "event_msg",
+    payload,
+  };
+  const ref = reference(item.client_id);
+  const args = ["--owner", "--turn", turn, "--match"];
+  const match = (input: unknown, digest = ref) => inspect(input, ...args, digest);
+  const owner = { observer: "owner-confirmed-by-operator", synthetic: true };
+  const matched = { ...owner, nudgeInput: "matched" };
+  const unverified = { ...owner, nudgeInput: "unverified" };
+  expect(match(record)).toEqual(matched);
+  const second = { ...item, client_id: Bun.randomUUIDv7() };
+  const reminder = { ...record, payload: { ...payload, item: second } };
+  expect(match(reminder, reference(second.client_id))).toEqual(matched);
+  const sibling = { ...record, payload: { ...payload, thread_id: other } };
+  expect(match(sibling, reference(item.client_id, other))).toEqual(unverified);
+  const invalid = { ...record, payload: { ...payload, item: { ...item, client_id: other } } };
+  expect(match(invalid, reference(other))).toEqual(unverified);
+  expect(inspect(record, "--turn", turn, "--match", ref)).toEqual({
+    observer: "independent",
+    synthetic: true,
+    nudgeInput: "unverified",
+  });
+  for (const input of [
+    reminder,
+    { ...record, ordinal: undefined },
+    { ...record, payload: { ...payload, turn_id: other } },
+    { ...record, payload: { ...payload, type: "item_started" } },
+    { ...record, payload: { ...payload, thread_id: undefined } },
+    { ...record, payload: { ...payload, turn_id: undefined } },
+    {
+      timestamp: record.timestamp,
+      type: "event_msg",
+      payload: {
+        type: "user_message",
+        client_id: item.client_id,
+        message: text,
+        text_elements: [],
+      },
+    },
+    ...[
+      { ...item, client_id: undefined },
+      { ...item, clientId: item.client_id },
+      { ...item, content: [{ ...part, text: text + " " }] },
+      { ...item, content: [part, part] },
+      { ...item, content: [{ ...part, text_elements: [{}] }] },
+    ].map((changed) => ({ ...record, payload: { ...payload, item: changed } })),
+  ])
+    expect(match(input)).toEqual(unverified);
+
+  const raw = JSON.stringify(record);
+  const padded = raw + " ".repeat(16 * 1024 - Buffer.byteLength(raw));
+  expect(inspectRaw(padded, ...args, ref)).toEqual(matched);
+  expect(inspectRaw(padded + " ", ...args, ref)).toEqual(unverified);
+  expect(inspectRaw(raw + "\n" + raw, ...args, ref)).toEqual(unverified);
+  const duplicate = raw.replace('"client_id":', '"client\\u005fid":"other","client_id":');
+  expect(inspectRaw(duplicate, ...args, ref)).toEqual(unverified);
 });
