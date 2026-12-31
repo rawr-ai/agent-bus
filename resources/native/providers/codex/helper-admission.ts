@@ -71,12 +71,12 @@ function locked(pin: Pin, fd: number) {
 
 // Gate serializes the decision with CIM. Only the lifetime open survives it.
 // Even an unreadable or dangling intent is a reason to defer.
-function acquire(d: Descriptor) {
+function acquire(d: Descriptor, held?: number) {
   if (process.platform !== "darwin" || !validNames(d)) return;
   const gate = openShared(d.gate.path);
   let lifetime: number | undefined;
   try {
-    lifetime = openShared(d.lifetime.path);
+    lifetime = held ?? openShared(d.lifetime.path);
     if (!locked(d.gate, gate) || !locked(d.lifetime, lifetime) || !validNames(d)) return;
     if (lstatSync(d.intent, { throwIfNoEntry: false }) !== undefined) return;
     const inherited = lifetime;
@@ -84,11 +84,12 @@ function acquire(d: Descriptor) {
     return inherited;
   } finally {
     closeSync(gate);
-    if (lifetime !== undefined) closeSync(lifetime);
+    if (held === undefined && lifetime !== undefined) closeSync(lifetime);
   }
 }
 
-export type HelperGate = () => number | undefined;
+/** With a retained lifetime, recheck that same open under the gate without taking ownership. */
+export type HelperGate = (held?: number) => number | undefined;
 export type HelperAdmissions = (
   home: string,
   instance: string | undefined
@@ -129,7 +130,7 @@ export function helperAdmissions(
       d.intent !== join(d.state.path, d.instance + ".switch.json")
     )
       return defer;
-    return () => {
+    return (held) => {
       try {
         // CIM's local provider fixes this directory independently of the export.
         const state = join(
@@ -137,7 +138,7 @@ export function helperAdmissions(
           "Library/Application Support/CodexInstanceManager"
         );
         if (d.state.path !== state) return undefined;
-        return acquire(d);
+        return acquire(d, held);
       } catch {
         return undefined;
       }

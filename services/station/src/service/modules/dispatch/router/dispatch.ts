@@ -6,7 +6,7 @@ const unresolved = { status: "unresolved" } as const;
 
 export const dispatch = module.dispatch.effect(function* ({ context }) {
   const { station, authority } = context;
-  if (!("executor" in station) || !("decide" in authority)) return unresolved;
+  if (!("executor" in station) || !authority || !("decide" in authority)) return unresolved;
   const { executor, binding, joinId } = station;
   return yield* Effect.gen(function* () {
     const pending = yield* executor.pending;

@@ -9,6 +9,7 @@ import {
   timedOut,
   timeLimit,
 } from "@agent-bus/native/contract";
+import { inputDigest, validToken } from "@agent-bus/protocol/home-journal";
 import {
   formatNudge,
   nudgeHead,
@@ -22,7 +23,7 @@ import { validEntryId } from "../../../../model/policy/entry-identity.ts";
 import { NativePresenceRead } from "../../../../model/policy/native-activity.ts";
 import { runOf, type Subscriber } from "../../../../model/policy/subscriptions";
 import type { Coverage, CoverageSince, NativeDelivery, WakePending } from "./delivery";
-import { inputDigest, validToken, wakeMarks } from "./inventory";
+import { wakeMarks } from "./inventory";
 import type { Enrollment, openSender } from "./sender";
 import {
   FIRST_RETRY,

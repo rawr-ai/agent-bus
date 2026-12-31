@@ -1,31 +1,20 @@
-import type { Queued } from "@agent-bus/native/contract";
+import {
+  inputDigest,
+  matchesAdd,
+  type Queued,
+  type Submission,
+  submission,
+  validToken,
+} from "@agent-bus/protocol/home-journal";
 import { Schema } from "effect";
 import { homeId } from "./recovery";
 
-const opaque = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,255}$/));
-export const validToken = Schema.is(opaque);
 const validClose = Schema.is(homeId);
-const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 export const seal = "@close";
 export const conflict = "@conflict";
-export const submission = Schema.Struct({
-  threadId: opaque,
-  clientUserMessageId: opaque,
-  input: digest,
-  /** Eligible message identities spent at one holding and read position by this reservation. */
-  wake: Schema.optionalKey(Schema.NonEmptyArray(digest)),
-  queueId: Schema.NullOr(opaque),
-  execution: Schema.NullOr(
-    Schema.Struct({ turnId: opaque, itemId: opaque, completed: Schema.Boolean })
-  ),
-});
-export type Submission = typeof submission.Type;
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(submission), {
   onExcessProperty: "error",
 });
-
-export const inputDigest = (text: string) =>
-  new Bun.CryptoHasher("sha256").update(text).digest("hex");
 
 /** A renewal keeps the same run. Only the eligible message set and read position spend marks. */
 export function wakeMarks(
@@ -45,16 +34,6 @@ export function wakeMarks(
   );
   return messages.map(({ id }) => inputDigest(scope + id));
 }
-
-/** Bind a queue observation as one unit. An edit can keep both IDs. */
-export const matchesAdd = (sent: Submission, item: Queued): item is Queued & { id: string } =>
-  validToken(item.id) &&
-  item.id !== sent.clientUserMessageId &&
-  item.clientUserMessageId === sent.clientUserMessageId &&
-  item.plainText === true &&
-  typeof item.text === "string" &&
-  inputDigest(item.text) === sent.input &&
-  (sent.queueId === null || item.id === sent.queueId);
 
 /** Observations normalized by the original connection, never supplied by a switch request. */
 export type SenderFact = { readonly operationId: string; readonly threadId: string } & (

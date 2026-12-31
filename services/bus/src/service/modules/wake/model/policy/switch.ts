@@ -8,6 +8,19 @@ import {
   type SwitchStore,
 } from "@agent-bus/native/contract";
 import {
+  clear,
+  counters,
+  data,
+  inputDigest,
+  marker,
+  matchesAdd,
+  nonce,
+  reservations,
+  scopeKey,
+  validSubmissions,
+  validToken,
+} from "@agent-bus/protocol/home-journal";
+import {
   DesktopId,
   decodeDesktopRoutes,
   decodeHomeEnrollment,
@@ -16,10 +29,9 @@ import {
 } from "@agent-bus/protocol/switch";
 import { Effect, Schema, Semaphore } from "effect";
 import type { CodexHome, CodexInventory } from "./codex";
-import { inputDigest, matchesAdd, submission, validToken } from "./inventory";
 import { homeId, RecoveryRefused } from "./recovery";
 
-import { clear, counters, marker, nonce, recoveryCase, scopeKey, settle } from "./settlement";
+import { recoveryCase, settle } from "./settlement";
 
 const key = {
   instanceId: EnrolledHome.fields.instanceId,
@@ -50,29 +62,6 @@ const verification = Schema.Struct({
 // Bound the entire proof before a hold can authorize independent exchange.
 // Native identifiers use a restricted ASCII alphabet and have a fixed maximum length.
 const maxOutstanding = 256;
-const data = Schema.Struct({
-  history: Schema.Array(
-    Schema.Struct({
-      oldGenerationId: homeId,
-      attemptId: homeId,
-      receipt: Schema.optionalKey(homeId),
-      replacementGenerationId: Schema.optionalKey(homeId),
-    })
-  ),
-  submissions: Schema.Array(
-    Schema.Struct({
-      ...submission.fields,
-      disposition: Schema.Literals([
-        "reserved",
-        "pending",
-        "missing",
-        "removed",
-        "completed",
-        "consumed",
-      ]),
-    })
-  ),
-});
 const strict = { onExcessProperty: "error" } as const;
 const legacy = Schema.Struct({ ...data.fields, active: Schema.Boolean, unanswered: counters });
 type State = typeof data.Type & typeof marker.Type;
@@ -130,23 +119,7 @@ function restore(home: Home, bytes: string, scope: string | undefined, mode: Mod
     expected = item.replacementGenerationId;
     if (expected && (!item.receipt || used.has(expected))) invalid();
   }
-  const ids = new Set<string>();
-  for (const r of s.submissions) {
-    if (
-      (r.queueId === null) !== (r.disposition === "reserved") ||
-      (r.execution?.completed === true) !== (r.disposition === "completed") ||
-      (r.disposition === "consumed"
-        ? mode !== "desktop" || scope === undefined || r.execution?.completed !== false
-        : r.execution && !r.execution.completed && r.disposition !== "missing") ||
-      !r.wake?.length
-    )
-      return invalid();
-    for (const id of [r.clientUserMessageId, r.queueId, ...r.wake]) {
-      if (id === null) continue;
-      if (ids.has(id)) invalid();
-      ids.add(id);
-    }
-  }
+  if (!validSubmissions(s.submissions, mode === "desktop" && scope !== undefined)) invalid();
   if (fenced(s) && latest(s)?.receipt && (s.active || unanswered(s))) invalid();
   return s;
 }
@@ -650,13 +623,6 @@ export function residentSwitch(store: SwitchStore) {
     });
   return { control, handle };
 }
-
-const reservations = Schema.fromJsonString(
-  Schema.Struct({
-    addresses: Schema.Array(Schema.NonEmptyString),
-    sessions: Schema.Array(DesktopId),
-  })
-);
 
 /** Fixed desktops share the enrolled journal, never the switch handler or a borrower.
  * Keep grant identity stable across checks, including the one at the native write. */

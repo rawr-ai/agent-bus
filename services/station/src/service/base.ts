@@ -1,4 +1,4 @@
-import type { SwitchStore } from "@agent-bus/native/contract";
+import type { FixedInspection, SwitchStore } from "@agent-bus/native/contract";
 import type { WakeBinding } from "@agent-bus/protocol/wake";
 import type { DispatchAuthority } from "./model/ports/index.js";
 import type { makeFixedExecutor } from "./modules/dispatch/model/policy/index.js";
@@ -22,4 +22,10 @@ export type RecoveryContext = Omit<Context, "deps" | "scope"> & {
   readonly scope: { readonly store: SwitchStore };
 };
 
-export type StationContext = Context | RecoveryContext;
+/** A home correction has no authority client, live route or native write port. */
+export type HomeContext = Omit<Context, "deps" | "scope"> & {
+  readonly deps: { readonly inspection: FixedInspection; readonly authority?: never };
+  readonly scope: { readonly journal: SwitchStore };
+};
+
+export type StationContext = Context | RecoveryContext | HomeContext;

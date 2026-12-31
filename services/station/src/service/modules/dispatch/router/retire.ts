@@ -5,7 +5,7 @@ import { module } from "../module.js";
 const unresolved = { status: "unresolved" } as const;
 export const retire = module.retire.effect(function* ({ context, input }) {
   const { station, authority } = context;
-  if (!("store" in station)) return unresolved;
+  if (!("store" in station) || !authority) return unresolved;
   const { address, operation } = input;
   const saved = journal(station.store, address);
   return yield* Effect.gen(function* () {
