@@ -22,6 +22,7 @@ import {
   mailboxServedDigest,
   mailboxTopicsDigest,
 } from "../services/bus/src/service/model/policy/mailbox-record.ts";
+import { makeRecipientHints } from "../services/bus/src/service/model/policy/recipient-hints.ts";
 import { boundary } from "./fluree-boundary.ts";
 import { startFileFlureeServer } from "./fluree-file-server.ts";
 import { layerFluree } from "./fluree-fixture.ts";
@@ -766,6 +767,38 @@ for (const backend of backends) {
     });
   });
 }
+
+test("a delayed sample keeps other recipients and newer mail for the same peer", () => {
+  const hints = makeRecipientHints();
+  hints.note("codex/a", 40);
+  expect(Array.from(hints.take())).toEqual(["codex/a"]);
+
+  // Another observer of the same commit may settle before or after sampling.
+  hints.note("codex/a", 40);
+  expect(Array.from(hints.take())).toEqual([]);
+  expect(
+    hints.sampled(42, [
+      ["codex/a", 41],
+      ["codex/a", 40],
+      ["codex/b", 39],
+    ])
+  ).toEqual(["codex/a", "codex/b"]);
+  hints.note("codex/a", 41);
+  expect(Array.from(hints.take())).toEqual([]);
+  hints.note("codex/a", 43);
+  expect(Array.from(hints.take())).toEqual(["codex/a"]);
+});
+
+test("a late settlement cannot displace a newer hint from the sampled range", () => {
+  const hints = makeRecipientHints();
+  hints.note("codex/a", 100);
+  expect(Array.from(hints.take())).toEqual(["codex/a"]);
+  hints.note("codex/late", 99);
+  for (let t = 101; t <= 163; t++) hints.note(`codex/${t}`, t);
+  // The 64-commit sample still includes A. The late settlement falls outside it.
+  expect(hints.sampled(163, [["codex/a", 100]])).toEqual([]);
+  expect(Array.from(hints.take())).toHaveLength(63);
+});
 
 describe("mailbox Fluree boundaries", () => {
   test("native scheduling discovers fresh recipients once without fetching message bodies", async () => {

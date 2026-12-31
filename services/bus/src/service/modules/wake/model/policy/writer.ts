@@ -15,11 +15,13 @@ export function makeWriterWake(
   wake: WakeAccess,
   writer: Ledger["Service"],
   delivery: ReturnType<typeof makeMailboxAccess>["delivery"],
-  native: Native
+  native: Native,
+  takeDirect: () => Iterable<string>
 ) {
   const { deliverWake, deliverClaude } = makeDelivery(wake, writer, delivery);
   const sessionWake = makeSessionWake(ownership, writer.changes, deliverClaude);
   const holds: Holds = new Map();
+  const hints = { takeDirect, unserved: new Set<string>() };
   const local = { localPeers: ownership.localPeers, deliverWake };
   // Both authorized entry points share the binding, including an unavailable
   // handler. A failed enrollment stays closed for the life of this writer.
@@ -49,7 +51,7 @@ export function makeWriterWake(
             : Effect.logInfo("Codex Desktop inventory loaded at first reconcile");
         }
       }
-      return yield* deliverOnce(local, destinations, holds, writer.recentRecipients);
+      return yield* deliverOnce(local, destinations, holds, writer.recentRecipients, hints);
     }),
   };
 }
