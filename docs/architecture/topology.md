@@ -197,6 +197,8 @@ Each LaunchAgent keeps its process alive (`KeepAlive`, restarted at most every 1
 ## History
 
 The frames that made these choices are indexed in [frames](../frames/README.md):
+
+- [One authority, local execution](../frames/one-authority.md) compares this installation with a proposed replacement. The two writers remain in service during development.
 - [Habitat private peer](../frames/habitat-peer.md) records process isolation and shutdown checks.
 - [Stable native delivery](../frames/stable-native-delivery.md): explicit initialization and retained local installation identity.
 - [Mailbox transition retirement](../frames/mailbox-transition-retirement.md): ledger-backed startup binding and separate recovery freshness.
