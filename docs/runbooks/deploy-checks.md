@@ -83,88 +83,138 @@ If no eligible scan is visible, resume verified functions and state that paired 
 
 ## Check the bus end to end
 
-Run before a deploy, after it and after a rollback. It is self-contained: every run uses its own test addresses and a fresh stand-in for a Claude hook. Every call ends after 5 seconds, every wait after 30, and the whole check after 90 seconds (it can run about 10 seconds past that, finishing a call and its cleanup). It reports after it has cleaned up: `PASS` and exit 0, or `FAIL:` with the reason and exit 1. If the bus can't be reached to leave the test addresses, it says which are still joined, keeps its temporary directory, and prints the command that leaves them later: run the same block with `LEAVE_RUN=<number> ` in front of `sh`.
+Use `curl` and `jq` for this check before and after deployment and after a rollback. In a [rolling deployment](deploy.md#deploy-a-packaged-release), send the linked return as soon as service is available. Then check one writer at a time. Each health request has two seconds and each MCP request has five. Each wait allows 30 seconds for attempts within a 90-second window. A call in progress and its cleanup can finish later.
 
-The stand-in is the plugin's hook command, `agent-bus claude-wake`, fed the input Claude Code gives a hook. It shows that a hook can reach `serve`, that `serve` marks it `hooked`, and that mail wakes it. The CLI can't read, so every call except the hook goes through the MCP endpoint with `curl`, which also bounds each call.
+**Save the host, run number and port before interpreting a timeout.** A missing join reply can mean the writer is still working. The join can commit after cleanup found the address vacant.
+
+If the check prints `LEAVE_RUN`, wait for the original operation to settle. On the same host, replace the first `sh` below with the printed `AGENT_BUS_PORT=… LEAVE_RUN=… sh`. This only tries to leave the two test addresses with their original sessions. Repeat after settlement if the first cleanup ran early. If the outcome is still unclear, keep the run number for recovery. Never take over, substitute another session or repeat a publication.
+
+The test runs the plugin's `agent-bus claude-wake` command with a synthetic Claude session. It checks that the writer sees the hook, that mail rings it for the expected address and that the receiver can read the exact published message. It does not exercise a signed-in Claude session.
 
 ```sh
 sh <<'EOF'
 port=${AGENT_BUS_PORT:-8096}
+case "$port" in *[!0-9]*) echo "FAIL: expected a numeric port"; exit 1;; esac
 url=http://127.0.0.1:$port/mcp
 deadline=$(( $(date +%s) + 90 ))
-run=${LEAVE_RUN:-$(date +%s)$$}
+run=${LEAVE_RUN-$(od -An -N 12 -tu4 /dev/urandom | tr -d ' \n')}
+case "$run" in ''|*[!0-9]*) echo "FAIL: expected a numeric run"; exit 1;; esac
 recv=deploy-check/r$run send=deploy-check/s$run
-work=$(mktemp -d)
-hook= sid= msg= problems= jr=0 js=0
-rpc() { curl -s --max-time 5 -X POST "$url" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -H "mcp-session-id: $sid" -H "mcp-protocol-version: 2025-11-25" -d "$1"; }
-call() { rpc "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}"; }
-open_session() {
-  sid=$(curl -s --max-time 5 -i -X POST "$url" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"deploy-check","version":"1"}}}' | awk 'tolower($1)=="mcp-session-id:"{print $2}' | tr -d '\r')
-  [ -z "$sid" ] || rpc '{"jsonrpc":"2.0","method":"notifications/initialized"}' >/dev/null
+command -v jq >/dev/null || { echo "FAIL: jq required"; exit 1; }
+ring=$(mktemp) || exit 1
+trap 'rm -f "$ring"' EXIT
+hook= sid= msg= problems= unknown= jr=0 js=0
+echo "Run $run on port $port: $recv ($run-r), $send ($run-s)"
+rpc() { curl -fs --max-time 5 -X POST "$url" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -H "mcp-session-id: $sid" -H "mcp-protocol-version: 2025-11-25" -d "$1"; }
+call() {
+  reply=$(rpc "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}") || return 1
+  printf '%s\n' "$reply" | sed -n 's/^data: *//; /^ *{/p' |
+    jq -ecs 'map(select(.jsonrpc == "2.0" and .id == 2)) | select(length == 1) | .[0].result | objects' 2>/dev/null
 }
-late() { [ "$(date +%s)" -ge "$deadline" ]; }
-# until_ok REASON COMMAND...: retry for up to 30 s, and never past the 90 s deadline
+open_session() {
+  headers=$(curl -fs --max-time 5 -D - -o /dev/null -X POST "$url" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"deploy-check","version":"1"}}}') || return 1
+  sid=$(printf '%s\n' "$headers" | awk 'tolower($1)=="mcp-session-id:"{print $2}' | tr -d '\r')
+  [ -n "$sid" ] && rpc '{"jsonrpc":"2.0","method":"notifications/initialized"}' >/dev/null
+}
+in_time() { [ "$(date +%s)" -lt "$deadline" ] || { msg="probe deadline reached"; return 1; }; }
 until_ok() {
-  reason=$1; shift; n=0
-  while ! "$@"; do
-    n=$((n+1)); if [ $n -ge 30 ] || late; then msg=$reason; return 1; fi; sleep 1
+  reason=$1; shift; stop=$(( $(date +%s) + 30 ))
+  while [ "$(date +%s)" -lt "$stop" ] && in_time; do
+    "$@" && return 0
+    [ -z "$msg" ] || return 1
+    sleep 1
   done
+  msg=$reason; return 1
 }
 healthy() { curl -fs --max-time 2 "http://127.0.0.1:$port/health" >/dev/null; }
-hooked() { call bus_join "$join" | grep -q '"hooked":true'; }
+join_once() { # ADDRESS ARGUMENTS
+  answer=$(call bus_join "$2") || answer=
+  state=$(printf '%s\n' "$answer" | jq -r --arg a "$1" '
+    if .isError == false and .structuredContent.address == $a and (.structuredContent.cursor | type) == "number"
+    then if .structuredContent.hooked == true then "hooked" else "joined" end
+    elif .isError == true and (.content[0].text | startswith($a + " is held by another session ("))
+    then "held"
+    elif .isError == true and (.content[0].text | startswith($a + " changed while this call was deciding, so nothing was written."))
+    then "conflict" else "unknown" end' 2>/dev/null)
+  case "$state" in
+    joined|hooked) return 0;;
+    held) msg="$1 join refused: held by another session"
+          if [ "$1" = "$recv" ]; then jr=0; else js=0; fi;;
+    conflict) msg="$1 join refused: concurrent change";;
+    *) unknown=$1; msg="$1 join outcome unknown";;
+  esac
+  return 1
+}
+hooked() { join_once "$recv" "$join" && [ "$state" = hooked ]; }
 hook_ended() { ! kill -0 "$hook" 2>/dev/null; }
-leave() { # leave ADDRESS SESSION
-  [ -n "$sid" ] || open_session
-  [ -n "$sid" ] || return 1
-  call bus_leave "{\"address\":\"$1\",\"session\":\"$2\"}" | grep -q '"isError":false\|has not joined'
+leave() { # ADDRESS SESSION
+  answer=$(call bus_leave "{\"address\":\"$1\",\"session\":\"$2\"}") || return 1
+  printf '%s\n' "$answer" | jq -er --arg a "$1" '
+    if .isError == false and .structuredContent.address == $a then "Left " + $a
+    elif .isError == true and .content[0].text == ($a + " has not joined the bus; join first.")
+    then $a + " absent at this check only" else empty end' 2>/dev/null
 }
 body() {
   until_ok "serve does not answer on port $port" healthy || return 1
-  open_session; [ -n "$sid" ] || { msg="no MCP session"; return 1; }
+  open_session || { msg="no MCP session"; return 1; }
   join="{\"address\":\"$recv\",\"runtime\":\"claude\",\"session\":\"$run-r\",\"cwd\":\"/tmp\"}"
-  call bus_join "$join" | grep -q cursor || { msg="join was refused"; return 1; }
   jr=1
-  echo "{\"session_id\":\"$run-r\"}" | agent-bus claude-wake >"$work/hook.out" 2>"$work/hook.err" &
+  join_once "$recv" "$join" || return 1
+  echo "{\"session_id\":\"$run-r\"}" | agent-bus claude-wake >/dev/null 2>"$ring" &
   hook=$!
   until_ok "the hook never called serve (hooked stayed unset)" hooked || return 1
-  call bus_join "{\"address\":\"$send\",\"runtime\":\"other\",\"session\":\"$run-s\",\"cwd\":\"/tmp\"}" | grep -q cursor || { msg="sender join failed"; return 1; }
+  in_time || return 1
   js=1
-  call bus_publish "{\"from\":\"$send\",\"session\":\"$run-s\",\"to\":[\"$recv\"],\"body\":\"deploy check\"}" | grep -q '"isError":false' || { msg="publish failed"; return 1; }
+  join_once "$send" "{\"address\":\"$send\",\"runtime\":\"other\",\"session\":\"$run-s\",\"cwd\":\"/tmp\"}" || return 1
+  in_time || return 1
+  published=$(call bus_publish "{\"from\":\"$send\",\"session\":\"$run-s\",\"to\":[\"$recv\"],\"body\":\"deploy check\"}" |
+    jq -ers 'select(length == 1) | .[0] | select(.isError == false) | .structuredContent.id | strings | select(length > 0)') ||
+    { msg="publish unconfirmed, do not resend"; return 1; }
   until_ok "the hook did not wake" hook_ended || return 1
-  wait "$hook"; [ $? -eq 2 ] || { msg="the hook exited with the wrong status"; return 1; }
-  call bus_read "{\"address\":\"$recv\",\"session\":\"$run-r\"}" | grep -q '"body":"deploy check"' || { msg="the message was not read"; return 1; }
+  wait "$hook"; code=$?; hook=
+  [ "$code" -eq 2 ] && grep -Fq "\"$recv\"" "$ring" ||
+    { msg="the hook did not ring for the receiver"; return 1; }
+  in_time || return 1
+  call bus_read "{\"address\":\"$recv\",\"session\":\"$run-r\"}" |
+    jq -es --arg s "$send" --arg id "$published" 'length == 1 and (.[0] | .isError == false and
+      any(.structuredContent.messages[]; .id == $id and .from == $s and .body == "deploy check"))' >/dev/null ||
+    { msg="the message was not read"; return 1; }
 }
 cleanup() {
-  [ -z "$hook" ] || kill "$hook" 2>/dev/null
-  if [ -n "${LEAVE_RUN:-}" ]; then jr=1 js=1; fi
+  if [ -n "$hook" ]; then
+    kill "$hook" 2>/dev/null
+    wait "$hook" 2>/dev/null
+  fi
+  if [ -n "${LEAVE_RUN:-}" ]; then
+    open_session || problems=" no MCP session"
+    if [ -z "$problems" ]; then jr=1 js=1; fi
+  fi
   if [ $jr = 1 ]; then leave $recv $run-r || problems="$problems $recv"; fi
   if [ $js = 1 ]; then leave $send $run-s || problems="$problems $send"; fi
-  if [ -n "$problems" ]; then
-    echo "Still joined:$problems"
-    echo "Leave them later with: LEAVE_RUN=$run sh <<'EOF' ... EOF (this same block)"
-    echo "Temporary files kept in $work"
-  else
-    mv "$work" ~/.Trash/deploy-check-$run || echo "Could not move $work to the Trash"
+  if [ -n "$problems$unknown" ]; then
+    [ -z "$problems" ] || echo "Leave unconfirmed:$problems"
+    [ -z "$unknown" ] || echo "A late join of $unknown may still commit."
+    echo "After settlement use this same block with: AGENT_BUS_PORT=$port LEAVE_RUN=$run sh"
   fi
 }
 status=PASS
 if [ -z "${LEAVE_RUN:-}" ]; then body || status=FAIL; fi
 cleanup
-if [ $status = PASS ] && [ -z "$problems" ]; then echo PASS; exit 0; fi
+if [ $status = PASS ] && [ -z "$problems" ]; then
+  if [ -n "${LEAVE_RUN:-}" ]; then echo "Leave check only. Repeat after any late join."; else echo PASS; fi
+  exit 0
+fi
 echo "FAIL: ${msg:-cleanup incomplete}"; exit 1
 EOF
 ```
 
-Expected: `PASS` and exit status 0, in a few seconds. Afterwards `agent-bus peers` lists neither test address. *Rehearsed 2026-10-28*, on repeated runs and with `serve` stopped (`FAIL: serve does not answer on port …` after 30 s, exit 1). Rehearsed with `serve` frozen mid-run (`kill -STOP`): `FAIL: the hook never called serve …` after 95 s, with the joined address named and the leave command printed; after `kill -CONT`, `LEAVE_RUN=<number>` left it and printed `PASS`.
+A fresh run prints `PASS` and exits 0 after the hook wakes, the receiver reads the message and cleanup succeeds. A failed probe exits 1 even if cleanup succeeds. A leave-only run exits 0 for confirmed leaves or addresses absent at that check. Confirm both addresses are absent in `agent-bus peers` after settlement. A different holder or an unconfirmed leave requires operator review. *Rehearsed 2026-12-31* on a disposable writer with a real hook command. Tests covered normal delivery, lost sender and receiver replies, joins that committed after cleanup, an unconfirmed leave and a different owner who remained joined.
 
-*Rehearsed 2026-12-23* with the November initialization and protocol header against a disposable two-revision writer. The stand-in hook woke, the reader received the message and both leaves succeeded.
-
-*Observed live 2026-11-01:* this canonical end-to-end command returned `PASS` on both installed endpoints after their activation and restart at `0202499`. It exercises the stand-in hook described above, not a real Claude session.
-
-That a hook already waiting before the restart calls `serve` again by itself (it retries every five seconds) was seen once, with an earlier form of this check: `hooked` was true 6 s after the restart. *Unverified* in a real Claude session: from a joined session, call `bus_join` again with its own address and session after the restart, and expect `hooked: true` within about ten seconds.
+An earlier exercise observed a waiting hook reconnect six seconds after a restart. *Unverified* in a real Claude session. To check it, call `bus_join` again with that session’s address and session ID after the restart. Expect `hooked: true` within about ten seconds.
 
 ## If it fails
 
 | Symptom | Action |
 | --- | --- |
+| A join or leave reply is missing | Reconcile the test addresses [with the original run](#check-the-bus-end-to-end). Check which operations completed before diagnosing a service failure. |
 | Health, process identity, query tools or delivery fails | Keep the affected `serve` stopped if query guarding is uncertain; otherwise use the lane's complete approved rollback ([release](deploy-activate.md#release-rollback-and-partial-failure), [source step 8](deploy-activate.md#deploy-a-new-version)). Consult [operate](operate.md) and [recover](recover.md) for diagnosis. |
