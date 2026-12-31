@@ -14,7 +14,6 @@ import { withRequestOrigin } from "@agent-bus/store/observation";
 import { Effect, type Semaphore } from "effect";
 import {
   byName,
-  type EntryRow,
   history as historyQuery,
   listing,
   peers as peersQuery,
@@ -31,6 +30,19 @@ import {
 import { runSparql } from "./sparql.ts";
 
 const PRESET_PAGE = 200;
+// Leave 64 KiB of the station's 8 MiB response for JSON-RPC framing and metadata.
+const STATION_RESULT_BYTES = 8 * 1024 * 1024 - 64 * 1024;
+
+// Charge the final projection in both text and structured content. Each row after
+// the first adds a comma to each copy. Never re-encode the accumulated prefix.
+function stationBudget(field: "messages" | "peers") {
+  const empty = carrierBytes({ [field]: [] });
+  let bytes = empty;
+  return (row: object) => {
+    bytes += carrierBytes({ [field]: [row] }) - empty + (bytes === empty ? 0 : 2);
+    return bytes <= STATION_RESULT_BYTES;
+  };
+}
 
 /**
  * bus_history: without query, history backward from head (the newest window);
@@ -39,17 +51,21 @@ const PRESET_PAGE = 200;
  * call and sized to the limit; when that ranking was cut and still yields fewer readable messages
  * than the limit, the call fails rather than return a short answer as if it were complete.
  */
-export const historyPreset = (input: {
-  readonly query?: string | undefined;
-  readonly participant?: string | undefined;
-  readonly limit?: number | undefined;
-}) =>
+export const historyPreset = (
+  input: {
+    readonly query?: string | undefined;
+    readonly participant?: string | undefined;
+    readonly limit?: number | undefined;
+  },
+  station = false
+) =>
   Effect.gen(function* () {
     const wanted = input.limit ?? DEFAULT_HISTORY_LIMIT;
     const limit = Math.min(wanted, PRESET_PAGE);
     const participants =
       input.participant === undefined ? {} : { participants: [input.participant] };
-    const rows: Array<EntryRow> = [];
+    const messages: Array<ReturnType<typeof conversationMessage>> = [];
+    const fits = station ? stationBudget("messages") : undefined;
     let cursor: string | undefined;
     do {
       const page =
@@ -64,33 +80,37 @@ export const historyPreset = (input: {
               { cursor },
               undefined
             );
-      rows.push(...page.rows);
+      for (const row of page.rows) {
+        if (messages.length === wanted) break;
+        const message = conversationMessage(row);
+        if (fits && !fits(message)) {
+          return yield* new InvalidQuery({
+            message: `History exceeds the station response limit. Request fewer messages or use bus_run_query with name ${input.query === undefined ? "history" : "search"} and follow each next cursor at the same commit.`,
+          });
+        }
+        messages.push(message);
+      }
       cursor = page.next;
-      if (cursor === undefined && rows.length < wanted && page.selection?.truncated === true) {
+      if (cursor === undefined && messages.length < wanted && page.selection?.truncated === true) {
         return yield* new QueryCapacity({
           message: `The search ranked ${page.selection.entries} matches, the most one call holds, and fewer than ${wanted} of them could be read. Narrow the search or lower limit.`,
         });
       }
-    } while (cursor !== undefined && rows.length < wanted);
-    const kept = rows.slice(0, wanted);
-    const ordered =
-      input.query === undefined
-        ? kept.reverse()
-        : // Ids break ties between messages sent in the same millisecond. A caller's operation id
-          // carries its own clock, so such a tie follows the ids, not the order of sending.
-          kept.sort((a, b) => a.ts.localeCompare(b.ts) || a.id.localeCompare(b.id));
-    return { messages: ordered.map(conversationMessage) };
+    } while (cursor !== undefined && messages.length < wanted);
+    if (input.query === undefined) messages.reverse();
+    else {
+      // Ids break ties between messages sent in the same millisecond. A caller's
+      // operation id carries its own clock, so a tie need not follow send order.
+      messages.sort((a, b) => a.ts.localeCompare(b.ts) || a.id.localeCompare(b.id));
+    }
+    return { messages };
   }).pipe(
     Effect.provideServiceEffect(RankedSelections, callScoped(input.limit ?? DEFAULT_HISTORY_LIMIT))
   );
 
-// Leave 64 KiB of the station's 8 MiB response for JSON-RPC framing and metadata.
-const STATION_PEERS_BYTES = 8 * 1024 * 1024 - 64 * 1024;
-const emptyRosterBytes = carrierBytes({ peers: [] });
-
 /** bus_peers: every page of peers at head, joined addresses only. */
 const peersPreset = Effect.fnUntraced(function* (station: boolean) {
-  let bytes = emptyRosterBytes;
+  const fits = station ? stationBudget("peers") : undefined;
   const peers: Array<(typeof Peers.Type)["peers"][number]> = [];
   let cursor: string | undefined;
   do {
@@ -111,16 +131,11 @@ const peersPreset = Effect.fnUntraced(function* (station: boolean) {
         ...(row.activityReason === undefined ? {} : { activityReason: row.activityReason }),
         mutes: row.mutes,
       };
-      if (station) {
-        // Both copies add a comma after the first peer. Charge the escaped text
-        // and the structured row without serializing the accumulated list again.
-        bytes += carrierBytes({ peers: [peer] }) - emptyRosterBytes + (peers.length ? 2 : 0);
-        if (bytes > STATION_PEERS_BYTES) {
-          return yield* new InvalidQuery({
-            message:
-              "The joined peer list exceeds the station response limit. Use bus_run_query with name peers and follow each next cursor at the same commit.",
-          });
-        }
+      if (fits && !fits(peer)) {
+        return yield* new InvalidQuery({
+          message:
+            "The joined peer list exceeds the station response limit. Use bus_run_query with name peers and follow each next cursor at the same commit.",
+        });
       }
       peers.push(peer);
     }
@@ -147,13 +162,15 @@ export const makeQueryExecution = (
     );
   const peers = (station: boolean) =>
     queries(peersPreset(station)).pipe(withRequestOrigin("bus_peers"));
+  const history = (station: boolean) => (params: typeof HistoryInput.Type) =>
+    queries(historyPreset(params, station)).pipe(
+      withRequestOrigin(params.query === undefined ? "bus_history" : "bus_history_text")
+    );
   const operations = {
     peers: () => peers(false),
     stationPeers: () => peers(true),
-    history: (params: typeof HistoryInput.Type) =>
-      queries(historyPreset(params)).pipe(
-        withRequestOrigin(params.query === undefined ? "bus_history" : "bus_history_text")
-      ),
+    history: history(false),
+    stationHistory: history(true),
     sparql: ({ query, t }: typeof SparqlInput.Type) =>
       queries(runSparql(query, t)).pipe(withRequestOrigin("bus_sparql")),
     run: ({ name, args, ledger, t, cursor, maxPageBytes }: typeof SavedQueryInput.Type) => {

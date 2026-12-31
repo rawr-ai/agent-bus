@@ -16,7 +16,18 @@ import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
 import { defineOpenTelemetryNodeRuntimeProvider } from "@habitat-ai/sdk/telemetry";
 import { isDefinedError, ORPCError } from "@orpc/client";
-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Queue, Schema, Stream } from "effect";
+import {
+  Cause,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Queue,
+  Schema,
+  type Scope,
+  Stream,
+} from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import { writerTelemetry } from "../apps/agent-bus/runtime/telemetry.ts";
@@ -49,6 +60,8 @@ import { queryProof } from "./habitat-query-support.ts";
 import {
   retainedOriginProof,
   type StationFixture,
+  stationCompactProof,
+  stationHistoryClientProof,
   stationHttpProof,
   stationMailboxProof,
   stationServiceProof,
@@ -424,6 +437,13 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
         if (remote) {
           const url = yield* Effect.promise(() => listening.promise);
           if (remote.dispatch) return yield* remote.dispatch(clients.bus, ledger, binding);
+          if (remote.prepare) {
+            // Seed native holdings at the service boundary without exposing native joins over MCP.
+            const { membership } = clients.bus.withInvocation({
+              invocation: { actor: "interactive", installation: remote.peer },
+            });
+            return yield* remote.prepare(membership, ledger);
+          }
           if (remote.writes) return; // The station test outlives this authority.
           return yield* stationHttpProof(
             remote,
@@ -1397,10 +1417,24 @@ test("an open station action survives authority restart and a lost retirement re
 }, 45_000);
 
 for (const [name, proof] of [
-  ["committed publish and activity", stationWriteProof],
-  ["lost acknowledgement and wait replies", stationMailboxProof],
+  [
+    "original station clients recover committed publish and activity after authority replacement",
+    stationWriteProof,
+  ],
+  [
+    "original station clients recover lost acknowledgement and wait replies after authority replacement",
+    stationMailboxProof,
+  ],
+  [
+    "station compact hook follows transferred holdings across authority replacement",
+    stationCompactProof,
+  ],
+  [
+    "station history bounds the combined reply and keeps the client usable",
+    stationHistoryClientProof,
+  ],
 ] as const) {
-  test(`original station clients recover ${name} after authority replacement`, async () => {
+  test(name, async () => {
     const stationRoot = mkdtempSync("/tmp/bus-writes-");
     try {
       const peer = crypto.randomUUID();
@@ -1410,20 +1444,24 @@ for (const [name, proof] of [
       });
       const seed = await newWriter();
       const remote = { stationRoot, peer, writes: true };
-      const open = Effect.gen(function* () {
-        const writer = yield* Effect.promise(() => fixture(remote, seed));
-        yield* Effect.acquireRelease(
-          Effect.promise(() => writer.start(writer.binding)),
-          (started) => Effect.promise(() => started.stop())
-        );
-        const outcome = yield* Effect.promise(() => writer.done);
-        if (Exit.isFailure(outcome)) throw Cause.squash(outcome.cause);
-        expect(writer.proof.writers).toBe(1);
-        return { binding: writer.binding, ledger: writer.stationLedger(), appends: writer.appends };
-      });
-      await Effect.runPromise(
-        proof(remote, open).pipe(Effect.scoped, Effect.timeout("20 seconds"))
-      );
+      const open = (prepare?: StationFixture["prepare"]) =>
+        Effect.gen(function* () {
+          const writer = yield* Effect.promise(() => fixture({ ...remote, prepare }, seed));
+          yield* Effect.acquireRelease(
+            Effect.promise(() => writer.start(writer.binding)),
+            (started) => Effect.promise(() => started.stop())
+          );
+          const outcome = yield* Effect.promise(() => writer.done);
+          if (Exit.isFailure(outcome)) throw Cause.squash(outcome.cause);
+          expect(writer.proof.writers).toBe(1);
+          return {
+            binding: writer.binding,
+            ledger: writer.stationLedger(),
+            appends: writer.appends,
+          };
+        });
+      const run: Effect.Effect<void, unknown, Scope.Scope> = proof(remote, open);
+      await Effect.runPromise(run.pipe(Effect.scoped, Effect.timeout("20 seconds")));
     } finally {
       rmSync(stationRoot, { recursive: true, force: true });
     }

@@ -173,9 +173,26 @@ function matchesActivity(value: unknown, operation: string) {
 
 interface Check {
   readonly effective?: Record<string, unknown>;
-  readonly matches: (value: unknown) => boolean;
+  readonly matches: (value: unknown, content: McpSchema.CallToolResult["content"]) => boolean;
   readonly recovery?: string;
 }
+
+// These lookups have no local policy or recovery key. Reject extra fields in
+// either direction, including private data outside the public result schema.
+function lookup(tool: typeof stationTools.bus_owned_addresses | typeof stationTools.bus_history) {
+  const input = strict(tool.parametersSchema);
+  const output = strict(tool.successSchema);
+  const matches: Check["matches"] = (value, content) =>
+    Option.isSome(output(value)) &&
+    content.length === 1 &&
+    content[0]?.type === "text" &&
+    content[0].text === JSON.stringify(value);
+  return (args: Record<string, unknown>): Check | string =>
+    Option.isSome(input(args)) ? { matches } : `Invalid ${tool.name} arguments.`;
+}
+
+const ownedAddresses = lookup(stationTools.bus_owned_addresses);
+const history = lookup(stationTools.bus_history);
 
 const retry = (operation: string) =>
   `The outcome is uncertain. Retry only the identical call with the same operation ${operation}.`;
@@ -252,6 +269,10 @@ function check(name: string, args: Record<string, unknown>): Check | string {
         ? savedQueries
         : { matches: (value) => matchesPage(value, input.value) };
     }
+    case "bus_owned_addresses":
+      return ownedAddresses(args);
+    case "bus_history":
+      return history(args);
     case "bus_orient":
       return Option.isNone(orient(args))
         ? "Invalid orientation arguments."
@@ -403,7 +424,7 @@ export function participantMcp(
                     _meta: result._meta,
                   });
                 }
-                return request.matches(result.structuredContent)
+                return request.matches(result.structuredContent, result.content)
                   ? result
                   : uncertain("The authority returned an invalid tool result.", request);
               },

@@ -94,7 +94,9 @@ export const stationTools = Struct.pick(BusToolkit.tools, [
   "bus_read",
   "bus_wait",
   "bus_ack",
+  "bus_owned_addresses",
   "bus_peers",
+  "bus_history",
   "bus_run_query",
   "bus_queries",
 ]);

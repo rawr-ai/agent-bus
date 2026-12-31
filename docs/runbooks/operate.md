@@ -521,10 +521,10 @@ A bus of your own lets you call tools, join addresses and break things without t
 command -v fluree && fluree --version
 command -v openssl && openssl version
 bun --no-env-file test test/station-transport.test.ts test/peer-batch-capacity.test.ts test/viewer-investigation-page.test.ts
-bun --no-env-file test test/habitat-mailbox.test.ts -t 'authenticated station|original station clients'
+bun --no-env-file test test/habitat-mailbox.test.ts -t 'authenticated station|original station clients|station compact|station history'
 ```
 
-Expect both test commands to pass. The first checks private transport, query limits and viewer errors. The second runs CLI publication with and without a supplied operation and the four viewer procedures. Expect a fresh peek and attention to leave the cursor in place. Both original clients must recover a publication, activity change, acknowledgement and waiting read after lost replies and an authority replacement. Expect a warning when the resident listener starts after private key revocation. The tests remove their temporary state. *Rehearsed 2026-12-31.*
+Expect both test commands to pass. The first checks private transport, query limits and viewer errors. The second runs CLI publication with and without a supplied operation and the four viewer procedures. Expect a fresh peek and attention to leave the cursor in place. Both original clients must recover a publication, activity change, acknowledgement and waiting read after lost replies and an authority replacement. When the ownership reply is lost, the compact hook must stay quiet. After the transfer and restart it must identify only the new owner’s address. A history window at the station limit must succeed. A larger window must fail without returning part of the result, and the same client must still retrieve a smaller window. Expect a warning when the resident listener starts after private key revocation. The tests remove their temporary state. *Rehearsed 2026-12-31.*
 
 **Check private dispatch across a writer restart.** Use the same prepared
 checkout. The fixture supplies its own enrollment, disposable queue and
