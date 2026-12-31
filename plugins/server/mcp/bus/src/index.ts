@@ -19,9 +19,12 @@ import { Context, Effect, Layer, Schema } from "effect";
 import { McpServer } from "effect/ai";
 import {
   acceptsJoin,
+  acceptsPublish,
   acceptsRead,
+  keyedPublish,
   keyedRead,
   manualJoin,
+  projectStation,
   savedQueries,
   stationNames,
 } from "./station-scope";
@@ -89,7 +92,8 @@ const BusCaller = Context.Reference<Caller | undefined>("agent-bus/mcp/caller", 
 
 export const residentCaller = BusCaller.context("resident");
 export const stationMcp = {
-  instructions: [manualJoin, keyedRead, savedQueries].join(" "),
+  project: projectStation,
+  instructions: [manualJoin, keyedRead, keyedPublish, savedQueries].join(" "),
   caller: (installation: string) => BusCaller.context({ installation }),
 };
 
@@ -123,7 +127,12 @@ export const busMcp = defineServerMcpPlugin({
       bus_takeover: (args) => invoke((client) => client.membership.takeover(args)),
       bus_owned_addresses: (args) => invoke((client) => client.membership.ownedAddresses(args)),
       bus_leave: (args) => invoke((client) => client.membership.leave(args)),
-      bus_publish: (args) => invoke((client) => client.messaging.publish(args)),
+      bus_publish: (args) =>
+        Effect.flatMap(BusCaller, (caller) =>
+          caller !== "resident" && !acceptsPublish(args)
+            ? Effect.fail(new InvalidQuery({ message: keyedPublish }))
+            : invoke((client) => client.messaging.publish(args))
+        ),
       bus_activity: (args) => invoke((client) => client.messaging.activity(args)),
       bus_directory: (args) => invoke((client) => client.orientation.directory(args)),
       bus_bulletin: (args) => invoke((client) => client.orientation.bulletin(args)),

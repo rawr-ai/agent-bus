@@ -16,7 +16,7 @@ export function cliProof(url: URL, ledger: Ledger["Service"], station?: string) 
     );
     const dir = join(home, "no-store");
     const session = "cli-owner";
-    const run = (args: string[], warning = "", status = 0) =>
+    const run = (args: string[], warning: string | RegExp = "", status = 0) =>
       Effect.promise(async (signal) => {
         const child = Bun.spawn(
           [
@@ -49,7 +49,10 @@ export function cliProof(url: URL, ledger: Ledger["Service"], station?: string) 
           new Response(child.stdout).text(),
           new Response(child.stderr).text(),
         ]);
-        expect({ code, stderr }).toEqual({ code: status, stderr: warning });
+        expect({ code, stderr }).toEqual({
+          code: status,
+          stderr: typeof warning === "string" ? warning : expect.stringMatching(warning),
+        });
         return stdout;
       });
 
@@ -84,16 +87,6 @@ export function cliProof(url: URL, ledger: Ledger["Service"], station?: string) 
     });
     expect(yield* ledger.end).toBe(before + 1);
 
-    // Stations stop after the manual join and reader commands. Publishing is resident-only.
-    if (station !== undefined) {
-      expect(existsSync(dir)).toBe(false);
-      expect(
-        (yield* ledger.presenceAt()).entries.find((entry) => entry.from === address)?.presence
-          ?.installation
-      ).toBe(station);
-      return;
-    }
-
     // Omit runtime and session so publish has to discover the address's runtime first.
     const absent = "fixture/absent";
     const operation = Bun.randomUUIDv7();
@@ -118,6 +111,15 @@ export function cliProof(url: URL, ledger: Ledger["Service"], station?: string) 
       "--operation",
       operation,
     ];
+    if (station !== undefined) {
+      // No generated key can rescue a reply lost on the private hop.
+      expect(yield* run(send(address).slice(0, -2), /operation/i, 1)).toBe("");
+      expect(yield* ledger.end).toBe(before + 1);
+      expect(
+        (yield* ledger.presenceAt()).entries.find((entry) => entry.from === address)?.presence
+          ?.installation
+      ).toBe(station);
+    }
     const warning = (t: number) => `${absent}: not-joined at t=${t}\n`;
     expect(yield* run(send(address), warning(before + 1))).toBe(`${operation}\n`);
     expect(yield* ledger.end).toBe(before + 2);
@@ -125,7 +127,10 @@ export function cliProof(url: URL, ledger: Ledger["Service"], station?: string) 
     expect(yield* run(send(address), replay)).toBe(`${operation}\n`);
     const refusal = `${absent} has not joined the bus; join first, or pass --runtime.\n`;
     expect(yield* run(send(absent), refusal, 1)).toBe("");
-    expect(yield* ledger.read(before)).toMatchObject({
+    const persisted = yield* ledger.read(before);
+    if (station !== undefined)
+      for (const { message } of persisted.entries) expect(message).not.toHaveProperty("origin");
+    expect(persisted).toMatchObject({
       next: before + 2,
       entries: [
         { message: { from: address, presence: { session, runtime: "other" } } },
