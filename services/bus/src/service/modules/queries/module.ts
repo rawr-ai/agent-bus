@@ -1,12 +1,14 @@
 import { service } from "../../impl";
 
 export const module = service.queries.use(({ context, next }) => {
-  const { peers, stationPeers, ...shared } = context.scope.queries;
+  const { history, stationHistory, peers, stationPeers, ...shared } = context.scope.queries;
+  const station = context.invocation.installation !== undefined;
   return next({
     context: {
       queries: {
         ...shared,
-        peers: context.invocation.installation === undefined ? peers : stationPeers,
+        peers: station ? stationPeers : peers,
+        history: station ? stationHistory : history,
       },
     },
   });

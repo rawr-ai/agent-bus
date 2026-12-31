@@ -1,7 +1,10 @@
 import { expect } from "bun:test";
+import { carrierBytes } from "@agent-bus/protocol/carrier";
+import { Message, Origin } from "@agent-bus/protocol/messages";
 import { QueryEnvelope, type SavedQueryInput } from "@agent-bus/protocol/query";
 import { type Ledger, QueryGateway } from "@agent-bus/store/contract";
 import { RequestOrigin } from "@agent-bus/store/observation";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { Deferred, Effect, Fiber, Layer, Option, Schema } from "effect";
 import type { Coordination } from "../resources/coordination/contract.ts";
 import type { ModernHttp } from "../scripts/private-modern-http.ts";
@@ -147,4 +150,105 @@ export function queryProof() {
       expect(yield* ledger.end).toBe(currentHeadT);
     });
   return { layer, run, release };
+}
+
+/** Individually readable pages can still overflow the station's combined MCP reply. */
+export function stationHistoryProof({
+  july,
+  november,
+  sender,
+  ledger,
+}: {
+  july: ModernHttp;
+  november: Client;
+  sender: { from: string; session: string };
+  ledger: Ledger["Service"];
+}) {
+  return Effect.gen(function* () {
+    // Only the sender's join is present. History excludes presence entries.
+    const initial = yield* Effect.promise(() =>
+      july.callTool({ name: "bus_history", arguments: { participant: sender.from } })
+    );
+    expect(initial.structuredContent).toEqual({ messages: [] });
+    const messages = Array.from({ length: 203 }, () => ({
+      id: Bun.randomUUIDv7(),
+      ts: new Date().toISOString(),
+      kind: "message" as const,
+      from: sender.from,
+      to: [recipient],
+      body: '"'.repeat(6_870),
+    }));
+    // The preset fetches 200 entries at a time. Fit the first page exactly,
+    // excluding origin, then cross the transport limit on the next page.
+    const window = messages.slice(-200);
+    const cap = 8 * 1024 * 1024 - 64 * 1024;
+    const spare = cap - carrierBytes({ messages: window });
+    window[0]!.body += "x".repeat(spare / 2);
+    expect(carrierBytes({ messages: window })).toBe(cap);
+    expect(carrierBytes({ messages })).toBeGreaterThan(8 * 1024 * 1024);
+    const origin = new Origin({ host: "fixture-host", cwd: "/fixture" });
+    for (const message of messages) yield* ledger.append(new Message({ ...message, origin }));
+
+    const t = yield* ledger.end;
+    const page = (cursor?: string) =>
+      Effect.promise(() =>
+        july.callTool({
+          name: "bus_run_query",
+          arguments: {
+            name: "history",
+            args: { direction: "backward", limit: 1 },
+            ledger: ledger.instance,
+            t,
+            cursor,
+          },
+        })
+      ).pipe(
+        Effect.flatMap((reply) =>
+          Schema.decodeUnknownEffect(QueryEnvelope)(reply.structuredContent)
+        )
+      );
+    const first = yield* page();
+    expect(first.rows).toMatchObject([{ id: messages.at(-1)?.id }]);
+    if (!first.next) throw new Error("Missing history continuation");
+    const later = yield* Effect.promise(() =>
+      july.callTool({
+        name: "bus_publish",
+        arguments: { ...sender, to: ["fixture/unrelated"], body: "later" },
+      })
+    );
+    expect(later.isError).not.toBe(true);
+    const head = yield* ledger.end;
+    expect(head).toBeGreaterThan(t);
+    expect(yield* page(first.next)).toMatchObject({
+      ledger: ledger.instance,
+      t,
+      currentHeadT: head,
+      rows: [{ id: messages.at(-2)?.id }],
+    });
+
+    const history = (args: Record<string, unknown>) =>
+      Effect.promise(() => november.callTool({ name: "bus_history", arguments: args }));
+    const refused = yield* history({ participant: recipient, limit: messages.length });
+    expect(refused).toMatchObject({
+      isError: true,
+      _meta: { "website.effect/toolError": { kind: "failure", tag: "InvalidQuery" } },
+    });
+    expect(refused.structuredContent).toBeUndefined();
+    expect(refused.content).toMatchObject([
+      {
+        type: "text",
+        text: expect.stringMatching(/station response limit.*bus_run_query.*history/i),
+      },
+    ]);
+    const smaller = yield* history({ participant: recipient, limit: 2 });
+    const expected = { messages: messages.slice(-2) };
+    expect(smaller.structuredContent).toEqual(expected);
+    expect(smaller.content).toEqual([
+      { type: "text", text: JSON.stringify(smaller.structuredContent) },
+    ]);
+    const exact = yield* history({ participant: recipient, limit: window.length });
+    expect(exact.isError).not.toBe(true);
+    expect(exact.structuredContent).toEqual({ messages: window });
+    expect(yield* ledger.end).toBe(head);
+  });
 }

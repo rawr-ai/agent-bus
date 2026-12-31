@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { InvalidQuery } from "@agent-bus/protocol/errors";
 import { MIN_READ_RESULT_BYTES, READ_ID } from "@agent-bus/protocol/mailbox";
-import { ListPeers, Query } from "@agent-bus/protocol/mcp";
+import { Bulletin, Directory, ListPeers, Query } from "@agent-bus/protocol/mcp";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { CallToolResultSchema, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
@@ -277,11 +277,19 @@ const fixture = Effect.gen(function* () {
   });
   let fault: Fault | undefined;
   let dropped: unknown;
+  let corrupt: "extra" | "text" | undefined;
   // A batch without a receipt and a different joined address both fit the success schemas.
   // A newer authority can add tools without changing the station's local surface.
-  const tools = Toolkit.make(...Object.values(stationTools), Query);
+  const tools = Toolkit.make(...Object.values(stationTools), Query, Directory, Bulletin);
   const handlers = tools.toLayer({
     bus_query: () => Effect.die("No raw access"),
+    bus_directory: () => Effect.die("No directory writes"),
+    bus_bulletin: () => Effect.die("No bulletin writes"),
+    bus_owned_addresses: () => Effect.succeed({ addresses: [holder.address] }),
+    bus_history: ({ query }) =>
+      query === "refused"
+        ? Effect.fail(new InvalidQuery({ message: "Narrow the history request" }))
+        : Effect.succeed({ messages: [message] }),
     bus_run_query: ({ name }) =>
       name !== "search"
         ? Effect.succeed(page)
@@ -356,6 +364,24 @@ const fixture = Effect.gen(function* () {
       return Response.json({ jsonrpc: "2.0", id, ...(fault === "rpc" ? { error } : { result }) });
     }
     const response = await remote(request);
+    // Corrupt the encoded result after the toolkit has applied its public schema.
+    if (corrupt) {
+      const mode = corrupt;
+      corrupt = undefined;
+      const structuredContent =
+        mode === "text"
+          ? { addresses: [holder.address] }
+          : params.name === "bus_history"
+            ? { messages: [{ ...message, origin: "private-origin" }] }
+            : { addresses: [holder.address], session: "private-session" };
+      const text = mode === "text" ? "private-text" : JSON.stringify(structuredContent);
+      await response.body?.cancel();
+      return Response.json({
+        jsonrpc: "2.0",
+        id,
+        result: { structuredContent, content: [{ type: "text", text }] },
+      });
+    }
     if (fault !== "lost") return response;
     dropped = await response.json();
     throw new Error("private-detail");
@@ -447,6 +473,9 @@ const fixture = Effect.gen(function* () {
     calls,
     waits,
     hold,
+    corruptNext: (mode: "extra" | "text") => {
+      corrupt = mode;
+    },
     lose: async () => {
       fault = "lost";
       const result = await november("bus_peers", {});
@@ -465,8 +494,9 @@ const withStation = (run: (s: Effect.Success<typeof fixture>) => Promise<void>) 
 
 test("station filters discovery and preserves declared failures and recovery guidance", () =>
   withStation(async ({ catalog, holder, november, calls, uncertain, lose }) => {
-    expect(catalog.tools).toHaveLength(11);
-    expect(catalog.tools.some((tool) => tool.name === "bus_query")).toBe(false);
+    expect(catalog.tools).toHaveLength(13);
+    for (const name of ["bus_query", "bus_directory", "bus_bulletin"])
+      expect(catalog.tools.some((tool) => tool.name === name)).toBe(false);
     expect(
       catalog.tools.find((tool) => tool.name === "bus_publish")?.inputSchema.required
     ).not.toContain("operation");
@@ -538,6 +568,56 @@ test("the station refuses mismatched pages and forwards a full July request once
   }));
 
 for (const revision of ["november", "july"] as const) {
+  test(`${revision} forwards ownership and history without exposing private fields`, () =>
+    withStation(async (station) => {
+      const { holder, message, calls, corruptNext } = station;
+      const call = station[revision];
+      const owned = { session: holder.session, runtime: "codex" };
+      const history = { participant: holder.address, query: "unconfirmed", limit: 1 };
+      // The station must refuse unsupported selectors before private dispatch.
+      expect(
+        (await call("bus_owned_addresses", { ...owned, address: holder.address })).isError
+      ).toBe(true);
+      expect((await call("bus_history", { ...history, t: 1 })).isError).toBe(true);
+      expect(calls).toHaveLength(0);
+      for (const [name, args, expected] of [
+        ["bus_owned_addresses", owned, { addresses: [holder.address] }],
+        ["bus_history", history, { messages: [message] }],
+      ] as const) {
+        const result = await call(name, args);
+        expect(result.structuredContent).toEqual(expected);
+        expect(result.content).toEqual([
+          { type: "text", text: JSON.stringify(result.structuredContent) },
+        ]);
+      }
+      expect(calls).toEqual([
+        { name: "bus_owned_addresses", arguments: owned },
+        { name: "bus_history", arguments: history },
+      ]);
+      for (const [name, args, mode] of [
+        ["bus_owned_addresses", owned, "extra"],
+        ["bus_history", history, "extra"],
+        ["bus_owned_addresses", owned, "text"],
+      ] as const) {
+        corruptNext(mode);
+        const rejected = await call(name, args);
+        expect(rejected).toMatchObject({
+          isError: true,
+          _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "internal" } },
+        });
+        expect(rejected.structuredContent).toBeUndefined();
+        expect(JSON.stringify(rejected)).not.toContain("private-");
+      }
+      expect(calls).toHaveLength(5);
+      const refused = await call("bus_history", { query: "refused" });
+      expect(refused).toMatchObject({
+        isError: true,
+        _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "failure", tag: "InvalidQuery" } },
+        content: [{ type: "text", text: "Narrow the history request" }],
+      });
+      expect(refused.structuredContent).toBeUndefined();
+    }));
+
   test(`${revision} exposes the effective key after private loss and forwards an explicit retry unchanged`, () =>
     withStation(async (station) => {
       const { holder, message, uncertain, calls } = station;

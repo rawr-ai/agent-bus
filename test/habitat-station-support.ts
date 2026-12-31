@@ -14,8 +14,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createORPCClient, isDefinedError } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
-import { Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
+import { Deferred, Effect, Exit, Fiber, Option, Schema, Scope } from "effect";
 import { McpProtocol, McpSchema } from "effect/ai";
+import { COMPACT_OUTPUT_BYTES } from "../apps/agent-bus/src/compact.ts";
+import { compact } from "../apps/agent-bus/src/hooks.ts";
 import { startStation } from "../apps/agent-bus/src/participant-station.ts";
 import { stationLink } from "../apps/agent-bus/src/station-link.ts";
 import * as transport from "../apps/agent-bus/src/station-transport.ts";
@@ -30,9 +32,11 @@ import type { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
 import type { AddressPermits } from "../resources/coordination/contract.ts";
 import type { ServeBinding } from "../resources/installation/contract.ts";
 import type { Native } from "../resources/native/contract.ts";
+import { hookCalls } from "../resources/upstream/providers/loopback/hooks.ts";
 import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
 import { mailboxServedDigest } from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { cliProof } from "./habitat-cli-support.ts";
+import { stationHistoryProof } from "./habitat-query-support.ts";
 
 type BoundBus = ServerLocalPluginContext<typeof busMcp.services>["clients"]["bus"];
 type Owner = ReturnType<BoundBus["withInvocation"]>;
@@ -156,11 +160,14 @@ export function retainedOriginProof(
 export interface StationFixture {
   readonly stationRoot: string;
   readonly writes?: boolean;
+  readonly prepare?:
+    | ((membership: Owner["membership"], ledger: Ledger["Service"]) => Effect.Effect<void, unknown>)
+    | undefined;
   readonly key?: string;
   readonly peer: string;
 }
 
-// Discard one complete response for each write on the private leg. Counting
+// Discard the first complete response for each selected private tool. Counting
 // sends here also catches automatic retries that the ledger would deduplicate.
 function loseReplies(names: readonly string[]) {
   const exchange = transport.stationExchange;
@@ -181,24 +188,24 @@ function loseReplies(names: readonly string[]) {
   return { sent, lost, intercept };
 }
 
-type OpenStationWriter = Effect.Effect<
-  {
-    ledger: Ledger["Service"];
-    binding: ServeBinding;
-    appends: () => number;
-  },
-  never,
-  Scope.Scope
->;
+interface StationWriter {
+  readonly ledger: Ledger["Service"];
+  readonly binding: ServeBinding;
+  readonly appends: () => number;
+}
+type OpenStationWriter = (
+  prepare?: StationFixture["prepare"]
+) => Effect.Effect<StationWriter, never, Scope.Scope>;
 
 function stationWithLoss(
   remote: StationFixture,
   open: OpenStationWriter,
-  names: readonly string[]
+  names: readonly string[],
+  prepare?: StationFixture["prepare"]
 ) {
   return Effect.gen(function* () {
     const first = yield* Scope.fork(yield* Scope.Scope);
-    const writer = yield* open.pipe(Scope.provide(first));
+    const writer = yield* open(prepare).pipe(Scope.provide(first));
     const { ledger, binding } = writer;
     const target = { ...binding, station: remote.peer, authority: binding.installation };
     const link = { root: remote.stationRoot, target };
@@ -230,19 +237,27 @@ function stationWithLoss(
 
       // Keep both local clients and the station running across a fresh Habitat
       // writer opening on the original installation and Fluree history.
-      const next = yield* open;
+      const next = yield* open(prepare);
       expect(next.binding).toEqual(binding);
       expect(next.ledger).not.toBe(ledger);
       return next;
     });
-    return { ...writer, july, november, connection, session, sent, lost, restart };
+    return {
+      ...writer,
+      port: Number(url.port),
+      july,
+      november,
+      connection,
+      session,
+      sent,
+      lost,
+      restart,
+    };
   });
 }
 
-export function stationWriteProof(remote: StationFixture, open: OpenStationWriter) {
+function joinStationSender(july: ModernHttp) {
   return Effect.gen(function* () {
-    const { ledger, binding, july, november, sent, lost, connection, session, restart } =
-      yield* stationWithLoss(remote, open, ["bus_publish", "bus_activity"]);
     const holder = { address: sender, session: sessionFor(sender) };
     const joined = yield* Effect.promise(() =>
       july.callTool({
@@ -251,6 +266,132 @@ export function stationWriteProof(remote: StationFixture, open: OpenStationWrite
       })
     );
     expect(joined.isError).not.toBe(true);
+    expect(joined.structuredContent).toMatchObject({ address: sender });
+    return holder;
+  });
+}
+
+export function stationHistoryClientProof(remote: StationFixture, open: OpenStationWriter) {
+  return Effect.gen(function* () {
+    const { july, november, ledger } = yield* stationWithLoss(remote, open, []);
+    const holder = yield* joinStationSender(july);
+    yield* stationHistoryProof({
+      july,
+      november,
+      ledger,
+      sender: { from: holder.address, session: holder.session },
+    });
+  });
+}
+
+export function stationCompactProof(remote: StationFixture, open: OpenStationWriter) {
+  return Effect.gen(function* () {
+    const name = "bus_owned_addresses";
+    const address = "codex/compact";
+    const cwd = "/station";
+    const native = (id: string) => ({
+      address,
+      cwd,
+      runtime: "codex" as const,
+      session: id,
+      codexThreadId: id,
+    });
+    const original = native(Bun.randomUUIDv7());
+    const successor = native(Bun.randomUUIDv7());
+    const { port, november, july, ledger, restart, sent, lost, connection, session } =
+      yield* stationWithLoss(remote, open, [name], (membership, store) =>
+        Effect.gen(function* () {
+          // Each authority seeds its own native holding inside the fixture invocation.
+          const holder = (yield* store.presenceAt()).entries.find(
+            (entry) => entry.from === address
+          );
+          if (holder) {
+            expect(holder.presence?.installation).toBe(remote.peer);
+            yield* membership.takeover({ ...successor, holder: holder.id });
+          } else {
+            yield* membership.join(original);
+          }
+        })
+      );
+    yield* joinStationSender(july);
+    const initial = yield* ledger.mailboxAt(address, (yield* ledger.presenceAt()).cut);
+    if (initial.status !== "FOUND") throw new Error("Missing compact mailbox");
+    const cursor = initial.position;
+    const mail = yield* Effect.promise(() =>
+      july.callTool({
+        name: "bus_publish",
+        arguments: { from: sender, session: sessionFor(sender), body: "pending", to: [address] },
+      })
+    );
+    const id = mail.structuredContent?.id;
+    if (typeof id !== "string") throw new Error("Missing pending message");
+    const before = yield* ledger.end;
+    const observe = (session: string) =>
+      Effect.promise(() => november.callTool({ name, arguments: { session, runtime: "codex" } }));
+    const recover = (session_id: string, path = cwd) => {
+      const payload = { session_id, cwd: path, hook_event_name: "SessionStart", source: "compact" };
+      return compact(port, "codex", () => new Blob([JSON.stringify(payload)]).stream());
+    };
+    const { ownedAddresses } = hookCalls(port);
+
+    // The private reply was lost despite a real holding. Never infer vacancy
+    // or issue recovery instructions from an incomplete observation.
+    expect(yield* recover(original.session)).toEqual(Option.none());
+    expect(sent).toEqual([name]);
+    expect(lost.get(name)).toMatchObject({
+      result: { structuredContent: { addresses: [address] } },
+    });
+    expect((yield* observe(original.session)).structuredContent).toEqual({ addresses: [address] });
+    expect(yield* ownedAddresses(original.session, "claude")).toEqual({ addresses: [] });
+    const context = Option.getOrThrow(yield* recover(original.session));
+    expect(context).toContain(JSON.stringify([address]));
+    expect(context).toContain(JSON.stringify({ cwd }));
+    expect(context).not.toContain(original.session);
+    // Even a complete lookup must not produce partial recovery instructions.
+    expect(yield* recover(original.session, "/" + "x".repeat(COMPACT_OUTPUT_BYTES))).toEqual(
+      Option.none()
+    );
+    expect(yield* ledger.end).toBe(before);
+
+    const next = yield* restart;
+    const { cut } = yield* next.ledger.presenceAt();
+    expect(cut.head).toBe(before + 1);
+    expect((yield* observe(original.session)).structuredContent).toEqual({ addresses: [] });
+    expect(connection.sessionId).toBe(session);
+    expect(yield* ownedAddresses(original.session, "codex")).toEqual({ addresses: [] });
+    expect(yield* recover(original.session)).toEqual(Option.none());
+    expect(Option.getOrThrow(yield* recover(successor.session))).toBe(context);
+    const unread = yield* Effect.promise(() =>
+      july.callTool({
+        name: "bus_read",
+        arguments: { address, session: successor.session, peek: true },
+      })
+    );
+    expect(unread.structuredContent).toMatchObject({
+      messages: [{ id }],
+      receipt: { from: cursor, replayed: false },
+    });
+
+    // Empty ownership succeeded above. An unavailable authority fails the
+    // same lookup, though the compact hook stays quiet in both cases.
+    rmSync(join(remote.stationRoot, remote.peer + ".key"));
+    expect(yield* Effect.flip(ownedAddresses(successor.session, "codex"))).toMatchObject({
+      _tag: "BusCallError",
+    });
+    expect(yield* recover(successor.session)).toEqual(Option.none());
+    expect(yield* next.ledger.end).toBe(cut.head);
+    expect(yield* next.ledger.mailboxAt(address, cut)).toMatchObject({
+      status: "FOUND",
+      position: cursor,
+    });
+  });
+}
+
+export function stationWriteProof(remote: StationFixture, open: OpenStationWriter) {
+  return Effect.gen(function* () {
+    const { ledger, binding, july, november, sent, lost, connection, session, restart } =
+      yield* stationWithLoss(remote, open, ["bus_publish", "bus_activity"]);
+    const holder = yield* joinStationSender(july);
     const { entries, cut } = yield* ledger.presenceAt();
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({
@@ -682,8 +823,10 @@ export function stationHttpProof(
       "bus_ack",
       "bus_activity",
       "bus_attention",
+      "bus_history",
       "bus_join",
       "bus_orient",
+      "bus_owned_addresses",
       "bus_peers",
       "bus_publish",
       "bus_queries",
