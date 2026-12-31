@@ -1,4 +1,10 @@
-import { eraSubject, invalidFence as invalid, Rows, readTerm } from "@agent-bus/store/format";
+import {
+  eraSubject,
+  invalidFence as invalid,
+  Rows,
+  readTerm,
+  unavailableFence,
+} from "@agent-bus/store/format";
 import { Effect, Schema } from "effect";
 import type { GuardedSource, Pin, StoreOpening } from "../../contract.ts";
 
@@ -26,7 +32,7 @@ export const makeEraProof = ({
       if (current.value !== "successor-1" || (prior && current.t !== prior.era))
         return yield* invalid();
       if (prior && cut.head <= prior.through) return current.t;
-      const rows = yield* history(
+      const response = yield* history(
         prior ? prior.through + 1 : 1,
         cut.head,
         {
@@ -41,7 +47,8 @@ export const makeEraProof = ({
           limit: 2,
         },
         "ownership"
-      ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Rows)), Effect.mapError(invalid));
+      ).pipe(Effect.mapError(unavailableFence));
+      const rows = yield* Schema.decodeUnknownEffect(Rows)(response).pipe(Effect.mapError(invalid));
       const row = rows[0];
       if (
         prior

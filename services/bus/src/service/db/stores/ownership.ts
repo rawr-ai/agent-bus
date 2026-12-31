@@ -8,6 +8,7 @@ import {
   ownershipEra,
   pattern,
   readTerm,
+  unavailableFence,
 } from "@agent-bus/store/format";
 import { Effect, Schema } from "effect";
 import { messageIri } from "../../model/policy/entry-identity.ts";
@@ -67,7 +68,7 @@ export const makeOwnership = (
   const checkEdge = (address: string, last: Transition, cut: Pin) =>
     Effect.gen(function* () {
       const previous = slot(address, last.previous);
-      const rows = yield* at(cut.head, {
+      const response = yield* at(cut.head, {
         select: ["?part", ...columns],
         where: [
           [
@@ -77,7 +78,10 @@ export const makeOwnership = (
           ],
         ],
         limit: 3,
-      }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(EdgeRows)), Effect.mapError(invalid));
+      }).pipe(Effect.mapError(unavailableFence));
+      const rows = yield* Schema.decodeUnknownEffect(EdgeRows)(response).pipe(
+        Effect.mapError(invalid)
+      );
       const link = rows.find(([part]) => part === 1);
       const edge = rows.find(([part]) => part === 2);
       if (
