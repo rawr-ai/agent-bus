@@ -26,5 +26,5 @@ export const START_TIMEOUT = Duration.seconds(10);
 export const CLOSING_RETRY = Duration.seconds(1);
 /** Unsubscribing only hastens the release, so it isn't waited on long. */
 export const UNSUBSCRIBE_TIMEOUT = Duration.seconds(2);
-/** Concurrent loads retained by one deliverer, including late replies. */
+/** Active loads plus unanswered cutoffs that still occupy a slot. */
 export const MAX_BORROWS = 4;
