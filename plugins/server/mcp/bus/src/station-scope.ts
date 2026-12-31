@@ -3,82 +3,69 @@ import { MIN_READ_RESULT_BYTES, type ReadInput } from "@agent-bus/protocol/mailb
 import { OperationId } from "@agent-bus/protocol/orientation";
 import { Schema } from "effect";
 import { McpSchema, type McpServer } from "effect/ai";
+import { stationTools } from "./toolkit";
 
-export const stationNames: ReadonlySet<string> = new Set([
-  "bus_join",
-  "bus_read",
-  "bus_publish",
-  "bus_activity",
-  "bus_orient",
-  "bus_peers",
-  "bus_queries",
-  "bus_run_query",
-]);
+export const stationNames: ReadonlySet<string> = new Set(Object.keys(stationTools));
 
 export const savedQueries =
   "Use bus_queries to discover saved queries and bus_run_query to page through them. Raw SPARQL is available only to resident clients.";
 
 // The carrier includes both result channels. Reserve the rest of the 8 MiB
 // transport budget for framing so a committed read can always be replayed.
-const readLimit = 4 * 1024 * 1024;
+export const readLimit = 4 * 1024 * 1024;
 export const manualJoin =
   "Use bus_join with your own address and session and runtime other or human. This station has no native wake. Set orient to true for current guidance.";
-export const keyedRead = `Use bus_read to mark returned mail read. Pass readId and maxResultBytes from ${MIN_READ_RESULT_BYTES} to ${readLimit}. Use nextReadId from your last join or read. On a lost reply retry with the same readId and allowance. Peek is unavailable. For past mail use the history saved query.`;
-export const keyedPublish =
-  "Station publication requires a lowercase UUIDv7 operation. If the outcome is uncertain, repeat only the identical send with the same operation.";
+export const readGuide = `For bus_read and bus_wait, maxResultBytes defaults to ${readLimit} (range ${MIN_READ_RESULT_BYTES} to ${readLimit}). The station supplies a missing readId. To recover even if the station reply is lost, pass your last nextReadId as readId before calling. Retry an uncertain call with the same readId and maxResultBytes.`;
+export const publishGuide =
+  "The station supplies a missing operation. To recover even if the station reply is lost, choose a lowercase UUIDv7 operation before sending. Retry only the identical send with that operation.";
 
 export const acceptsJoin = (input: typeof JoinInput.Type) =>
   (input.runtime === "other" || input.runtime === "human") && input.codexThreadId === undefined;
 
 export const acceptsRead = (input: typeof ReadInput.Type) =>
-  !!input.readId &&
-  !input.peek &&
+  input.readId !== undefined &&
   input.maxResultBytes !== undefined &&
   input.maxResultBytes <= readLimit;
 
 export const isOperation = Schema.is(OperationId);
-export const acceptsPublish = (
-  input: typeof PublishInput.Type
-): input is typeof PublishInput.Type & { readonly operation: string } =>
+export const acceptsPublish = (input: typeof PublishInput.Type) =>
   isOperation(input.operation) && input.operation === input.operation.toLowerCase();
 
-// Keep the authority's result schemas and restrict discovery to usable inputs.
+// Only the station can supply these fields. The private endpoint requires them.
+const supplied = (name: string) => {
+  switch (name) {
+    case "bus_read":
+    case "bus_wait":
+      return ["readId", "maxResultBytes"];
+    case "bus_publish":
+      return ["operation"];
+    default:
+      return [];
+  }
+};
+
+// Keep the registered Effect tool's schemas, applying only station restrictions.
 function describe(tool: McpSchema.Tool) {
   const { inputSchema } = tool;
   const properties = { ...inputSchema.properties };
+  let description = tool.description;
   switch (tool.name) {
     case "bus_join":
       delete properties.codexThreadId;
       properties.runtime = { type: "string", enum: ["other", "human"] };
-      return new McpSchema.Tool({
-        ...tool,
-        description: manualJoin,
-        inputSchema: { ...inputSchema, properties },
-      });
-    case "bus_read": {
-      delete properties.peek;
-      properties.maxResultBytes = {
-        type: "integer",
-        minimum: MIN_READ_RESULT_BYTES,
-        maximum: readLimit,
-        description: "UTF-8 JSON byte allowance for both result channels and the receipt.",
-      };
-      const required = [...new Set([...(inputSchema.required ?? []), "readId", "maxResultBytes"])];
-      return new McpSchema.Tool({
-        ...tool,
-        description: keyedRead,
-        inputSchema: { ...inputSchema, properties, required },
-      });
+      description = manualJoin;
+      break;
+    case "bus_read":
+    case "bus_wait": {
+      const allowance = properties.maxResultBytes;
+      if (typeof allowance !== "object") throw new Error("Missing read allowance.");
+      properties.maxResultBytes = { ...allowance, maximum: readLimit };
+      description = [readGuide, description].join(" ");
+      break;
     }
-    case "bus_publish": {
-      const required = [...new Set([...(inputSchema.required ?? []), "operation"])];
-      properties.operation = { type: "string", description: keyedPublish };
-      return new McpSchema.Tool({
-        ...tool,
-        description: [keyedPublish, tool.description].join(" "),
-        inputSchema: { ...inputSchema, properties, required },
-      });
-    }
+    case "bus_publish":
+      description = [publishGuide, description].join(" ");
+      break;
     case "bus_queries":
       return new McpSchema.Tool({ ...tool, description: savedQueries });
     case "bus_run_query":
@@ -88,10 +75,23 @@ function describe(tool: McpSchema.Tool) {
         minLength: 1,
         description: "Use bus_queries to find a currently supported saved query name.",
       };
-      return new McpSchema.Tool({ ...tool, inputSchema: { ...inputSchema, properties } });
+      break;
     default:
       return tool;
   }
+  const required = [...new Set([...(inputSchema.required ?? []), ...supplied(tool.name)])];
+  return new McpSchema.Tool({
+    ...tool,
+    description,
+    inputSchema: { ...inputSchema, properties, required },
+  });
+}
+
+export function participantTool(tool: McpSchema.Tool) {
+  const fields = supplied(tool.name);
+  if (!fields.length) return tool;
+  const required = (tool.inputSchema.required ?? []).filter((key) => !fields.includes(key));
+  return new McpSchema.Tool({ ...tool, inputSchema: { ...tool.inputSchema, required } });
 }
 
 // Apply only while registering the private authority. Keep the toolkit's

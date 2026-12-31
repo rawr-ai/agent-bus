@@ -21,10 +21,10 @@ import {
   acceptsJoin,
   acceptsPublish,
   acceptsRead,
-  keyedPublish,
-  keyedRead,
   manualJoin,
   projectStation,
+  publishGuide,
+  readGuide,
   savedQueries,
   stationNames,
 } from "./station-scope";
@@ -93,7 +93,7 @@ const BusCaller = Context.Reference<Caller | undefined>("agent-bus/mcp/caller", 
 export const residentCaller = BusCaller.context("resident");
 export const stationMcp = {
   project: projectStation,
-  instructions: [manualJoin, keyedRead, keyedPublish, savedQueries].join(" "),
+  instructions: [manualJoin, readGuide, publishGuide, savedQueries].join(" "),
   caller: (installation: string) => BusCaller.context({ installation }),
 };
 
@@ -130,7 +130,11 @@ export const busMcp = defineServerMcpPlugin({
       bus_publish: (args) =>
         Effect.flatMap(BusCaller, (caller) =>
           caller !== "resident" && !acceptsPublish(args)
-            ? Effect.fail(new InvalidQuery({ message: keyedPublish }))
+            ? Effect.fail(
+                new InvalidQuery({
+                  message: "Private publication requires a lowercase UUIDv7 operation.",
+                })
+              )
             : invoke((client) => client.messaging.publish(args))
         ),
       bus_activity: (args) => invoke((client) => client.messaging.activity(args)),
@@ -145,10 +149,23 @@ export const busMcp = defineServerMcpPlugin({
       bus_read: (args) =>
         Effect.flatMap(BusCaller, (caller) =>
           caller !== "resident" && !acceptsRead(args)
-            ? Effect.fail(new InvalidQuery({ message: keyedRead }))
+            ? Effect.fail(
+                new InvalidQuery({
+                  message: "Private reads require readId and bounded maxResultBytes.",
+                })
+              )
             : invoke((client) => client.mailbox.read(args))
         ),
-      bus_wait: (args) => invoke((client) => client.mailbox.wait(args)),
+      bus_wait: (args) =>
+        Effect.flatMap(BusCaller, (caller) =>
+          caller !== "resident" && !acceptsRead(args)
+            ? Effect.fail(
+                new InvalidQuery({
+                  message: "Private waits require readId and bounded maxResultBytes.",
+                })
+              )
+            : invoke((client) => client.mailbox.wait(args))
+        ),
       bus_peers: () => invoke((client) => client.queries.peers()),
       bus_history: (args) => invoke((client) => client.queries.history(args)),
       bus_query: (args) => invoke((client) => client.queries.sparql(args)),

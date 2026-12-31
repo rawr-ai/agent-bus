@@ -2,8 +2,9 @@ import { expect } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { OperationId } from "@agent-bus/protocol/orientation";
 import type { Ledger } from "@agent-bus/store/contract";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 
 /** Run the participant commands in fresh processes with only the fixture writer available. */
 export function cliProof(url: URL, ledger: Ledger["Service"], station?: string) {
@@ -108,23 +109,19 @@ export function cliProof(url: URL, ledger: Ledger["Service"], station?: string) 
       JSON.stringify(issueRef),
       "--pr-ref",
       JSON.stringify(prRef),
-      "--operation",
-      operation,
     ];
+    const keyed = [...send(address), "--operation", operation];
     if (station !== undefined) {
-      // No generated key can rescue a reply lost on the private hop.
-      expect(yield* run(send(address).slice(0, -2), /operation/i, 1)).toBe("");
-      expect(yield* ledger.end).toBe(before + 1);
       expect(
         (yield* ledger.presenceAt()).entries.find((entry) => entry.from === address)?.presence
           ?.installation
       ).toBe(station);
     }
     const warning = (t: number) => `${absent}: not-joined at t=${t}\n`;
-    expect(yield* run(send(address), warning(before + 1))).toBe(`${operation}\n`);
+    expect(yield* run(keyed, warning(before + 1))).toBe(`${operation}\n`);
     expect(yield* ledger.end).toBe(before + 2);
     const replay = "already sent: nothing was written\n" + warning(before + 2);
-    expect(yield* run(send(address), replay)).toBe(`${operation}\n`);
+    expect(yield* run(keyed, replay)).toBe(`${operation}\n`);
     const refusal = `${absent} has not joined the bus; join first, or pass --runtime.\n`;
     expect(yield* run(send(absent), refusal, 1)).toBe("");
     const persisted = yield* ledger.read(before);
@@ -137,6 +134,17 @@ export function cliProof(url: URL, ledger: Ledger["Service"], station?: string) 
         { message: { id: operation, from: address, to: [absent], body: "hello", issueRef, prRef } },
       ],
     });
+    if (station !== undefined) {
+      // A fresh CLI process can recover the station-issued operation by its printed ID.
+      const ordinary = send(address);
+      const sent = yield* run(ordinary, warning(before + 2));
+      const id = Schema.decodeUnknownSync(OperationId)(sent.trim());
+      expect(sent).toBe(`${id}\n`);
+      expect(id).not.toBe(operation);
+      const repeated = "already sent: nothing was written\n" + warning(before + 3);
+      expect(yield* run([...ordinary, "--operation", id], repeated)).toBe(sent);
+      expect(yield* ledger.end).toBe(before + 3);
+    }
     expect(existsSync(dir)).toBe(false);
   }).pipe(Effect.scoped);
 }

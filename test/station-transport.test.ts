@@ -4,27 +4,19 @@ import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { InvalidQuery } from "@agent-bus/protocol/errors";
-import {
-  Join,
-  ListPeers,
-  Orient,
-  Publish,
-  Queries,
-  Query,
-  Read,
-  RunQuery,
-  SetActivity,
-} from "@agent-bus/protocol/mcp";
+import { MIN_READ_RESULT_BYTES, READ_ID } from "@agent-bus/protocol/mailbox";
+import { ListPeers, Query } from "@agent-bus/protocol/mcp";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
-import { Effect, Layer } from "effect";
+import { CallToolResultSchema, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
+import { Effect, Exit, Layer } from "effect";
 import { McpProtocol, McpSchema, McpServer, Toolkit } from "effect/ai";
 import { HttpEffect, HttpRouter } from "effect/http";
 import { stationLink } from "../apps/agent-bus/src/station-link.ts";
 import { serverIdentity, stationExchange } from "../apps/agent-bus/src/station-transport.ts";
 import { participantMcp } from "../plugins/server/mcp/bus/src/participant.ts";
 import { projectStation } from "../plugins/server/mcp/bus/src/station-scope.ts";
+import { stationTools } from "../plugins/server/mcp/bus/src/toolkit.ts";
 import { installStationIdentity } from "./station-identity.ts";
 
 const target = {
@@ -208,9 +200,10 @@ test.each(["page", "item"])(
     }).pipe(Effect.scoped, Effect.runPromise)
 );
 
-const julyRequest = (name: string, args: Record<string, unknown>) => {
+const julyRequest = (name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
   const version = McpProtocol.v2026_07_28.protocolVersion;
   return new Request("http://station.invalid/mcp", {
+    ...(signal ? { signal } : {}),
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -236,250 +229,426 @@ const julyRequest = (name: string, args: Record<string, unknown>) => {
   });
 };
 
-test("November and July callers can recover uncertain station calls without an automatic replay", () =>
-  Effect.gen(function* () {
-    const holder = { address: "fixture/inbox", session: "owner" };
-    const nextReadId = Bun.randomUUIDv7();
-    const message = {
-      id: Bun.randomUUIDv7(),
-      ts: new Date().toISOString(),
-      kind: "message",
-      from: "fixture/sender",
-      to: [holder.address],
-      body: "unconfirmed",
-    } as const;
-    const page = {
-      name: "history",
-      catalogueVersion: 1,
-      ledger: target.incarnation,
-      t: target.anchor.head,
-      unit: "message",
-      args: {},
-      rows: [],
-      damage: "checked",
-      damaged: 0,
-      damagedTotal: 0,
-      exhausted: true,
-      complete: true,
-      note: "No messages at this commit.",
-    } as const;
-    let calls = 0;
-    type Fault = "rpc" | "internal" | "lost" | "mismatch";
-    let fault: Fault | undefined;
-    // A batch without a receipt and a different joined address both fit the success schemas.
-    // A newer authority can add tools without changing the station's local surface.
-    const tools = Toolkit.make(
-      Join,
-      Read,
-      RunQuery,
-      Queries,
-      ListPeers,
-      Orient,
-      Publish,
-      SetActivity,
-      Query
-    );
-    const handlers = tools.toLayer({
-      bus_query: () => Effect.die("No raw access"),
-      bus_run_query: ({ name }) =>
-        name !== "search"
-          ? Effect.succeed(page)
-          : Effect.fail(new InvalidQuery({ message: "Rejected by query policy" })),
-      bus_publish: ({ operation }) =>
-        Effect.succeed({
-          id: fault === "mismatch" ? message.id : (operation ?? ""),
-          ts: message.ts,
-        }),
-      bus_activity: ({ operation }) =>
-        Effect.succeed({
-          status: "APPLIED" as const,
-          operation: fault === "mismatch" ? message.id : operation,
-          activity: "inactive" as const,
-          cut: { head: page.t, incarnation: page.ledger },
-          mutes: [],
-        }),
-      bus_peers: () => Effect.succeed({ peers: [] }),
-      bus_queries: () => Effect.die("Unexpected catalogue call"),
-      bus_orient: () => Effect.die("Unexpected orientation call"),
-      bus_read: () =>
-        fault === "mismatch"
-          ? Effect.succeed({ messages: [message], nextReadId })
-          : Effect.fail(new InvalidQuery({ message: "Read allowance too small" })),
-      bus_join: ({ address }) =>
-        Effect.succeed({
-          address: fault === "mismatch" ? "fixture/other" : address,
-          cursor: 0,
-          associations: [],
-          nextReadId,
-        }),
-    });
-    const remote = yield* inProcess(
-      "/station/v1/mcp",
-      McpServer.toolkit(tools).pipe(
-        Layer.provide(handlers),
-        Layer.updateService(McpServer.McpServer, projectStation)
-      )
-    );
-    const link = yield* stationLink(async (request) => {
-      if (request.headers.get("mcp-method") !== "tools/call") return remote(request);
-      calls++;
-      if (fault === "rpc" || fault === "internal") {
-        const { id } = (await request.json()) as { id: string | number };
-        const error = { code: -32603, message: "private-detail", data: "private-data" };
-        const result = {
-          isError: true,
-          _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "internal" } },
-          content: [{ type: "text", text: "private-detail" }],
-        };
-        return Response.json({ jsonrpc: "2.0", id, ...(fault === "rpc" ? { error } : { result }) });
-      }
-      const response = await remote(request);
-      if (fault !== "lost") return response;
-      await response.body?.cancel();
-      throw new Error("private-detail");
-    });
-    const plugin = participantMcp(link.client, link.tools, Effect.never);
-    const local = yield* inProcess(
-      "/mcp",
-      plugin.register({
-        clients: {},
-        resources: {
-          has: () => false,
-          get: () => {
-            throw new Error("Unexpected station resource");
-          },
+type Args = Record<string, unknown>;
+type Fault = "rpc" | "internal" | "lost" | "mismatch";
+
+const fixture = Effect.gen(function* () {
+  const holder = { address: "fixture/inbox", session: "owner" };
+  const nextReadId = Bun.randomUUIDv7();
+  const message = {
+    id: Bun.randomUUIDv7(),
+    ts: new Date().toISOString(),
+    kind: "message",
+    from: "fixture/sender",
+    to: [holder.address],
+    body: "unconfirmed",
+  } as const;
+  const page = {
+    name: "history",
+    catalogueVersion: 1,
+    ledger: target.incarnation,
+    t: target.anchor.head,
+    unit: "message",
+    args: {},
+    rows: [],
+    damage: "checked",
+    damaged: 0,
+    damagedTotal: 0,
+    exhausted: true,
+    complete: true,
+    note: "No messages at this commit.",
+  } as const;
+  const calls: Array<{ name: string; arguments: Args }> = [];
+  const gate = () => ({
+    started: Promise.withResolvers<void>(),
+    release: Promise.withResolvers<void>(),
+    interrupted: Promise.withResolvers<boolean>(),
+  });
+  const waits = new Map<string, ReturnType<typeof gate>>();
+  const hold = (readId: string) => {
+    const pending = gate();
+    waits.set(readId, pending);
+    return pending;
+  };
+  const batch = (readId?: string) => ({
+    messages: [message],
+    nextReadId,
+    ...(readId ? { receipt: { readId, from: 0, through: 1, replayed: false } } : {}),
+  });
+  let fault: Fault | undefined;
+  let dropped: unknown;
+  // A batch without a receipt and a different joined address both fit the success schemas.
+  // A newer authority can add tools without changing the station's local surface.
+  const tools = Toolkit.make(...Object.values(stationTools), Query);
+  const handlers = tools.toLayer({
+    bus_query: () => Effect.die("No raw access"),
+    bus_run_query: ({ name }) =>
+      name !== "search"
+        ? Effect.succeed(page)
+        : Effect.fail(new InvalidQuery({ message: "Rejected by query policy" })),
+    bus_publish: ({ operation }) =>
+      Effect.succeed({
+        id: fault === "mismatch" ? message.id : (operation ?? ""),
+        ts: message.ts,
+      }),
+    bus_activity: ({ operation }) =>
+      Effect.succeed({
+        status: "APPLIED" as const,
+        operation: fault === "mismatch" ? message.id : operation,
+        activity: "inactive" as const,
+        cut: { head: page.t, incarnation: page.ledger },
+        mutes: [],
+      }),
+    bus_peers: () => Effect.succeed({ peers: [] }),
+    bus_queries: () => Effect.die("Unexpected catalogue call"),
+    bus_orient: () => Effect.die("Unexpected orientation call"),
+    bus_ack: () => Effect.die("Unexpected acknowledgement"),
+    bus_attention: () => Effect.die("Unexpected attention call"),
+    bus_read: ({ readId, maxResultBytes }) =>
+      maxResultBytes === MIN_READ_RESULT_BYTES
+        ? Effect.fail(new InvalidQuery({ message: "Read allowance too small" }))
+        : Effect.succeed(batch(fault === "mismatch" ? undefined : readId)),
+    bus_wait: ({ readId }) => {
+      const pending = readId && waits.get(readId);
+      if (!pending) return Effect.succeed(batch(readId));
+      return Effect.promise(() => {
+        pending.started.resolve();
+        return pending.release.promise;
+      }).pipe(
+        Effect.as(batch(readId)),
+        Effect.onExit((exit) =>
+          Effect.sync(() => {
+            waits.delete(readId);
+            pending.interrupted.resolve(Exit.hasInterrupts(exit));
+          })
+        )
+      );
+    },
+    bus_join: ({ address }) =>
+      Effect.succeed({
+        address: fault === "mismatch" ? "fixture/other" : address,
+        cursor: 0,
+        associations: [],
+        nextReadId,
+      }),
+  });
+  const remote = yield* inProcess(
+    "/station/v1/mcp",
+    McpServer.toolkit(tools).pipe(
+      Layer.provide(handlers),
+      Layer.updateService(McpServer.McpServer, projectStation)
+    )
+  );
+  const link = yield* stationLink(async (request) => {
+    if (request.headers.get("mcp-method") !== "tools/call") return remote(request);
+    const { id, params } = (await request.clone().json()) as {
+      id: string | number;
+      params: { name: string; arguments: Args };
+    };
+    calls.push({ name: params.name, arguments: params.arguments });
+    if (fault === "rpc" || fault === "internal") {
+      const error = { code: -32603, message: "private-detail", data: "private-data" };
+      const result = {
+        isError: true,
+        _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "internal" } },
+        content: [{ type: "text", text: "private-detail" }],
+      };
+      return Response.json({ jsonrpc: "2.0", id, ...(fault === "rpc" ? { error } : { result }) });
+    }
+    const response = await remote(request);
+    if (fault !== "lost") return response;
+    dropped = await response.json();
+    throw new Error("private-detail");
+  });
+  const plugin = participantMcp(link.client, link.tools, Effect.never);
+  const local = yield* inProcess(
+    "/mcp",
+    plugin.register({
+      clients: {},
+      resources: {
+        has: () => false,
+        get: () => {
+          throw new Error("Unexpected station resource");
         },
-      })
-    );
-    yield* Effect.promise(async () => {
-      const client = new Client({ name: "participant", version: "1" });
-      try {
-        const transport = new StreamableHTTPClientTransport(new URL("http://station.invalid/mcp"), {
-          fetch: (input, init) => local(new Request(input.toString(), init)),
-        });
-        await client.connect(transport);
-        expect(transport.protocolVersion).toBe(McpProtocol.v2025_11_25.protocolVersion);
-        expect(transport.sessionId).toBeDefined();
-        // The SDK caches success validators here. Error data presented as structured
-        // success would throw at callTool and lose the recovery instructions.
-        const catalog = await client.listTools();
-        expect(catalog.tools).toHaveLength(8);
-        expect(
-          catalog.tools.find((tool) => tool.name === "bus_publish")?.inputSchema.required
-        ).toContain("operation");
-        expect(catalog.tools.some((tool) => tool.name === "bus_query")).toBe(false);
-        expect(
-          catalog.tools.find((tool) => tool.name === "bus_read")?.outputSchema?.required
-        ).toContain("messages");
-        const joining = { ...holder, runtime: "other", cwd: "/test" };
-        const joined = await client.callTool({ name: "bus_join", arguments: joining });
-        expect(joined.isError).not.toBe(true);
-        expect(joined.structuredContent).toMatchObject({ address: holder.address });
-        const read = () => ({ ...holder, readId: Bun.randomUUIDv7(), maxResultBytes: 3500 });
-        const refused = await client.callTool({ name: "bus_read", arguments: read() });
-        expect(refused).toMatchObject({
-          isError: true,
-          _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "failure", tag: "InvalidQuery" } },
-        });
-        expect(JSON.stringify(refused.content)).toContain("Read allowance too small");
-        const november = (name: string, args: Record<string, unknown>) =>
-          client.callTool({ name, arguments: args });
-        const july = async (name: string, args: Record<string, unknown>) => {
-          const response = await local(julyRequest(name, args));
-          expect(response.status).toBe(200);
-          const rpc = (await response.json()) as { result?: unknown };
-          return CallToolResultSchema.parse(rpc.result);
-        };
-        const uncertain = async (
-          call: typeof november | typeof july,
-          name: string,
-          args: Record<string, unknown>,
-          problem: Fault
-        ) => {
-          fault = problem;
-          const prior = calls;
-          const result = await call(name, args);
-          fault = undefined;
-          expect(calls).toBe(prior + 1);
-          expect(result.isError).toBe(true);
-          expect(result.structuredContent).toBeUndefined();
-          expect(JSON.stringify(result)).not.toContain("private-");
-          const text = JSON.stringify(result.content);
-          expect(text).toMatch(/uncertain/i);
-          if (typeof args.readId === "string") expect(text).toContain(args.readId);
-          if (typeof args.operation === "string") {
-            expect(text).toContain(args.operation);
-            expect(text).toMatch(/retry|repeat/i);
-          }
-        };
-        expect(calls).toBe(2);
-        await uncertain(november, "bus_read", read(), "rpc");
-        await uncertain(november, "bus_read", read(), "internal");
-        await uncertain(november, "bus_read", read(), "mismatch");
-        await uncertain(november, "bus_join", joining, "mismatch");
-        await uncertain(november, "bus_join", joining, "lost");
-
-        fault = "lost";
-        const before = calls;
-        const unavailable = await client.callTool({ name: "bus_peers", arguments: {} });
-        expect(calls).toBe(before + 1);
-        expect(unavailable).toMatchObject({
-          isError: true,
-          _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "internal" } },
-        });
-        expect(JSON.stringify(unavailable)).not.toMatch(/join|readId|private-detail/i);
-
-        fault = undefined;
-        for (const call of [november, july]) {
-          const publish = {
-            from: holder.address,
-            session: holder.session,
-            to: [message.from],
-            body: "hello",
-            operation: Bun.randomUUIDv7(),
-          };
-          const activity = { ...holder, activity: "inactive", operation: Bun.randomUUIDv7() };
-          await uncertain(call, "bus_publish", publish, "lost");
-          await uncertain(call, "bus_publish", publish, "mismatch");
-          await uncertain(call, "bus_activity", activity, "lost");
-          await uncertain(call, "bus_activity", activity, "mismatch");
-          expect((await call("bus_publish", publish)).structuredContent).toMatchObject({
-            id: publish.operation,
-          });
-          expect((await call("bus_activity", activity)).structuredContent).toMatchObject({
-            operation: activity.operation,
-          });
-        }
-
-        // A schema-valid page can belong to another request or exceed the caller's allowance.
-        const pin = { name: page.name, ledger: page.ledger, t: page.t };
-        const size = Buffer.byteLength(JSON.stringify(page));
-        expect(
-          (await july("bus_run_query", { ...pin, maxPageBytes: size })).structuredContent
-        ).toEqual(page);
-        for (const mismatch of [
-          { name: "counts" },
-          { ledger: "other" },
-          { t: page.t + 1 },
-          { maxPageBytes: size - 1 },
-        ]) {
-          const result = await july("bus_run_query", { ...pin, ...mismatch });
-          expect(result).toMatchObject({
-            isError: true,
-            _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "internal" } },
-          });
-          expect(result.structuredContent).toBeUndefined();
-        }
-
-        // The private client adds its own metadata to a full-sized July request.
-        const search = (text: string) => ({ name: "search", args: { text, limit: 1 } });
-        const overhead = (await julyRequest("bus_run_query", search("")).arrayBuffer()).byteLength;
-        const prior = calls;
-        const refusedSearch = await july("bus_run_query", search("k".repeat(64 * 1024 - overhead)));
-        expect(JSON.stringify(refusedSearch.content)).toContain("Rejected by query policy");
-        expect(calls).toBe(prior + 1);
-      } finally {
-        await client.close();
-      }
+      },
+    })
+  );
+  const client = yield* Effect.acquireRelease(
+    Effect.sync(() => new Client({ name: "participant", version: "1" })),
+    (client) => Effect.promise(() => client.close())
+  );
+  const catalog = yield* Effect.promise(async () => {
+    const transport = new StreamableHTTPClientTransport(new URL("http://station.invalid/mcp"), {
+      fetch: (input, init) => local(new Request(input.toString(), init)),
     });
-  }).pipe(Effect.scoped, Effect.runPromise));
+    await client.connect(transport);
+    expect(transport.protocolVersion).toBe(McpProtocol.v2025_11_25.protocolVersion);
+    expect(transport.sessionId).toBeDefined();
+    // The SDK caches success validators here. Error data presented as structured
+    // success would throw at callTool and lose the recovery instructions.
+    return client.listTools();
+  });
+  const november = (name: string, args: Args, signal?: AbortSignal) =>
+    client.callTool({ name, arguments: args }, undefined, signal ? { signal } : {});
+  const july = async (name: string, args: Args, signal?: AbortSignal) => {
+    const response = await local(julyRequest(name, args, signal));
+    // In-process HTTP reports a client abort as 499, where fetch would reject.
+    if (response.status === 499) signal?.throwIfAborted();
+    expect(response.status).toBe(200);
+    const rpc = (await response.json()) as { result?: unknown };
+    return CallToolResultSchema.parse(rpc.result);
+  };
+  const uncertain = async (
+    call: typeof november | typeof july,
+    name: string,
+    args: Args,
+    problem: Fault
+  ) => {
+    dropped = undefined;
+    fault = problem;
+    const prior = calls.length;
+    const result = await call(name, args);
+    fault = undefined;
+    expect(calls).toHaveLength(prior + 1);
+    // Only a complete successful private result exercises ambiguity after dispatch.
+    if (problem === "lost")
+      expect(dropped).toMatchObject({ result: { structuredContent: expect.any(Object) } });
+    expect(result).toMatchObject({
+      isError: true,
+      _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "internal" } },
+    });
+    expect(result.structuredContent).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain("private-");
+    const text = JSON.stringify(result.content);
+    expect(text).toMatch(/uncertain/i);
+    const sent = calls[prior]!;
+    expect(sent.name).toBe(name);
+    expect(sent.arguments).toMatchObject(args);
+    if (name !== "bus_join") {
+      const key = sent.arguments.readId ?? sent.arguments.operation;
+      expect(key).toMatch(READ_ID);
+      expect(text).toContain(String(key));
+      expect(text).toMatch(/retry|repeat/i);
+      if (name === "bus_read" || name === "bus_wait") {
+        expect(sent.arguments.maxResultBytes).toBe(args.maxResultBytes ?? 4 * 1024 * 1024);
+        expect(text).toContain(String(sent.arguments.maxResultBytes));
+      }
+    }
+    return sent.arguments;
+  };
+  return {
+    holder,
+    page,
+    message,
+    november,
+    july,
+    catalog,
+    uncertain,
+    calls,
+    waits,
+    hold,
+    lose: async () => {
+      fault = "lost";
+      const result = await november("bus_peers", {});
+      fault = undefined;
+      return result;
+    },
+  };
+});
+
+const withStation = (run: (s: Effect.Success<typeof fixture>) => Promise<void>) =>
+  fixture.pipe(
+    Effect.flatMap((s) => Effect.promise(() => run(s))),
+    Effect.scoped,
+    Effect.runPromise
+  );
+
+test("station filters discovery and preserves declared failures and recovery guidance", () =>
+  withStation(async ({ catalog, holder, november, calls, uncertain, lose }) => {
+    expect(catalog.tools).toHaveLength(11);
+    expect(catalog.tools.some((tool) => tool.name === "bus_query")).toBe(false);
+    expect(
+      catalog.tools.find((tool) => tool.name === "bus_publish")?.inputSchema.required
+    ).not.toContain("operation");
+    const readTool = catalog.tools.find((tool) => tool.name === "bus_read");
+    expect(readTool?.outputSchema?.required).toContain("messages");
+    expect(readTool?.inputSchema.required).not.toContain("readId");
+    expect(readTool?.inputSchema.required).not.toContain("maxResultBytes");
+    expect(readTool?.inputSchema.properties).toHaveProperty("peek");
+    const joining = { ...holder, runtime: "other", cwd: "/test" };
+    const joined = await november("bus_join", joining);
+    expect(joined.isError).not.toBe(true);
+    expect(joined.structuredContent).toMatchObject({ address: holder.address });
+    const read = () => ({ ...holder, readId: Bun.randomUUIDv7(), maxResultBytes: 3500 });
+    const refused = await november("bus_read", {
+      ...read(),
+      maxResultBytes: MIN_READ_RESULT_BYTES,
+    });
+    expect(refused).toMatchObject({
+      isError: true,
+      _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "failure", tag: "InvalidQuery" } },
+    });
+    expect(JSON.stringify(refused.content)).toContain("Read allowance too small");
+    expect(calls).toHaveLength(2);
+    await uncertain(november, "bus_read", read(), "rpc");
+    await uncertain(november, "bus_read", read(), "internal");
+    await uncertain(november, "bus_read", read(), "mismatch");
+    await uncertain(november, "bus_join", joining, "mismatch");
+    await uncertain(november, "bus_join", joining, "lost");
+
+    const before = calls.length;
+    const unavailable = await lose();
+    expect(calls).toHaveLength(before + 1);
+    expect(unavailable).toMatchObject({
+      isError: true,
+      _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "internal" } },
+    });
+    expect(JSON.stringify(unavailable)).not.toMatch(/join|readId|private-detail/i);
+  }));
+
+test("the station refuses mismatched pages and forwards a full July request once", () =>
+  withStation(async ({ page, july, calls }) => {
+    // A schema-valid page can belong to another request or exceed the caller's allowance.
+    const pin = { name: page.name, ledger: page.ledger, t: page.t };
+    const size = Buffer.byteLength(JSON.stringify(page));
+    expect((await july("bus_run_query", { ...pin, maxPageBytes: size })).structuredContent).toEqual(
+      page
+    );
+    for (const mismatch of [
+      { name: "counts" },
+      { ledger: "other" },
+      { t: page.t + 1 },
+      { maxPageBytes: size - 1 },
+    ]) {
+      const result = await july("bus_run_query", { ...pin, ...mismatch });
+      expect(result).toMatchObject({
+        isError: true,
+        _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "internal" } },
+      });
+      expect(result.structuredContent).toBeUndefined();
+    }
+
+    // The private client adds its own metadata to a full-sized July request.
+    const search = (text: string) => ({ name: "search", args: { text, limit: 1 } });
+    const overhead = (await julyRequest("bus_run_query", search("")).arrayBuffer()).byteLength;
+    const prior = calls.length;
+    const refusedSearch = await july("bus_run_query", search("k".repeat(64 * 1024 - overhead)));
+    expect(JSON.stringify(refusedSearch.content)).toContain("Rejected by query policy");
+    expect(calls).toHaveLength(prior + 1);
+  }));
+
+for (const revision of ["november", "july"] as const) {
+  test(`${revision} exposes the effective key after private loss and forwards an explicit retry unchanged`, () =>
+    withStation(async (station) => {
+      const { holder, message, uncertain, calls } = station;
+      const call = station[revision];
+      const keys = new Set<unknown>();
+      const publish = {
+        from: holder.address,
+        session: holder.session,
+        to: [message.from],
+        body: "hello",
+      };
+      const activity = { ...holder, activity: "inactive", operation: Bun.randomUUIDv7() };
+      for (const [name, args] of [
+        // Identical unkeyed requests must receive distinct keys.
+        ["bus_read", holder],
+        ["bus_read", holder],
+        ["bus_wait", holder],
+        ["bus_publish", publish],
+        ["bus_activity", activity],
+      ] as const) {
+        const sent = await uncertain(call, name, args, "lost");
+        const key = sent.readId ?? sent.operation;
+        expect(keys.has(key)).toBe(false);
+        keys.add(key);
+        // Replay only the original arguments and the values disclosed to this client.
+        const retryArgs =
+          name === "bus_read" || name === "bus_wait"
+            ? { ...args, readId: key, maxResultBytes: sent.maxResultBytes }
+            : { ...args, operation: key };
+        const prior = calls.length;
+        const retry = await call(name, retryArgs);
+        expect(calls).toHaveLength(prior + 1);
+        expect(calls[prior]).toEqual({ name, arguments: sent });
+        expect(retry.structuredContent).toMatchObject(
+          name === "bus_publish"
+            ? { id: key }
+            : name === "bus_activity"
+              ? { operation: key }
+              : { receipt: { readId: key } }
+        );
+      }
+      for (const name of ["bus_read", "bus_wait"]) {
+        await uncertain(
+          call,
+          name,
+          { ...holder, readId: Bun.randomUUIDv7(), maxResultBytes: 3500 },
+          "lost"
+        );
+      }
+      await uncertain(
+        call,
+        "bus_publish",
+        { ...publish, operation: Bun.randomUUIDv7() },
+        "mismatch"
+      );
+      await uncertain(
+        call,
+        "bus_activity",
+        { ...activity, operation: Bun.randomUUIDv7() },
+        "mismatch"
+      );
+    }));
+
+  test(`${revision} cancellation releases only its own private wait and leaves the client usable`, () =>
+    withStation(async (station) => {
+      const { holder, hold, waits, calls } = station;
+      const call = station[revision];
+      const first = { ...holder, readId: Bun.randomUUIDv7() };
+      const second = { ...holder, address: "fixture/other", readId: Bun.randomUUIDv7() };
+      const cancelled = hold(first.readId);
+      const sibling = hold(second.readId);
+      const controller = new AbortController();
+      const deadline = once(AbortSignal.timeout(2500), "abort").then(() => {
+        throw new Error("Station waits did not settle.");
+      });
+      const stopped = call("bus_wait", first, controller.signal).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      const pending = call("bus_wait", second);
+      const bothStarted = Promise.all([cancelled.started.promise, sibling.started.promise]);
+      try {
+        await Promise.race([
+          bothStarted,
+          pending.then(() => {
+            throw new Error("Sibling wait returned before release.");
+          }),
+          deadline,
+        ]);
+        controller.abort();
+        // Wait for the authority's finalizer while the other call is still blocked.
+        expect(await Promise.race([cancelled.interrupted.promise, deadline])).toBe(true);
+        const error = await Promise.race([stopped, deadline]);
+        if (revision === "july") expect(error).toBe(controller.signal.reason);
+        else expect(error).toMatchObject({ code: ErrorCode.RequestTimeout });
+        expect([...waits.keys()]).toEqual([second.readId]);
+        sibling.release.resolve();
+        const result = await Promise.race([pending, deadline]);
+        expect(result.structuredContent).toMatchObject({ receipt: { readId: second.readId } });
+        expect(await Promise.race([sibling.interrupted.promise, deadline])).toBe(false);
+        expect(waits.size).toBe(0);
+        const next = { ...holder, readId: Bun.randomUUIDv7() };
+        expect((await call("bus_wait", next)).structuredContent).toMatchObject({
+          receipt: { readId: next.readId },
+        });
+        expect(calls).toHaveLength(3);
+      } finally {
+        controller.abort();
+        cancelled.release.resolve();
+        sibling.release.resolve();
+        await Promise.allSettled([stopped, pending]);
+      }
+    }));
+}

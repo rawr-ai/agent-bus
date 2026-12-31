@@ -1,21 +1,13 @@
 import { carrierBytes } from "@agent-bus/protocol/carrier";
+import type { JoinInput, PublishInput } from "@agent-bus/protocol/commands";
+import { MAX_WAIT_SECONDS } from "@agent-bus/protocol/limits";
 import {
-  ActivityInput,
-  ActivityResult,
-  CurrentJoined,
-  JoinInput,
-  PublishInput,
-  PublishResult,
-} from "@agent-bus/protocol/commands";
-import { ReadInput, ReadResult } from "@agent-bus/protocol/mailbox";
-import { OrientationResult, OrientRequest } from "@agent-bus/protocol/orientation";
-import {
-  CatalogueResult,
-  MAX_ENVELOPE_BYTES,
-  Peers,
-  QueryEnvelope,
-  SavedQueryInput,
-} from "@agent-bus/protocol/query";
+  type AckInput,
+  ATTENTION_BYTES,
+  ATTENTION_ITEMS,
+  type ReadInput,
+} from "@agent-bus/protocol/mailbox";
+import { MAX_ENVELOPE_BYTES } from "@agent-bus/protocol/query";
 import { defineServerMcpPlugin } from "@habitat-ai/sdk/plugins/server/mcp";
 import { Cause, Effect, Option, Schema } from "effect";
 import { type McpClient, type McpClientError, McpSchema, McpServer } from "effect/ai";
@@ -25,33 +17,44 @@ import {
   acceptsPublish,
   acceptsRead,
   isOperation,
-  keyedPublish,
-  keyedRead,
   manualJoin,
+  participantTool,
+  publishGuide,
+  readGuide,
+  readLimit,
   savedQueries,
   stationNames,
 } from "./station-scope";
+import { stationTools } from "./toolkit";
 
 const isToolError = Schema.is(McpSchema.ToolErrorInfo);
 const isProperties = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
 const strict = <S extends Schema.ConstraintDecoder<unknown>>(schema: S) =>
   Schema.decodeUnknownOption(schema, { onExcessProperty: "error" });
-const join = strict(JoinInput);
-const read = strict(ReadInput);
-const publish = strict(PublishInput);
-const activity = strict(ActivityInput);
+const join = strict(stationTools.bus_join.parametersSchema);
+const read = strict(stationTools.bus_read.parametersSchema);
+const wait = strict(stationTools.bus_wait.parametersSchema);
+const ack = strict(stationTools.bus_ack.parametersSchema);
+const attention = strict(stationTools.bus_attention.parametersSchema);
+const publish = strict(stationTools.bus_publish.parametersSchema);
+const activity = strict(stationTools.bus_activity.parametersSchema);
 // The authority's catalogue can gain saved queries before this station upgrades.
-const StationQueryInput = Schema.Struct({ ...SavedQueryInput.fields, name: Schema.NonEmptyString });
+const StationQueryInput = Schema.Struct({
+  ...stationTools.bus_run_query.parametersSchema.fields,
+  name: Schema.NonEmptyString,
+});
 const query = strict(StationQueryInput);
-const orient = strict(OrientRequest);
-const joined = strict(CurrentJoined);
-const batch = strict(ReadResult);
-const isPublication = Schema.is(PublishResult);
-const isActivity = Schema.is(ActivityResult);
-const isPage = Schema.is(QueryEnvelope);
-const isCatalogue = Schema.is(CatalogueResult);
-const isPeers = Schema.is(Peers);
-const isOrientation = Schema.is(OrientationResult);
+const orient = strict(stationTools.bus_orient.parametersSchema);
+const joined = strict(stationTools.bus_join.successSchema);
+const batch = strict(stationTools.bus_read.successSchema);
+const acknowledged = strict(stationTools.bus_ack.successSchema);
+const windowResult = strict(stationTools.bus_attention.successSchema);
+const isPublication = Schema.is(stationTools.bus_publish.successSchema);
+const isActivity = Schema.is(stationTools.bus_activity.successSchema);
+const isPage = Schema.is(stationTools.bus_run_query.successSchema);
+const isCatalogue = Schema.is(stationTools.bus_queries.successSchema);
+const isPeers = Schema.is(stationTools.bus_peers.successSchema);
+const isOrientation = Schema.is(stationTools.bus_orient.successSchema);
 
 function matchesJoin(value: unknown, input: typeof JoinInput.Type) {
   const result = joined(value);
@@ -75,12 +78,44 @@ function matchesRead(value: unknown, input: typeof ReadInput.Type) {
   )
     return false;
   if (messages.length === 0) return receipt === undefined;
+  if (!receipt || receipt.readId !== input.readId || receipt.through <= receipt.from) return false;
+  // A recorded key replays a committed batch even if this call requested a peek.
+  if (!input.peek || receipt.replayed)
+    return receipt.basis === undefined && receipt.served === undefined;
   return (
-    receipt !== undefined &&
-    receipt.readId === input.readId &&
-    receipt.through > receipt.from &&
+    receipt.basis !== undefined &&
+    receipt.basis.t >= receipt.through &&
+    receipt.served?.count === messages.length &&
+    receipt.served.digest ===
+      new Bun.CryptoHasher("sha256")
+        .update(JSON.stringify(messages.map(({ id }) => id)))
+        .digest("hex")
+  );
+}
+
+function matchesAck(value: unknown, input: typeof AckInput.Type) {
+  const result = acknowledged(value);
+  if (Option.isNone(result)) return false;
+  const { receipt, nextReadId } = result.value;
+  return (
+    receipt.readId === input.receipt.readId &&
+    receipt.from === input.receipt.from &&
+    receipt.through === input.receipt.through &&
+    nextReadId !== receipt.readId &&
     receipt.basis === undefined &&
     receipt.served === undefined
+  );
+}
+
+function matchesAttention(value: unknown, before?: string) {
+  const result = windowResult(value);
+  if (Option.isNone(result)) return false;
+  const { items, nextBefore } = result.value;
+  return (
+    items.length <= ATTENTION_ITEMS &&
+    (nextBefore === undefined || nextBefore === items.at(-1)?.message.id) &&
+    items.every(({ message }) => message.id !== before) &&
+    carrierBytes(result.value) <= ATTENTION_BYTES
   );
 }
 
@@ -137,6 +172,7 @@ function matchesActivity(value: unknown, operation: string) {
 }
 
 interface Check {
+  readonly effective?: Record<string, unknown>;
   readonly matches: (value: unknown) => boolean;
   readonly recovery?: string;
 }
@@ -156,20 +192,51 @@ function check(name: string, args: Record<string, unknown>): Check | string {
           "The join outcome is uncertain. Ask the operator to check whether this session holds the address before joining again.",
       };
     }
-    case "bus_read": {
-      const input = read(args);
-      if (Option.isNone(input) || !acceptsRead(input.value)) return keyedRead;
-      return {
-        matches: (value) => matchesRead(value, input.value),
-        recovery: `The read outcome is uncertain. In the same run of joins, repeat the same read with readId ${input.value.readId} and the same allowance.`,
+    case "bus_read":
+    case "bus_wait": {
+      const input: Option.Option<typeof ReadInput.Type> =
+        name === "bus_wait" ? wait(args) : read(args);
+      if (Option.isNone(input)) return readGuide;
+      const effective = {
+        ...input.value,
+        readId: input.value.readId ?? Bun.randomUUIDv7(),
+        maxResultBytes: input.value.maxResultBytes ?? readLimit,
       };
+      if (!acceptsRead(effective)) return readGuide;
+      return {
+        effective,
+        matches: (value) => matchesRead(value, effective),
+        recovery: `The outcome is uncertain. In the same run of joins, repeat ${name} unchanged with readId ${effective.readId} and maxResultBytes ${effective.maxResultBytes}.`,
+      };
+    }
+    case "bus_ack": {
+      const input = ack(args);
+      if (
+        Option.isNone(input) ||
+        input.value.receipt.replayed ||
+        input.value.receipt.through <= input.value.receipt.from
+      )
+        return "Pass the unchanged receipt from a fresh peek.";
+      return {
+        matches: (value) => matchesAck(value, input.value),
+        recovery: "The acknowledgement is uncertain. Repeat bus_ack with the same peek receipt.",
+      };
+    }
+    case "bus_attention": {
+      const input = attention(args);
+      return Option.isNone(input)
+        ? "Invalid attention arguments."
+        : { matches: (value) => matchesAttention(value, input.value.before) };
     }
     case "bus_publish": {
       const input = publish(args);
-      if (Option.isNone(input) || !acceptsPublish(input.value)) return keyedPublish;
+      if (Option.isNone(input)) return publishGuide;
+      const effective = { ...input.value, operation: input.value.operation ?? Bun.randomUUIDv7() };
+      if (!acceptsPublish(effective)) return publishGuide;
       return {
-        matches: (value) => matchesPublish(value, input.value),
-        recovery: retry(input.value.operation),
+        effective,
+        matches: (value) => matchesPublish(value, effective),
+        recovery: retry(effective.operation),
       };
     }
     case "bus_activity": {
@@ -251,6 +318,23 @@ function hasOperation(tool: McpSchema.Tool | undefined, ...fields: string[]) {
   );
 }
 
+function hasInbox(tool: McpSchema.Tool | undefined) {
+  const schema = tool?.inputSchema;
+  const output = tool?.outputSchema?.properties;
+  const allowance = schema?.properties?.maxResultBytes;
+  return (
+    schema?.required?.includes("readId") &&
+    schema.required.includes("maxResultBytes") &&
+    schema.properties?.readId &&
+    schema.properties.peek &&
+    isProperties(allowance) &&
+    allowance.maximum === readLimit &&
+    isProperties(output) &&
+    output.receipt &&
+    output.nextReadId
+  );
+}
+
 // The authority supplies the descriptors and both result channels. This
 // station has no local Bus handlers, writer clients or installation services.
 export function participantMcp(
@@ -262,22 +346,19 @@ export function participantMcp(
   const tools = authorityTools.filter((tool) => stationNames.has(tool.name));
   const catalogue = new Map(tools.map((tool) => [tool.name, tool]));
   const member = catalogue.get("bus_join");
-  const inbox = catalogue.get("bus_read");
+  const ackOutput = catalogue.get("bus_ack")?.outputSchema?.properties;
   if (
     !member ||
-    !inbox ||
     tools.length !== stationNames.size ||
     catalogue.size !== tools.length ||
     tools.some((tool) => !tool.outputSchema) ||
     !hasOperation(catalogue.get("bus_publish"), "id", "ts") ||
     !hasOperation(catalogue.get("bus_activity"), "operation", "status", "cut") ||
-    !inbox.inputSchema.required?.includes("readId") ||
-    !inbox.inputSchema.required.includes("maxResultBytes") ||
-    !inbox.inputSchema.properties?.readId ||
-    !inbox.inputSchema.properties.maxResultBytes ||
-    !isProperties(inbox.outputSchema?.properties) ||
-    !inbox.outputSchema.properties.receipt ||
-    !inbox.outputSchema.properties.nextReadId ||
+    !hasInbox(catalogue.get("bus_read")) ||
+    !hasInbox(catalogue.get("bus_wait")) ||
+    !isProperties(ackOutput) ||
+    !ackOutput.receipt ||
+    !ackOutput.nextReadId ||
     !isProperties(member.outputSchema?.properties) ||
     !member.outputSchema.properties.nextReadId
   )
@@ -288,27 +369,39 @@ export function participantMcp(
     register: () =>
       McpServer.toolSource({
         owns: (name) => catalogue.has(name),
-        list: Effect.succeed(tools),
+        list: Effect.succeed(tools.map(participantTool)),
         call: (name, args) => {
           const tool = catalogue.get(name);
           if (!tool) return Effect.fail(new Cause.NoSuchElementError());
           const request = check(name, args);
           if (typeof request === "string")
             return Effect.fail(new McpSchema.InvalidParams({ message: request }));
-          return client.callTool({ tool, arguments: args }, { timeout: "30 seconds" }).pipe(
+          const timeout = name === "bus_wait" ? (MAX_WAIT_SECONDS + 5) * 1000 : 30_000;
+          return client.callTool({ tool, arguments: request.effective ?? args }, { timeout }).pipe(
             Effect.match({
               onFailure: (error) => failure(error, request),
               onSuccess: (result) => {
                 if (result.isError) {
                   // A handler can fail internally after committing the operation.
                   const info = result._meta?.[McpSchema.TOOL_ERROR_META_KEY];
-                  return isToolError(info) && info.kind === "internal"
-                    ? uncertain("The authority reported an internal tool error.", request)
-                    : new McpSchema.CallToolResult({
-                        isError: true,
-                        content: result.content,
-                        _meta: result._meta,
-                      });
+                  if (!isToolError(info) || info.kind === "internal")
+                    return uncertain("The authority reported an internal tool error.", request);
+                  // A declared ledger failure may also follow an attempted commit.
+                  // Preserve the authority's explanation and the exact retry inputs.
+                  const effective = request.effective;
+                  const details =
+                    info.kind === "failure" && info.tag === "LedgerError" && effective
+                      ? effective.operation !== undefined
+                        ? `Station operation ${effective.operation}.`
+                        : `Station readId ${effective.readId} and maxResultBytes ${effective.maxResultBytes}.`
+                      : undefined;
+                  return new McpSchema.CallToolResult({
+                    isError: true,
+                    content: details
+                      ? [...result.content, { type: "text", text: details }]
+                      : result.content,
+                    _meta: result._meta,
+                  });
                 }
                 return request.matches(result.structuredContent)
                   ? result
