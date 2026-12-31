@@ -1,4 +1,8 @@
-import { fixedInspection, recoverDesktopStore } from "@agent-bus/native/providers/codex";
+import {
+  fixedInspection,
+  recoverDesktopStore,
+  recoverOrdinaryStore,
+} from "@agent-bus/native/providers/codex";
 import {
   DispatchDecision,
   DispatchObservation,
@@ -66,11 +70,10 @@ export function dispatchAuthority(
   };
 }
 
-/** One fixed route per lifetime. The resource owner supplies the local enrollment. */
-export function openFixedDispatch(
-  link: StationLink,
-  route: Parameters<typeof createClient>[0]["route"]
-) {
+type DispatchRoute = Parameters<typeof createClient>[0]["route"];
+
+/** One locally selected original per lifetime. */
+export function openDispatch(link: StationLink, route: DispatchRoute) {
   if (route.binding.installation !== link.target.station)
     throw new Error("Unexpected dispatch installation.");
   const authority = dispatchAuthority(dispatchExchange(link));
@@ -80,6 +83,12 @@ export function openFixedDispatch(
 /** The operator holds only the original journal and the right to retire its actions. */
 export const openFixedRecovery = Effect.fnUntraced(function* (link: StationLink, root: string) {
   const store = yield* recoverDesktopStore(root, link.target.station);
+  const { retire } = dispatchAuthority(dispatchExchange(link));
+  return createClient({ store, authority: { retire } }).dispatch;
+});
+
+export const openOrdinaryRecovery = Effect.fnUntraced(function* (link: StationLink, root: string) {
+  const store = yield* recoverOrdinaryStore(root, link.target.station);
   const { retire } = dispatchAuthority(dispatchExchange(link));
   return createClient({ store, authority: { retire } }).dispatch;
 });

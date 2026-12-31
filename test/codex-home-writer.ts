@@ -10,19 +10,28 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import type { DispatchReturn } from "@agent-bus/protocol/wake";
 import { BunFileSystem } from "@effect/platform-bun";
 import { Effect, FileSystem } from "effect";
 import { recordsAt } from "../resources/installation/providers/files/index.ts";
 import { CodexError } from "../resources/native/contract.ts";
 import { makeAdmission } from "../resources/native/providers/codex/admission.ts";
-import { codexConnections } from "../resources/native/providers/codex/connections.ts";
+import {
+  codexConnections,
+  ordinaryConnections,
+} from "../resources/native/providers/codex/connections.ts";
 import { helperAdmissions } from "../resources/native/providers/codex/helper-admission.ts";
-import { switchStore } from "../resources/native/providers/codex/switch-store.ts";
+import {
+  ordinaryStore,
+  recoverOrdinaryStore,
+  switchStore,
+} from "../resources/native/providers/codex/switch-store.ts";
 import {
   type HomeObservation,
   retireHome,
 } from "../services/bus/src/service/modules/wake/model/policy";
 import { residentSwitch } from "../services/bus/src/service/modules/wake/model/policy/switch.ts";
+import { createClient, type Deps } from "../services/station/src/client.ts";
 
 export const installation = "00000000-0000-4000-8000-000000000001";
 export const openWriter = (
@@ -95,28 +104,37 @@ export function availableLock(path: string, kind: "shared" | "exclusive") {
   }
 }
 
-/** A synthetic queue peer which can stay at a list barrier after its writer dies.
+/** A synthetic queue peer which can stay at a request barrier after its writer dies.
  * Its test owner controls that barrier independently of the writer's RPC pipes. */
 export function installQueuePeer(root: string) {
   const script = `#!${process.execPath}
-import { appendFileSync, existsSync, fstatSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, fstatSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const root = ${JSON.stringify(root)};
 const log = (event) => appendFileSync(join(root, "events"), event + "\\n");
 log("launch");
 const inherited = fstatSync(3, { bigint: true });
 const managed = join(root, "Library/Application Support/CodexInstanceManager", "desk.helpers.lock");
-const lock = statSync(existsSync(managed) ? managed : join(root, "codex-switch", "helper.lock"), { bigint: true });
+const station = existsSync(join(root, "codex-ordinary"));
+const mode = station ? readFileSync(join(root, "mode"), "utf8") : "";
+const posted = join(root, "posted");
+const lock = statSync(existsSync(managed) ? managed : join(root, station ? "codex-ordinary" : "codex-switch", "helper.lock"), { bigint: true });
 if (lock.dev !== inherited.dev || lock.ino !== inherited.ino || process.argv[2] !== "app-server") process.exit(2);
 for await (const line of console) {
   if (!line.trim()) continue;
-  const { id, method } = JSON.parse(line);
+  if (mode.startsWith("partial") && line.endsWith('"params":')) {
+    log("partial " + JSON.parse(line + 'null}').method);
+    process.exit(0);
+  }
+  const { id, method, params } = JSON.parse(line);
   log(method);
   if (method === "initialized") continue;
   let result;
   if (method === "initialize") result = { codexHome: process.env.CODEX_HOME };
-  else if (method === "thread/queue/list") {
-    if (!existsSync(join(root, "finish"))) {
+  else if (method === "thread/queue/list" && station) {
+    result = { data: existsSync(posted) ? [JSON.parse(readFileSync(posted, "utf8"))] : [], nextCursor: null };
+  } else if (method === "thread/queue/list" || (station && method === "thread/queue/add")) {
+    if ((!station || mode === "orphan") && !existsSync(join(root, "finish"))) {
       writeFileSync(join(root, "paused"), String(process.pid), { flag: "wx" });
       const deadline = Date.now() + 15000;
       while (!existsSync(join(root, "finish"))) {
@@ -126,15 +144,131 @@ for await (const line of console) {
         if (Date.now() >= deadline) process.exit(5);
         await Bun.sleep(10);
       }
-      process.exit(0);
+      if (!station) process.exit(0);
     }
-    result = { data: [], nextCursor: null };
+    if (station) {
+      const queuedSubmission = { id: "native-item", input: params.input, clientUserMessageId: params.clientUserMessageId };
+      writeFileSync(posted, JSON.stringify(queuedSubmission), { flag: "wx" });
+      if (mode === "silent" || mode === "orphan") process.exit(0);
+      result = { queuedSubmission };
+    } else result = { data: [], nextCursor: null };
+  } else if (station && method === "thread/queue/delete") {
+    if (params.queuedSubmissionId !== "native-item") process.exit(7);
+    unlinkSync(posted);
+    result = { deleted: true };
   } else process.exit(6);
   console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
 }
 `;
   writeFileSync(join(root, "codex"), script, { flag: "wx", mode: 0o700 });
   return new Bun.CryptoHasher("sha256").update(script).digest("hex");
+}
+
+// Only the disposable writer sees this fault. Let a real prefix reach the
+// helper, then throw synchronously before the rest of the frame can be sent.
+function partialFrame(executable: string, method: string) {
+  Bun.spawn = new Proxy(Bun.spawn, {
+    apply(spawn, receiver, args) {
+      const child = Reflect.apply(spawn, receiver, args);
+      if (args[0][0] === executable) {
+        const sink = child.stdin;
+        const write = sink.write.bind(sink);
+        Object.defineProperty(sink, "write", {
+          value: (line: string) => {
+            if (!line.includes(JSON.stringify(method))) return write(line);
+            write(line.slice(0, line.indexOf('"params":') + 9));
+            sink.flush();
+            throw new Error("partial fixture write");
+          },
+        });
+      }
+      return child;
+    },
+  });
+}
+
+export const ordinaryThread = "018ff9a0-ae34-73a0-8a5a-27f03dc0ab27";
+
+function dispatchWriter(root: string, mode: string) {
+  return Effect.scoped(
+    Effect.gen(function* () {
+      const folder = join(root, "codex-ordinary");
+      const executable = join(root, "codex");
+      const retired: DispatchReturn[] = [];
+      const retire = (terminal: DispatchReturn) =>
+        Effect.sync(() => {
+          retired.push(terminal);
+          return { status: "CLOSED" as const };
+        });
+      if (mode === "recover") {
+        const opened = yield* Effect.result(recoverOrdinaryStore(folder, installation));
+        if (opened._tag === "Failure") return { status: "unavailable" };
+        const { dispatch } = createClient({ store: opened.success, authority: { retire } });
+        const remaining = yield* Effect.promise(() => dispatch.outstanding());
+        if (remaining.status !== "ok" || !remaining.actions[0]) return remaining;
+        const action = remaining.actions[0];
+        const result = yield* Effect.promise(() => dispatch.retire(action));
+        return { result, action, retired };
+      }
+      const store = yield* ordinaryStore(
+        folder,
+        installation,
+        readFileSync(join(root, "pin"), "utf8")
+      );
+      writeFileSync(join(root, "mode"), mode);
+      if (mode.startsWith("partial"))
+        partialFrame(
+          executable,
+          mode === "partial-delete" ? "thread/queue/delete" : "thread/queue/add"
+        );
+      const native = ordinaryConnections(
+        store,
+        executable,
+        yield* Effect.scope,
+        mode === "orphan" ? undefined : "example"
+      );
+      if (!native.admission || native.enrolled) throw new Error("expected ordinary provider");
+      let action: "add" | "remove" = "add";
+      const marks = () => (action === "add" ? ["a".repeat(64)] : []);
+      const authority: Deps["authority"] = {
+        observe: () => Effect.succeed({ status: "ACTION", action, marks: marks(), prior: null }),
+        decide: (key) =>
+          Effect.sync(() => {
+            writeFileSync(join(root, "grant"), JSON.stringify(key));
+            return { status: "GRANTED", key, marks: marks() };
+          }),
+        retire,
+      };
+      const { dispatch } = createClient({
+        authority,
+        route: {
+          kind: "ordinary",
+          store,
+          native,
+          binding: {
+            address: "codex/ordinary",
+            session: ordinaryThread,
+            installation,
+            runtime: "codex",
+            run: Bun.randomUUIDv7(),
+            incarnation: "test",
+          },
+          joinId: Bun.randomUUIDv7(),
+          threadId: ordinaryThread,
+          current: () => true,
+          generation: "boot",
+        },
+      });
+      const add = yield* Effect.promise(() => dispatch.dispatch());
+      action = "remove";
+      const remove =
+        mode === "confirmed" || mode === "partial-delete"
+          ? yield* Effect.promise(() => dispatch.dispatch())
+          : undefined;
+      yield* native.admission.close;
+      return { add, remove, drained: yield* native.admission.drained, retired };
+    })
+  );
 }
 
 function inspectWriter(root: string, mode: string, request: unknown) {
@@ -222,6 +356,12 @@ if (import.meta.main) {
       )
     );
     console.log(JSON.stringify(result));
+  } else if (evidence.startsWith("helper-dispatch-")) {
+    console.log(
+      JSON.stringify(
+        await Effect.runPromise(dispatchWriter(root, evidence.slice("helper-dispatch-".length)))
+      )
+    );
   } else if (evidence.startsWith("helper-")) {
     console.log(
       JSON.stringify(await Effect.runPromise(inspectWriter(root, evidence, JSON.parse(request))))

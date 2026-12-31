@@ -1,4 +1,9 @@
-import { CodexError, type SwitchStore } from "@agent-bus/native/contract";
+import {
+  CodexError,
+  type DispatchStore,
+  type OrdinaryStore,
+  type SwitchStore,
+} from "@agent-bus/native/contract";
 import { DesktopId, decodeHomeEnrollment } from "@agent-bus/protocol/switch";
 import {
   DispatchKey,
@@ -17,17 +22,33 @@ export const record = Schema.Struct({
   outcome: Schema.Literals(["pending", "unused", "confirmed", "unknown"]),
 });
 export type RecordOfAction = typeof record.Type;
-type Slot = Effect.Success<ReturnType<NonNullable<SwitchStore["dispatch"]>>>;
+type Slot = Effect.Success<ReturnType<NonNullable<DispatchStore["dispatch"]>>>;
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(record), {
   onExcessProperty: "error",
 });
 export const invalid = () =>
-  new CodexError({ method: "dispatch", message: "Cannot verify fixed dispatch" });
+  new CodexError({ method: "dispatch", message: "Cannot verify dispatch" });
 export const checked = <A>(work: () => A) => Effect.try({ try: work, catch: invalid });
 export const digest = (value: string) => new Bun.CryptoHasher("sha256").update(value).digest("hex");
+type Store = SwitchStore | OrdinaryStore;
+export type Destination =
+  | { readonly kind: "ordinary"; readonly home: string; readonly identity: string }
+  | {
+      readonly kind: "fixed";
+      readonly home: string;
+      readonly instanceId: string;
+      readonly generationId: string;
+    };
+
+export function sameDestination(a: Destination, b: Destination) {
+  if (a.home !== b.home) return false;
+  return a.kind === "ordinary"
+    ? b.kind === "ordinary" && a.identity === b.identity
+    : b.kind === "fixed" && a.instanceId === b.instanceId && a.generationId === b.generationId;
+}
+
 export const target = (
-  instanceId: string,
-  generationId: string,
+  destination: Destination,
   threadId: string,
   client: string,
   item: string | null,
@@ -35,9 +56,9 @@ export const target = (
 ) =>
   digest(
     JSON.stringify([
-      "fixed-v1",
-      instanceId,
-      generationId,
+      ...(destination.kind === "ordinary"
+        ? ["ordinary-v1", destination.home, destination.identity]
+        : ["fixed-v1", destination.instanceId, destination.generationId]),
       threadId,
       item === null ? "add" : "remove",
       client,
@@ -46,24 +67,38 @@ export const target = (
     ])
   );
 
-export const enrollment = (store: SwitchStore) =>
-  decodeHomeEnrollment({
+export function destinations(store: Store): readonly Destination[] | undefined {
+  if ("kind" in store) {
+    const { kind, defaultHome: home, identity } = store;
+    if (
+      kind !== "ordinary" ||
+      !home ||
+      !Schema.is(Schema.NonEmptyString)(identity) ||
+      !store.current(home)
+    )
+      return;
+    return [{ kind, home, identity }];
+  }
+  const homes = decodeHomeEnrollment({
     installation: store.installation,
     enrollment: store.enrollment,
     currentHome: store.current,
   });
+  if (typeof homes === "string") return;
+  return homes.map(({ home, instanceId, oldGenerationId }) => ({
+    kind: "fixed",
+    home,
+    instanceId,
+    generationId: oldGenerationId,
+  }));
+}
 
 // A withdrawn assignment grants nothing. Its saved digest still identifies the
-// original target in the unchanged enrollment, independently of today's routes.
+// original local target independently of today's routes.
 export function journal(
-  store: SwitchStore,
+  store: Store,
   address: string,
-  route?: {
-    readonly threadId: string;
-    readonly home: string;
-    readonly instanceId: string;
-    readonly generationId: string;
-  }
+  route?: Destination & { readonly threadId: string }
 ) {
   const claim = store.dispatch?.(address) ?? Effect.fail(invalid());
   const read = (slot: Slot) =>
@@ -73,9 +108,9 @@ export function journal(
       const row = decode(raw);
       const { key } = row;
       const { session } = key.binding;
-      const homes = enrollment(store);
+      const homes = destinations(store);
       if (
-        typeof homes === "string" ||
+        !homes ||
         key.binding.address !== address ||
         key.binding.installation !== store.installation ||
         key.binding.runtime !== "codex" ||
@@ -86,19 +121,13 @@ export function journal(
       )
         throw invalid();
       const matches = homes.filter(
-        (h) =>
-          key.targetDigest ===
-          target(h.instanceId, h.oldGenerationId, session, row.client, row.item, row.nudgeDigest)
+        (home) => key.targetDigest === target(home, session, row.client, row.item, row.nudgeDigest)
       );
       const [original] = matches;
       if (
         matches.length !== 1 ||
         !original ||
-        (route &&
-          (route.threadId !== session ||
-            route.home !== original.home ||
-            route.instanceId !== original.instanceId ||
-            route.generationId !== original.oldGenerationId))
+        (route && (route.threadId !== session || !sameDestination(route, original)))
       )
         throw invalid();
       return { row, home: original.home };
@@ -149,12 +178,10 @@ export function journal(
 }
 
 // Discovery cannot settle a slot or convey permission to act on its contents.
-export const outstandingActions = Effect.fn("Station.outstandingActions")(function* (
-  store: SwitchStore
-) {
+export const outstandingActions = Effect.fn("Station.outstandingActions")(function* (store: Store) {
   const addresses = yield* checked(() => {
     const found = store.dispatchAddresses?.();
-    if (!found || typeof enrollment(store) === "string") throw invalid();
+    if (!found || !destinations(store)) throw invalid();
     return found;
   });
   return yield* Effect.forEach(addresses, (address) =>

@@ -545,10 +545,14 @@ bun --no-env-file test test/habitat-mailbox.test.ts -t 'an open station action'
 bun --no-env-file test test/codex-home-recovery.test.ts test/mailbox-ledger.test.ts
 ```
 
-Expect a refused replay while the dispatch is open and progress for a
-sibling. After route withdrawal, a busy helper and a wrong operation must
+For both an enrolled Desktop and the ordinary home, expect a refused read
+replay while a queue action is open and progress for a sibling. After route withdrawal, a busy helper and a wrong operation must
 leave the guard open. Lose one retirement reply, then recover the original
-receipt with one native write in total. On macOS the provider test also
+receipt with one native write in total.
+
+On macOS the ordinary helper must survive its parent in the fixture.
+Retirement must wait for that helper to exit and report the result as
+unknown without sending another input. The fixed Desktop check also
 reopens the original journal without a routes file. Two checks after
 simulated consumption leave the ledger head unchanged. Fresh mail can prompt
 a new add on a separately admitted route. *Rehearsed 2026-12-31.*

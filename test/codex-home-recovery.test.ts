@@ -46,8 +46,8 @@ import {
   residentSwitch,
 } from "../services/bus/src/service/modules/wake/model/policy/switch.ts";
 import { createClient } from "../services/station/src/client.ts";
-import { makeFixedExecutor } from "../services/station/src/service/modules/dispatch/model/policy";
-import { helperDescriptor, installation, openWriter } from "./codex-home-writer.ts";
+import { makeDispatchExecutor } from "../services/station/src/service/modules/dispatch/model/policy";
+import { helperDescriptor, installation, openWriter, ordinaryThread } from "./codex-home-writer.ts";
 import { ownership } from "./processes.ts";
 import { fixedQueue } from "./station-dispatch.ts";
 
@@ -1358,7 +1358,7 @@ test.skipIf(process.platform !== "darwin")(
 
 async function withOrdinaryHelper(
   root: string,
-  pinned: boolean,
+  mode: "pinned" | "unpinned" | "station",
   exercise: (fixture: {
     launch: (mode?: string) => ReturnType<typeof import("./supervised.ts").spawnSupervised>;
     command: (mode: string) => Promise<Record<string, unknown>>;
@@ -1368,21 +1368,23 @@ async function withOrdinaryHelper(
 ) {
   const { installQueuePeer } = await import("./codex-home-writer.ts");
   const { spawnSupervised } = await import("./supervised.ts");
-  const control = join(root, "codex-switch");
+  const control = join(root, mode === "station" ? "codex-ordinary" : "codex-switch");
   mkdirSync(control, { mode: 0o700 });
   mkdirSync(join(root, ".codex"), { mode: 0o700 });
   const home = realpathSync.native(join(root, ".codex"));
   const hash = installQueuePeer(root);
-  writeFileSync(
-    join(control, "enrollment.json"),
-    JSON.stringify({
-      version: 1,
-      installation,
-      helperSha256: pinned ? hash : undefined,
-      homes: [{ ...enrolled, home }],
-    }),
-    { mode: 0o600 }
-  );
+  if (mode === "station") writeFileSync(join(root, "pin"), hash);
+  else
+    writeFileSync(
+      join(control, "enrollment.json"),
+      JSON.stringify({
+        version: 1,
+        installation,
+        helperSha256: mode === "pinned" ? hash : undefined,
+        homes: [{ ...enrolled, home }],
+      }),
+      { mode: 0o600 }
+    );
   const owned = ownership();
   const launch = (mode = "inspect") =>
     owned.supervisor(
@@ -1415,6 +1417,31 @@ async function withOrdinaryHelper(
   }
 }
 
+async function pausedHelper(
+  root: string,
+  supervisor: ReturnType<typeof import("./supervised.ts").spawnSupervised>,
+  observe: ReturnType<typeof ownership>["process"]
+) {
+  const { childrenOf } = await import("./processes.ts");
+  const deadline = Date.now() + 6000;
+  let parent, helper;
+  while (Date.now() < deadline && supervisor.exitCode === null) {
+    if (!parent) {
+      [parent] = childrenOf(supervisor.pid);
+      if (parent) observe(parent);
+    }
+    if (parent && !helper) {
+      [helper] = childrenOf(parent.pid);
+      if (helper) observe(helper);
+    }
+    if (helper && readdirSync(root).includes("paused")) break;
+    await Bun.sleep(10);
+  }
+  if (!parent || !helper) throw new Error("No live queue helper");
+  expect(readFileSync(join(root, "paused"), "utf8")).toBe(String(helper.pid));
+  return { parent, helper };
+}
+
 const inspection = ["launch", "initialize", "initialized", "thread/queue/list"];
 
 function managedHelper(root: string) {
@@ -1430,7 +1457,7 @@ test.skipIf(process.platform !== "darwin")(
   () =>
     fixture((dir) => {
       const root = realpathSync.native(dir);
-      return withOrdinaryHelper(root, false, async ({ command, events }) => {
+      return withOrdinaryHelper(root, "unpinned", async ({ command, events }) => {
         const d = managedHelper(root);
         writeFileSync(join(root, "finish"), "");
         const denied = async () => {
@@ -1534,29 +1561,14 @@ test.skipIf(process.platform !== "darwin").each(["pinned", "unpinned", "managed"
       const root = realpathSync.native(dir);
       return withOrdinaryHelper(
         root,
-        pin === "pinned",
+        pin === "pinned" ? "pinned" : "unpinned",
         async ({ launch, command, observe, events }) => {
           const { availableLock } = await import("./codex-home-writer.ts");
-          const { alive, childrenOf, exitsWithin, killOwned } = await import("./processes.ts");
+          const { alive, exitsWithin, killOwned } = await import("./processes.ts");
           const managed = pin === "managed" ? managedHelper(root) : undefined;
           const lifetime = managed?.lifetime.path ?? join(root, "codex-switch", "helper.lock");
           const supervisor = launch(managed ? "managed" : "inspect");
-          const deadline = Date.now() + 6000;
-          let parent, reader;
-          while (Date.now() < deadline && supervisor.exitCode === null) {
-            if (!parent) {
-              [parent] = childrenOf(supervisor.pid);
-              if (parent) observe(parent);
-            }
-            if (parent && !reader) {
-              [reader] = childrenOf(parent.pid);
-              if (reader) observe(reader);
-            }
-            if (reader && readdirSync(root).includes("paused")) break;
-            await Bun.sleep(10);
-          }
-          if (!parent || !reader) throw new Error("No live queue helper");
-          expect(readFileSync(join(root, "paused"), "utf8")).toBe(String(reader.pid));
+          const { parent, helper: reader } = await pausedHelper(root, supervisor, observe);
           expect(events()).toEqual(inspection);
           expect(availableLock(lifetime, "shared")).toBe(true);
           expect(availableLock(lifetime, "exclusive")).toBe(false);
@@ -1597,11 +1609,143 @@ test.skipIf(process.platform !== "darwin").each(["pinned", "unpinned", "managed"
   20000
 );
 
+test.skipIf(process.platform !== "darwin")(
+  "an ordinary queue helper holds off exact retirement across writer death",
+  () =>
+    fixture((dir) => {
+      const root = realpathSync.native(dir);
+      return withOrdinaryHelper(root, "station", async ({ launch, command, observe, events }) => {
+        const { availableLock } = await import("./codex-home-writer.ts");
+        const { alive, exitsWithin, killOwned } = await import("./processes.ts");
+        const control = join(root, "codex-ordinary");
+        const lock = join(control, "helper.lock");
+        expect(await command("dispatch-recover")).toEqual({ status: "unavailable" });
+        expect(readdirSync(control)).toEqual([]);
+        const supervisor = launch("dispatch-orphan");
+        const { parent, helper } = await pausedHelper(root, supervisor, observe);
+        const grant = JSON.parse(readFileSync(join(root, "grant"), "utf8"));
+        const action = { address: grant.binding.address, operation: grant.operation };
+        const expected = [...inspection, "thread/queue/list", "thread/queue/add"];
+        expect(events()).toEqual(expected);
+        expect(availableLock(lock, "exclusive")).toBe(false);
+        killOwned(parent);
+        expect(await supervisor.exited).toBe(137);
+        expect(alive(helper)).toBe(true);
+        expect(availableLock(lock, "exclusive")).toBe(false);
+        expect(await command("dispatch-recover")).toEqual({
+          result: { status: "unresolved" },
+          action,
+          retired: [],
+        });
+        expect(alive(helper)).toBe(true);
+        expect(readdirSync(root)).not.toContain("posted");
+        writeFileSync(join(root, "finish"), "");
+        expect(await exitsWithin(helper)).toBe(true);
+        expect(availableLock(lock, "exclusive")).toBe(true);
+        expect(JSON.parse(readFileSync(join(root, "posted"), "utf8")).input[0].text).toContain(
+          "codex/ordinary"
+        );
+        expect(await command("dispatch-recover")).toEqual({
+          result: { status: "retired", outcome: "unknown" },
+          action,
+          retired: [{ key: grant, outcome: "unknown" }],
+        });
+        expect(await command("dispatch-recover")).toEqual({ status: "ok", actions: [] });
+        expect(events()).toEqual(expected);
+        expect(readdirSync(control)).not.toContain("enrollment.json");
+        renameSync(join(root, ".codex"), join(root, "old"));
+        mkdirSync(join(root, ".codex"), { mode: 0o700 });
+        expect(await command("dispatch-recover")).toEqual({ status: "unavailable" });
+      });
+    }),
+  20000
+);
+
+test
+  .skipIf(process.platform !== "darwin")
+  .each(["mismatch", "confirmed", "silent", "partial-add", "partial-delete"])(
+  "ordinary station dispatch keeps the listener check and accounts for %s",
+  async (mode) => {
+    const { daemonFixture } = await import("./delivery.ts");
+    // Keep the Unix socket path within Darwin's limit.
+    const root = realpathSync.native(mkdtempSync("/tmp/ab-"));
+    try {
+      writeFileSync(join(root, "installation-id"), installation, { mode: 0o600 });
+      await withOrdinaryHelper(root, "station", async ({ command, events }) => {
+        const home = join(root, ".codex");
+        const control = join(home, "app-server-control");
+        mkdirSync(control);
+        const bin = join(root, ".local/bin");
+        mkdirSync(bin, { recursive: true });
+        const verdict = {
+          v: 1,
+          listener: mode === "mismatch" ? "mismatched" : "matched",
+          holder: "empty",
+        };
+        writeFileSync(
+          join(bin, "codex-instance-manager"),
+          `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(["compare-owner","example","${ordinaryThread}","321"])) process.exit(2);
+appendFileSync(${JSON.stringify(join(root, "events"))}, "compare-owner\\n");
+console.log(${JSON.stringify(JSON.stringify(verdict))});
+`,
+          { mode: 0o700 }
+        );
+        const server = daemonFixture(() => home).standIn(
+          () => ({ result: { process: { id: 321 } } }),
+          join(control, "app-server-control.sock")
+        );
+        try {
+          const report = await command("dispatch-" + mode);
+          const mismatch = mode === "mismatch";
+          const removing = mode === "confirmed" || mode === "partial-delete";
+          const partial = mode === "partial-delete";
+          const expected = [...inspection, "thread/queue/list", "compare-owner"];
+          if (!mismatch)
+            expected.push(mode === "partial-add" ? "partial thread/queue/add" : "thread/queue/add");
+          if (removing)
+            expected.push(
+              ...inspection,
+              "thread/queue/list",
+              partial ? "partial thread/queue/delete" : "thread/queue/delete"
+            );
+          expect(events()).toEqual(expected);
+          expect(server.requests.filter((r) => r.method === "server/diagnostics")).toHaveLength(
+            mismatch ? 1 : 2
+          );
+          expect(server.requests.some((r) => r.method === "thread/resume")).toBe(false);
+          expect(report.add).toEqual({
+            status: "retired",
+            outcome: mismatch ? "unused" : removing ? "confirmed" : "unknown",
+          });
+          if (removing)
+            expect(report.remove).toEqual({
+              status: "retired",
+              outcome: partial ? "unknown" : "confirmed",
+            });
+          expect(report.drained).toMatchObject({
+            adds: !mismatch && !removing ? 1 : 0,
+            removals: partial ? 1 : 0,
+            resumes: 0,
+          });
+          expect(readdirSync(root).includes("posted")).toBe(mode === "silent" || partial);
+        } finally {
+          await server.stop();
+        }
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  15000
+);
+
 test.skipIf(process.platform !== "darwin").each(["lock", "executable"])(
   "replacing the %s after one successful inspection fences later launches and survives reopen",
   (target) =>
     fixture((root) =>
-      withOrdinaryHelper(root, true, async ({ command, events }) => {
+      withOrdinaryHelper(root, "pinned", async ({ command, events }) => {
         writeFileSync(join(root, "finish"), "");
         expect(await command(target)).toEqual({ outcome: "Failure" });
         if (target === "lock") {
@@ -1680,7 +1824,7 @@ const grantDispatch = (key: DispatchKey) =>
 test("fixed dispatch binds the grant to the original and consumes it once", async () => {
   const f = dispatchFixture();
   const a = f.start();
-  const wrong = makeFixedExecutor({ ...f.fixed, threadId: Bun.randomUUIDv7() });
+  const wrong = makeDispatchExecutor({ ...f.fixed, threadId: Bun.randomUUIDv7() });
   expect(await run(wrong.execute(observeDispatch("add"), grantDispatch))).toBeUndefined();
   const stale = await run(
     a.execute(observeDispatch("add"), (k) => grantDispatch({ ...k, targetDigest: digest("wrong") }))
@@ -1725,7 +1869,7 @@ test("spent observation skips intent, but a changed decision rechecks fresh mark
   const spent = digest("spent");
   const seen: string[][] = [];
   let listed = 0;
-  const executor = makeFixedExecutor({
+  const executor = makeDispatchExecutor({
     ...f.fixed,
     native: {
       ...f.fixed.native,
@@ -1784,7 +1928,7 @@ test("a dispatch too large to retire cannot record intent or request a grant", a
       JSON.stringify({ method: "retire", terminal: { key: large, outcome: "confirmed" } })
     )
   ).toBeGreaterThan(MAX_DISPATCH_BYTES);
-  const executor = makeFixedExecutor({ ...f.fixed, generation });
+  const executor = makeDispatchExecutor({ ...f.fixed, generation });
   const attempt = executor.execute(observeDispatch("add"), () =>
     Effect.die("unexpected grant request")
   );
@@ -1795,7 +1939,7 @@ test("a dispatch too large to retire cannot record intent or request a grant", a
 
 test("a fixed dispatch must use the same lifetime witness as its selected home", async () => {
   const f = dispatchFixture();
-  const wrong = makeFixedExecutor({
+  const wrong = makeDispatchExecutor({
     ...f.fixed,
     store: { ...f.fixed.store, shared: () => 42 },
   });
@@ -1831,7 +1975,7 @@ test("a restarted fixed executor must fence the helper before returning the old 
   expect((await run(Effect.result(a.execute(observeDispatch("add"), grantDispatch))))._tag).toBe(
     "Failure"
   );
-  const restart = makeFixedExecutor({ ...f.fixed, generation: "new-boot" });
+  const restart = makeDispatchExecutor({ ...f.fixed, generation: "new-boot" });
   const open = await run(restart.pending);
   if (!open) throw new Error("intent missing");
   expect((await run(Effect.result(restart.recover(open))))._tag).toBe("Failure");
@@ -1853,7 +1997,7 @@ test("a wording update can retire the original add without acquiring cleanup aut
     expect(result._tag).toBe(pending ? "Failure" : "Success");
     const key = await run(original.pending);
     if (!key) throw new Error("missing original intent");
-    const updated = makeFixedExecutor({
+    const updated = makeDispatchExecutor({
       ...f.fixed,
       generation: "new-boot",
       nudge: "test revised wording",
@@ -1893,7 +2037,7 @@ test("a changed target, invalid enrollment or different home generation blocks r
     { generationId: "g2" },
     { home: "/other" },
   ]) {
-    const invalid = makeFixedExecutor({ ...f.fixed, ...change });
+    const invalid = makeDispatchExecutor({ ...f.fixed, ...change });
     expect((await run(Effect.result(invalid.recover(key))))._tag).toBe("Failure");
     expect(await run(original.pending)).toEqual(key);
   }

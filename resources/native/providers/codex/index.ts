@@ -17,12 +17,14 @@ import { appServerQueue, codexConnections } from "./connections.ts";
 import type { HelperAdmissions } from "./helper-admission.ts";
 import { makeOriginFor } from "./origin";
 
-export { fixedInspection } from "./connections.ts";
+export { fixedInspection, ordinaryConnections } from "./connections.ts";
 export { helperAdmissions } from "./helper-admission.ts";
 export {
   checkDesktopRouteFiles,
   desktopStore,
+  ordinaryStore,
   recoverDesktopStore,
+  recoverOrdinaryStore,
   switchStore,
 } from "./switch-store";
 
