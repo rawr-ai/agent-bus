@@ -271,6 +271,16 @@ Use a trusted loopback collector. It can see operation timing and failures. Keep
 
    Group failed listings by [`codex.queue.refusal`](../architecture/interfaces.md#configuration-and-environment). For `archived` or `no_rollout`, [check the thread and host](recover.md#record-a-codex-wake-diagnosis-without-acting). A missing rollout can be temporary. Leave unmarked errors unclassified and check `mailbox.deadline` separately for a lookup timeout. *Rehearsed 2026-12-29* for listing spans and refusal labels by calling `queue.list` against a disposable app-server stand-in through the writer’s trace exporter. *Checked read-only 2026-12-29* by matching failed visits to queue refusals in existing HyperDX traces from both writers.
 
+### Compare slow reads after a restart
+
+Use existing traces and host measurements. *Checked read-only 2026-12-31* on two writers sharing a virtualized provider.
+
+1. Mark when both writers reached the [same build](deploy-checks.md#check-the-paired-wake-path). Compare the first `wake.reconcile` with later passes. Check the start and end of each failed `Bus.wakeEntries` lookup. One pass can span a change in host conditions.
+2. Compare long scans with short `Ledger.mailboxAdvanceAt` calls and ordinary `mailbox.read` and `messaging.publish` operations on each writer. If only long scans slow down, follow the [scan stages](#trace-the-local-writer). If short calls slow down on both writers too, check the shared provider and its host.
+3. For a virtual machine, compare guest I/O stalls and mean read time on both sides of a host scheduling change. For cumulative counters, divide the increase in time spent reading by the increase in completed reads. For interval metrics, divide total read time by total completions across the same samples. Compare read sizes. Leave gaps and periods with no completions unknown. Look for the same pattern when the host restores priority.
+
+Report any timeout that finished before the slowdown separately. Short reads can recover while long scans still time out. Check [paired scans](deploy-checks.md#check-the-paired-wake-path) before [retrying the hook](deploy.md#deploy-a-packaged-release).
+
 ### Check missing Git fields
 
 *Rehearsed 2026-12-26* with disposable repositories under a GUI LaunchAgent. Use the [stored origin](../architecture/messaging.md#how-an-entry-is-stored) to distinguish a missing field from a projection that omits it.
