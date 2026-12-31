@@ -38,6 +38,7 @@ export function fixedQueue(
   let captured = () => false;
   const owner = {
     ...store,
+    dispatchAddresses: () => (slot ? [binding.address] : []),
     dispatch: () =>
       Effect.acquireRelease(
         Effect.suspend(() => {
@@ -233,12 +234,25 @@ export function dispatchProof(remote: StationFixture, store: SwitchStore) {
         })
       ).toEqual({ status: "REFUSED" });
       expect(yield* slot()).toEqual(guard);
-      const run = openFixedDispatch(link, fixture.fixed);
-      expect(yield* Effect.promise((signal) => run(undefined, { signal }))).toEqual({
-        status: "unresolved",
-      });
+      // The assignment was withdrawn and the old station can no longer run.
+      // Recovery has the journal and a retirement port, never a queue or a route.
+      fixture.withdraw();
+      const action = { address: local.address, operation: guard.key.operation };
+      const recover = (retire: typeof authority.retire) =>
+        createClient({ store: fixture.fixed.store, authority: { retire } }).dispatch;
+      const client = recover(authority.retire);
+      const inventory = { status: "ok" as const, actions: [action] };
+      expect(yield* Effect.promise(() => client.outstanding())).toEqual(inventory);
+      const unresolved = { status: "unresolved" } as const;
+      const attemptRetirement = (request = action) =>
+        Effect.promise((signal) => client.retire(request, { signal }));
+      expect(yield* attemptRetirement()).toEqual(unresolved);
       expect(yield* slot()).toEqual(guard);
       fixture.block(false);
+      expect(yield* attemptRetirement({ ...action, operation: Bun.randomUUIDv7() })).toEqual(
+        unresolved
+      );
+      expect(yield* slot()).toEqual(guard);
       let calls = 0;
       const dropping = dispatchAuthority(async (request) => {
         calls++;
@@ -246,19 +260,21 @@ export function dispatchProof(remote: StationFixture, store: SwitchStore) {
         await result.body?.cancel();
         throw new Error("Lost retirement reply");
       });
-      const interrupted = createClient({ route: fixture.fixed, authority: dropping }).dispatch
-        .dispatch;
-      expect(yield* Effect.promise((signal) => interrupted(undefined, { signal }))).toEqual({
-        status: "unresolved",
-      });
+      const interrupted = recover(dropping.retire);
+      expect(yield* Effect.promise((signal) => interrupted.retire(action, { signal }))).toEqual(
+        unresolved
+      );
       expect(calls).toBe(1);
+      expect(yield* Effect.promise(() => client.outstanding())).toEqual(inventory);
       const retired = yield* slot();
       expect(retired).toMatchObject({ status: "CLOSED", revision: expect.any(String) });
       const closed = yield* ledger.end;
-      expect(yield* Effect.promise((signal) => run(undefined, { signal }))).toEqual({
-        status: "retired",
-        outcome: "unknown",
+      expect(yield* attemptRetirement()).toEqual({ status: "retired", outcome: "unknown" });
+      expect(yield* Effect.promise(() => client.outstanding())).toEqual({
+        status: "ok",
+        actions: [],
       });
+      expect(yield* attemptRetirement()).toEqual(unresolved);
       expect(fixture.writes()).toBe(1);
       expect(fixture.late()).toBe(false);
       expect(yield* slot()).toEqual(retired);
@@ -272,6 +288,8 @@ export function dispatchProof(remote: StationFixture, store: SwitchStore) {
 
       // The late arrival was never covered. After positive native consumption
       // of both inputs, the unread batch alone must cause no more writes.
+      // Only a separately selected fresh executor can resume ordinary work.
+      const run = openFixedDispatch(link, { ...fixture.fixed, current: () => true });
       const attempt = () => Effect.promise((signal) => run(undefined, { signal }));
       const confirmed = { status: "retired", outcome: "confirmed" } as const;
       fixture.consume();

@@ -536,10 +536,13 @@ bun --no-env-file test test/habitat-mailbox.test.ts -t 'an open station action'
 bun --no-env-file test test/codex-home-recovery.test.ts test/mailbox-ledger.test.ts
 ```
 
-Expect a refused replay while the dispatch is open, progress for a sibling,
-one native issue despite a lost retirement reply and the original receipt
-after closure. Two checks after simulated consumption leave the ledger head
-unchanged. Fresh mail can prompt a new add. *Rehearsed 2026-12-31.*
+Expect a refused replay while the dispatch is open and progress for a
+sibling. After route withdrawal, a busy helper and a wrong operation must
+leave the guard open. Lose one retirement reply, then recover the original
+receipt with one native write in total. On macOS the provider test also
+reopens the original journal without a routes file. Two checks after
+simulated consumption leave the ledger head unchanged. Fresh mail can prompt
+a new add on a separately admitted route. *Rehearsed 2026-12-31.*
 
 **A throwaway bus in the foreground**, for trying tools with the MCP Inspector. Its Fluree is in memory with no authentication, so it exists only while the commands run.
 

@@ -1,3 +1,4 @@
+import { recoverDesktopStore } from "@agent-bus/native/providers/codex";
 import {
   DispatchDecision,
   DispatchObservation,
@@ -75,3 +76,10 @@ export function openFixedDispatch(
   const authority = dispatchAuthority(dispatchExchange(link));
   return createClient({ route, authority }).dispatch.dispatch;
 }
+
+/** The operator holds only the original journal and the right to retire its actions. */
+export const openFixedRecovery = Effect.fnUntraced(function* (link: StationLink, root: string) {
+  const store = yield* recoverDesktopStore(root, link.target.station);
+  const { retire } = dispatchAuthority(dispatchExchange(link));
+  return createClient({ store, authority: { retire } }).dispatch;
+});

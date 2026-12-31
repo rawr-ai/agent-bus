@@ -1,22 +1,31 @@
 import {
-  CodexError,
   CodexRouteCurrent,
   type DesktopQueue,
   type Queued,
   type SwitchStore,
   timeLimit,
 } from "@agent-bus/native/contract";
-import { DesktopId, decodeHomeEnrollment } from "@agent-bus/protocol/switch";
+import { DesktopId } from "@agent-bus/protocol/switch";
 import {
   DispatchDecision,
-  DispatchKey,
+  type DispatchKey,
   type DispatchObservation,
-  type DispatchReturn,
   fitsDispatchReturn,
   sameDispatchKey,
   type WakeBinding,
 } from "@agent-bus/protocol/wake";
 import { Clock, Duration, Effect, Schema } from "effect";
+
+import {
+  checked,
+  digest,
+  enrollment,
+  invalid,
+  journal,
+  type RecordOfAction,
+  record,
+  target,
+} from "./journal.ts";
 
 export interface FixedRoute {
   readonly store: SwitchStore;
@@ -33,24 +42,7 @@ export interface FixedRoute {
   readonly nudgeHead: string;
 }
 
-const record = Schema.Struct({
-  key: DispatchKey,
-  // Recheck the original target after a wording change without retaining executable input.
-  nudgeDigest: DispatchKey.fields.targetDigest,
-  client: Schema.NonEmptyString,
-  item: Schema.NullOr(Schema.NonEmptyString),
-  outcome: Schema.Literals(["pending", "unused", "confirmed", "unknown"]),
-});
-type RecordOfAction = typeof record.Type;
-type Slot = Effect.Success<ReturnType<NonNullable<SwitchStore["dispatch"]>>>;
-const decode = Schema.decodeUnknownSync(Schema.fromJsonString(record), {
-  onExcessProperty: "error",
-});
 const decision = Schema.decodeUnknownSync(DispatchDecision, { onExcessProperty: "error" });
-const invalid = () =>
-  new CodexError({ method: "dispatch", message: "Cannot verify fixed dispatch" });
-const checked = <A>(work: () => A) => Effect.try({ try: work, catch: invalid });
-const digest = (value: string) => new Bun.CryptoHasher("sha256").update(value).digest("hex");
 const timeout = Duration.seconds(6);
 
 /** Bind a locally selected original once. The service supplies no native input or item IDs. */
@@ -67,13 +59,9 @@ export function makeFixedExecutor(route: FixedRoute) {
     generationId,
     nudge,
   } = route;
-  const claim = store.dispatch?.(binding.address) ?? Effect.fail(invalid());
+  const { claim, read, retire, pending, recover, settled } = journal(store, binding.address, route);
   const enrolled = () => {
-    const homes = decodeHomeEnrollment({
-      installation: store.installation,
-      enrollment: store.enrollment,
-      currentHome: store.current,
-    });
+    const homes = enrollment(store);
     return (
       typeof homes !== "string" &&
       homes.some(
@@ -91,36 +79,6 @@ export function makeFixedExecutor(route: FixedRoute) {
     !native.admission.isClosed() &&
     store.current(home) &&
     route.current();
-  const target = (client: string, item: string | null, nudgeDigest: string) =>
-    digest(
-      JSON.stringify([
-        "fixed-v1",
-        instanceId,
-        generationId,
-        threadId,
-        item === null ? "add" : "remove",
-        client,
-        item,
-        nudgeDigest,
-      ])
-    );
-  const read = (slot: Slot) =>
-    checked(() => {
-      const raw = slot.read();
-      if (raw === undefined) return;
-      const row = decode(raw);
-      if (
-        !enrolled() ||
-        row.key.binding.address !== binding.address ||
-        row.key.binding.installation !== store.installation ||
-        row.key.binding.session !== threadId ||
-        row.key.targetDigest !== target(row.client, row.item, row.nudgeDigest) ||
-        (row.key.action === "add") !== (row.item === null)
-      )
-        throw invalid();
-      return row;
-    });
-
   // Only a confirmed add in this provider lifetime confers one cleanup attempt.
   let posted: { client: string; item: string } | undefined;
   const matches = (items: readonly Queued[], client: string, item: string | null) => {
@@ -142,20 +100,6 @@ export function makeFixedExecutor(route: FixedRoute) {
     );
   };
 
-  // Neither a timeout nor an interrupted caller proves that the helper has exited.
-  // Keep the exclusive witness through the terminal write, including on restart.
-  const retire = (slot: Slot, row: RecordOfAction, outcome: DispatchReturn["outcome"]) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        yield* store.exclusive;
-        yield* checked(() => {
-          if (!store.current(home)) throw invalid();
-          slot.write(JSON.stringify({ ...row, outcome }));
-        });
-        return { key: row.key, outcome };
-      })
-    );
-
   const execute = Effect.fn("Station.fixedDispatch")(function* (
     { action, prior, marks }: Extract<DispatchObservation, { status: "ACTION" }>,
     decide: (key: DispatchKey) => Effect.Effect<DispatchDecision>
@@ -174,7 +118,7 @@ export function makeFixedExecutor(route: FixedRoute) {
       generation,
       operation: Bun.randomUUIDv7(),
       action,
-      targetDigest: target(client, item, nudgeDigest),
+      targetDigest: target(instanceId, generationId, threadId, client, item, nudgeDigest),
       prior,
     };
     const row: RecordOfAction = { key, client, item, nudgeDigest, outcome: "pending" };
@@ -266,31 +210,10 @@ export function makeFixedExecutor(route: FixedRoute) {
       : result._tag === "Success" && result.success === true
         ? "confirmed"
         : "unknown";
-    const terminal = yield* retire(slot, row, outcome);
+    const terminal = yield* retire(home, slot, row, outcome);
     if (outcome === "confirmed" && addedId) posted = { client, item: addedId };
     return terminal;
   }, Effect.scoped);
 
-  const pending = Effect.scoped(
-    Effect.gen(function* () {
-      const slot = yield* claim;
-      return (yield* read(slot))?.key;
-    })
-  );
-  const recover = Effect.fn("Station.recoverDispatch")(function* (key: DispatchKey) {
-    const slot = yield* claim;
-    const row = yield* read(slot);
-    if (!row || !sameDispatchKey(row.key, key)) return yield* invalid();
-    if (row.outcome !== "pending") return { key: row.key, outcome: row.outcome };
-    return yield* retire(slot, row, "unknown");
-  }, Effect.scoped);
-
-  const settled = Effect.fn("Station.settleDispatch")(function* (key: DispatchKey) {
-    const slot = yield* claim;
-    const row = yield* read(slot);
-    if (!row) return;
-    if (row.outcome === "pending" || !sameDispatchKey(row.key, key)) return yield* invalid();
-    yield* checked(() => slot.write(undefined));
-  }, Effect.scoped);
   return { execute, pending, recover, settled };
 }

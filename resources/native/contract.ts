@@ -297,6 +297,8 @@ export interface RetirementGuard {
 
 /** Local enrollment is separate from the caller's request. Writes are synchronous with dispatch. */
 export interface SwitchStore {
+  /** Names with retained dispatch records, independent of current assignments. */
+  readonly dispatchAddresses?: () => readonly string[];
   /** Private to a station. The address claim also excludes overlapping recovery on this open journal. */
   readonly dispatch?: (address: string) => Effect.Effect<
     {

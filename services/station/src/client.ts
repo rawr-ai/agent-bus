@@ -2,7 +2,7 @@ import { formatNudge, nudgeHead } from "@agent-bus/protocol/wake";
 import type { RouterContractClient } from "@orpc/contract";
 import { createRouterClient } from "@orpc/server";
 import { Context as NativeContext } from "effect";
-import type { Context } from "./service/base.js";
+import type { Context, RecoveryContext } from "./service/base.js";
 import type { Contract } from "./service/contract.js";
 import {
   type FixedRoute,
@@ -12,6 +12,8 @@ import { router } from "./service/router.js";
 
 export type Deps = Context["deps"];
 export type Client = RouterContractClient<Contract>;
+type Recovery = RecoveryContext["deps"] & RecoveryContext["scope"];
+type Fixed = Deps & { readonly route: DispatchRoute };
 
 type DispatchRoute = Omit<FixedRoute, "nudge" | "nudgeHead">;
 
@@ -26,15 +28,17 @@ function fixedScope(route: DispatchRoute): Context["scope"] {
   return { executor, binding, joinId: route.joinId };
 }
 
-/** Construct once per fixed route. Only this executor remembers its own confirmed add. */
-export function createClient({
-  route,
-  authority,
-}: Deps & { readonly route: DispatchRoute }): Client {
+/** A journal-only caller can report outstanding actions but cannot dispatch. */
+export function createClient(options: Recovery): {
+  dispatch: Pick<Client["dispatch"], "outstanding" | "retire">;
+};
+export function createClient(options: Fixed): { dispatch: Pick<Client["dispatch"], "dispatch"> };
+export function createClient(options: Recovery | Fixed): Client {
   return createRouterClient(router, {
     context: {
-      deps: { authority },
-      scope: fixedScope(route),
+      ...("route" in options
+        ? { deps: { authority: options.authority }, scope: fixedScope(options.route) }
+        : { deps: { authority: options.authority }, scope: { store: options.store } }),
       config: {},
       invocation: {},
       provided: {},
