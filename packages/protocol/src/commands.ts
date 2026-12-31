@@ -192,7 +192,7 @@ const joinFields = {
   }),
   session: Session,
   cwd: Schema.String.check(Schema.isStartingWith("/")).annotate({
-    description: `Your absolute working directory, at most ${MAX_ORIGIN_CWD_BYTES.toLocaleString("en-US")} UTF-8 bytes. Messages you send record it with its repo and branch.`,
+    description: `Your absolute working directory, at most ${MAX_ORIGIN_CWD_BYTES.toLocaleString("en-US")} UTF-8 bytes. Local messages can record the directory, repository and branch when available.`,
   }),
   topics: Schema.optionalKey(
     Schema.Array(Schema.String).annotate({

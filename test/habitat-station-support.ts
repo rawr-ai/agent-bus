@@ -1,19 +1,29 @@
 import { expect, spyOn } from "bun:test";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ReadResult } from "@agent-bus/protocol/mailbox";
 import { Message, Origin, Presence } from "@agent-bus/protocol/messages";
+import { BUILD } from "@agent-bus/protocol/version";
 import type { Ledger } from "@agent-bus/store/contract";
 import { RequestOrigin } from "@agent-bus/store/observation";
 import type { ServerLocalPluginContext } from "@habitat-ai/sdk/plugins/server/local";
 import { isDefinedError } from "@orpc/client";
 import { Deferred, Effect, Fiber, Schema } from "effect";
-import { McpClient, McpProtocol } from "effect/ai";
-import { FetchHttpClient } from "effect/http";
+import { McpProtocol } from "effect/ai";
+import { startStation } from "../apps/agent-bus/src/participant-station.ts";
+import { stationLink } from "../apps/agent-bus/src/station-link.ts";
+import {
+  expectedTarget,
+  type StationTarget,
+  stationExchange,
+  stationUrl,
+  targetHeader,
+} from "../apps/agent-bus/src/station-transport.ts";
 import type { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
 import type { AddressPermits } from "../resources/coordination/contract.ts";
+import type { ServeBinding } from "../resources/installation/contract.ts";
 import type { Native } from "../resources/native/contract.ts";
-import type { ModernHttp } from "../scripts/private-modern-http.ts";
+import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
 
 type BoundBus = ServerLocalPluginContext<typeof busMcp.services>["clients"]["bus"];
 type Owner = ReturnType<BoundBus["withInvocation"]>;
@@ -31,6 +41,7 @@ interface AckGate {
   readonly held: Deferred.Deferred<void>;
   readonly release: Deferred.Deferred<void>;
   readonly appends: number;
+  readonly reads: number;
   readonly finished: boolean;
 }
 
@@ -138,59 +149,52 @@ export interface StationFixture {
   readonly peer: string;
 }
 
-// Apply the Unix transport only to the station client. The actual authority
-// and its Fluree client must keep using their own request contexts.
-const link = (stationRoot: string, key: string) => {
-  const options = { unix: join(stationRoot, "bus.sock"), redirect: "manual" as const };
-  const url = "http://localhost/station/v1/mcp";
-  const headers = { authorization: `Bearer ${key}` };
-  const create = Effect.gen(function* () {
-    const transport = yield* McpClient.http({
-      url,
-      protocol: McpProtocol.v2026_07_28,
-      headers,
-      maxMessageBytes: 8 * 1024 * 1024,
-    });
-    const client = yield* McpClient.make({ name: "station", version: "1" }).pipe(
-      Effect.provideService(McpClient.Transport, transport)
-    );
-    const tools = yield* client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["bus_join", "bus_read"]);
-    const descriptor = tools.find((t) => t.name === "bus_read");
-    if (!descriptor) throw new Error("Missing read tool");
-    return (name: string, args: Record<string, unknown>) =>
-      client.callTool({
-        tool: tools.find((t) => t.name === name) ?? { ...descriptor, name },
-        arguments: args,
-      });
-  });
-  const call = (name: string, args: Record<string, unknown>) =>
-    create.pipe(
-      Effect.flatMap((call) => call(name, args)),
-      Effect.scoped,
-      Effect.provideService(FetchHttpClient.RequestInit, options),
-      Effect.provide(FetchHttpClient.layer)
-    );
-  const refused = (extra: Record<string, string>) =>
+// A valid keyed read over the same private endpoint with one admission fact changed.
+// Verify the refusal independently of the client's discovery and argument checks.
+function rawRead(remote: StationFixture, target: StationTarget, input: Record<string, unknown>) {
+  const ca = readFileSync(join(remote.stationRoot, "authority.pem"), "utf8");
+  const version = McpProtocol.v2026_07_28.protocolVersion;
+  return (extra: Record<string, string>) =>
     Effect.promise(async (signal) => {
-      const response = await fetch(url, {
-        ...options,
+      const response = await fetch(stationUrl, {
+        unix: join(remote.stationRoot, "bus.sock"),
+        tls: { ca },
+        redirect: "error",
         signal,
         method: "POST",
         headers: {
-          ...headers,
-          "mcp-protocol-version": McpProtocol.v2026_07_28.protocolVersion,
+          authorization: `Bearer ${remote.key}`,
+          [targetHeader]: expectedTarget(target),
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-protocol-version": version,
+          "mcp-method": "tools/call",
+          "mcp-name": "bus_read",
           ...extra,
         },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "bus_read",
+            arguments: input,
+            _meta: {
+              "io.modelcontextprotocol/protocolVersion": version,
+              "io.modelcontextprotocol/clientCapabilities": {},
+              "io.modelcontextprotocol/clientInfo": { name: "test", version: "1" },
+            },
+          },
+        }),
       });
       await response.body?.cancel();
       return response.status;
     });
-  return { call, refused };
-};
+}
 
 export function stationHttpProof(
   remote: StationFixture,
+  binding: ServeBinding,
   local: ModernHttp,
   owner: Owner,
   ledger: Ledger["Service"],
@@ -203,11 +207,46 @@ export function stationHttpProof(
       expect((yield* Effect.promise(() => local.listTools())).tools).toHaveLength(21);
       return;
     }
-    const { call, refused } = link(remote.stationRoot, remote.key);
+    const target: StationTarget = {
+      ...binding,
+      station: remote.peer,
+      authority: binding.installation,
+    };
+    const link = { root: remote.stationRoot, target };
+    const { client, tools } = yield* stationLink(stationExchange(link));
+    const ready = Promise.withResolvers<URL>();
+    yield* startStation(0, link, ready.resolve);
+    const participant = modernHttp(
+      yield* Effect.promise(() => ready.promise),
+      "participant",
+      {},
+      { name: "agent-bus", version: BUILD }
+    );
+    expect(tools.map((t) => t.name).sort()).toEqual(["bus_join", "bus_read"]);
+    const descriptor = tools.find((t) => t.name === "bus_read");
+    if (!descriptor) throw new Error("Missing read tool");
+    const call = (name: string, args: Record<string, unknown>) =>
+      client.callTool({
+        tool: tools.find((t) => t.name === name) ?? { ...descriptor, name },
+        arguments: args,
+      });
     const holder = { address: inbox, session: sessionFor(inbox) };
     const input = { ...holder, readId: Bun.randomUUIDv7(), maxResultBytes: 1_000_000 };
     const member = { runtime: "other" as const, cwd: "/station" };
-    expect((yield* call("bus_join", { ...holder, ...member })).isError).not.toBe(true);
+    expect(
+      (yield* call("bus_join", {
+        ...holder,
+        ...member,
+        runtime: "codex",
+        codexThreadId: holder.session,
+      })).isError
+    ).toBe(true);
+    const joined = yield* Effect.promise(() =>
+      participant.callTool({ name: "bus_join", arguments: { ...holder, ...member } })
+    );
+    expect(joined.isError).not.toBe(true);
+    expect(joined.structuredContent).toMatchObject({ address: holder.address });
+
     expect((yield* ledger.presenceAt()).entries[0]?.presence?.installation).toBe(remote.peer);
     yield* owner.membership.join({ ...member, address: sender, session: sessionFor(sender) });
     const publish = (body: string) =>
@@ -224,10 +263,27 @@ export function stationHttpProof(
     const residentRead = () =>
       Effect.promise(() => local.callTool({ name: "bus_read", arguments: input }));
     expect((yield* residentRead()).isError).toBe(true);
+    const refused = rawRead(remote, target, input);
+    const dispatched = gate.reads;
     expect(yield* refused({ authorization: "" })).toBe(403);
     expect(yield* refused({ authorization: `Bearer ${"0".repeat(64)}` })).toBe(403);
     expect(yield* refused({ "mcp-session-id": "unrelated" })).toBe(400);
     expect(yield* refused({ "mcp-protocol-version": "2025-11-25" })).toBe(400);
+    expect(yield* refused({ [targetHeader]: "" })).toBe(412);
+    for (const change of [
+      { station: crypto.randomUUID() },
+      { authority: crypto.randomUUID() },
+      { ledger: "another" },
+      { incarnation: "bdifferent" },
+      { era: target.era + 1 },
+      { anchor: { ...target.anchor, head: target.anchor.head + 1 } },
+      { anchor: { ...target.anchor, commit: "bdifferent" } },
+    ]) {
+      expect(yield* refused({ [targetHeader]: expectedTarget({ ...target, ...change }) })).toBe(
+        412
+      );
+    }
+    expect(gate.reads).toBe(dispatched);
     expect(yield* Effect.flip(call("bus_leave", holder))).toMatchObject({
       reason: { code: -32602 },
     });
@@ -246,6 +302,7 @@ export function stationHttpProof(
       Fiber.join(reading).pipe(Effect.andThen(Effect.die("Read returned before commit gate")))
     );
     const { cut } = yield* ledger.presenceAt();
+    expect(gate.reads).toBeGreaterThan(dispatched);
     expect(cut.head).toBe(before + 1);
     const saved = yield* ledger.mailboxReceiptAt(inbox, input.readId, cut);
     if (saved.status !== "FOUND" || saved.record.kind !== "ack")
@@ -263,7 +320,10 @@ export function stationHttpProof(
     expect((yield* residentRead()).isError).toBe(true);
     const head = yield* ledger.end;
     const read = (readId: string) =>
-      call("bus_read", { ...input, readId }).pipe(
+      Effect.promise(() =>
+        participant.callTool({ name: "bus_read", arguments: { ...input, readId } })
+      ).pipe(
+        Effect.tap((reply) => Effect.sync(() => expect(reply.content[0]?.type).toBe("text"))),
         Effect.flatMap((reply) => Schema.decodeUnknownEffect(ReadResult)(reply.structuredContent))
       );
     const replay = yield* read(input.readId);
@@ -277,6 +337,7 @@ export function stationHttpProof(
     expect(yield* ledger.end).toBe(head);
     expect(gate.appends).toBe(1);
     expect((yield* read(replay.nextReadId)).messages.map((m) => m.id)).toEqual([later.id]);
+    expect(yield* refused({})).toBe(200);
     rmSync(join(remote.stationRoot, `${remote.peer}.key`));
     expect(yield* refused({})).toBe(403);
   });

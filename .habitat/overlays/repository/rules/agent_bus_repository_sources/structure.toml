@@ -176,6 +176,8 @@ required = [
   "service-wire.test.ts",
   "source-isolation.ts",
   "stable-native-delivery.test.ts",
+  "station-identity.ts",
+  "station-transport.test.ts",
   "steward-agents.test.ts",
   "storybook-play-verdict.test.ts",
   "supervised.test.ts",

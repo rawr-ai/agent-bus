@@ -114,7 +114,6 @@ export const serve = (input: { readonly codex: Option.Option<string> }, port: nu
         ? undefined
         : {
             root: join(busDir, "station"),
-            installation: serving.installation,
             peer: serving.stationPeer,
           }
     ).pipe(

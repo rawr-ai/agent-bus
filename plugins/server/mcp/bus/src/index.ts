@@ -17,6 +17,7 @@ import {
 import { isDefinedError } from "@orpc/client";
 import { Context, Effect, Layer, Schema } from "effect";
 import { McpServer } from "effect/ai";
+import { acceptsJoin, acceptsRead, keyedRead, manualJoin } from "./station-scope";
 import { BusToolkit as tools } from "./toolkit.ts";
 
 const isAddress = Schema.is(Schema.Struct({ address: Schema.String }));
@@ -79,14 +80,9 @@ const BusCaller = Context.Reference<Caller | undefined>("agent-bus/mcp/caller", 
   defaultValue: () => undefined,
 });
 
-// The carrier counts both copies of the result. Leave room for MCP framing on
-// the 8 MiB station transport. Refuse oversize requests before they can commit.
-const stationReadLimit = 4 * 1024 * 1024;
-const stationInstructions = `Use bus_join for this installation. A consuming bus_read requires a readId and maxResultBytes up to ${stationReadLimit}. Use the nextReadId from your previous result. On a lost reply retry with the same readId and allowance. Peek is unavailable.`;
-
 export const residentCaller = BusCaller.context("resident");
 export const stationMcp = {
-  instructions: stationInstructions,
+  instructions: [manualJoin, keyedRead].join(" "),
   caller: (installation: string) => BusCaller.context({ installation }),
 };
 
@@ -113,7 +109,12 @@ export const busMcp = defineServerMcpPlugin({
         return run(clients.bus.withInvocation({ invocation }));
       }).pipe(Effect.catch(toolFailure));
     const handlers = tools.toLayer({
-      bus_join: (args) => invoke((client) => client.membership.join(args)),
+      bus_join: (args) =>
+        Effect.flatMap(BusCaller, (caller) =>
+          caller !== "resident" && !acceptsJoin(args)
+            ? Effect.fail(new InvalidQuery({ message: manualJoin }))
+            : invoke((client) => client.membership.join(args))
+        ),
       bus_takeover: (args) => invoke((client) => client.membership.takeover(args)),
       bus_owned_addresses: (args) => invoke((client) => client.membership.ownedAddresses(args)),
       bus_leave: (args) => invoke((client) => client.membership.leave(args)),
@@ -129,16 +130,8 @@ export const busMcp = defineServerMcpPlugin({
       bus_attention: (args) => invoke((client) => client.mailbox.attention(args)),
       bus_read: (args) =>
         Effect.flatMap(BusCaller, (caller) =>
-          caller !== "resident" &&
-          (!args.readId ||
-            args.peek ||
-            args.maxResultBytes === undefined ||
-            args.maxResultBytes > stationReadLimit)
-            ? Effect.fail(
-                new InvalidQuery({
-                  message: stationInstructions,
-                })
-              )
+          caller !== "resident" && !acceptsRead(args)
+            ? Effect.fail(new InvalidQuery({ message: keyedRead }))
             : invoke((client) => client.mailbox.read(args))
         ),
       bus_wait: (args) => invoke((client) => client.mailbox.wait(args)),

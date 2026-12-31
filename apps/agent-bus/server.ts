@@ -43,7 +43,7 @@ const launch = (
   store: WriterStore,
   trace?: WriterTrace,
   mount?: SwitchMount,
-  station?: Station
+  station?: Omit<Station, "binding">
 ) => {
   const drain = Deferred.makeUnsafe<void>();
   const entrypoint = defineEntrypoint({
@@ -60,7 +60,9 @@ const launch = (
     },
   });
   const owner = new AbortController();
-  const host = localHost(port, drain, mount, { station });
+  const host = localHost(port, drain, mount, {
+    station: station && { ...station, binding: store[0] },
+  });
   const pending = startApp(entrypoint, {
     signal: owner.signal,
     sources: { appRoot: import.meta.dir, memory: { telemetry: writerTelemetry(trace) } },
@@ -80,7 +82,7 @@ export const run = (
   store: WriterStore,
   trace?: WriterTrace,
   mount?: SwitchMount,
-  station?: Station
+  station?: Omit<Station, "binding">
 ) =>
   Effect.acquireUseRelease(
     Effect.sync(() => launch(port, codex, store, trace, mount, station)),

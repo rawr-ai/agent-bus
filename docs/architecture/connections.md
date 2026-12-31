@@ -124,6 +124,8 @@ The commit ID establishes which history the reader requested. It cannot certify 
 
 ## History
 
+- [Shared query capacity](../frames/station-client.md#shared-query-capacity) compares one pool with two.
+
 - [Local MCP revisions](../frames/habitat-protocols.md) records the client comparisons and minimum local offer.
 
 - [Native Fluree reads](../frames/native-fluree-reads.md) records the restore and continuation checks.
