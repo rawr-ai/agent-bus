@@ -179,9 +179,33 @@ else console.log(JSON.stringify({runtime: process.env.BINDING_RUNTIME, args: pro
     join(tools, "launchctl"),
     `printf 'launchctl %s\\n' "$*" >> ${quote(toolLog)}\n[ "$1" != print ] || exit 113\n[ "$1" != bootstrap ] || [ "\${FAIL_BOOTSTRAP:-}" != 1 ]`
   );
+  // An unqualified macOS mktemp can write outside the fixture even with TMPDIR set.
+  await executable(join(tools, "mktemp"), '[ "$#" -gt 0 ] || exit 92\nexec /usr/bin/mktemp "$@"');
   await executable(
     join(tools, "curl"),
-    `printf 'curl %s\\n' "$*" >> ${quote(toolLog)}\ncase "$*" in\n  *'/health') exit 0 ;;\n  *'-H '*) printf 200 ;;\n  *) printf 401 ;;\nesac`
+    `log=${quote(toolLog)}
+probe="http://127.0.0.1:47890/v1/fluree/exists/agent-bus%3Amain"
+args="-s -o /dev/null -w %{http_code}"
+case "$# $*" in
+  "2 -fsS http://127.0.0.1:"*"/health")
+    port="\${2#http://127.0.0.1:}"
+    case "\${port%/health}" in ""|*[!0-9]*) exit 92 ;; esac
+    printf 'curl -fsS %s\\n' "$2" >> "$log" ;;
+  "6 $args $probe")
+    echo anonymous >> "$log"
+    if [ "\${AUTH_CASE:-}" = open ]; then printf 200; else printf 401; fi ;;
+  "8 $args -H @- $probe")
+    [ "\${probe_token+x}" != x ] || exit 92
+    # Compare the complete stream, including the final LF, without logging the header.
+    { printf 'Authorization: Bearer %s\\n' "$(cat "$AGENT_BUS_DIR/fluree-token")" | cmp -s - /dev/fd/3; } 3<&0
+    echo authenticated >> "$log"
+    case "\${AUTH_CASE:-}" in
+      retry) if grep -qx retry "$log"; then printf 200; else printf 401; fi ;;
+      transport) printf 200; exit 7 ;;
+      *) printf 200 ;;
+    esac ;;
+  *) exit 92 ;;
+esac`
   );
   for (const name of ["fluree", "ssh", "scp"])
     await executable(
@@ -1031,6 +1055,7 @@ if (process.argv[2] === "initialize-installation" && process.argv.length === 3) 
     );
     const prepared = await f.install([...args, "--prepare-attachment"]);
     expect(prepared.exitCode).toBe(0);
+    expect(await readFile(f.toolLog, "utf8")).toContain("anonymous\nauthenticated\n");
     expect(prepared.stdout).toContain("serve was not bound or started");
     expect(JSON.parse(await readFile(config, "utf8"))).toEqual({
       fluree: { url: "http://127.0.0.1:47890", ledger: "agent-bus:main" },
@@ -1050,6 +1075,42 @@ if (process.argv[2] === "initialize-installation" && process.argv.length === 3) 
     await f.dispose();
   }
 });
+
+for (const scenario of ["retry", "open", "transport"]) {
+  test(`full install requires a 401/200 pair before starting serve: ${scenario}`, async () => {
+    const f = await fixture();
+    try {
+      // Stop the open-server test at its first retry instead of waiting through all 75 probes.
+      await executable(
+        join(f.tools, "sleep"),
+        `echo retry >> ${quote(f.toolLog)}
+[ "$AUTH_CASE" != open ] || exit 73`
+      );
+      const result = await f.install(["--bun", f.bunA], {
+        AUTH_CASE: scenario,
+        probe_token: "inherited",
+      });
+      const writer = `launchctl bootstrap gui/${process.getuid?.()} ${f.plist}`;
+      const health = "curl -fsS http://127.0.0.1:47891/health";
+      const calls = (await readFile(f.toolLog, "utf8")).trim().split("\n");
+      const steps = calls.filter((call) =>
+        ["anonymous", "authenticated", "retry", writer, health].includes(call)
+      );
+      const pair = ["anonymous", "authenticated"];
+      if (scenario === "retry") {
+        expect(result.exitCode).toBe(0);
+        expect(steps).toEqual([...pair, "retry", ...pair, writer, health]);
+      } else {
+        expect(result.exitCode).toBe(scenario === "transport" ? 7 : 73);
+        expect(steps).toEqual(scenario === "transport" ? pair : [...pair, "retry"]);
+        expect(existsSync(f.launcher)).toBe(false);
+        expect(existsSync(f.plist)).toBe(false);
+      }
+    } finally {
+      await f.dispose();
+    }
+  });
+}
 
 test("remote preparation refuses a retained first-create grant without touching jobs or credentials", async () => {
   const f = await fixture();

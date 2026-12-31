@@ -172,17 +172,17 @@ State lives in `~/.agent-bus`. An isolated bus for checks, which moves it with t
 
    Expected: `ok` from `serve`; `{"status":"ok", …}` from Fluree; and a log line `INFO (#…): Listening on http://127.0.0.1:8096`, which `serve` prints once it serves. Reading logs is in [operate](operate.md). *Rehearsed 2026-10-28, checked read-only 2026-10-28*
 
-6. **Check that the token is enforced.** The installer does this itself before it starts `serve`. It asks Fluree about the ledger without a token (expecting 401) and with one (expecting 200), for up to half a minute, and stops with an error if the answers differ, which means another server holds the port. To check it yourself, with the token in a header file, not on a command line:
+6. **Check that the token is enforced.** Before starting `serve`, the installer requires a 401 response without the token and a 200 response with it. It makes up to 75 attempts if the status codes differ from that pair. A curl failure stops the installer immediately. For a manual check, pipe the header to curl through standard input to keep the token out of the process list.
 
    ```sh
    probe=http://127.0.0.1:8095/v1/fluree/exists/agent-bus%3Amain
    curl -s -o /dev/null -w 'no token: %{http_code}\n' "$probe"
    curl -s -o /dev/null -w 'bad token: %{http_code}\n' -H 'Authorization: Bearer x.y.z' "$probe"
-   curl -s -o /dev/null -w 'token: %{http_code}\n' \
-     -H @<(printf 'Authorization: Bearer %s\n' "$(cat ~/.agent-bus/fluree-token)") "$probe"
+   printf 'Authorization: Bearer %s\n' "$(cat ~/.agent-bus/fluree-token)" |
+     curl -s -o /dev/null -w 'token: %{http_code}\n' -H @- "$probe"
    ```
 
-   Expected: `no token: 401`, `bad token: 401`, `token: 200`. The `@<( … )` form needs `bash` or `zsh`. *Rehearsed 2026-10-28, checked read-only 2026-10-28*
+   Expect `no token: 401`, `bad token: 401` and `token: 200`. See [recovery](recover.md#fluree-wont-start-or-the-token-isnt-enforced) for other results. *Rehearsed 2026-12-31* with system curl in sh and zsh against a disposable loopback endpoint.
 
    The installer's own refusal was rehearsed too: with a server that doesn't enforce the token already on the port, it printed "does not enforce the bus token (without: 200, with: 200)" after 33 s, exited 1 and left `serve` unloaded.
 
