@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { checkDesktopRoutes } from "@agent-bus/protocol/switch";
+import { checkDesktopRoutes, decodeHomeEnrollment } from "@agent-bus/protocol/switch";
 import { Effect } from "effect";
 import {
   CodexError,
@@ -93,14 +93,38 @@ export function checkDesktopRouteFiles(root: string, installation: string, path:
   return checkDesktopRoutes({ installation, enrollment, routes, currentHome: canonicalHome });
 }
 
-function claim(root: string, installation: string) {
+const prefix = "@dispatch/";
+const isPrivate = (key: string) => key === "@lifetime" || key.startsWith("@dispatch");
+
+function directAddress(address: string) {
+  if (
+    !address ||
+    address.trim() !== address ||
+    address.startsWith("#") ||
+    address === "*" ||
+    address.includes("\0") ||
+    Buffer.from(address).toString() !== address
+  )
+    throw invalid();
+  return address;
+}
+
+type Mode = "open" | "recover";
+
+function claim(root: string, installation: string, mode: Mode) {
   const directory = privateDirectory(root);
   const file = join(root, "enrollment.json");
   const bytes = record(file);
   const enrollment: unknown = JSON.parse(bytes);
   const defaultHome = realpathSync.native(join(homedir(), ".codex"));
   const marker = join(root, "enrolled");
-  const create = !lstatSync(marker, { throwIfNoEntry: false });
+  const create = mode === "open" && !lstatSync(marker, { throwIfNoEntry: false });
+  if (
+    mode === "recover" &&
+    typeof decodeHomeEnrollment({ installation, enrollment, currentHome: canonicalHome }) ===
+      "string"
+  )
+    throw invalid();
   // First use consumes the seed before any native work. Never recreate a lost database on restart.
   if (create) {
     const fd = openSync(marker, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
@@ -137,6 +161,7 @@ function claim(root: string, installation: string) {
   // where none was recorded. Old ambiguous scopes remain ineligible for settlement.
   const bind = () => {
     const id = db.entries().find(({ key }) => key === "@lifetime")?.value;
+    if (id === undefined && mode === "recover") throw invalid();
     const lock = lifetime(root, id === undefined);
     if (id === undefined) db.commit(new Map([["@lifetime", lock.identity]]), owned);
     else if (lock.identity !== id) throw invalid();
@@ -150,9 +175,22 @@ function claim(root: string, installation: string) {
     throw error;
   }
   const pin = (enrollment as { helperSha256?: unknown } | null)?.helperSha256;
-  const prefix = "@dispatch/";
   const active = new Set<string>();
   const store: SwitchStore = {
+    dispatchAddresses: () => {
+      try {
+        if (!owned() || !lock.current()) throw invalid();
+        const addresses: string[] = [];
+        for (const { key } of db.entries()) {
+          if (!key.startsWith("@dispatch")) continue;
+          if (!key.startsWith(prefix)) throw invalid();
+          addresses.push(directAddress(key.slice(prefix.length)));
+        }
+        return addresses.sort();
+      } catch {
+        throw invalid();
+      }
+    },
     dispatch: (address) => {
       const key = prefix + address;
       const read = () => db.entries().find((row) => row.key === key)?.value;
@@ -160,6 +198,7 @@ function claim(root: string, installation: string) {
       return Effect.acquireRelease(
         Effect.try({
           try: () => {
+            directAddress(address);
             if (active.has(key) || !owned() || !lock.current()) throw invalid();
             active.add(key);
             return {
@@ -196,9 +235,11 @@ function claim(root: string, installation: string) {
     },
     verified: (instance, generation) =>
       JSON.parse(record(join(root, `verified.${instance}.${generation}.json`), SWITCH_PROOF_BYTES)),
-    read: () => db.entries().filter(({ key }) => key !== "@lifetime" && !key.startsWith(prefix)),
-    commit: (changes, current) =>
-      db.commit(changes, () => owned() && lock.current() && (!current || current())),
+    read: () => db.entries().filter(({ key }) => !isPrivate(key)),
+    commit: (changes, current) => {
+      for (const key of changes.keys()) if (isPrivate(key)) throw invalid();
+      db.commit(changes, () => owned() && lock.current() && (!current || current()));
+    },
     shared: () => lock.acquire(false),
     exclusive: Effect.acquireRelease(
       Effect.try({ try: () => lock.acquire(true), catch: invalid }),
@@ -221,11 +262,18 @@ function claim(root: string, installation: string) {
   return { store, close: db.close };
 }
 
-export const switchStore = (root: string, installation: string) =>
+const scopedStore = (root: string, installation: string, mode: Mode) =>
   Effect.acquireRelease(
-    Effect.try({ try: () => claim(root, installation), catch: invalid }),
+    Effect.try({ try: () => claim(root, installation, mode), catch: invalid }),
     ({ close }) => Effect.sync(close)
   ).pipe(Effect.map(({ store }) => store));
+
+export const switchStore = (root: string, installation: string) =>
+  scopedStore(root, installation, "open");
+
+/** Require the original journal and lifetime witness even when all routes have been withdrawn. */
+export const recoverDesktopStore = (root: string, installation: string) =>
+  scopedStore(root, installation, "recover");
 
 /** The homes and their journal survive a writer restart. The operator can
  * replace the assignments separately. Replacement withdraws the old grants

@@ -449,6 +449,14 @@ The optional private hosted [Events program](interfaces.md#hosted-events) consum
     has yet to arrive. Unrelated addresses and new publications can proceed.
     Holding a guard never advances a mailbox.
 
+    A withdrawn route leaves its outstanding action in the installation
+    journal. The station can retire the action when its saved target
+    identifies exactly one enrolled home in the original generation.
+    Before it marks a pending attempt unknown, it must hold the lifetime
+    lock exclusively. It keeps that outcome until the authority confirms
+    closure. This releases the mailbox. The native home still owes any
+    outstanding reconciliation before the next submission.
+
     Closing a Codex home fences new native requests while allowing handback. Local drain waits for queue helper exit, rollout inspection and daemon cleanup, including a resume whose caller stopped waiting. Unanswered adds, removals and resumes are counted separately. Local drain establishes neither remote completion nor permission to switch homes. Manual mailbox reads stay available.
 
     The private recovery policy stores immutable close, bind and release receipts in installation files. Each names one installation, instance, retiring generation and attempt. Bind and release also name the replacement. An exact retry returns the original decision. Status checks the current hold and any successor before marking a receipt current. A local successor overrides stale release evidence. Missing authority or partial history keeps the home closed.
@@ -628,6 +636,7 @@ The [Fluree event stream](../platforms/fluree.md#the-event-stream) signals ledge
 
 ## History
 
+- [Station recovery](../frames/station-recovery.md) covers a lost writer and a withdrawn assignment.
 - [Fixed station dispatch](../frames/station-dispatch.md) records the delayed-write and recovery checks.
 
 - [Guarded wake history](../frames/guarded-wake-history.md) compares the cost of checking the previous wake separately and in the short history request.

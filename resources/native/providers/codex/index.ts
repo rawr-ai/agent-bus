@@ -18,7 +18,12 @@ import type { HelperAdmissions } from "./helper-admission.ts";
 import { makeOriginFor } from "./origin";
 
 export { helperAdmissions } from "./helper-admission.ts";
-export { checkDesktopRouteFiles, desktopStore, switchStore } from "./switch-store";
+export {
+  checkDesktopRouteFiles,
+  desktopStore,
+  recoverDesktopStore,
+  switchStore,
+} from "./switch-store";
 
 export interface CodexOptions {
   readonly control?: { readonly store: SwitchStore } | "disabled";

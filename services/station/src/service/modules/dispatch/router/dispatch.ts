@@ -5,7 +5,9 @@ const idle = { status: "idle" } as const;
 const unresolved = { status: "unresolved" } as const;
 
 export const dispatch = module.dispatch.effect(function* ({ context }) {
-  const { executor, authority, binding, joinId } = context;
+  const { station, authority } = context;
+  if (!("executor" in station) || !("decide" in authority)) return unresolved;
+  const { executor, binding, joinId } = station;
   return yield* Effect.gen(function* () {
     const pending = yield* executor.pending;
     let terminal;

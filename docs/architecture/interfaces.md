@@ -879,6 +879,14 @@ identity to the [API plugin](../../plugins/server/api/station/src/index.ts).
 Each direction permits a complete 128 KiB message. Never truncate the evidence,
 forward a command from the ledger or include native input text.
 
+For recovery, `openFixedRecovery(link, root)` opens the existing enrollment,
+journal and lifetime witness without the route file. Its local
+`outstanding()` lists verified address and operation pairs. Pass one pair
+unchanged to `retire({ address, operation })`. A lost reply leaves the
+saved outcome available for the same call. An unresolved result grants
+no action. The recovery client cannot observe, request a grant, post to a
+queue or acknowledge mail.
+
 #### Fluree request reports
 
 `serve` reads `flureeRequestSummaryStart` once at startup. Omit the key to disable counting. A UTC start in epoch milliseconds selects a two-minute report with 24 five-second bins. Use `{"version":2,"start":S}` or `{"version":3,"start":S}` with an integer start `S` for one 35-minute report with 140 fifteen-second bins. Choose v3 to distinguish history and search phases. No other fields are accepted. The start must be no earlier than startup and no later than 15 minutes after it. Invalid settings leave the ordinary client running without a report. See [operation and interpretation](../runbooks/operate.md#count-fluree-requests-for-one-window).
@@ -988,6 +996,7 @@ Why addresses have owners, why `session` is an argument and optional in the sche
 
 ## History
 
+- [Station recovery](../frames/station-recovery.md) records the retirement-only client.
 - [Fixed station dispatch](../frames/station-dispatch.md) records the private action protocol.
 
 - [Station read](../frames/station-read.md) records a disposable authority update and lost-reply check.

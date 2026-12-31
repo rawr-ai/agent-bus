@@ -15,7 +15,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { type DispatchKey, MAX_DISPATCH_BYTES } from "@agent-bus/protocol/wake";
 import { Deferred, Effect, Fiber } from "effect";
@@ -32,6 +32,11 @@ import {
 } from "../resources/native/contract.ts";
 import { makeAdmission } from "../resources/native/providers/codex/admission.ts";
 import { helperAdmissions } from "../resources/native/providers/codex/helper-admission.ts";
+import { openJournal } from "../resources/native/providers/codex/journal.ts";
+import {
+  desktopStore,
+  recoverDesktopStore,
+} from "../resources/native/providers/codex/switch-store.ts";
 import {
   type HomeObservation,
   retireHome,
@@ -1050,6 +1055,148 @@ test("a full home can reconcile before exchange and can prove every outstanding 
     pending: [],
   });
 });
+
+const recoveryCase = "Desktop recovery opens only the original journal after route withdrawal";
+test.skipIf(process.platform !== "darwin")(
+  recoveryCase,
+  () =>
+    fixture(async (root) => {
+      // The journal binds to the process's canonical default home at startup.
+      if (!process.env.BUS_TEST_DESKTOP_RECOVERY) {
+        mkdirSync(join(root, ".codex"), { mode: 0o700 });
+        const child = Bun.spawnSync(
+          [
+            process.execPath,
+            "--no-env-file",
+            "--config=/dev/null",
+            "test",
+            import.meta.path,
+            "-t",
+            recoveryCase,
+          ],
+          {
+            env: { HOME: root, PATH: process.env.PATH, BUS_TEST_DESKTOP_RECOVERY: "1" },
+            stderr: "inherit",
+            timeout: 10000,
+          }
+        );
+        expect(child.exitCode).toBe(0);
+        return;
+      }
+      const control = join(root, "codex-desktops");
+      mkdirSync(control, { mode: 0o700 });
+      const home = realpathSync.native(join(homedir(), ".codex"));
+      expect(home).toBe(realpathSync.native(join(process.env.HOME ?? "", ".codex")));
+      const bytes = JSON.stringify({ version: 1, installation, homes: [{ ...enrolled, home }] });
+      const put = (file: string, value: string) =>
+        writeFileSync(join(control, file), value, { mode: 0o600, flag: "wx" });
+      put("enrollment.json", bytes);
+      const recover = recoverDesktopStore(control, installation);
+      const files = () =>
+        readdirSync(control)
+          .sort()
+          .map((file) => {
+            const path = join(control, file);
+            const { ino, mode, mtimeNs } = lstatSync(path, { bigint: true });
+            return { file, ino, mode, mtimeNs, digest: Bun.SHA256.hash(readFileSync(path), "hex") };
+          });
+      const refuses = async () => {
+        const before = files();
+        expect((await run(Effect.result(Effect.scoped(recover))))._tag).toBe("Failure");
+        expect(files()).toEqual(before);
+      };
+      await refuses();
+      const { binding: assigned, held, snapshot: routes } = desktopFixture();
+      const reservations = JSON.stringify({
+        addresses: [assigned.address, held.address],
+        sessions: [assigned.session, held.session],
+      });
+      put("routes.json", JSON.stringify(routes));
+      await run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const { store } = yield* desktopStore(control, installation);
+            store.commit(new Map([["@desktops", reservations]]));
+            if (!store.dispatch) throw new Error("missing dispatch");
+            for (const address of ["codex/z", assigned.address]) {
+              const slot = yield* store.dispatch(address);
+              slot.write("private body");
+            }
+          })
+        )
+      );
+      rmSync(join(control, "routes.json"));
+      const before = files();
+      await run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const store = yield* recover;
+            expect(store.dispatchAddresses?.()).toEqual([assigned.address, "codex/z"]);
+            expect(store.read()).toEqual([{ key: "@desktops", value: reservations }]);
+            for (const name of ["@dispatch/codex/a", "@lifetime"])
+              expect(() => store.commit(new Map([[name, "replacement"]]))).toThrow(CodexError);
+            expect((yield* Effect.result(Effect.scoped(recover)))._tag).toBe("Failure");
+            const fd = store.shared();
+            try {
+              expect((yield* Effect.result(Effect.scoped(store.exclusive)))._tag).toBe("Failure");
+            } finally {
+              closeSync(fd);
+            }
+            yield* store.exclusive;
+            const marker = join(control, "enrolled");
+            const saved = join(root, "enrolled");
+            renameSync(marker, saved);
+            expect(() => store.dispatchAddresses?.()).toThrow(CodexError);
+            renameSync(saved, marker);
+          })
+        )
+      );
+      expect(files()).toEqual(before);
+      for (const file of ["enrolled", "helper.lock", "sender.sqlite", "enrollment.json"]) {
+        const path = join(control, file);
+        const saved = join(root, file);
+        renameSync(path, saved);
+        await refuses();
+        if (file !== "sender.sqlite") {
+          // A copied lock must fail even if the nonce is identical.
+          const original = readFileSync(saved, "utf8");
+          put(file, file === "helper.lock" ? original : original + " ");
+          await refuses();
+          rmSync(path);
+        }
+        renameSync(saved, path);
+      }
+      const id = join(root, "installation-id");
+      writeFileSync(id, Bun.randomUUIDv7());
+      await refuses();
+      writeFileSync(id, installation);
+      const seed = readFileSync(join(control, "enrolled"), "utf8");
+      const binding = JSON.stringify(["switch-v1", installation, home, seed, bytes]);
+      const db = openJournal(control, binding, false);
+      try {
+        db.commit(new Map([["@dispatch/#topic", "private body"]]));
+      } finally {
+        db.close();
+      }
+      const damaged = files();
+      await run(
+        Effect.scoped(
+          Effect.map(recover, (store) => {
+            expect(() => store.dispatchAddresses?.()).toThrow(
+              "Cannot verify local Codex enrollment"
+            );
+          })
+        )
+      );
+      expect(files()).toEqual(damaged);
+      // A pre-lifetime journal is eligible for migration only on ordinary open.
+      rmSync(join(control, "sender.sqlite"));
+      rmSync(join(control, "helper.lock"));
+      openJournal(control, binding, true).close();
+      await refuses();
+    }),
+  15000
+);
 
 test.skipIf(process.platform !== "darwin")(
   "process death while holding an active native scope cannot authorize a successor",
