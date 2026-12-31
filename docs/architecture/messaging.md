@@ -212,7 +212,9 @@ In Fluree, each entry is a node `urn:agent-bus:message:<id>`, typed `bus:Message
 
 An exact work selector joins on each requested key on the same message before deduplication, ordering and paging. The reader compares the keys against the stored entry. A conflicting candidate counts as damage. An absent key can hide a valid entry, so a filtered page never claims complete coverage. When exhaustive proof matters, traverse unfiltered message history at that commit, require a complete result and compare the decoded references. Raw SPARQL cannot select `bus:workKey`.
 
-The ledger's config graph enables inline full-text scoring on `bus:body` and `bus:subject`. `bus_history` ranks stemmed matches (`deploy adapters` finds "Deploying the adapter"). Body and subject acquire search coverage separately. A committed message can be in the inbox before a match in its subject appears in search ([platforms: Fluree](../platforms/fluree.md#full-text-search)). Saved queries decode entries into rows of their own, so this stored representation is not their contract; raw `bus_query` reads its projected predicates but not `bus:json`, so stored session claims stay off every query surface ([interfaces](interfaces.md#bus_query)).
+The ledger's config graph enables inline full-text scoring in English on `bus:body` and `bus:subject`. [Fluree](../platforms/fluree.md#full-text-search) removes some words before stemming the rest. A search for `deploy adapters` can find “Deploying the adapter”. Body and subject acquire search coverage separately. A committed message can reach the inbox before its subject appears in search.
+
+Saved queries decode entries into their own row formats. Raw [`bus_query`](interfaces.md#bus_query) exposes only the projected predicates. Both paths keep the stored session claims in `bus:json` private.
 
 ### Looking up a write
 
