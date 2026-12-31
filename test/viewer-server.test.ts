@@ -916,7 +916,8 @@ test("eight active reads bound load and overflow fails without another upstream 
 });
 
 test("stalled chunked input is cancelled by deadline, releasing intake slots", async () => {
-  const fixture = await setup(40);
+  const fixture = await setup();
+  const history = () => fixture.direct("/rpc/history", post({ limit: 50 }));
   let cancelled = 0;
   const stream = () =>
     new ReadableStream<Uint8Array>({
@@ -935,12 +936,15 @@ test("stalled chunked input is cancelled by deadline, releasing intake slots", a
         body: stream(),
       })
     );
-    expect((await Promise.all(pending)).map((response) => response.status)).toEqual(
-      Array(8).fill(504)
-    );
+    // Direct requests take a slot before the first await. The ninth must be refused in both batches.
+    const stalled = await Promise.all([...pending, history()]);
+    expect(stalled.map((response) => response.status)).toEqual([...Array(8).fill(504), 503]);
     expect(cancelled).toBe(8);
     expect(fixture.calls).toHaveLength(0);
-    expect((await fixture.direct("/rpc/history", post({ limit: 50 }))).status).toBe(200);
+
+    const recovered = await Promise.all(Array.from({ length: 9 }, history));
+    expect(recovered.map((response) => response.status)).toEqual([...Array(8).fill(200), 503]);
+    expect(fixture.calls).toHaveLength(8);
   } finally {
     await fixture.close();
   }

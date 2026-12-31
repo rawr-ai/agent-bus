@@ -108,7 +108,13 @@ test("a consistent edit of a file and its manifest hash fails the external ancho
   refused(check(), "manifest digest does not match the expected anchor");
   // Even under the tamperer's own digest the approved Bun still holds, but the code changed:
   // only the anchor catches this, which is why activation must record it.
-  expect(check(dir, newDigest).ok).toBe(true);
+  expect(check(dir, newDigest)).toEqual({
+    ok: true,
+    root: dir,
+    id: ID,
+    manifestSha256: newDigest,
+    problems: [],
+  });
 });
 
 test("a mismatched external Bun is refused before its version probe can run", () => {
