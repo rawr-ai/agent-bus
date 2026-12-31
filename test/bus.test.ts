@@ -1223,7 +1223,11 @@ describe("codex delivery", () => {
 
   const slowSweep = Effect.gen(function* () {
     const { bus, openQueue, waiting, runNext, send, holds, join, queueState } = yield* setup;
-    const control = { slow: false, rejoin: false };
+    const control = {
+      slow: false,
+      rejoin: false,
+      after: (_address: string): Effect.Effect<void> => Effect.void,
+    };
     const { daemon, daemonState } = fakeDaemon();
     yield* takeMail(bus, "codex/a", "t-1");
     for (const name of ["b", "c", "d"])
@@ -1249,17 +1253,21 @@ describe("codex delivery", () => {
             yield* Deferred.await(gate);
             return yield* new LedgerError({ message: "history read failed" });
           }
-          return yield* bus.deliverWake(address, post, options);
+          const result = yield* bus.deliverWake(address, post, options);
+          yield* control.after(address);
+          return result;
         }),
     };
     const unserved = new Set<string>();
+    const repeats = new Set<string>();
     const sweep = (
-      hints?: Ledger["Service"]["recentRecipients"],
-      takeDirect?: () => Iterable<string>
+      sample?: Ledger["Service"]["recentRecipients"],
+      takeDirect: () => Iterable<string> = () => []
     ) =>
-      sweepHomes(observed, () => ({ openQueue, daemon }), holds, hints, {
-        takeDirect: takeDirect ?? (() => []),
+      sweepHomes(observed, () => ({ openQueue, daemon }), holds, sample, {
+        takeDirect,
         unserved,
+        repeats,
       });
     return {
       bus,
@@ -1413,6 +1421,105 @@ describe("codex delivery", () => {
         expect(bodies(yield* takeMail(bus, "codex/c", "c"))).toEqual(["new mail"]);
         yield* sweep();
         expect(visits).toEqual(["codex/a", "codex/b", "codex/c", "codex/d"]);
+      })
+    ));
+
+  test.each(["read", "waiting", "intervening"] as const)(
+    "a second direct send after a promoted visit gets one chance next pass (%s)",
+    (scenario) =>
+      run(
+        Effect.gen(function* () {
+          const { bus, control, visits, gate, sweep, waiting, runNext } = yield* slowSweep;
+          yield* Deferred.succeed(gate, undefined);
+          const direct = makeRecipientHints();
+          const c = "codex/c";
+          const d = "codex/d";
+          const send = (body: string, commit: number) =>
+            bus.publish({ from: "claude/b", session: sid("claude/b"), to: [c], body }).pipe(
+              Effect.tap(() => Effect.sync(() => direct.note(c, commit))),
+              Effect.orDie
+            );
+          const early = scenario === "intervening";
+          const pending = scenario === "waiting";
+          let samples = 0;
+          const sample = Effect.sync(() => {
+            samples++;
+            const recipients = direct.sampled(42, [
+              [c, 42],
+              [c, 40],
+            ]);
+            expect(recipients).toEqual([]);
+            return recipients;
+          });
+          // Publish after the visit releases the address lock. C has already used
+          // its ordinary slot unless the first hint arrived just after A.
+          control.after = () =>
+            Effect.gen(function* () {
+              if (visits.length === (early ? 1 : 3)) yield* send("one", 40);
+              if (visits.length !== (early ? 2 : 4)) return;
+              expect(waiting("c")).toEqual([formatNudge(c)]);
+              if (!pending) {
+                runNext("c");
+                expect(bodies(yield* takeMail(bus, c, "c").pipe(Effect.orDie))).toEqual(["one"]);
+              }
+              yield* send("two", 42);
+            });
+          yield* sweep(sample, direct.take);
+          expect(visits.splice(0)).toEqual(
+            early ? ["codex/a", c, "codex/b", c, d] : ["codex/a", "codex/b", c, c, d]
+          );
+          expect(samples).toBe(0);
+          expect(waiting("c")).toEqual(early || pending ? [formatNudge(c)] : []);
+
+          control.after = (address) => {
+            if (address === "codex/a") return TestClock.adjust("16 seconds");
+            if (visits.length === 2 && address === c)
+              expect(waiting("c")).toEqual([formatNudge(c)]);
+            return Effect.void;
+          };
+          yield* sweep(sample, direct.take);
+          expect(samples).toBe(1);
+          expect(visits.splice(0)).toEqual(
+            early ? ["codex/a", "codex/b", c, d] : ["codex/a", c, "codex/b", c, d]
+          );
+          expect(waiting("c")).toEqual([formatNudge(c)]);
+          expect(bodies(yield* takeMail(bus, c, "c"))).toEqual(pending ? ["one", "two"] : ["two"]);
+          control.after = () => Effect.void;
+          yield* sweep(sample, direct.take);
+          expect(visits).toEqual(["codex/a", "codex/b", c, d]);
+        })
+      )
+  );
+
+  test("a missed ready revisit precedes fresh hints and a coalesced repeat follows both", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, visits, gate, sweep } = yield* slowSweep;
+        yield* Deferred.succeed(gate, undefined);
+        for (const name of ["e", "f"])
+          yield* bus.join({
+            address: "codex/" + name,
+            runtime: "codex",
+            session: name,
+            cwd: process.cwd(),
+            codexThreadId: name,
+          });
+        const [a, b, c, d, e, f] = [
+          "codex/a",
+          "codex/b",
+          "codex/c",
+          "codex/d",
+          "codex/e",
+          "codex/f",
+        ] as const;
+        // E takes the last gap. D is ready but misses a visit. E has a repeat.
+        yield* sweep(undefined, () =>
+          visits.length === 5 ? [e] : visits.length === 6 ? [e, d] : []
+        );
+        expect(visits.splice(0)).toEqual([a, b, c, d, e, e, f]);
+        const fresh = [f];
+        yield* sweep(undefined, () => fresh.splice(0));
+        expect(visits).toEqual([a, d, b, f, c, e, d, e, f]);
       })
     ));
 
@@ -3199,6 +3306,7 @@ describe("codex delivery", () => {
         yield* sweepHomes(bus, () => ({ openQueue, daemon }), holds, undefined, {
           takeDirect: () => direct.splice(0),
           unserved: new Set(["codex/a"]),
+          repeats: new Set(),
         });
         expect(daemonState.borrows).toEqual(["t-1", "t-2", "t-1"]);
       })

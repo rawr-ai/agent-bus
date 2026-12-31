@@ -281,7 +281,11 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
     destinations: CodexDestinations,
     holds: Holds,
     recentRecipients?: Ledger["Service"]["recentRecipients"],
-    hints?: { readonly takeDirect: () => Iterable<string>; readonly unserved: Set<string> }
+    hints?: {
+      readonly takeDirect: () => Iterable<string>;
+      readonly unserved: Set<string>;
+      readonly repeats: Set<string>;
+    }
   ) {
     let sampled = yield* Clock.monotonicTimeNanos;
     const stalled = new Set<CodexConnections["daemon"]>();
@@ -339,11 +343,17 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         }
       }
     };
-    // A sample can find more revisits than there are slots left. Give each
-    // surviving address one chance in the new roster, without its old binding.
+    // A missed ready revisit keeps its place. Coalesced repeats get only a
+    // spare promotion after fresh hints. Resolve both against this roster.
+    const repeats = new Set<Subscriber>();
     if (hints) {
       collect(hints.unserved);
       hints.unserved.clear();
+      for (const address of hints.repeats) {
+        const peer = local.get(address);
+        if (peer) repeats.add(peer);
+      }
+      hints.repeats.clear();
     }
     let promoted = false;
     while (remaining.size > 0) {
@@ -377,8 +387,12 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       const next: Subscriber | undefined =
         seen.size === 0 || promoted || priority(ordinary) === 0
           ? undefined
-          : (revisits.values().next().value ?? pendingHints.values().next().value);
+          : (revisits.values().next().value ??
+            pendingHints.values().next().value ??
+            repeats.values().next().value);
       const peer: Subscriber = next ?? ordinary;
+      // Like other local hints, an early repeat preserves the ordinary visit for later mail.
+      if (repeats.delete(peer)) direct.set(peer, "ready");
       const ready = direct.get(peer) === "ready";
       // A first visit prompted only by the ledger still consumes its ordinary slot.
       const preserve = ready || seen.has(peer);
@@ -865,8 +879,11 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         `Codex wake step failed for ${peer.address}: ${queued}${error.method}: ${reason}. Next attempt in ${Duration.format(delay)}.`
       );
     }
-    // Only unscheduled revisits survive. Every first visit had an ordinary slot.
-    if (hints) for (const peer of revisits) hints.unserved.add(peer.address);
+    // An intervening visit has already spent its repeat.
+    if (hints) {
+      for (const peer of revisits) hints.unserved.add(peer.address);
+      for (const [peer, state] of direct) if (state === "repeat") hints.repeats.add(peer.address);
+    }
   },
   Effect.provideService(NativePresenceRead, true)
 );
