@@ -5932,6 +5932,75 @@ process.on("SIGTERM", () => {
     );
   });
 
+  test("a clean load and handback restores one prior cutoff slot without releasing its thread", () =>
+    withBorrower(
+      (method, count, id) => {
+        if ((id === "early" || id.startsWith("lost-")) && method === "thread/resume")
+          return "silent";
+        if (id.startsWith("lost-") || (id === "unclear" && method === "thread/unsubscribe"))
+          return { result: { status: "notSubscribed" } };
+        return ok(method, count, id);
+      },
+      (server, daemon) =>
+        Effect.gen(function* () {
+          // Freeze this caller's deadlines. Its resume was sent before lost-1, but
+          // both its matching reply and its handback will arrive after the cutoff.
+          const early = yield* Effect.forkChild(
+            Effect.provide(daemon.borrow("early"), TestClock.layer())
+          );
+          for (let i = 0; server.late.length === 0 && i < 100; i++)
+            yield* Effect.sleep("10 millis");
+          expect(server.late).toHaveLength(1);
+          const attempts = [
+            "lost-1",
+            "lost-2",
+            "clean",
+            "lost-3",
+            "lost-4",
+            "fresh",
+            "unclear",
+            "lost-5",
+            "lost-6",
+          ];
+          for (const id of attempts) {
+            expect(daemon.blocked?.(id), id).toBeUndefined();
+            if (id.startsWith("lost-")) {
+              const result = yield* Effect.result(daemon.borrow(id));
+              expect(result._tag === "Failure" && result.failure.message).toContain("no answer");
+              if (id === "lost-1") {
+                // Wait until lost-1's connection has closed.
+                expect(server.late).toHaveLength(2);
+                for (let i = 0; server.state.open > 1 && i < 100; i++)
+                  yield* Effect.sleep("10 millis");
+                expect(server.state.open).toBe(1);
+                server.late[0]!();
+                expect(yield* Fiber.join(early)).toBe("loaded");
+              }
+            } else {
+              expect(yield* daemon.borrow(id)).toBe("loaded");
+            }
+            yield* server.disconnected;
+          }
+          // Six cutoffs minus two clean handbacks. An unconfirmed unsubscribe gives no credit.
+          expect(daemon.blocked?.("next")).toBe("full");
+          expect(yield* daemon.borrow("next")).toBe("full");
+          for (const id of attempts.filter((id) => id.startsWith("lost-"))) {
+            expect(daemon.blocked?.(id)).toBe("pending");
+            expect(yield* daemon.borrow(id)).toBe("pending");
+          }
+          for (const method of ["thread/resume", "thread/unsubscribe"]) {
+            const requests = server.requests.filter((r) => r.method === method);
+            const order =
+              method === "thread/resume"
+                ? ["early", ...attempts]
+                : ["lost-1", "early", ...attempts.slice(1)];
+            expect(requests).toHaveLength(order.length);
+            expect(requests).toMatchObject(order.map((threadId) => ({ params: { threadId } })));
+          }
+          yield* server.disconnected;
+        })
+    ));
+
   test.each(["late", "different"])("a %s thread id arriving during cleanup is checked", (id) =>
     withBorrower(
       () => "silent",

@@ -661,7 +661,8 @@ const checkDispatch = Effect.fnUntraced(function* (
 /**
  * The delivery deadline cannot cancel daemon work. Give the sent request a
  * short grace, then unsubscribe on its own connection even if its reply was
- * lost. Keep the reservation when neither reply establishes settlement.
+ * lost. A locally abandoned resume stays blocked for this thread, even when
+ * a later successful borrow restores capacity for a different thread.
  */
 export const daemonBorrower = (options: {
   readonly home: string;
@@ -680,9 +681,13 @@ export const daemonBorrower = (options: {
   const grace = options.grace ?? RESUME_GRACE;
   const deadline = Duration.sum(timeout, options.startTimeout ?? START_TIMEOUT);
   const pending = new Set<string>();
+  // Every local cutoff stays in pending. Only ordinary delivery can recover a
+  // slot, and only after a later load and handback on the same connection.
+  let cutoffs = 0;
+  let restored = 0;
   const blocked = (threadId: string): "pending" | "full" | undefined => {
     if (pending.has(threadId)) return "pending";
-    if (pending.size >= MAX_BORROWS) return "full";
+    if (pending.size - restored >= MAX_BORROWS) return "full";
     return undefined;
   };
   const resume = Effect.fn("Codex.resume")(function* (
@@ -694,11 +699,14 @@ export const daemonBorrower = (options: {
     if (!threadId.trim())
       return yield* new CodexError({ method: "thread/resume", message: "empty thread id" });
     let subscribed = false;
+    let cutoffsAtSend = 0;
+    let handedBack = false;
     const progress: RequestProgress = {
       sent: false,
       answered: false,
       onIssued: () => {
         attempt.sent = true;
+        cutoffsAtSend = cutoffs;
       },
       reserve: () => gate.record((activity) => activity.hazard?.("resume")),
       accepts: (result) => field(field(result, "thread"), "id") === threadId,
@@ -754,6 +762,7 @@ export const daemonBorrower = (options: {
         const detached =
           cleanup._tag === "Success" && field(cleanup.success, "status") === "unsubscribed";
         if (detached) subscribed = false;
+        handedBack = confirmed && detached;
         // Inspect the transport before terminating it. A refusal can have the
         // same message as a peer close while the socket is still open.
         if (!detached && !daemon.isClosed()) {
@@ -781,11 +790,21 @@ export const daemonBorrower = (options: {
             gate.unanswered.resumes++;
           // A peer disconnect still ends a borrow. Never turn our own deadline
           // into permission to retry an unanswered load.
-          if (cutOff)
+          if (cutOff) {
+            cutoffs++;
             return Effect.logWarning(
-              "Codex resume outcome unknown after forced disconnect. Retaining the reservation for this deliverer's lifetime."
+              "Codex resume outcome unknown after forced disconnect. This thread stays blocked for this deliverer's lifetime."
             );
+          }
           pending.delete(threadId);
+          // Never bank a success against a future loss, or let concurrent
+          // handbacks restore the same slot twice. The old IDs stay pending.
+          if (!gate.enrolled && handedBack && restored < cutoffsAtSend) {
+            restored++;
+            return Effect.logInfo(
+              "Codex resume and unsubscribe confirmed. Restored one borrow slot for other threads."
+            );
+          }
           return Effect.void;
         })
       ),
