@@ -1,8 +1,9 @@
 import { expect } from "bun:test";
-import type { WakeBinding } from "@agent-bus/protocol/wake";
+import { AckInput } from "@agent-bus/protocol/mailbox";
+import type { DispatchKey, WakeBinding } from "@agent-bus/protocol/wake";
 import type { Ledger } from "@agent-bus/store/contract";
 import type { ServerLocalPluginContext } from "@habitat-ai/sdk/plugins/server/local";
-import { Deferred, Effect } from "effect";
+import { Deferred, Effect, Schema } from "effect";
 import { dispatchAuthority, openDispatch } from "../apps/agent-bus/src/station-dispatch.ts";
 import { dispatchExchange, type StationLink } from "../apps/agent-bus/src/station-transport.ts";
 import type { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
@@ -226,12 +227,12 @@ function routeProof(
         target: { ...binding, station: remote.peer, authority: binding.installation },
       };
       const open = (route: DispatchRoute) => openDispatch(link, route);
-      const send = (body: string) =>
+      const send = (body: string, to = local.address) =>
         Effect.gen(function* () {
           const result = yield* resident.messaging.publish({
             from: sender.address,
             session: sender.session,
-            to: [local.address],
+            to: [to],
             body,
           });
           if (!result.id) throw new Error("Missing publish id");
@@ -247,6 +248,7 @@ function routeProof(
           ...local,
           runtime: "codex",
           codexThreadId: local.session,
+          topics: ["ambient"],
           cwd: "/test",
         });
         yield* owner.membership.join({ ...sibling, ...manual });
@@ -425,5 +427,76 @@ function routeProof(
       const empty = yield* ledger.end;
       expect(yield* attempt()).toEqual({ status: "idle" });
       expect(yield* ledger.end).toBe(empty);
+
+      if (name === "ordinary") yield* borrowGrants(owner, ledger, link, guard.key, send);
     });
+}
+
+// A borrow can wake the reader. Its ACK must not retire the grant or permit another action.
+function borrowGrants<E>(
+  owner: ReturnType<Bus["withInvocation"]>,
+  ledger: Ledger["Service"],
+  link: StationLink,
+  original: DispatchKey,
+  send: (body: string, to?: string) => Effect.Effect<string, E>
+) {
+  return Effect.gen(function* () {
+    const { address, session } = original.binding;
+    const holder = { address, session };
+    const exchange = dispatchExchange(link);
+    const authority = dispatchAuthority(exchange);
+    const inspect = ledger.dispatchAt;
+    if (!inspect) return yield* Effect.die("Missing dispatch store");
+    const slot = ledger.presenceAt().pipe(Effect.flatMap(({ cut }) => inspect(address, cut)));
+    let previous: DispatchKey | undefined;
+    for (const action of ["resume", "start"] as const) {
+      const closed = yield* slot;
+      if (closed.status !== "CLOSED" || !closed.revision)
+        return yield* Effect.die("Missing predecessor");
+      const key = { ...original, action, operation: Bun.randomUUIDv7(), prior: closed.revision };
+      const refused = { status: "REFUSED" } as const;
+      expect(yield* authority.decide(key)).toEqual(refused);
+      yield* owner.messaging.activity({
+        ...holder,
+        activity: "inactive",
+        operation: Bun.randomUUIDv7(),
+      });
+      const quiet = yield* send("suppressed", "#ambient");
+      expect(yield* authority.decide(key)).toEqual(refused);
+      const direct = yield* send("eligible");
+      if (previous) expect(yield* authority.decide(previous)).toEqual(refused);
+      expect(yield* authority.decide({ ...key, joinId: Bun.randomUUIDv7() })).toEqual(refused);
+      const before = yield* ledger.end;
+      if (action === "resume") {
+        const dropped: unknown[] = [];
+        const lost = dispatchAuthority(async (request) => {
+          dropped.push(await (await exchange(request)).json());
+          throw new Error("Lost grant reply");
+        });
+        expect(yield* lost.decide(key)).toEqual({ status: "UNKNOWN" });
+        expect(dropped).toMatchObject([{ status: "GRANTED", key }]);
+      } else expect(yield* authority.decide(key)).toMatchObject({ status: "GRANTED", key });
+      expect(yield* slot).toEqual({ status: "OPEN", key });
+      expect(yield* authority.decide(key)).toEqual(refused);
+      expect(yield* authority.observe(key.binding, key.joinId)).toEqual({ status: "BLOCKED" });
+      expect(
+        yield* authority.decide({ ...key, action: "add", operation: Bun.randomUUIDv7() })
+      ).toEqual(refused);
+
+      const peek = yield* owner.mailbox.read({ ...holder, peek: true });
+      expect(peek.messages.map((m) => m.id)).toEqual([quiet, direct]);
+      const ack = yield* Schema.decodeUnknownEffect(AckInput)({ ...holder, receipt: peek.receipt });
+      expect((yield* owner.mailbox.ack(ack)).receipt.replayed).toBe(false);
+      const replay = yield* owner.mailbox.read({ ...holder, readId: ack.receipt.readId });
+      expect(replay.receipt?.replayed).toBe(true);
+      expect(replay.messages).toEqual(peek.messages);
+      expect(yield* ledger.end).toBe(before + 2);
+      expect(yield* slot).toEqual({ status: "OPEN", key });
+      const retire = authority.retire({ key, outcome: "unknown" });
+      expect(yield* retire).toEqual({ status: "CLOSED" });
+      expect(yield* retire).toEqual({ status: "CLOSED" });
+      expect(yield* ledger.end).toBe(before + 3);
+      previous = key;
+    }
+  });
 }

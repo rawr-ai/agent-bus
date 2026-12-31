@@ -2,6 +2,7 @@ import {
   type DispatchRequest,
   type DispatchResult,
   fitsDispatchReturn,
+  isIssueAction,
   MAX_DISPATCH_BYTES,
   sameWakeBinding,
 } from "@agent-bus/protocol/wake";
@@ -65,6 +66,7 @@ export function makeStationDispatch(
         return request.method === "observe" ? ({ status: "IDLE" } as const) : refused;
       const action = pending === "idle" ? "remove" : "add";
       const marks = pending === "idle" ? [] : wakeMarks(binding, pending.cursor, pending.messages);
+      if (action === "add" && !marks.length) return denied;
       if (request.method === "observe") {
         const observation = { status: "ACTION", action, prior, marks } as const;
         return Buffer.byteLength(JSON.stringify(observation)) <= MAX_DISPATCH_BYTES
@@ -72,7 +74,10 @@ export function makeStationDispatch(
           : blocked;
       }
       const { key } = request;
-      if (key.action !== action || !fitsDispatchReturn(key)) return refused;
+      // A resume or daemon start requires the same fresh eligible mail as an add.
+      // Observing that mail never selects or authorizes a native action.
+      const eligible = isIssueAction(key.action) ? action === "add" : key.action === action;
+      if (!eligible || !fitsDispatchReturn(key)) return refused;
       const grant = { status: "GRANTED", key, marks } as const;
       // Check the *complete* return before issuing permission. Never clip evidence.
       if (Buffer.byteLength(JSON.stringify(grant)) > MAX_DISPATCH_BYTES) return refused;

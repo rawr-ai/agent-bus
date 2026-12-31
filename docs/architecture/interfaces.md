@@ -874,8 +874,11 @@ identity to the [API plugin](../../plugins/server/api/station/src/index.ts).
 
 - `observe` returns an action with the closed predecessor and evidence of
   eligible mail, or reports idle, blocked or unknown. It never grants a write.
-- `decide` checks the proposed action against a fresh cut. Only a matching
-  `GRANTED` reply to the original request can authorize one native operation.
+- `decide` checks the proposed action against a fresh cut. An `add`, a
+  `resume` or a daemon `start` needs eligible mail. Only a verified empty
+  inbox can authorize `remove`. The station chooses which local action
+  to request. Only a matching `GRANTED` reply to the original request
+  can authorize one native operation.
   Both peers check that its largest possible return will fit before starting.
 - `retire` reports an unused, confirmed or unknown native change. A `CLOSED`
   response releases that dispatch obligation. It confers no further rights.

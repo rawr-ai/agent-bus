@@ -454,12 +454,20 @@ The optional private hosted [Events program](interfaces.md#hosted-events) consum
 13. **A subagent's refused nudge holds that join.** Its mail stays unread for `bus_read`, and it is nudged again only after a rejoin, ordinary or not, or a `serve` restart.
 14. **The address's lock bounds the post and the removal.** Joins, leaves, reads, posts and removals for one address run one at a time. The writer selects one verified Codex home per attempt. It allows 6 s for the native work of a post or removal under the lock. The ledger read before it and the queue helper's shutdown after it (500 ms, then a kill) add to that hold. Reading the rollout and borrowing run after the lock is released, so the owner's read never waits on the daemon.
     When the writer and queue run separately, the same address stays
-    protected across a disconnect. Each current read, including receipt
-    replay, checks for an outstanding dispatch at its cut. Presence, atomic
-    start and acknowledgement transactions compare the closed predecessor.
-    Closing consumes that predecessor even if a delayed opening request
-    has yet to arrive. Unrelated addresses and new publications can proceed.
-    Holding a guard never advances a mailbox.
+    protected across a disconnect. An open queue change excludes a read,
+    including receipt replay. Every open action excludes a change of holder,
+    a mailbox reset and a second dispatch. Closing consumes the predecessor
+    even if a delayed opening request has yet to arrive. Unrelated addresses
+    and new publications can proceed. Holding a guard never advances a mailbox.
+
+    The authority can also protect one command to resume a thread or
+    start its daemon. That command could wake the reader immediately.
+    Reads and receipt replay stay available. A fresh acknowledgement
+    checks the exact open action, run and join when it commits. An
+    intervening queue action invalidates a delayed acknowledgement.
+    Eligibility holds at the decision. The owner may read the last
+    message before the station sends. A permission to send ends when
+    spent or withdrawn, independently of the daemon's reply.
 
     A withdrawn route leaves its outstanding action in the installation
     journal. The station can retire the action when its saved target

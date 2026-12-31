@@ -1,5 +1,6 @@
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { type Message, MessageJson } from "@agent-bus/protocol/messages";
+import { isIssueAction } from "@agent-bus/protocol/wake";
 import type {
   Admission,
   GuardedSource,
@@ -553,17 +554,21 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
       return { state, markerT, pointerT, operation, dispatch } satisfies Head;
     });
 
-  const mailboxAt = (address: string, cut: Pin, requireClosed = false) =>
+  const mailboxAt = (address: string, cut: Pin, guarded = false) =>
     bounded(
       Effect.gen(function* () {
         yield* present(cut);
-        const head = yield* headAt(mailboxIri(address), cut, requireClosed);
+        const head = yield* headAt(mailboxIri(address), cut, guarded);
         yield* present(cut);
-        if (!requireClosed) return head.state;
-        if (head.dispatch?.status === "OPEN")
+        if (!guarded) return head.state;
+        if (head.dispatch?.status === "OPEN") {
+          // The awakened owner can read immediately. Withhold dispatchRevision:
+          // even a readable OPEN is never a predecessor for a second grant.
+          if (isIssueAction(head.dispatch.key.action)) return head.state;
           return yield* new LedgerError({
             message: "A station action is still open for this address. Retry after it retires.",
           });
+        }
         if (head.state.status === "FOUND")
           return { ...head.state, dispatchRevision: head.dispatch?.revision ?? null };
         return head.state;
@@ -780,7 +785,14 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
           : yield* headAt(mailboxIri(record.address), basis, false);
       // A fresh ACK of an earlier peek still uses that peek's position and presence.
       // Only the dispatch predecessor is captured at this new write attempt.
-      if (existing.head.dispatch?.status === "OPEN" || !sameHead(prior, existing.head))
+      const { dispatch } = existing.head;
+      if (
+        !sameHead(prior, existing.head) ||
+        (dispatch?.status === "OPEN" &&
+          (!isIssueAction(dispatch.key.action) ||
+            dispatch.key.binding.run !== record.run ||
+            dispatch.key.joinId !== record.subscription.presenceId))
+      )
         return { status: "CONFLICT", cut: current } satisfies MailboxWrite;
       if (
         prior.state.status !== "FOUND" ||

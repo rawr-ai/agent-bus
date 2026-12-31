@@ -1808,7 +1808,7 @@ function dispatchFixture(pause?: Deferred.Deferred<() => boolean>) {
   const { route } = desktopFixture(f);
   return fixedQueue(f.store, { ...route, binding: { ...route.binding, runtime: "codex" } }, pause);
 }
-const observeDispatch = (action: DispatchKey["action"], prior: string | null = null) => ({
+const observeDispatch = (action: "add" | "remove", prior: string | null = null) => ({
   status: "ACTION" as const,
   action,
   prior,
