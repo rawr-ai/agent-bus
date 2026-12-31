@@ -31,6 +31,7 @@ export interface Station {
 interface StationEndpoint extends Station {
   readonly handle: (request: Request) => Promise<Response | undefined>;
   readonly instructions: string;
+  readonly project: (server: McpServer.McpServer["Service"]) => McpServer.McpServer["Service"];
   readonly caller: (installation: string) => Context.Context<never>;
 }
 
@@ -127,7 +128,7 @@ const mount = <R, E>(station: StationEndpoint, registrations: Layer.Layer<never,
       path: stationPath,
       protocols: [protocol],
       allowSubscriptions: false,
-      registrations,
+      registrations: Layer.updateService(registrations, McpServer.McpServer, station.project),
     });
     yield* Layer.build(
       HttpRouter.serve(

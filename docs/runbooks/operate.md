@@ -521,10 +521,10 @@ A bus of your own lets you call tools, join addresses and break things without t
 command -v fluree && fluree --version
 command -v openssl && openssl version
 bun --no-env-file test test/station-transport.test.ts test/peer-batch-capacity.test.ts test/viewer-investigation-page.test.ts
-bun --no-env-file test test/habitat-mailbox.test.ts -t 'authenticated station'
+bun --no-env-file test test/habitat-mailbox.test.ts -t 'authenticated station|original station clients'
 ```
 
-Expect both test commands to pass. The first checks private transport, query limits and viewer errors. The second uses a real CLI and the four viewer procedures, interrupts a read after acknowledgement, checks exact replay and starts a resident listener after key revocation. A warning about the private station is expected on that last startup. The tests remove their temporary state. *Rehearsed 2026-12-31.*
+Expect both test commands to pass. The first checks private transport, query limits and viewer errors. The second runs CLI publication and the four viewer procedures. It checks exact read replay, keeps the original clients open through an authority replacement and recovers a publication and an activity change after both replies are lost. Expect a warning when the resident listener starts after private key revocation. The tests remove their temporary state. *Rehearsed 2026-12-31.*
 
 **Check private dispatch across a writer restart.** Use the same prepared
 checkout. The fixture supplies its own enrollment, disposable queue and

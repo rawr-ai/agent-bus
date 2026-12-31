@@ -51,6 +51,7 @@ import {
   type StationFixture,
   stationHttpProof,
   stationServiceProof,
+  stationWriteProof,
 } from "./habitat-station-support.ts";
 import { verifyServeHistory } from "./installation-fixture.ts";
 import { createFixtureLedger } from "./serve-binding-fixture.ts";
@@ -422,6 +423,7 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
         if (remote) {
           const url = yield* Effect.promise(() => listening.promise);
           if (remote.dispatch) return yield* remote.dispatch(clients.bus, ledger, binding);
+          if (remote.writes) return; // The station test outlives this authority.
           return yield* stationHttpProof(
             remote,
             binding,
@@ -1319,6 +1321,10 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
     config,
     start,
     done: done.promise,
+    stationLedger: () => {
+      if (!remote?.writes || !writerLedger) throw new Error("Missing station writer");
+      return writerLedger;
+    },
     release,
     codex,
     instrumented,
@@ -1388,6 +1394,35 @@ test("an open station action survives authority restart and a lost retirement re
     rmSync(stationRoot, { recursive: true, force: true });
   }
 }, 45_000);
+
+test("original station clients recover committed publish and activity after authority replacement", async () => {
+  const stationRoot = mkdtempSync("/tmp/bus-writes-");
+  try {
+    const peer = crypto.randomUUID();
+    installStationIdentity(stationRoot);
+    writeFileSync(join(stationRoot, `${peer}.key`), randomBytes(32).toString("hex"), {
+      mode: 0o600,
+    });
+    const seed = await newWriter();
+    const remote = { stationRoot, peer, writes: true };
+    const open = Effect.gen(function* () {
+      const writer = yield* Effect.promise(() => fixture(remote, seed));
+      yield* Effect.acquireRelease(
+        Effect.promise(() => writer.start(writer.binding)),
+        (started) => Effect.promise(() => started.stop())
+      );
+      const outcome = yield* Effect.promise(() => writer.done);
+      if (Exit.isFailure(outcome)) throw Cause.squash(outcome.cause);
+      expect(writer.proof.writers).toBe(1);
+      return { binding: writer.binding, ledger: writer.stationLedger() };
+    });
+    await Effect.runPromise(
+      stationWriteProof(remote, open).pipe(Effect.scoped, Effect.timeout("20 seconds"))
+    );
+  } finally {
+    rmSync(stationRoot, { recursive: true, force: true });
+  }
+}, 30_000);
 
 test("an authenticated station recovers the committed read after losing its private MCP reply", async () => {
   const stationRoot = mkdtempSync("/tmp/bus-station-");

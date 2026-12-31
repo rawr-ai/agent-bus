@@ -10,16 +10,18 @@ import { RequestOrigin } from "@agent-bus/store/observation";
 import { checkReference } from "@agent-bus/viewer-contract";
 import type { ViewerClient } from "@agent-bus/viewer-contract/rpc";
 import type { ServerLocalPluginContext } from "@habitat-ai/sdk/plugins/server/local";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createORPCClient, isDefinedError } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
-import { Deferred, Effect, Fiber, Schema } from "effect";
+import { Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
 import { McpProtocol, McpSchema } from "effect/ai";
 import { startStation } from "../apps/agent-bus/src/participant-station.ts";
 import { stationLink } from "../apps/agent-bus/src/station-link.ts";
+import * as transport from "../apps/agent-bus/src/station-transport.ts";
 import {
   expectedTarget,
   type StationTarget,
-  stationExchange,
   stationUrl,
   targetHeader,
 } from "../apps/agent-bus/src/station-transport.ts";
@@ -151,8 +153,180 @@ export function retainedOriginProof(
 
 export interface StationFixture {
   readonly stationRoot: string;
+  readonly writes?: boolean;
   readonly key?: string;
   readonly peer: string;
+}
+
+// Discard one complete response for each write on the private leg. Counting
+// sends here also catches automatic retries that the ledger would deduplicate.
+function loseReplies() {
+  const exchange = transport.stationExchange;
+  const sent: string[] = [];
+  const lost = new Map<string, unknown>();
+  const intercept: typeof exchange = (link) => {
+    const send = exchange(link);
+    return async (request) => {
+      const name = request.headers.get("mcp-name");
+      if (name !== "bus_publish" && name !== "bus_activity") return send(request);
+      sent.push(name);
+      const response = await send(request);
+      if (lost.has(name)) return response;
+      lost.set(name, await response.json());
+      throw new Error("Lost private reply");
+    };
+  };
+  return { sent, lost, intercept };
+}
+
+export function stationWriteProof(
+  remote: StationFixture,
+  open: Effect.Effect<{ ledger: Ledger["Service"]; binding: ServeBinding }, never, Scope.Scope>
+) {
+  return Effect.gen(function* () {
+    const first = yield* Scope.fork(yield* Scope.Scope);
+    const { ledger, binding } = yield* open.pipe(Scope.provide(first));
+    const target = { ...binding, station: remote.peer, authority: binding.installation };
+    const link = { root: remote.stationRoot, target };
+    const { sent, lost, intercept } = loseReplies();
+    const ready = Promise.withResolvers<URL>();
+    yield* Effect.acquireUseRelease(
+      Effect.sync(() => spyOn(transport, "stationExchange").mockImplementation(intercept)),
+      () => startStation(0, link, ready.resolve),
+      (spy) => Effect.sync(() => spy.mockRestore())
+    );
+    const url = yield* Effect.promise(() => ready.promise);
+    const july = modernHttp(url, "participant", {}, { name: "agent-bus", version: BUILD });
+    const november = yield* Effect.acquireRelease(
+      Effect.sync(() => new Client({ name: "participant", version: "1" })),
+      (client) => Effect.promise(() => client.close())
+    );
+    const connection = new StreamableHTTPClientTransport(url);
+    yield* Effect.promise(() => november.connect(connection));
+    expect(connection.protocolVersion).toBe(McpProtocol.v2025_11_25.protocolVersion);
+    const session = connection.sessionId;
+    expect(session).toBeTruthy();
+    const catalogue = yield* Effect.promise(() => november.listTools());
+    expect(
+      catalogue.tools.find((tool) => tool.name === "bus_publish")?.inputSchema.required
+    ).toContain("operation");
+    const holder = { address: sender, session: sessionFor(sender) };
+    const joined = yield* Effect.promise(() =>
+      july.callTool({
+        name: "bus_join",
+        arguments: { ...holder, runtime: "other", cwd: "/station" },
+      })
+    );
+    expect(joined.isError).not.toBe(true);
+    const { entries, cut } = yield* ledger.presenceAt();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      from: sender,
+      presence: { session: holder.session, installation: remote.peer },
+    });
+    expect(entries[0]).not.toHaveProperty("origin");
+    const message = {
+      from: sender,
+      session: holder.session,
+      to: ["fixture/inbox"],
+      body: "station",
+      operation: Bun.randomUUIDv7(),
+    };
+    const command = { ...holder, activity: "inactive", operation: Bun.randomUUIDv7() };
+    const publish = (args = message) =>
+      Effect.promise(() => november.callTool({ name: "bus_publish", arguments: args }));
+    const activity = (args = command) =>
+      Effect.promise(() => july.callTool({ name: "bus_activity", arguments: args }));
+    const uncertain = (reply: unknown, operation: string) => {
+      expect(reply).toMatchObject({
+        isError: true,
+        _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "internal" } },
+        content: [
+          {
+            type: "text",
+            text: expect.stringMatching(new RegExp("uncertain.*retry.*" + operation, "i")),
+          },
+        ],
+      });
+      expect(reply).not.toHaveProperty("structuredContent");
+    };
+    uncertain(yield* publish(), message.operation);
+    uncertain(yield* activity(), command.operation);
+    expect(sent).toEqual(["bus_publish", "bus_activity"]);
+    const stored = yield* ledger.readEntry(message.operation);
+    if (stored.status !== "FOUND") throw new Error("Missing station publication");
+    expect(stored.t).toBe(cut.head + 1);
+    expect(stored.message).toMatchObject({
+      id: message.operation,
+      from: sender,
+      to: message.to,
+      body: message.body,
+    });
+    expect(stored.message).not.toHaveProperty("origin");
+    const posted = { id: message.operation, ts: stored.message.ts };
+    const applied = {
+      status: "APPLIED",
+      operation: command.operation,
+      activity: "inactive",
+      mutes: [],
+      cut: { incarnation: binding.incarnation, head: cut.head + 2 },
+    };
+    expect(lost.get("bus_publish")).toMatchObject({ result: { structuredContent: posted } });
+    expect(lost.get("bus_activity")).toMatchObject({ result: { structuredContent: applied } });
+    expect(yield* ledger.end).toBe(applied.cut.head);
+    yield* Scope.close(first, Exit.void);
+    expect(existsSync(join(remote.stationRoot, "bus.sock"))).toBe(false);
+
+    // Keep both local clients and the station running across a fresh Habitat
+    // writer opening on the original installation and Fluree history.
+    const next = yield* open;
+    expect(next.binding).toEqual(binding);
+    expect(next.ledger).not.toBe(ledger);
+    expect(yield* next.ledger.end).toBe(applied.cut.head);
+    const newer = { ...command, operation: Bun.randomUUIDv7(), activity: "active" };
+    const head = applied.cut.head + 1;
+    expect((yield* activity(newer)).structuredContent).toMatchObject({
+      status: "APPLIED",
+      operation: newer.operation,
+      activity: "active",
+      cut: { head },
+    });
+    expect((yield* publish()).structuredContent).toMatchObject({ ...posted, replayed: true });
+    expect((yield* activity()).structuredContent).toEqual(applied);
+    expect(connection.sessionId).toBe(session);
+    expect(sent.slice(2)).toEqual(["bus_activity", "bus_publish", "bus_activity"]);
+    expect((yield* activity({ ...command, activity: "active" })).structuredContent).toEqual({
+      status: "IDENTITY_MISMATCH",
+      operation: command.operation,
+    });
+    expect((yield* activity({ ...command, session: "another" })).structuredContent).toEqual({
+      status: "IDENTITY_MISMATCH",
+      operation: command.operation,
+    });
+    for (const [change, tag] of [
+      [{ body: "changed" }, "InvalidQuery"],
+      [{ session: "another" }, "NotOwner"],
+    ] as const) {
+      const denied = yield* publish({ ...message, ...change });
+      expect(denied).toMatchObject({
+        isError: true,
+        _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "failure", tag } },
+      });
+      expect(denied.structuredContent).toBeUndefined();
+    }
+    expect(yield* next.ledger.end).toBe(head);
+    expect((yield* next.ledger.read(cut.head)).entries.map(({ message }) => message)).toEqual([
+      stored.message,
+    ]);
+    const commands = (yield* next.ledger.log(head)).filter((row) => row.kind === "command");
+    expect(commands.map(({ t }) => t)).toEqual([applied.cut.head, head]);
+    expect(commands).toMatchObject(
+      [command, newer].map(({ operation, ...intent }) => ({
+        operation,
+        command: { ...intent, run: entries[0]?.id },
+      }))
+    );
+  });
 }
 
 // A valid keyed read over the same private endpoint with one admission fact changed.
@@ -266,15 +440,17 @@ export function stationHttpProof(
       authority: binding.installation,
     };
     const link = { root: remote.stationRoot, target };
-    const { client, tools } = yield* stationLink(stationExchange(link));
+    const { client, tools } = yield* stationLink(transport.stationExchange(link));
     const ready = Promise.withResolvers<URL>();
     yield* startStation(0, link, ready.resolve);
     const url = yield* Effect.promise(() => ready.promise);
     const participant = modernHttp(url, "participant", {}, { name: "agent-bus", version: BUILD });
     const expected = [
+      "bus_activity",
       "bus_join",
       "bus_orient",
       "bus_peers",
+      "bus_publish",
       "bus_queries",
       "bus_read",
       "bus_run_query",
@@ -354,6 +530,22 @@ export function stationHttpProof(
 
     expect((yield* ledger.presenceAt()).entries[0]?.presence?.installation).toBe(remote.peer);
     yield* owner.membership.join({ ...member, address: sender, session: sessionFor(sender) });
+    // Bypass loopback validation. Even a valid holder must supply an operation
+    // on the private authority, while the resident may still send without one.
+    const joinedHead = yield* ledger.end;
+    const unkeyed = yield* call("bus_publish", {
+      from: holder.address,
+      session: holder.session,
+      to: [sender],
+      body: "missing operation",
+    });
+    expect(unkeyed).toMatchObject({
+      isError: true,
+      _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "failure", tag: "InvalidQuery" } },
+      content: [{ type: "text", text: expect.stringContaining("operation") }],
+    });
+    expect(unkeyed.structuredContent).toBeUndefined();
+    expect(yield* ledger.end).toBe(joinedHead);
     const publish = (body: string) =>
       owner.messaging.publish({
         from: sender,
