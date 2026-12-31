@@ -280,7 +280,8 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
     }: Pick<Ownership, "localPeers"> & Pick<NativeDelivery, "deliverWake">,
     destinations: CodexDestinations,
     holds: Holds,
-    recentRecipients?: Ledger["Service"]["recentRecipients"]
+    recentRecipients?: Ledger["Service"]["recentRecipients"],
+    hints?: { readonly takeDirect: () => Iterable<string>; readonly unserved: Set<string> }
   ) {
     let sampled = yield* Clock.monotonicTimeNanos;
     const stalled = new Set<CodexConnections["daemon"]>();
@@ -314,37 +315,78 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
     targets.sort((a, b) => priority(a) - priority(b));
     const local = new Map(targets.map((peer) => [peer.address, peer]));
     const remaining = new Set(targets);
-    // The ordinary sweep will reach every unvisited peer. Prioritize revisits
-    // and keep the order of first hints within each set.
+    // An early local visit leaves its ordinary slot intact for later remote mail.
+    // Track visits separately so another hint still joins the revisit FIFO.
+    const seen = new Set<Subscriber>();
     const revisits = new Set<Subscriber>();
     const pendingHints = new Set<Subscriber>();
+    const enqueue = (peer: Subscriber) => (seen.has(peer) ? revisits : pendingHints).add(peer);
+    // A hot address gets one local extra per sampling interval. Coalesce any
+    // further sends until the next sample attempt or an intervening visit.
+    const direct = new Map<Subscriber, "ready" | "spent" | "repeat">();
+    const collect = (addresses: Iterable<string>) => {
+      for (const address of addresses) {
+        const peer = local.get(address);
+        if (!peer) continue;
+        const state = direct.get(peer);
+        if (state === undefined) {
+          direct.set(peer, "ready");
+          enqueue(peer);
+        } else if (state === "spent") {
+          // Keep waiting repeats in order of the first send after their visit.
+          direct.delete(peer);
+          direct.set(peer, "repeat");
+        }
+      }
+    };
+    // A sample can find more revisits than there are slots left. Give each
+    // surviving address one chance in the new roster, without its old binding.
+    if (hints) {
+      collect(hints.unserved);
+      hints.unserved.clear();
+    }
     let promoted = false;
     while (remaining.size > 0) {
-      // A direct message can arrive just after its peer was visited. At most one extra visit
-      // between ordinary visits, even with continuous traffic. Never restart the sweep.
+      if (hints) collect(hints.takeDirect());
       if (!promoted && recentRecipients !== undefined) {
         const tick = yield* Clock.monotonicTimeNanos;
         if (tick - sampled >= Duration.toNanosUnsafe(POLL_INTERVAL)) {
           sampled = tick;
-          const hints = yield* recentRecipients.pipe(
+          const recipients = yield* recentRecipients.pipe(
             Effect.timeout(RECIPIENT_HINT_TIMEOUT),
             Effect.orElseSucceed(() => [])
           );
-          for (const address of hints) {
+          // Sampled sends have their own evidence and never wait on a local repeat.
+          for (const address of recipients) {
             const target = local.get(address);
-            if (target === undefined) continue;
-            if (remaining.has(target)) pendingHints.add(target);
-            else revisits.add(target);
+            if (target) enqueue(target);
           }
+          for (const [target, state] of direct) {
+            if (state === "spent") direct.delete(target);
+            if (state === "repeat") {
+              direct.set(target, "ready");
+              enqueue(target);
+            }
+          }
+          if (hints) collect(hints.takeDirect());
         }
       }
-      const next: Subscriber | undefined = promoted
-        ? undefined
-        : (revisits.values().next().value ?? pendingHints.values().next().value);
-      promoted = next !== undefined;
-      const peer = next ?? remaining.values().next().value;
-      if (peer === undefined) break;
-      remaining.delete(peer);
+      // Start in ordinary order. At most N-1 extras fit between N ordinary slots.
+      const ordinary = remaining.values().next().value;
+      if (ordinary === undefined) break;
+      const next: Subscriber | undefined =
+        seen.size === 0 || promoted || priority(ordinary) === 0
+          ? undefined
+          : (revisits.values().next().value ?? pendingHints.values().next().value);
+      const peer: Subscriber = next ?? ordinary;
+      const ready = direct.get(peer) === "ready";
+      // A first visit prompted only by the ledger still consumes its ordinary slot.
+      const preserve = ready || seen.has(peer);
+      promoted = next !== undefined && !(peer === ordinary && preserve);
+      if (!promoted || !preserve) remaining.delete(peer);
+      if (ready && !promoted) direct.delete(peer);
+      else if (direct.has(peer)) direct.set(peer, "spent");
+      seen.add(peer);
       revisits.delete(peer);
       pendingHints.delete(peer);
       const now = yield* Clock.currentTimeMillis;
@@ -823,6 +865,8 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         `Codex wake step failed for ${peer.address}: ${queued}${error.method}: ${reason}. Next attempt in ${Duration.format(delay)}.`
       );
     }
+    // Only unscheduled revisits survive. Every first visit had an ordinary slot.
+    if (hints) for (const peer of revisits) hints.unserved.add(peer.address);
   },
   Effect.provideService(NativePresenceRead, true)
 );

@@ -17,6 +17,7 @@ import {
   orientationReader,
 } from "./service/model/policy";
 import { makeQueryExecution } from "./service/model/policy/query-execution.ts";
+import { makeRecipientHints } from "./service/model/policy/recipient-hints";
 import { makeWriterWake } from "./service/modules/wake/model/policy";
 import { router } from "./service/router";
 
@@ -43,7 +44,8 @@ function writerScope(deps: Context["deps"]): Context["scope"] {
 
 function createWriterScope({ store, coordination, native }: Context["deps"]): Context["scope"] {
   const { opening, gateway } = store;
-  const ledger = makeLedger(opening);
+  const recipients = makeRecipientHints();
+  const ledger = makeLedger(opening, recipients);
   // Stop new notifications during drain. An in-flight acknowledgement still settles.
   const changes = ledger.changes.pipe(Stream.interruptWhen(coordination.draining));
   const writer = Ledger.of({ ...ledger, changes });
@@ -58,7 +60,8 @@ function createWriterScope({ store, coordination, native }: Context["deps"]): Co
     ownership,
     standing,
     mailbox,
-    wake: makeWriterWake(ownership, wake, writer, delivery, native),
+    noteDirect: recipients.note,
+    wake: makeWriterWake(ownership, wake, writer, delivery, native, recipients.take),
     timedOrient: orientationReader(gateway, coordination.pool, records),
     queries: makeQueryExecution(gateway, coordination.pool, records),
   };

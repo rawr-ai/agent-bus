@@ -8,7 +8,8 @@ export const module = service.messaging.use(({ context, next }) => {
     context.scope.ledger,
     coordination.permits,
     context.scope.standing,
-    context.deps.native.originFor
+    context.deps.native.originFor,
+    context.scope.noteDirect
   );
   return next({ context: { messaging: messagingOperations(messaging) } });
 });

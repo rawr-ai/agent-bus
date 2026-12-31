@@ -10,6 +10,7 @@ import type {
 } from "@agent-bus/store/contract";
 import { Effect, Schema } from "effect";
 import { MAILBOX_WINDOW as READ_WINDOW } from "../../model/policy/mailbox-read";
+import { type makeRecipientHints, RECENT_COMMITS } from "../../model/policy/recipient-hints";
 import type { makeActivityStore } from "./activity";
 import { historyWindows } from "./history-windows";
 import { scanMailboxCandidates } from "./mailbox-candidate-scan";
@@ -25,7 +26,10 @@ import {
 import { decodeCarriers, mailboxWindow } from "./mailbox-window";
 
 type MailboxHistoryFactory = (
-  source: MailboxHistorySource & Pick<ReturnType<typeof makeActivityStore>, "witnessesAt">
+  source: MailboxHistorySource &
+    Pick<ReturnType<typeof makeActivityStore>, "witnessesAt"> & {
+      readonly recipients: ReturnType<typeof makeRecipientHints>;
+    }
 ) => MailboxHistoryMethods;
 
 const BUS = "https://rawr.ai/ns/agent-bus#";
@@ -150,6 +154,7 @@ export const makeMailboxHistory: MailboxHistoryFactory = ({
   history,
   witnessesAt,
   unfiltered,
+  recipients,
   carrierOverflow,
   routeOverflow,
 }) => {
@@ -177,23 +182,20 @@ export const makeMailboxHistory: MailboxHistoryFactory = ({
     return { entries, next: head } satisfies Slice;
   });
 
-  // The single Codex sweep can skip old hints. Losing this watermark only repeats a check.
-  let hintedThrough = 0;
   const recentRecipients = Effect.gen(function* () {
     const head = yield* guardedHead;
-    if (head <= hintedThrough) {
-      hintedThrough = head;
-      return [];
-    }
-    const start = Math.max(hintedThrough + 1, head - 63);
+    if (head <= recipients.through) return recipients.sampled(head, []);
+    const start = Math.max(recipients.through + 1, head - RECENT_COMMITS + 1);
     const rows = yield* history("recent_recipients", start, head, {
       select: ["?to", "?t"],
       where: assertions("to"),
       orderBy: [["desc", "?t"]],
       limit: 512,
     }).pipe(Effect.flatMap(decode(Schema.Array(Schema.Tuple([Schema.String, Schema.Int])))));
-    hintedThrough = head;
-    return rows.filter(([, t]) => t >= start && t <= head).map(([to]) => to);
+    return recipients.sampled(
+      head,
+      rows.filter(([, t]) => t >= start && t <= head)
+    );
   });
 
   const readAt = (from: number, cut: Pin) =>

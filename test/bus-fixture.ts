@@ -47,7 +47,8 @@ export class BusFixture extends Context.Service<
 export const layerBus = (
   installation: string,
   hostOf = hostname,
-  storedEntryBytes = MAX_STORED_ENTRY_BYTES
+  storedEntryBytes = MAX_STORED_ENTRY_BYTES,
+  noteDirect?: (address: string, t: number) => void
 ) =>
   Layer.effect(
     BusFixture,
@@ -70,6 +71,7 @@ export const layerBus = (
         permits,
         standing,
         locateOrigin,
+        noteDirect,
         storedEntryBytes
       );
       return BusFixture.of({

@@ -68,6 +68,7 @@ import {
 } from "../resources/native/providers/codex/rollout.ts";
 import { BusCallError, type HookCalls } from "../resources/upstream/contract.ts";
 import * as Client from "../resources/upstream/providers/loopback/transport.ts";
+import { makeRecipientHints } from "../services/bus/src/service/model/policy/recipient-hints.ts";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import {
   type CodexAssignment,
@@ -1221,7 +1222,7 @@ describe("codex delivery", () => {
   };
 
   const slowSweep = Effect.gen(function* () {
-    const { bus, openQueue, waiting, send, holds, join, queueState } = yield* setup;
+    const { bus, openQueue, waiting, runNext, send, holds, join, queueState } = yield* setup;
     const control = { slow: false, rejoin: false };
     const { daemon, daemonState } = fakeDaemon();
     yield* takeMail(bus, "codex/a", "t-1");
@@ -1251,12 +1252,251 @@ describe("codex delivery", () => {
           return yield* bus.deliverWake(address, post, options);
         }),
     };
-    const sweep = (hints: NonNullable<Ledger["Service"]["recentRecipients"]>) =>
-      deliverOnce(openQueue, daemon, holds, hints).pipe(
-        Effect.provideService(BusFixture, observed)
-      );
-    return { bus, send, visits, gate, blocked, sweep, waiting, daemonState, control, queueState };
+    const unserved = new Set<string>();
+    const sweep = (
+      hints?: Ledger["Service"]["recentRecipients"],
+      takeDirect?: () => Iterable<string>
+    ) =>
+      sweepHomes(observed, () => ({ openQueue, daemon }), holds, hints, {
+        takeDirect: takeDirect ?? (() => []),
+        unserved,
+      });
+    return {
+      bus,
+      send,
+      visits,
+      gate,
+      blocked,
+      sweep,
+      waiting,
+      runNext,
+      daemonState,
+      control,
+      queueState,
+    };
   });
+
+  test.each([
+    ["codex/a", "t-1", ["codex/a", "codex/b", "codex/a", "codex/c", "codex/d"]],
+    ["codex/d", "d", ["codex/a", "codex/b", "codex/d", "codex/c", "codex/d"]],
+  ] as const)(
+    "a direct hint moves %s ahead before the first ledger sample",
+    (address, thread, order) =>
+      run(
+        Effect.gen(function* () {
+          const { bus, visits, gate, blocked, sweep, waiting, daemonState } = yield* slowSweep;
+          const direct: string[] = [];
+          let samples = 0;
+          const fiber = yield* Effect.forkChild(
+            sweep(
+              Effect.sync(() => {
+                samples++;
+                return [];
+              }),
+              () => direct.splice(0)
+            )
+          );
+          yield* Deferred.await(blocked);
+          yield* bus.publish({
+            from: "claude/b",
+            session: sid("claude/b"),
+            to: [address],
+            body: "early",
+          });
+          direct.push("codex/remote", address, address);
+          yield* Deferred.succeed(gate, undefined);
+          yield* Fiber.join(fiber);
+          expect(visits).toEqual([...order]);
+          expect(samples).toBe(0);
+          expect(waiting(thread)).toEqual([formatNudge(address)]);
+          expect(daemonState.borrows).toEqual([thread]);
+        })
+      )
+  );
+
+  test("a direct revisit after a read skips the queue even without a ledger sampler", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, send, visits, gate, blocked, sweep, queueState, daemonState } =
+          yield* slowSweep;
+        const direct: string[] = [];
+        const fiber = yield* Effect.forkChild(sweep(undefined, () => direct.splice(0)));
+        yield* Deferred.await(blocked);
+        yield* send("handled");
+        direct.push("codex/a");
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["handled"]);
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(fiber);
+        expect(visits).toEqual(["codex/a", "codex/b", "codex/a", "codex/c", "codex/d"]);
+        expect(queueState.opened).toBe(0);
+        expect(daemonState.borrows).toEqual([]);
+      })
+    ));
+
+  test("a direct revisit arriving during a ledger sample precedes its unvisited target", () =>
+    run(
+      Effect.gen(function* () {
+        const { visits, blocked, gate, sweep } = yield* slowSweep;
+        const direct = makeRecipientHints();
+        const fiber = yield* Effect.forkChild(
+          sweep(
+            Effect.sync(() => {
+              direct.note("codex/a", 41);
+              return direct.sampled(41, [
+                ["codex/a", 41],
+                ["codex/d", 40],
+              ]);
+            }),
+            direct.take
+          )
+        );
+        yield* Deferred.await(blocked);
+        yield* TestClock.adjust("15 seconds");
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(fiber);
+        expect(visits).toEqual(["codex/a", "codex/b", "codex/a", "codex/c", "codex/d"]);
+      })
+    ));
+
+  test("an early local visit keeps its ordinary slot for later unsampled mail", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, visits, gate, blocked, sweep, waiting, runNext } = yield* slowSweep;
+        const sendD = (body: string) =>
+          bus.publish({ from: "claude/b", session: sid("claude/b"), to: ["codex/d"], body });
+        yield* sendD("local");
+        const direct = ["codex/d"];
+        const fiber = yield* Effect.forkChild(sweep(undefined, () => direct.splice(0)));
+        yield* Deferred.await(blocked);
+        expect(visits).toEqual(["codex/a", "codex/d", "codex/b"]);
+        expect(waiting("d")).toHaveLength(1);
+        runNext("d");
+        expect(bodies(yield* takeMail(bus, "codex/d", "d"))).toEqual(["local"]);
+        yield* sendD("remote");
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(fiber);
+        expect(visits).toEqual(["codex/a", "codex/d", "codex/b", "codex/c", "codex/d"]);
+        expect(waiting("d")).toEqual([formatNudge("codex/d")]);
+        expect(bodies(yield* takeMail(bus, "codex/d", "d"))).toEqual(["remote"]);
+      })
+    ));
+
+  test("one missed revisit gets a fresh chance on the next pass only", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, control, visits, gate, sweep, waiting } = yield* slowSweep;
+        control.slow = true;
+        yield* Deferred.succeed(gate, undefined);
+        let samples = 0;
+        yield* sweep(
+          Effect.gen(function* () {
+            if (++samples !== 3) return [];
+            yield* bus
+              .publish({
+                from: "claude/b",
+                session: sid("claude/b"),
+                to: ["codex/c"],
+                body: "new mail",
+              })
+              .pipe(Effect.orDie);
+            return ["codex/b", "codex/c", "codex/d"];
+          })
+        );
+        // B's visit fails, D gets its ordinary slot. Only C missed a visit.
+        expect(visits.splice(0)).toEqual(["codex/a", "codex/b", "codex/c", "codex/b", "codex/d"]);
+        expect(waiting("c")).toEqual([]);
+
+        control.slow = false;
+        yield* sweep();
+        expect(visits.splice(0)).toEqual(["codex/a", "codex/c", "codex/b", "codex/c", "codex/d"]);
+        expect(waiting("c")).toEqual([formatNudge("codex/c")]);
+        expect(bodies(yield* takeMail(bus, "codex/c", "c"))).toEqual(["new mail"]);
+        yield* sweep();
+        expect(visits).toEqual(["codex/a", "codex/b", "codex/c", "codex/d"]);
+      })
+    ));
+
+  test("a newer sampled revisit can run before the protected ordinary slot", () =>
+    run(
+      Effect.gen(function* () {
+        const { visits, gate, blocked, sweep } = yield* slowSweep;
+        const direct = makeRecipientHints();
+        direct.note("codex/d", 40);
+        const fiber = yield* Effect.forkChild(
+          sweep(
+            Effect.sync(() =>
+              direct.sampled(41, [
+                ["codex/d", 41],
+                ["codex/d", 40],
+              ])
+            ),
+            direct.take
+          )
+        );
+        yield* Deferred.await(blocked);
+        yield* TestClock.adjust("15 seconds");
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(fiber);
+        expect(visits).toEqual(["codex/a", "codex/d", "codex/b", "codex/d", "codex/c", "codex/d"]);
+      })
+    ));
+
+  test("a hot address gets only one local extra during a short pass", () =>
+    run(
+      Effect.gen(function* () {
+        const { visits, gate, sweep } = yield* slowSweep;
+        yield* Deferred.succeed(gate, undefined);
+        yield* sweep(Effect.succeed([]), () => ["codex/a"]);
+        expect(visits).toEqual(["codex/a", "codex/a", "codex/b", "codex/c", "codex/d"]);
+      })
+    ));
+
+  test("a pending local repeat gets one new chance after a failed sample", () =>
+    run(
+      Effect.gen(function* () {
+        const { visits, gate, blocked, sweep } = yield* slowSweep;
+        const fiber = yield* Effect.forkChild(
+          sweep(Effect.fail(new LedgerError({ message: "sample unavailable" })), () =>
+            visits.length === 1 || visits.length === 2 ? ["codex/a"] : []
+          )
+        );
+        yield* Deferred.await(blocked);
+        yield* TestClock.adjust("15 seconds");
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(fiber);
+        expect(visits).toEqual(["codex/a", "codex/a", "codex/b", "codex/a", "codex/c", "codex/d"]);
+      })
+    ));
+
+  test("continuous direct and sampled hints share at most one promotion between ordinary visits", () =>
+    run(
+      Effect.gen(function* () {
+        const { control, visits, gate, sweep, send, waiting, daemonState } = yield* slowSweep;
+        control.slow = true;
+        yield* send("mail");
+        yield* Deferred.succeed(gate, undefined);
+        let samples = 0;
+        yield* sweep(
+          Effect.sync(() => {
+            samples++;
+            return ["codex/d"];
+          }),
+          () => (visits.length ? ["codex/a"] : [])
+        );
+        expect(samples).toBe(3);
+        expect(visits).toEqual([
+          "codex/a",
+          "codex/a",
+          "codex/b",
+          "codex/a",
+          "codex/c",
+          "codex/a",
+          "codex/d",
+        ]);
+        expect(waiting("t-1")).toHaveLength(1);
+        expect(daemonState.borrows).toEqual(["t-1"]);
+      })
+    ));
 
   test("slow delivery revisits an earlier peer for a burst and still finishes the ordinary sweep", () =>
     run(
@@ -2931,7 +3171,7 @@ describe("codex delivery", () => {
   test("a timed-out borrow defers later peers for one pass without charging them a failure", () =>
     run(
       Effect.gen(function* () {
-        const { bus, daemonState, holds, deliver } = yield* setup;
+        const { bus, daemon, daemonState, openQueue, holds, deliver } = yield* setup;
         yield* bus.join({
           address: "codex/c",
           runtime: "codex",
@@ -2952,10 +3192,14 @@ describe("codex delivery", () => {
         expect(holds.get("codex/c")?.failures).toBe(0);
         expect(logs.filter((line) => line.includes("not tried")).length).toBe(1);
 
-        // Even when the first peer is due again, the deferred peer goes first.
+        // Even with a direct hint for the first peer, the deferred peer goes first.
         daemonState.answer = "loaded";
         yield* TestClock.adjust("30 seconds");
-        yield* deliver;
+        const direct = ["codex/a"];
+        yield* sweepHomes(bus, () => ({ openQueue, daemon }), holds, undefined, {
+          takeDirect: () => direct.splice(0),
+          unserved: new Set(["codex/a"]),
+        });
         expect(daemonState.borrows).toEqual(["t-1", "t-2", "t-1"]);
       })
     ));

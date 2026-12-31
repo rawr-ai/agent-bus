@@ -53,6 +53,7 @@ export type Context = {
     readonly ownership: Ownership;
     readonly standing: StandingPolicy;
     readonly mailbox: ReturnType<typeof makeMailboxAccess>["mailbox"];
+    readonly noteDirect: (address: string, t: number) => void;
     readonly wake: ReturnType<typeof makeWriterWake>;
     readonly timedOrient: ReturnType<typeof orientationReader>;
     readonly queries: ReturnType<typeof makeQueryExecution>;

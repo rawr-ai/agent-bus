@@ -193,6 +193,7 @@ async function fixture(scenario?: Scenario) {
   let appends = 0;
   let firstAppendFinished = false;
   const observedPositions: number[] = [];
+  const desktopVisits: string[] = [];
   const signals = await Effect.runPromise(Queue.unbounded<void>());
   const initial = Deferred.makeUnsafe<void>();
   const waiting = Deferred.makeUnsafe<void>();
@@ -252,8 +253,8 @@ async function fixture(scenario?: Scenario) {
       // Observe the real service constructor only for this physical opening.
       // Do not build a second writer in the resource to inspect the first one.
       const construct = stores.makeLedger;
-      const observe = spyOn(stores, "makeLedger").mockImplementation((source) => {
-        const ledger = construct(source);
+      const observe = spyOn(stores, "makeLedger").mockImplementation((source, recipients) => {
+        const ledger = construct(source, recipients);
         if (source.instance !== opening.instance) return ledger;
         proof.writers++;
         writerLedger = Ledger.of({
@@ -293,6 +294,8 @@ async function fixture(scenario?: Scenario) {
           mailboxAt: (address, cut) =>
             Effect.gen(function* () {
               const state = yield* ledger.mailboxAt(address, cut);
+              if (activation?.mode === "desktop" && (yield* RequestOrigin) === "codex_delivery")
+                desktopVisits.push(address);
               if (scenario === "observation" && (yield* RequestOrigin) === "bus_observe_wake")
                 yield* Deferred.succeed(waiting, undefined);
               if (
@@ -461,7 +464,28 @@ async function fixture(scenario?: Scenario) {
                 yield* resident.wake.reconcile({});
                 return { recipient, id };
               });
+              // The interactive sender and resident reconciler share one writer.
+              // The local hint advances the visit before the first sample.
+              // The ordinary slot still checks for later mail from another writer.
+              for (const address of ["fixture/earlier", "fixture/middle"]) {
+                const session = Bun.randomUUIDv7();
+                yield* owner.membership.join({
+                  address,
+                  session,
+                  runtime: "codex",
+                  codexThreadId: session,
+                  cwd: "/repo",
+                });
+              }
               const before = yield* deliver(neighbor);
+              expect(desktopVisits).toEqual([
+                "fixture/earlier",
+                neighbor,
+                "fixture/middle",
+                neighbor,
+              ]);
+              if (!ledger.recentRecipients) throw new Error("Missing recipient sample");
+              expect(yield* ledger.recentRecipients).not.toContain(neighbor);
               expect(codex.waiting(before.recipient.session)).toEqual([formatNudge(neighbor)]);
               expect(codex.state.opened).toBe(1);
               expect(codex.adds()).toBe(1);

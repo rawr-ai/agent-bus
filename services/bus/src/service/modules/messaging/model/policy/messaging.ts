@@ -13,10 +13,19 @@ export function makeMessaging(
   permits: Pick<AddressPermits, "claiming">,
   standing: StandingPolicy,
   originFor: (cwd: string | undefined) => Effect.Effect<Origin>,
+  noteDirect: ((address: string, t: number) => void) | undefined,
   storedEntryBytes = MAX_STORED_ENTRY_BYTES
 ) {
   return {
-    publish: makePublish(ownership, ledger, permits, standing, originFor, storedEntryBytes),
+    publish: makePublish(
+      ownership,
+      ledger,
+      permits,
+      standing,
+      originFor,
+      storedEntryBytes,
+      noteDirect
+    ),
     activity: makeActivity(ownership, ledger, permits),
   };
 }

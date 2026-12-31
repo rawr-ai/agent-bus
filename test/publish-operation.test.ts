@@ -48,6 +48,8 @@ type Outcome<A> =
 
 /** What a test changes about the next Ledger calls of one serve. */
 interface Seams {
+  readonly installation?: string;
+  readonly noteDirect?: (address: string, t: number) => void;
   /** Replaces the next readEntry result. */
   readEntry?: (() => Promise<EntryRead | undefined>) | undefined;
   /** Runs instead of the next admit; `write` performs the real one. */
@@ -98,7 +100,12 @@ const serve = (
     )
   ).pipe(Layer.provideMerge(layerJsonl(file).pipe(Layer.provide(platform))));
   const runtime = ManagedRuntime.make(
-    layerBus("test-installation", () => host.name, storedEntryBytes).pipe(
+    layerBus(
+      seams.installation ?? "test-installation",
+      () => host.name,
+      storedEntryBytes,
+      seams.noteDirect
+    ).pipe(
       Layer.provideMerge(ledger),
       Layer.provideMerge(frozen ? TestClock.layer() : Layer.empty),
       Layer.provide(platform)
@@ -202,6 +209,127 @@ const mismatch = (result: Outcome<unknown>) => {
   expect(error.message).toContain("Nothing was written");
   return error;
 };
+
+describe("direct Codex scheduling hints", () => {
+  const target = "codex/local";
+  const direct = { body: "direct", to: [target] };
+  const setup = async (failObserver = false) => {
+    const notes: Array<[string, number]> = [];
+    const seams: Seams = {
+      noteDirect: (address, t) => {
+        notes.push([address, t]);
+        if (failObserver) throw new Error("observer failed");
+      },
+    };
+    const fixture = await world(seams);
+    const joined = await fixture.bus.join(target, {
+      runtime: "codex",
+      codexThreadId: sid(target),
+    });
+    expect(joined.ok).toBe(true);
+    return { ...fixture, seams, notes };
+  };
+
+  test(
+    "a lost answer settles at the entry's byte end even after a later write",
+    async () => {
+      const { bus, file, text, notes, seams } = await setup();
+      const rival = serve(file);
+      const input = { ...direct, operation: Bun.randomUUIDv7() };
+      let entryEnd = 0;
+      seams.admit = async (write) => {
+        await write();
+        entryEnd = Buffer.byteLength(text());
+        sent(await rival.publish(direct));
+        return { status: "UNKNOWN" };
+      };
+      sent(await bus.publish(input));
+      expect(entryEnd).toBeLessThan(Buffer.byteLength(text()));
+      expect(sent(await bus.publish(input)).replayed).toBe(true);
+      expect(notes).toEqual([[target, entryEnd]]);
+    },
+    TIMEOUT
+  );
+
+  test(
+    "a rival wins after absence with either the same or a different target",
+    async () => {
+      const { bus, file, notes, seams } = await setup();
+      const rival = serve(file);
+      for (const same of [true, false]) {
+        const input = { ...direct, operation: Bun.randomUUIDv7() };
+        seams.admit = async (write) => {
+          sent(await rival.publish({ ...input, to: same ? [target] : [receiver] }));
+          const result = await write();
+          // Even a coincident admission cannot settle a different intent.
+          if (!same && result.status === "REFUSED") {
+            return { status: "ADMITTED", cut: result.cut };
+          }
+          return result;
+        };
+        const outcome = await bus.publish(input);
+        if (same) expect(sent(outcome).replayed).toBe(true);
+        else mismatch(outcome);
+      }
+      expect(notes).toEqual([]);
+    },
+    TIMEOUT
+  );
+
+  test(
+    "unconfirmed sends stay quiet and an unkeyed admission gives its own cut",
+    async () => {
+      const { bus, text, notes, seams, stored } = await setup(true);
+      seams.admit = async () => ({ status: "UNKNOWN" });
+      refused(await bus.publish(direct));
+      seams.admit = async (write) => {
+        const result = await write();
+        seams.readEntry = async () => ({ status: "UNAVAILABLE" });
+        return result;
+      };
+      refused(await bus.publish({ ...direct, operation: Bun.randomUUIDv7() }));
+      // A failing observer cannot change the outcome of a settled send.
+      const operation = Bun.randomUUIDv7();
+      expect(sent(await bus.publish({ ...direct, operation })).message.id).toBe(operation);
+      expect(stored(operation)).toBe(1);
+      const keyedEnd = Buffer.byteLength(text());
+      sent(await bus.publish(direct));
+      expect(notes).toEqual([
+        [target, keyedEnd],
+        [target, Buffer.byteLength(text())],
+      ]);
+    },
+    TIMEOUT
+  );
+
+  test(
+    "only a single local joined Codex thread qualifies",
+    async () => {
+      const { bus, file, notes } = await setup();
+      const remote = serve(file, { installation: "other-installation" });
+      const away = "codex/away";
+      const joined = await remote.join(away, { runtime: "codex", codexThreadId: sid(away) });
+      expect(joined.ok).toBe(true);
+      expect((await bus.join(other, { runtime: "codex" })).ok).toBe(true);
+      sent(await bus.publish({ ...direct, from: target, session: sid(target) }));
+      const audiences = [
+        [receiver],
+        [other],
+        [away],
+        [target, receiver],
+        [target, "#watch"],
+        ["*"],
+      ];
+      for (const to of audiences) {
+        sent(await bus.publish({ ...direct, to }));
+      }
+      expect((await bus.leave(target)).ok).toBe(true);
+      sent(await bus.publish(direct));
+      expect(notes).toEqual([]);
+    },
+    TIMEOUT
+  );
+});
 
 describe("publish with an operation (jsonl)", () => {
   test(

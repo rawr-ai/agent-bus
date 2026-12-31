@@ -15,7 +15,7 @@ import {
   type Origin,
   type RecipientStanding,
 } from "@agent-bus/protocol/messages";
-import type { Ledger } from "@agent-bus/store/contract";
+import type { Ledger, Pin } from "@agent-bus/store/contract";
 import { Effect, Option, Schema } from "effect";
 import type { Ownership, StandingPolicy } from "../../../../model/policy";
 import { canonicalJson } from "../../../../model/policy/canonical";
@@ -132,16 +132,18 @@ const namedPierce = (pierce: ReadonlyArray<string>, to: ReadonlyArray<string>) =
 export function makePublish(
   {
     ownedIn,
+    local,
     peers,
     touch,
     now,
     conflict,
-  }: Pick<Ownership, "ownedIn" | "peers" | "touch" | "now" | "conflict">,
+  }: Pick<Ownership, "ownedIn" | "local" | "peers" | "touch" | "now" | "conflict">,
   ledger: Pick<Ledger["Service"], "presenceAt" | "admit" | "readEntry" | "end">,
   permits: Pick<AddressPermits, "claiming">,
   standing: StandingPolicy,
   originFor: (cwd: string | undefined) => Effect.Effect<Origin>,
-  storedEntryBytes: number
+  storedEntryBytes: number,
+  noteDirect?: (address: string, t: number) => void
 ) {
   /**
    * Ownership and the wake notice come from one presence read under the sender's claiming
@@ -241,6 +243,29 @@ export function makePublish(
         const named = input.pierce === undefined ? [] : namedPierce(input.pierce, intent.to);
         return sendIntentOf(intent, named) === recordedIntent;
       };
+      // The sender's observation can suggest a visit. Only the locked delivery can authorize it.
+      const note = (message: Message, t: number) => {
+        if (!noteDirect || message.to.length !== 1) return;
+        const [address] = message.to;
+        if (!address || address === message.from || address === "*" || address.startsWith("#")) {
+          return;
+        }
+        const peer = all.get(address);
+        if (
+          peer?.presence.status !== "joined" ||
+          !local(peer) ||
+          peer.presence.runtime !== "codex" ||
+          peer.presence.codexThreadId === undefined
+        ) {
+          return;
+        }
+        try {
+          noteDirect(address, t);
+        } catch {
+          // Losing a scheduling hint cannot turn a settled send into a failure.
+        }
+      };
+      let absentAt: Pin | undefined;
       const store = Effect.fn("Bus.publish.store")(function* (message: Message) {
         // Only a new send reaches here. Its entry as stored, pierce set included, must fit
         // the point read that settles its retries, with or without an operation: one sent
@@ -257,6 +282,7 @@ export function makePublish(
         if (operation === undefined) {
           if (admission.status === "UNKNOWN") return yield* unconfirmed(message.id);
           if (admission.status === "REFUSED") return yield* conflict(input.from);
+          note(message, admission.cut.head);
           return posted(message, false);
         }
         // The entry stored under the operation decides every outcome: an earlier or racing
@@ -273,6 +299,16 @@ export function makePublish(
             admission.status === "REFUSED" ||
             settled.message.ts !== message.ts ||
             canonicalJson(settled.message.origin) !== canonicalJson(message.origin);
+          // Two attempts can observe the same new entry. Report its commit, never the
+          // later observation head, even when the admission answer was lost.
+          if (
+            admission.status !== "REFUSED" &&
+            absentAt !== undefined &&
+            settled.cut.incarnation === absentAt.incarnation &&
+            settled.t > absentAt.head
+          ) {
+            note(settled.message, settled.t);
+          }
           return posted(settled.message, wroteNothing);
         }
         if (settled.status === "ABSENT" && admission.status === "REFUSED") {
@@ -295,6 +331,7 @@ export function makePublish(
             message: `The entry under operation ${operation} could not be read, so nothing was sent. Retry the identical call with the same operation.`,
           });
         }
+        absentAt = recorded.cut;
       }
       // Only a new send is admitted. The optional pierce set changes routing, not the public
       // read carrier.
