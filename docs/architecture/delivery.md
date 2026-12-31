@@ -295,7 +295,13 @@ Release requires the held receipt, a fresh verified generation and matching term
 
 In the [private qualification path](interfaces.md#private-station-dispatch)
 the authority makes the eligibility decision and the station alone can change
-its enrolled Codex queue. The installed resident writer still performs both.
+its local Codex queue. The installed resident writer still performs both.
+
+A station selects the original default home or an enrolled fixed Desktop.
+For an ordinary home it records the installation, canonical home and
+directory identity. It checks the configured listener before changing the
+queue. A helper inherits a shared lock so that a replacement process can
+tell when the old helper has actually exited.
 
 ```mermaid
 sequenceDiagram
@@ -457,7 +463,9 @@ The optional private hosted [Events program](interfaces.md#hosted-events) consum
 
     A withdrawn route leaves its outstanding action in the installation
     journal. The station can retire the action when its saved target
-    identifies exactly one enrolled home in the original generation.
+    identifies the original ordinary home or exactly one enrolled home
+    in the original generation. Replacing the directory at the same path
+    cannot transfer an ordinary action.
     Before it marks a pending attempt unknown, it must hold the lifetime
     lock exclusively. It keeps that outcome until the authority confirms
     closure. This releases the mailbox. The native home still owes any
@@ -582,8 +590,8 @@ A loaded listing describes one daemon at one instant. A thread can change state 
 
 ### For Codex threads
 
-The separate station check uses fixed accounts, an exact original and direct
-queue access. It does not borrow a thread. A withdrawn assignment still needs
+The separate station check exercises direct queue access on an ordinary
+home and on a fixed Desktop. It does not borrow a thread. A withdrawn assignment still needs
 its pinned recovery identity to close an outstanding dispatch. An interrupted
 native home may need independent reconciliation before new submissions.
 Keep unguarded writers and their delayed writes out of any deployment that
@@ -656,6 +664,7 @@ The [Fluree event stream](../platforms/fluree.md#the-event-stream) signals ledge
 
 - [Station recovery](../frames/station-recovery.md) covers a lost writer and a withdrawn assignment.
 - [Fixed home recovery](../frames/fixed-home-recovery.md) covers the interrupted native lifetime after retirement.
+- [Ordinary station queue](../frames/ordinary-queue.md) records a surviving helper and a lost retirement response.
 - [Fixed station dispatch](../frames/station-dispatch.md) records the delayed-write and recovery checks.
 
 - [Guarded wake history](../frames/guarded-wake-history.md) compares the cost of checking the previous wake separately and in the short history request.

@@ -15,6 +15,7 @@ import {
   helperDeferred,
   NOT_LISTENING,
   notListening,
+  type OrdinaryStore,
   type Queue,
   type Queued,
   RELEASE_SECONDS,
@@ -263,7 +264,7 @@ const rpc = (
           return;
         }
         // A synchronous write error can follow a partial send.
-        if (progress && gate.enrolled) progress.sent = true;
+        if (progress && (gate.enrolled || progress.admit)) progress.sent = true;
         write(frame);
         if (progress) {
           progress.sent = true;
@@ -1115,17 +1116,18 @@ export const appServerQueue = (
       reservation?: ReservedAdd,
       deadlineNanos?: bigint,
       marks?: readonly string[],
-      fixed?: ReservedAdd
+      dispatch?: ReservedAdd
     ) =>
       Effect.clockWith((clock) => {
+        if (gate.ordinary && !dispatch) return Effect.fail(gate.refused);
         let issuedAt: number | undefined;
         const clientUserMessageId =
-          fixed?.clientUserMessageId ?? reservation?.clientUserMessageId ?? Bun.randomUUIDv7();
+          dispatch?.clientUserMessageId ?? reservation?.clientUserMessageId ?? Bun.randomUUIDv7();
         const progress: RequestProgress = {
           sent: false,
           answered: false,
           ...(reservation && { reservation }),
-          ...(fixed && { admit: fixed.admit }),
+          ...(dispatch && { admit: dispatch.admit }),
           ...(deadlineNanos !== undefined && {
             expired: () => clock.monotonicTimeNanosUnsafe() >= deadlineNanos,
           }),
@@ -1217,6 +1219,7 @@ export const appServerQueue = (
     });
     const remove = (threadId: string, id: string, admit?: () => boolean) =>
       Effect.suspend(() => {
+        if (gate.ordinary && !admit) return Effect.fail(gate.refused);
         const progress: RequestProgress = {
           sent: false,
           answered: false,
@@ -1239,6 +1242,20 @@ export const appServerQueue = (
           );
       });
     return {
+      ...(gate.ordinary && {
+        ordinary: {
+          boundTo: (store) =>
+            store === gate.ordinary &&
+            home === store.defaultHome &&
+            store.current(home) &&
+            store.verifyHelper(codex),
+          // Keep the ordinary checkedPeer path. Only the managed sender has
+          // already performed its own comparison before reserving a write.
+          add: (threadId, text, reservation, deadline, marks) =>
+            add(threadId, text, undefined, undefined, deadline, marks, reservation),
+          remove,
+        },
+      }),
       ...(owner &&
         "desktop" in owner &&
         gate.shared && {
@@ -1326,7 +1343,8 @@ export const codexConnections = (
         readonly status: StatusCheck | undefined;
         readonly helper?: HelperGate | undefined;
       },
-  activity?: HomeActivity
+  activity?: HomeActivity,
+  ordinary?: OrdinaryStore
 ): CodexConnections => {
   const home = canonicalHome(join(homedir(), ".codex"));
   const configured = process.env.CODEX_HOME;
@@ -1334,6 +1352,7 @@ export const codexConnections = (
   // ~/.codex could now point at a managed sibling.
   if (
     !home ||
+    (ordinary && (home !== ordinary.defaultHome || !ordinary.current(home))) ||
     (typeof guard === "object" && guard.defaultHome !== home) ||
     (configured !== undefined && canonicalHome(configured) !== home)
   ) {
@@ -1344,7 +1363,11 @@ export const codexConnections = (
     return { openQueue: failure, daemon: { borrow: () => failure } };
   }
   const socket = join(home, "app-server-control", "app-server-control.sock");
-  const gate = makeAdmission(activity, typeof guard === "object" ? guard.helper : undefined);
+  const gate = makeAdmission(
+    activity,
+    typeof guard === "object" ? guard.helper : undefined,
+    ordinary
+  );
   const status = typeof guard === "object" ? guard.status : undefined;
   const owner =
     typeof guard !== "string"
@@ -1383,3 +1406,11 @@ export const codexConnections = (
     ),
   };
 };
+
+/** Retain the same ordinary borrower and owner checks across station visits. */
+export const ordinaryConnections = (
+  store: OrdinaryStore,
+  executable: string | undefined,
+  scope: Scope.Scope,
+  ownerInstance?: string
+) => codexConnections(executable, scope, ownerInstance, undefined, store);

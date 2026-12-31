@@ -1,9 +1,18 @@
 import { Effect, Exit, Latch, Scope } from "effect";
-import { CodexError, type HomeActivity, type HomeAdmission } from "../../contract.ts";
+import {
+  CodexError,
+  type HomeActivity,
+  type HomeAdmission,
+  type OrdinaryStore,
+} from "../../contract.ts";
 import type { HelperGate } from "./helper-admission.ts";
 
 /** One lifetime per verified home. Only the owner can close it. Never reopen a retired provider. */
-export function makeAdmission(activity?: HomeActivity, helper?: HelperGate) {
+export function makeAdmission(
+  activity?: HomeActivity,
+  helper?: HelperGate,
+  ordinary?: OrdinaryStore
+) {
   // A restored fence must be closed before the first sweep. A fresh gate
   // cannot resolve a predecessor's outstanding journal marker.
   let closed = activity !== undefined && !activity.current();
@@ -17,7 +26,10 @@ export function makeAdmission(activity?: HomeActivity, helper?: HelperGate) {
     if (closed && active === 0) idle.openUnsafe();
   };
   const admission: HomeAdmission = {
-    isClosed: () => closed || !record((journal) => journal.current()),
+    isClosed: () =>
+      closed ||
+      (ordinary && !ordinary.current(ordinary.defaultHome)) ||
+      !record((journal) => journal.current()),
     isDrained: () => closed && active === 0,
     lostEvidence: () => lost,
     close: Effect.sync(() => {
@@ -62,12 +74,15 @@ export function makeAdmission(activity?: HomeActivity, helper?: HelperGate) {
     admission,
     unanswered,
     enrolled: activity !== undefined,
-    shared: activity?.shared,
+    ordinary,
+    shared: ordinary?.shared ?? activity?.shared,
     helper,
     verifyHelper: (codex: string | undefined) =>
-      record((a) => {
-        if (a.verifyHelper && !a.verifyHelper(codex)) a.hazard?.("unsupported");
-      }),
+      ordinary
+        ? ordinary.verifyHelper(codex)
+        : record((a) => {
+            if (a.verifyHelper && !a.verifyHelper(codex)) a.hazard?.("unsupported");
+          }),
     record,
     uncertainHelper: () => {
       helpers++;

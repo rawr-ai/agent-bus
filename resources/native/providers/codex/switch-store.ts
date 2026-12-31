@@ -16,6 +16,8 @@ import { Effect } from "effect";
 import {
   CodexError,
   type DesktopWakes,
+  type DispatchStore,
+  type OrdinaryStore,
   SWITCH_PROOF_BYTES,
   type SwitchStore,
 } from "../../contract.ts";
@@ -111,25 +113,27 @@ function directAddress(address: string) {
 
 type Mode = "open" | "recover";
 
-function claim(root: string, installation: string, mode: Mode) {
+function journalOwner(
+  root: string,
+  installation: string,
+  mode: Mode,
+  defaultHome: string,
+  options: {
+    marker: "enrolled" | "ordinary";
+    seed: () => string;
+    current: () => boolean;
+    binding: (seed: string) => string;
+    pin: (seed: string) => unknown;
+  }
+) {
   const directory = privateDirectory(root);
-  const file = join(root, "enrollment.json");
-  const bytes = record(file);
-  const enrollment: unknown = JSON.parse(bytes);
-  const defaultHome = realpathSync.native(join(homedir(), ".codex"));
-  const marker = join(root, "enrolled");
+  const marker = join(root, options.marker);
   const create = mode === "open" && !lstatSync(marker, { throwIfNoEntry: false });
-  if (
-    mode === "recover" &&
-    typeof decodeHomeEnrollment({ installation, enrollment, currentHome: canonicalHome }) ===
-      "string"
-  )
-    throw invalid();
   // First use consumes the seed before any native work. Never recreate a lost database on restart.
   if (create) {
     const fd = openSync(marker, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
     try {
-      writeFileSync(fd, Bun.randomUUIDv7());
+      writeFileSync(fd, options.seed());
       fsyncSync(fd);
     } finally {
       closeSync(fd);
@@ -150,18 +154,20 @@ function claim(root: string, installation: string, mode: Mode) {
       (dir.mode & 0o777) === 0o700 &&
       dir.uid === process.getuid?.() &&
       record(marker) === seed &&
-      record(file) === bytes &&
+      options.current() &&
       readFileSync(join(root, "..", "installation-id"), "utf8").trim() === installation
     );
   };
   if (!owned()) throw invalid();
-  const binding = JSON.stringify(["switch-v1", installation, defaultHome, seed, bytes]);
+  const binding = options.binding(seed);
+  const pin = options.pin(seed);
   const db = openJournal(root, binding, create);
   // The old journal predates the lifetime witness. Establish a new witness only
   // where none was recorded. Old ambiguous scopes remain ineligible for settlement.
   const bind = () => {
     const id = db.entries().find(({ key }) => key === "@lifetime")?.value;
-    if (id === undefined && mode === "recover") throw invalid();
+    if (id === undefined && (mode === "recover" || (!create && options.marker !== "enrolled")))
+      throw invalid();
     const lock = lifetime(root, id === undefined);
     if (id === undefined) db.commit(new Map([["@lifetime", lock.identity]]), owned);
     else if (lock.identity !== id) throw invalid();
@@ -174,9 +180,8 @@ function claim(root: string, installation: string, mode: Mode) {
     db.close();
     throw error;
   }
-  const pin = (enrollment as { helperSha256?: unknown } | null)?.helperSha256;
   const active = new Set<string>();
-  const store: SwitchStore = {
+  const store: DispatchStore = {
     dispatchAddresses: () => {
       try {
         if (!owned() || !lock.current()) throw invalid();
@@ -218,7 +223,6 @@ function claim(root: string, installation: string, mode: Mode) {
       );
     },
     installation,
-    enrollment,
     defaultHome,
     current: (home) => {
       try {
@@ -233,19 +237,6 @@ function claim(root: string, installation: string, mode: Mode) {
         return false;
       }
     },
-    verified: (instance, generation) =>
-      JSON.parse(record(join(root, `verified.${instance}.${generation}.json`), SWITCH_PROOF_BYTES)),
-    read: () => db.entries().filter(({ key }) => !isPrivate(key)),
-    commit: (changes, current) => {
-      for (const key of changes.keys()) if (isPrivate(key)) throw invalid();
-      db.commit(changes, () => owned() && lock.current() && (!current || current()));
-    },
-    shared: () => lock.acquire(false),
-    exclusive: Effect.acquireRelease(
-      Effect.try({ try: () => lock.acquire(true), catch: invalid }),
-      (fd) => Effect.sync(() => closeSync(fd))
-    ),
-    retirement: (request) => retirement(root, request),
     verifyHelper: (codex) => {
       // A legacy override can still serve ordinary mail, but has no lifetime
       // contract. An explicit pin must match before either kind of launch.
@@ -258,9 +249,119 @@ function claim(root: string, installation: string, mode: Mode) {
         throw invalid();
       return true;
     },
+    shared: () => lock.acquire(false),
+    exclusive: Effect.acquireRelease(
+      Effect.try({ try: () => lock.acquire(true), catch: invalid }),
+      (fd) => Effect.sync(() => closeSync(fd))
+    ),
+  };
+  return { store, db, owned, lock, seed };
+}
+
+function claim(root: string, installation: string, mode: Mode) {
+  privateDirectory(root);
+  const file = join(root, "enrollment.json");
+  const bytes = record(file);
+  const enrollment: unknown = JSON.parse(bytes);
+  const defaultHome = realpathSync.native(join(homedir(), ".codex"));
+  if (
+    mode === "recover" &&
+    typeof decodeHomeEnrollment({ installation, enrollment, currentHome: canonicalHome }) ===
+      "string"
+  )
+    throw invalid();
+  const {
+    store: owner,
+    db,
+    owned,
+    lock,
+  } = journalOwner(root, installation, mode, defaultHome, {
+    marker: "enrolled",
+    seed: () => Bun.randomUUIDv7(),
+    current: () => record(file) === bytes,
+    binding: (seed) => JSON.stringify(["switch-v1", installation, defaultHome, seed, bytes]),
+    pin: () => (enrollment as { helperSha256?: unknown } | null)?.helperSha256,
+  });
+  const store: SwitchStore = {
+    ...owner,
+    enrollment,
+    verified: (instance, generation) =>
+      JSON.parse(record(join(root, `verified.${instance}.${generation}.json`), SWITCH_PROOF_BYTES)),
+    read: () => db.entries().filter(({ key }) => !isPrivate(key)),
+    commit: (changes, current) => {
+      for (const key of changes.keys()) if (isPrivate(key)) throw invalid();
+      db.commit(changes, () => owned() && lock.current() && (!current || current()));
+    },
+    retirement: (request) => retirement(root, request),
   };
   return { store, close: db.close };
 }
+
+// Ordinary dispatch has a single original home. Replacing its directory at
+// the same path cannot transfer an outstanding action to the replacement.
+function ordinaryOwner(root: string, installation: string, mode: Mode, helperSha256?: string) {
+  if (helperSha256 !== undefined && !/^[a-f0-9]{64}$/.test(helperSha256)) throw invalid();
+  const path = join(homedir(), ".codex");
+  const home = realpathSync.native(path);
+  const identityOf = () => {
+    const stat = lstatSync(home, { bigint: true });
+    if (
+      !stat.isDirectory() ||
+      Number(stat.uid) !== process.getuid?.() ||
+      realpathSync.native(path) !== home
+    )
+      throw invalid();
+    return [stat.dev, stat.ino, stat.birthtimeNs].join(":");
+  };
+  const original = identityOf();
+  const { store, db, seed } = journalOwner(root, installation, mode, home, {
+    marker: "ordinary",
+    seed: () => JSON.stringify([Bun.randomUUIDv7(), helperSha256 ?? null]),
+    current: () => identityOf() === original,
+    binding: (seed) => JSON.stringify(["ordinary-v1", installation, home, original, seed]),
+    pin: (seed) => {
+      const [id, pin] = JSON.parse(seed);
+      if (
+        typeof id !== "string" ||
+        !id ||
+        JSON.stringify([id, pin]) !== seed ||
+        (pin !== null && (typeof pin !== "string" || !/^[a-f0-9]{64}$/.test(pin))) ||
+        (mode === "open" && (helperSha256 ?? null) !== pin)
+      )
+        throw invalid();
+      return pin ?? undefined;
+    },
+  });
+  const ordinary: OrdinaryStore = {
+    ...store,
+    kind: "ordinary",
+    identity: JSON.parse(seed)[0],
+    verifyHelper: (codex) => {
+      try {
+        return mode === "open" && store.verifyHelper(codex);
+      } catch {
+        return false;
+      }
+    },
+    current: (candidate) => candidate === home && store.current(candidate),
+  };
+  return { store: ordinary, close: db.close };
+}
+
+const scopedOrdinary = (root: string, installation: string, mode: Mode, helperSha256?: string) =>
+  Effect.acquireRelease(
+    Effect.try({
+      try: () => ordinaryOwner(root, installation, mode, helperSha256),
+      catch: invalid,
+    }),
+    ({ close }) => Effect.sync(close)
+  ).pipe(Effect.map(({ store }) => store));
+
+export const ordinaryStore = (root: string, installation: string, helperSha256?: string) =>
+  scopedOrdinary(root, installation, "open", helperSha256);
+
+export const recoverOrdinaryStore = (root: string, installation: string) =>
+  scopedOrdinary(root, installation, "recover");
 
 const scopedStore = (root: string, installation: string, mode: Mode) =>
   Effect.acquireRelease(

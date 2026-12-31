@@ -1,6 +1,8 @@
 import {
+  type CodexConnections,
   CodexRouteCurrent,
   type DesktopQueue,
+  type OrdinaryStore,
   type Queued,
   type SwitchStore,
   timeLimit,
@@ -18,21 +20,33 @@ import { Clock, Duration, Effect, Schema } from "effect";
 
 import {
   checked,
+  type Destination,
+  destinations,
   digest,
-  enrollment,
   invalid,
   journal,
   type RecordOfAction,
   record,
+  sameDestination,
   target,
 } from "./journal.ts";
 
-export interface FixedRoute {
+export interface FixedRoute extends Route {
+  readonly kind?: "fixed";
   readonly store: SwitchStore;
   readonly native: DesktopQueue;
   readonly instanceId: string;
   readonly home: string;
   readonly generationId: string;
+}
+
+export interface OrdinaryRoute extends Route {
+  readonly kind: "ordinary";
+  readonly store: OrdinaryStore;
+  readonly native: Pick<CodexConnections, "admission" | "openQueue">;
+}
+
+interface Route {
   readonly binding: WakeBinding;
   readonly joinId: string;
   readonly threadId: string;
@@ -46,38 +60,33 @@ const decision = Schema.decodeUnknownSync(DispatchDecision, { onExcessProperty: 
 const timeout = Duration.seconds(6);
 
 /** Bind a locally selected original once. The service supplies no native input or item IDs. */
-export function makeFixedExecutor(route: FixedRoute) {
-  const {
-    store,
-    native,
-    binding,
-    joinId,
-    generation,
+export function makeDispatchExecutor(route: FixedRoute | OrdinaryRoute) {
+  const { store, native, binding, joinId, generation, threadId, nudge } = route;
+  const destination: Destination =
+    route.kind === "ordinary"
+      ? { kind: "ordinary", home: route.store.defaultHome, identity: route.store.identity }
+      : {
+          kind: "fixed",
+          home: route.home,
+          instanceId: route.instanceId,
+          generationId: route.generationId,
+        };
+  const { home } = destination;
+  const { claim, read, retire, pending, recover, settled } = journal(store, binding.address, {
+    ...destination,
     threadId,
-    home,
-    instanceId,
-    generationId,
-    nudge,
-  } = route;
-  const { claim, read, retire, pending, recover, settled } = journal(store, binding.address, route);
-  const enrolled = () => {
-    const homes = enrollment(store);
-    return (
-      typeof homes !== "string" &&
-      homes.some(
-        (h) => h.instanceId === instanceId && h.home === home && h.oldGenerationId === generationId
-      )
-    );
-  };
+  });
+  const selected = () => destinations(store)?.some((home) => sameDestination(home, destination));
   const current = () =>
     binding.runtime === "codex" &&
     binding.installation === store.installation &&
     threadId === binding.session &&
     Schema.is(DesktopId)(threadId) &&
     Schema.is(DesktopId)(joinId) &&
-    native.enrolled &&
-    !native.admission.isClosed() &&
-    store.current(home) &&
+    native.admission?.isClosed() === false &&
+    (route.kind === "ordinary"
+      ? selected() === true
+      : route.native.enrolled && store.current(home)) &&
     route.current();
   // Only a confirmed add in this provider lifetime confers one cleanup attempt.
   let posted: { client: string; item: string } | undefined;
@@ -100,12 +109,12 @@ export function makeFixedExecutor(route: FixedRoute) {
     );
   };
 
-  const execute = Effect.fn("Station.fixedDispatch")(function* (
+  const execute = Effect.fn("Station.dispatch")(function* (
     { action, prior, marks }: Extract<DispatchObservation, { status: "ACTION" }>,
     decide: (key: DispatchKey) => Effect.Effect<DispatchDecision>
   ) {
     const slot = yield* claim;
-    if ((yield* read(slot)) || !current() || !enrolled()) return;
+    if ((yield* read(slot)) || !current() || (route.kind !== "ordinary" && !selected())) return;
     const receipt = action === "remove" ? posted : undefined;
     if ((action === "remove") !== (marks.length === 0)) return yield* invalid();
     if (action === "remove" && !receipt) return "idle" as const;
@@ -118,7 +127,7 @@ export function makeFixedExecutor(route: FixedRoute) {
       generation,
       operation: Bun.randomUUIDv7(),
       action,
-      targetDigest: target(instanceId, generationId, threadId, client, item, nudgeDigest),
+      targetDigest: target(destination, threadId, client, item, nudgeDigest),
       prior,
     };
     const row: RecordOfAction = { key, client, item, nudgeDigest, outcome: "pending" };
@@ -139,7 +148,11 @@ export function makeFixedExecutor(route: FixedRoute) {
       const queue = yield* native.openQueue;
       // Even a failed listing consumes the only cleanup attempt after helper admission.
       if (receipt) posted = undefined;
-      if (!queue.fixed?.boundTo(store, instanceId, home)) return yield* invalid();
+      const actions =
+        route.kind === "ordinary"
+          ? queue.ordinary?.boundTo(route.store) && queue.ordinary
+          : queue.fixed?.boundTo(route.store, route.instanceId, home) && queue.fixed;
+      if (!actions) return yield* invalid();
       const check = (coverage: readonly string[]) =>
         queue.list(threadId).pipe(
           Effect.map((items) => {
@@ -169,8 +182,8 @@ export function makeFixedExecutor(route: FixedRoute) {
         (yield* check(grant.marks)) !== "ready"
       )
         return false;
-      if (item !== null) return yield* queue.fixed.remove(threadId, item, admit);
-      const added = yield* queue.fixed.add(
+      if (item !== null) return yield* actions.remove(threadId, item, admit);
+      const added = yield* actions.add(
         threadId,
         nudge,
         { clientUserMessageId: client, admit },
@@ -191,7 +204,7 @@ export function makeFixedExecutor(route: FixedRoute) {
     });
     const result = yield* attempt.pipe(
       Effect.provideService(CodexRouteCurrent, valid),
-      timeLimit("fixed dispatch", timeout),
+      timeLimit("dispatch", timeout),
       Effect.ensuring(
         Effect.sync(() => {
           live = false;

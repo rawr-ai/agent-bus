@@ -142,23 +142,30 @@ export interface SenderStorage {
   readonly claim: (enrollment: string) => Effect.Effect<SenderJournal, CodexError, Scope.Scope>;
 }
 
+interface QueueActions {
+  readonly add: (
+    threadId: string,
+    text: string,
+    reservation: ReservedAdd,
+    deadlineNanos: bigint,
+    marks: readonly string[]
+  ) => Effect.Effect<Queued, CodexError>;
+  readonly remove: (
+    threadId: string,
+    id: string,
+    admit: () => boolean
+  ) => Effect.Effect<boolean, CodexError>;
+}
+
 /** A thread's queue: whichever app-server has the thread loaded runs its items as turns, in order. */
 export interface Queue {
   /** Fixed-account writes keep the original Desktop check and spend one admission at issue. */
-  readonly fixed?: {
+  readonly fixed?: QueueActions & {
     readonly boundTo: (store: SwitchStore, instance: string, home: string) => boolean;
-    readonly add: (
-      threadId: string,
-      text: string,
-      reservation: ReservedAdd,
-      deadlineNanos: bigint,
-      marks: readonly string[]
-    ) => Effect.Effect<Queued, CodexError>;
-    readonly remove: (
-      threadId: string,
-      id: string,
-      admit: () => boolean
-    ) => Effect.Effect<boolean, CodexError>;
+  };
+  /** Ordinary station mutations still require the configured listener comparison. */
+  readonly ordinary?: QueueActions & {
+    readonly boundTo: (store: OrdinaryStore) => boolean;
   };
   /** Healthy suppression of mail already reserved under the same exact read position. */
   readonly covered?: (marks: readonly string[]) => boolean;
@@ -304,8 +311,8 @@ export interface RetirementGuard {
   readonly done: Effect.Effect<void>;
 }
 
-/** Local enrollment is separate from the caller's request. Writes are synchronous with dispatch. */
-export interface SwitchStore {
+/** Local action slots share the journal and the helper lifetime witness. */
+export interface DispatchStore {
   /** Names with retained dispatch records, independent of current assignments. */
   readonly dispatchAddresses?: () => readonly string[];
   /** Private to a station. The address claim also excludes overlapping recovery on this open journal. */
@@ -319,14 +326,23 @@ export interface SwitchStore {
   >;
   readonly installation: string;
   readonly defaultHome: string;
-  readonly enrollment: unknown;
   readonly current: (home: string) => boolean;
-  readonly verified: (instance: string, generation: string) => unknown;
-  readonly read: () => readonly { key: string; value: string }[];
-  readonly commit: (changes: ReadonlyMap<string, string>, current?: () => boolean) => void;
   readonly shared: () => number;
   readonly exclusive: Effect.Effect<number, CodexError, Scope.Scope>;
   readonly verifyHelper: (codex: string | undefined) => boolean;
+}
+
+export interface OrdinaryStore extends DispatchStore {
+  readonly kind: "ordinary";
+  readonly identity: string;
+}
+
+/** Local enrollment is separate from the caller's request. Writes are synchronous with dispatch. */
+export interface SwitchStore extends DispatchStore {
+  readonly enrollment: unknown;
+  readonly verified: (instance: string, generation: string) => unknown;
+  readonly read: () => readonly { key: string; value: string }[];
+  readonly commit: (changes: ReadonlyMap<string, string>, current?: () => boolean) => void;
   readonly retirement: (
     request: RetirementRequest
   ) => Effect.Effect<RetirementGuard, CodexError, Scope.Scope>;

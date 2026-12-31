@@ -885,7 +885,9 @@ Each direction permits a complete 128 KiB message. Never truncate the evidence,
 forward a command from the ledger or include native input text.
 
 For recovery, `openFixedRecovery(link, root)` opens the existing enrollment,
-journal and lifetime witness without the route file. Its local
+journal and lifetime witness without the route file. For the original
+default home, `openOrdinaryRecovery(link, root)` opens only its existing
+journal and lifetime witness. In either client, the local
 `outstanding()` lists verified address and operation pairs. Pass one pair
 unchanged to `retire({ address, operation })`. A lost reply leaves the
 saved outcome available for the same call. An unresolved result grants

@@ -53,8 +53,8 @@ On an explicitly configured [station socket](interfaces.md#private-station-reads
 The optional [participant station](../../apps/agent-bus/src/participant-station.ts) serves the [station tools](interfaces.md#private-station-reads) over loopback, including the ownership lookup used by both compact hooks. The authority projects its existing tools for that installation and checks each invocation. The station owns local client sessions and calls the authority over a stateless connection. Its CLI and viewer calls share the resident query pool and retained rankings. It holds one private MCP client and the tool descriptions for the lifetime of its loopback listener. The authority owns the writer, the ledger binding and the decision to accept each request. The station can survive a compatible authority replacement at the same binding. During an outage the station cannot answer from local state. Deployments still use the resident path by default.
 
 The [station service](../../services/station/src/client.ts) can exercise
-[private dispatch](interfaces.md#private-station-dispatch) for a fixed local
-route. It owns local intent, execution and proof that an attempt has ended.
+[private dispatch](interfaces.md#private-station-dispatch) for the ordinary
+Codex home or a fixed Desktop. It owns local intent, execution and proof that an attempt has ended.
 The authority owns eligibility, address exclusion and the shared ledger. The
 ordinary participant listener cannot grant native queue operations.
 

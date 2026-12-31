@@ -3,12 +3,13 @@ import type { WakeBinding } from "@agent-bus/protocol/wake";
 import type { Ledger } from "@agent-bus/store/contract";
 import type { ServerLocalPluginContext } from "@habitat-ai/sdk/plugins/server/local";
 import { Deferred, Effect } from "effect";
-import { dispatchAuthority, openFixedDispatch } from "../apps/agent-bus/src/station-dispatch.ts";
+import { dispatchAuthority, openDispatch } from "../apps/agent-bus/src/station-dispatch.ts";
 import { dispatchExchange, type StationLink } from "../apps/agent-bus/src/station-transport.ts";
 import type { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
 import type { ServeBinding } from "../resources/installation/contract.ts";
 import {
   CodexError,
+  type OrdinaryStore,
   type Queue,
   type Queued,
   type SwitchStore,
@@ -17,16 +18,11 @@ import { makeAdmission } from "../resources/native/providers/codex/admission.ts"
 import { createClient } from "../services/station/src/client.ts";
 import {
   type FixedRoute,
-  makeFixedExecutor,
+  makeDispatchExecutor,
 } from "../services/station/src/service/modules/dispatch/model/policy";
 import type { StationFixture } from "./habitat-station-support.ts";
 
-export function fixedQueue(
-  store: SwitchStore,
-  route: Pick<FixedRoute, "instanceId" | "generationId" | "joinId" | "binding">,
-  pause?: Deferred.Deferred<() => boolean>
-) {
-  const { binding } = route;
+function queueFixture(binding: WakeBinding, pause?: Deferred.Deferred<() => boolean>) {
   let occupied = false;
   let slot: string | undefined;
   let helper = false;
@@ -36,8 +32,7 @@ export function fixedQueue(
   const spent = new Set<string>();
   let issued: readonly string[] = [];
   let captured = () => false;
-  const owner = {
-    ...store,
+  const journal = {
     dispatchAddresses: () => (slot ? [binding.address] : []),
     dispatch: () =>
       Effect.acquireRelease(
@@ -57,89 +52,169 @@ export function fixedQueue(
           })
       ),
     exclusive: Effect.suspend(() => (helper ? Effect.fail(denied) : Effect.succeed(3))),
-  } satisfies SwitchStore;
+  };
   const denied = new CodexError({ method: "fixture", message: "busy" });
   const queue: Queue = {
     add: () => Effect.die("unreserved add"),
     remove: () => Effect.die("unreserved remove"),
     rollout: () => Effect.die("unexpected borrow"),
     list: () => Effect.succeed(items),
-    covered: (marks) => marks.length > 0 && marks.every((mark) => spent.has(mark)),
-    fixed: {
-      boundTo: (store, instance, home) =>
-        store.shared === owner.shared &&
-        instance === route.instanceId &&
-        home === store.defaultHome,
-      add: (_, text, { clientUserMessageId, admit }, _deadline, marks) =>
-        pause
-          ? Effect.andThen(Deferred.succeed(pause, admit), Effect.never)
-          : Effect.sync(() => {
-              captured = admit;
-              expect(admit()).toBe(true);
-              expect(admit()).toBe(false);
-              issued = marks;
-              writes++;
-              const item = { id: "queued", clientUserMessageId, text, plainText: true };
-              items = [item];
-              return item;
-            }),
-      remove: (_, id, admit) =>
-        Effect.sync(() => {
-          expect(items[0]?.id).toBe(id);
-          expect(admit()).toBe(true);
-          writes++;
-          items = [];
-          return true;
-        }),
+  };
+  const actions: Pick<NonNullable<Queue["fixed"]>, "add" | "remove"> = {
+    add: (_, text, { clientUserMessageId, admit }, _deadline, marks) =>
+      pause
+        ? Effect.andThen(Deferred.succeed(pause, admit), Effect.never)
+        : Effect.sync(() => {
+            captured = admit;
+            expect(admit()).toBe(true);
+            expect(admit()).toBe(false);
+            issued = marks;
+            writes++;
+            const item = { id: "queued", clientUserMessageId, text, plainText: true };
+            items = [item];
+            return item;
+          }),
+    remove: (_, id, admit) =>
+      Effect.sync(() => {
+        expect(items[0]?.id).toBe(id);
+        expect(admit()).toBe(true);
+        writes++;
+        items = [];
+        return true;
+      }),
+  };
+  return {
+    journal,
+    queue,
+    actions,
+    covered: (marks: readonly string[]) =>
+      marks.length > 0 && marks.every((mark) => spent.has(mark)),
+    controls: {
+      current: () => current,
+      writes: () => writes,
+      consume: () => {
+        expect(items.length).toBe(1);
+        for (const mark of issued) spent.add(mark);
+        items = [];
+      },
+      late: () => captured(),
+      withdraw: () => {
+        current = false;
+      },
+      block: (value: boolean) => {
+        helper = value;
+      },
+      edit: (text = "changed") => {
+        items = items.map((i) => ({ ...i, text }));
+      },
     },
   };
+}
+
+export function fixedQueue(
+  store: SwitchStore,
+  route: Pick<FixedRoute, "instanceId" | "generationId" | "joinId" | "binding">,
+  pause?: Deferred.Deferred<() => boolean>
+) {
+  const { binding } = route;
+  const { journal, queue, actions, controls, covered } = queueFixture(binding, pause);
+  const owner = { ...store, ...journal };
   const fixed = {
     ...route,
-    binding,
     threadId: binding.session,
     home: store.defaultHome,
     store: owner,
     native: {
       enrolled: true as const,
       admission: makeAdmission().admission,
-      openQueue: Effect.succeed(queue),
+      openQueue: Effect.succeed({
+        ...queue,
+        covered,
+        fixed: {
+          ...actions,
+          boundTo: (candidate: SwitchStore, instance: string, home: string) =>
+            candidate.shared === owner.shared &&
+            instance === route.instanceId &&
+            home === owner.defaultHome,
+        },
+      }),
     },
-    current: () => current,
+    current: controls.current,
     generation: "boot",
     nudge: "test nudge",
     nudgeHead: "test",
   };
-  return {
-    fixed,
-    start: () => makeFixedExecutor(fixed),
-    writes: () => writes,
-    consume: () => {
-      expect(items.length).toBe(1);
-      for (const mark of issued) spent.add(mark);
-      items = [];
-    },
-    late: () => captured(),
-    withdraw: () => {
-      current = false;
-    },
-    block: (value: boolean) => {
-      helper = value;
-    },
-    edit: (text = "changed") => {
-      items = items.map((i) => ({ ...i, text }));
-    },
-  };
+  return { ...controls, fixed, start: () => makeDispatchExecutor(fixed) };
 }
+
+function ordinaryQueue(binding: WakeBinding) {
+  const { journal, queue, actions, controls } = queueFixture(binding);
+  const store: OrdinaryStore = {
+    ...journal,
+    installation: binding.installation,
+    kind: "ordinary",
+    defaultHome: "/fixture",
+    identity: Bun.randomUUIDv7(),
+    current: () => true,
+    shared: () => {
+      throw new Error("Unexpected helper");
+    },
+    verifyHelper: () => false,
+  };
+  const route = {
+    kind: "ordinary" as const,
+    store,
+    binding,
+    joinId: binding.run,
+    threadId: binding.session,
+    generation: "boot",
+    native: {
+      admission: makeAdmission().admission,
+      openQueue: Effect.succeed({
+        ...queue,
+        ordinary: {
+          ...actions,
+          boundTo: (candidate: OrdinaryStore) => candidate === store,
+        },
+      }),
+    },
+    current: controls.current,
+  };
+  return { ...controls, route };
+}
+
+type DispatchRoute = Parameters<typeof createClient>[0]["route"];
+
 type Bus = ServerLocalPluginContext<typeof busMcp.services>["clients"]["bus"];
 
 // The queue and helper witness outlive the two separate Habitat writer boots.
 export function dispatchProof(remote: StationFixture, store: SwitchStore) {
-  const local = { address: "codex/dispatch", session: Bun.randomUUIDv7() };
-  const sender = { address: "fixture/source", session: "station-source" };
-  const sibling = { address: "fixture/dispatch-peer", session: "station-peer" };
+  const fixed = routeProof(remote, "fixed", (binding) => {
+    const f = fixedQueue(store, {
+      instanceId: "main",
+      generationId: "g1",
+      joinId: binding.run,
+      binding,
+    });
+    return { ...f, route: f.fixed };
+  });
+  const ordinary = routeProof(remote, "ordinary", ordinaryQueue);
+  return (...args: Parameters<typeof fixed>) => Effect.andThen(fixed(...args), ordinary(...args));
+}
+
+function routeProof(
+  remote: StationFixture,
+  name: string,
+  make: (
+    binding: WakeBinding
+  ) => ReturnType<typeof queueFixture>["controls"] & { route: DispatchRoute }
+) {
+  const local = { address: `codex/dispatch-${name}`, session: Bun.randomUUIDv7() };
+  const sender = { address: `fixture/source-${name}`, session: `station-source-${name}` };
+  const sibling = { address: `fixture/dispatch-peer-${name}`, session: `station-peer-${name}` };
   const manual = { runtime: "other" as const, cwd: "/test" };
   const read = { ...local, readId: Bun.randomUUIDv7() };
-  let state: { fixture: ReturnType<typeof fixedQueue>; first: string; later: string } | undefined;
+  let state: { fixture: ReturnType<typeof make>; first: string; later: string } | undefined;
   return (bus: Bus, ledger: Ledger["Service"], binding: ServeBinding) =>
     Effect.gen(function* () {
       const owner = bus.withInvocation({
@@ -150,6 +225,7 @@ export function dispatchProof(remote: StationFixture, store: SwitchStore) {
         root: remote.stationRoot,
         target: { ...binding, station: remote.peer, authority: binding.installation },
       };
+      const open = (route: DispatchRoute) => openDispatch(link, route);
       const send = (body: string) =>
         Effect.gen(function* () {
           const result = yield* resident.messaging.publish({
@@ -189,13 +265,23 @@ export function dispatchProof(remote: StationFixture, store: SwitchStore) {
           incarnation: binding.incarnation,
           run: join.id,
         };
-        const fixture = fixedQueue(store, {
-          instanceId: "main",
-          generationId: "g1",
-          joinId: wake.run,
-          binding: wake,
-        });
-        const run = openFixedDispatch(link, fixture.fixed);
+        const fixture = make(wake);
+        const { route } = fixture;
+        if (route.kind === "ordinary") {
+          const before = yield* ledger.end;
+          // A live connection alone cannot authorize a different store, and
+          // an unavailable provider has no admission lifetime to bind.
+          for (const change of [
+            { store: { ...route.store } },
+            { native: { openQueue: route.native.openQueue } },
+          ]) {
+            const denied = openDispatch(link, { ...route, ...change });
+            expect(yield* Effect.promise(() => denied())).toEqual({ status: "unresolved" });
+            expect(fixture.writes()).toBe(0);
+            expect(yield* ledger.end).toBe(before);
+          }
+        }
+        const run = open(route);
         fixture.block(true);
         expect(yield* Effect.promise((signal) => run(undefined, { signal }))).toEqual({
           status: "unresolved",
@@ -239,7 +325,7 @@ export function dispatchProof(remote: StationFixture, store: SwitchStore) {
       fixture.withdraw();
       const action = { address: local.address, operation: guard.key.operation };
       const recover = (retire: typeof authority.retire) =>
-        createClient({ store: fixture.fixed.store, authority: { retire } }).dispatch;
+        createClient({ store: fixture.route.store, authority: { retire } }).dispatch;
       const client = recover(authority.retire);
       const inventory = { status: "ok" as const, actions: [action] };
       expect(yield* Effect.promise(() => client.outstanding())).toEqual(inventory);
@@ -249,6 +335,16 @@ export function dispatchProof(remote: StationFixture, store: SwitchStore) {
       expect(yield* attemptRetirement()).toEqual(unresolved);
       expect(yield* slot()).toEqual(guard);
       fixture.block(false);
+      if (fixture.route.kind === "ordinary") {
+        for (const change of [{ identity: Bun.randomUUIDv7() }, { defaultHome: "/other" }]) {
+          const wrong = createClient({
+            store: { ...fixture.route.store, ...change },
+            authority: { retire: authority.retire },
+          }).dispatch;
+          expect(yield* Effect.promise(() => wrong.retire(action))).toEqual(unresolved);
+          expect(yield* slot()).toEqual(guard);
+        }
+      }
       expect(yield* attemptRetirement({ ...action, operation: Bun.randomUUIDv7() })).toEqual(
         unresolved
       );
@@ -286,29 +382,46 @@ export function dispatchProof(remote: StationFixture, store: SwitchStore) {
       ).toEqual([later, arrival]);
       expect(yield* ledger.end).toBe(closed);
 
-      // The late arrival was never covered. After positive native consumption
-      // of both inputs, the unread batch alone must cause no more writes.
-      // Only a separately selected fresh executor can resume ordinary work.
-      const run = openFixedDispatch(link, { ...fixture.fixed, current: () => true });
+      // Only a separately selected fresh executor can resume work.
+      const route = { ...fixture.route, current: () => true };
+      const run = open(route);
       const attempt = () => Effect.promise((signal) => run(undefined, { signal }));
       const confirmed = { status: "retired", outcome: "confirmed" } as const;
-      fixture.consume();
-      expect(yield* attempt()).toEqual(confirmed);
-      fixture.consume();
-      const spent = yield* ledger.end;
-      expect(spent).toBe(closed + 2);
-      expect(yield* attempt()).toEqual({ status: "idle" });
-      expect(yield* attempt()).toEqual({ status: "idle" });
-      expect(yield* ledger.end).toBe(spent);
-      expect(fixture.writes()).toBe(2);
+      const waiting = [later, arrival];
+      if (route.kind === "ordinary") {
+        // The visible nudge prevents a duplicate. Retirement alone never
+        // gives the replacement permission to delete it, even after a read.
+        expect(yield* attempt()).toEqual(unresolved);
+        expect(yield* ledger.end).toBe(closed);
+        const received = yield* owner.mailbox.read(local);
+        expect(received.messages.map((m) => m.id)).toEqual(waiting);
+        expect(yield* attempt()).toEqual({ status: "idle" });
+        expect(fixture.writes()).toBe(1);
+        fixture.consume();
+      } else {
+        // Only Desktop has positive coverage of consumed queue inputs.
+        // The late arrival was never covered by the original add.
+        fixture.consume();
+        expect(yield* attempt()).toEqual(confirmed);
+        fixture.consume();
+        const spent = yield* ledger.end;
+        expect(spent).toBe(closed + 2);
+        expect(yield* attempt()).toEqual({ status: "idle" });
+        expect(yield* attempt()).toEqual({ status: "idle" });
+        expect(yield* ledger.end).toBe(spent);
+        expect(fixture.writes()).toBe(2);
+      }
 
+      const writes = fixture.writes();
       const fresh = yield* send("different");
       expect(yield* attempt()).toEqual(confirmed);
-      expect(fixture.writes()).toBe(3);
+      expect(fixture.writes()).toBe(writes + 1);
       const final = yield* owner.mailbox.read({ ...local, readId: replay.nextReadId });
-      expect(final.messages.map((m) => m.id)).toEqual([later, arrival, fresh]);
+      expect(final.messages.map((m) => m.id)).toEqual(
+        route.kind === "ordinary" ? [fresh] : [...waiting, fresh]
+      );
       expect(yield* attempt()).toEqual(confirmed);
-      expect(fixture.writes()).toBe(4);
+      expect(fixture.writes()).toBe(writes + 2);
       const empty = yield* ledger.end;
       expect(yield* attempt()).toEqual({ status: "idle" });
       expect(yield* ledger.end).toBe(empty);
