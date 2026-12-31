@@ -15,6 +15,7 @@ import {
   serverIdentity,
   stationHost,
   stationPath,
+  stationRequestBytes,
   targetHeader,
 } from "./station-transport";
 
@@ -104,7 +105,7 @@ const mount = <R, E>(station: StationEndpoint, registrations: Layer.Layer<never,
             unix,
             tls,
             development: false,
-            maxRequestBodySize: 64 * 1024,
+            maxRequestBodySize: stationRequestBytes,
             idleTimeout: IDLE_TIMEOUT_SECONDS,
             gracefulShutdownTimeout: "2 seconds",
           })

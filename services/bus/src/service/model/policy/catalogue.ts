@@ -908,7 +908,7 @@ const run = <S extends Schema.Top & { readonly DecodingServices: never }, Row, R
       return yield* new InvalidQuery({
         message:
           first?.kind === "row"
-            ? `The entry ${first.label} alone exceeds the ${budget}-byte result limit; read it with bus_query, selecting fewer fields.`
+            ? `The entry ${first.label} alone exceeds the ${budget}-byte result limit. On the resident Bus, use bus_query to select fewer fields. Raw SELECT is unavailable at the station.`
             : `The result exceeds the ${budget}-byte limit; narrow the query.`,
       });
     }
@@ -1515,7 +1515,7 @@ export const search = define({
   paging: "offset",
   coverage: "ranked",
   retains: true,
-  note: "Stemmed body and subject matches, best first, ties in commit order. Joins and leaves are excluded. Search is never a complete relation. A ranking can miss some or all matches until Fluree indexes the first value for each field. Body matches can appear while subject matches are missing, or the reverse. Use `bus_history` without `query` to check recent messages. The ranking is evaluated once on the first page. Later pages read each entry once at t. Scoring statistics can change, so a new search at the same t can rank differently. selection.entries counts retained matches (at most 1,000). selection.truncated flags omitted lower ranks. exhausted means the end of this ranking. Multi-page rankings are held by this bus until selection.expiresAt. Start over after expiry or a restart because the cursor will be refused. At capacity, a new multi-page search is refused rather than shortened.",
+  note: "Stemmed body and subject matches, best first, ties in commit order. Joins and leaves are excluded. Search is never a complete relation. A ranking can miss some or all matches until Fluree indexes the first value for each field. Body matches can appear while subject matches are missing, or the reverse. Use bus_run_query with name history and direction backward to check recent messages. The ranking is evaluated once on the first page. Later pages read each entry once at t. Scoring statistics can change, so a new search at the same t can rank differently. selection.entries counts retained matches (at most 1,000). selection.truncated flags omitted lower ranks. exhausted means the end of this ranking. Multi-page rankings are held by this bus until selection.expiresAt. Start over after expiry or a restart because the cursor will be refused. At capacity, a new multi-page search is refused rather than shortened.",
   Args: SearchArgs,
   Row: SearchRow,
   example: { text: "deploy rollback", limit: 10 },
@@ -2222,6 +2222,6 @@ export const listing = (pin: Pin) => ({
     maxRows: MAX_SPARQL_ROWS,
     maxQueryLength: MAX_QUERY_LENGTH,
     predicates: READABLE_PREDICATES,
-    note: "One SPARQL SELECT over the bus ledger at t. No FROM, GRAPH or SERVICE. Name each predicate from the list. Paths allow only ^, /, | and + at every level. Entries are bus:Message and bus:Presence nodes. complete covers row and byte caps only. External retractions can cause missing rows or incorrect aggregates. The stored bus:json is not readable here. Use bus_run_query for decoded entries and damage counts. Read a predicate's commit with RDF-star, e.g. << ?m bus:id ?id >> f:t ?t.",
+    note: "Raw SELECT is available on the resident Bus only. The station does not expose bus_query. One SPARQL SELECT over the bus ledger at t. No FROM, GRAPH or SERVICE. Name each predicate from the list. Paths allow only ^, /, | and + at every level. Entries are bus:Message and bus:Presence nodes. complete covers row and byte caps only. External retractions can cause missing rows or incorrect aggregates. The stored bus:json is not readable here. Use bus_run_query for decoded entries and damage counts. Read a predicate's commit with RDF-star, e.g. << ?m bus:id ?id >> f:t ?t.",
   },
 });

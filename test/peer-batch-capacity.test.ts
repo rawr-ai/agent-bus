@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
+import { carrierBytes } from "@agent-bus/protocol/carrier";
 import type { LedgerError } from "@agent-bus/protocol/errors";
 import { QueryGateway } from "@agent-bus/store/contract";
-import { Effect, Exit, Layer } from "effect";
+import { Effect, Exit, Layer, Semaphore } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { records } from "../services/bus/src/service/db/stores/orientation.ts";
 import {
   activitiesAt,
   directAt,
@@ -11,7 +13,9 @@ import {
   type Shown,
 } from "../services/bus/src/service/model/policy/activity-read.ts";
 import { commandIri, messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
+import { makeQueryExecution } from "../services/bus/src/service/model/policy/query-execution.ts";
 import { layerFluree } from "./fluree-fixture.ts";
+import { ledgerReads } from "./query-observations.ts";
 
 const url = "http://peer-batch.invalid";
 const ledger = "fixture:main";
@@ -207,6 +211,78 @@ const fromRows = (...replies: unknown[]) =>
     jsonld: () => Effect.sync(() => replies.shift()),
     sparql: () => Effect.die("unexpected SPARQL"),
   });
+
+test("station peers counts both escaped copies across pages and refuses the whole list on overflow", async () => {
+  const count = 505;
+  const limit = 8 * 1024 * 1024 - 64 * 1024;
+  const roster = (padding = "", tail = "") =>
+    Array.from({ length: count }, (_, i) => {
+      const id = `join-${i}`;
+      const from = `fixture/peer-${i}`;
+      const note = `東京\\\n${padding}${i === 0 ? tail : ""}`;
+      const json = JSON.stringify({
+        id,
+        ts: joinedAt,
+        from,
+        to: ["*"],
+        kind: "presence",
+        body: "joined",
+        presence: { runtime: "other", status: "joined", topics: [], session: from, note },
+      });
+      return [messageIri(id), i + 1, i + 1, id, json, from] as const;
+    });
+  let rows = roster();
+  const gateway = QueryGateway.of({
+    ...ledgerReads(Effect.succeed({ head: count, incarnation: ledger })),
+    jsonld: (_t, query) =>
+      Effect.sync(() => {
+        if (query.selectDistinct) return rows.map(([, t, , id, json]) => [t, id, json]);
+        if (Array.isArray(query.select) && query.select[0] === "?m") return rows;
+        return []; // No commands or direct messages.
+      }),
+    sparql: () => Effect.die("unexpected SPARQL"),
+  });
+  const writer = makeQueryExecution(gateway, Semaphore.makeUnsafe(4), records);
+  const resident = () => Effect.runPromise(writer.peers());
+  const small = await resident();
+  expect(small.peers).toHaveLength(count);
+  expect(await Effect.runPromise(writer.stationPeers())).toEqual(small);
+
+  // A quote takes two bytes in JSON and four in the text copy. Leave room
+  // in the first note to hit the boundary exactly with ASCII and a newline.
+  const free = limit - carrierBytes(small);
+  const quotes = '"'.repeat(Math.floor((free - 10) / (6 * count)));
+  const rest = free - 6 * quotes.length * count;
+  const tail = (rest % 2 ? "\n" : "") + "a".repeat((rest - (rest % 2) * 5) / 2);
+  rows = roster(quotes, tail);
+  const exact = await Effect.runPromise(writer.stationPeers());
+  expect(carrierBytes(exact)).toBe(limit);
+  expect(exact.peers).toHaveLength(count);
+
+  // Two ASCII characters cost four bytes across both copies, a newline five.
+  rows = roster(quotes, tail.slice(0, -2) + "\n");
+  const [over, refusal] = await Promise.all([
+    resident(),
+    Effect.runPromise(Effect.flip(writer.stationPeers())),
+  ]);
+  expect(carrierBytes(over)).toBe(limit + 1);
+  expect(refusal).toMatchObject({
+    _tag: "InvalidQuery",
+    message: expect.stringContaining("bus_run_query"),
+  });
+  // Escaping alone can take an otherwise modest roster past the private link.
+  rows = roster('"'.repeat(2800));
+  const large = await resident();
+  expect(Buffer.byteLength(JSON.stringify(large))).toBeLessThan(8 * 1024 * 1024);
+  expect(carrierBytes(large)).toBeGreaterThan(8 * 1024 * 1024);
+  expect(await Effect.runPromise(Effect.flip(writer.stationPeers()))).toMatchObject({
+    _tag: "InvalidQuery",
+    message: expect.stringContaining("bus_run_query"),
+  });
+  const first = await Effect.runPromise(writer.run({ name: "peers", args: { limit: 2 } }));
+  expect(first.rows).toHaveLength(2);
+  expect(first.next).toBeDefined();
+});
 
 test("both presence dates and every command must belong to the selected history", async () => {
   const presence = (entry: number | null, id: number | null) =>

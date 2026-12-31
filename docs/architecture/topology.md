@@ -50,7 +50,7 @@ The plugin supplies its actor when it calls `withInvocation`. The service copies
 
 On an explicitly configured [station socket](interfaces.md#private-station-reads), the same MCP plugin receives the verified installation for this request. A station is the machine where the participant runs. The resident station runs beside the writer. The service checks the join separately. It shares one address lock and one record of holding changes across stations. Open waits and hook observations belong to the requesting station. Only the resident drives native delivery and receives local scheduling hints.
 
-The optional [participant station](../../apps/agent-bus/src/participant-station.ts) exposes those two manual operations to local clients. It holds one private MCP client and the tool descriptions for the lifetime of its loopback listener. The authority owns the writer, the ledger binding and the decision to accept each request. The station can survive a compatible authority replacement at the same binding. During an outage the station cannot answer from local state. Deployments still use the resident path by default.
+The optional [participant station](../../apps/agent-bus/src/participant-station.ts) exposes manual participation and saved queries to local clients. Its CLI and viewer calls share the resident query pool and retained rankings. It holds one private MCP client and the tool descriptions for the lifetime of its loopback listener. The authority owns the writer, the ledger binding and the decision to accept each request. The station can survive a compatible authority replacement at the same binding. During an outage the station cannot answer from local state. Deployments still use the resident path by default.
 
 A remote working directory has no meaning on the writer's filesystem. A private join omits origin. When a resident request uses an existing join, the service looks up its stored path only if the join belongs to this installation.
 
@@ -207,6 +207,7 @@ The frames that made these choices are indexed in [frames](../frames/README.md):
 - [One authority, local execution](../frames/one-authority.md) compares this installation with a proposed replacement. The two writers remain in service during development.
 - [Station read](../frames/station-read.md) records a disposable authority update and lost-reply check.
 - [Participant station](../frames/station-client.md) records the independent client, binding and two-machine check.
+- [Station queries](../frames/station-queries.md) records a viewer and CLI sharing a writer with resident clients.
 - [Habitat private peer](../frames/habitat-peer.md) records process isolation and shutdown checks.
 - [Stable native delivery](../frames/stable-native-delivery.md): explicit initialization and retained local installation identity.
 - [Mailbox transition retirement](../frames/mailbox-transition-retirement.md): ledger-backed startup binding and separate recovery freshness.

@@ -17,7 +17,14 @@ import {
 import { isDefinedError } from "@orpc/client";
 import { Context, Effect, Layer, Schema } from "effect";
 import { McpServer } from "effect/ai";
-import { acceptsJoin, acceptsRead, keyedRead, manualJoin } from "./station-scope";
+import {
+  acceptsJoin,
+  acceptsRead,
+  keyedRead,
+  manualJoin,
+  savedQueries,
+  stationNames,
+} from "./station-scope";
 import { BusToolkit as tools } from "./toolkit.ts";
 
 const isAddress = Schema.is(Schema.Struct({ address: Schema.String }));
@@ -82,16 +89,14 @@ const BusCaller = Context.Reference<Caller | undefined>("agent-bus/mcp/caller", 
 
 export const residentCaller = BusCaller.context("resident");
 export const stationMcp = {
-  instructions: [manualJoin, keyedRead].join(" "),
+  instructions: [manualJoin, keyedRead, savedQueries].join(" "),
   caller: (installation: string) => BusCaller.context({ installation }),
 };
 
 const visible = McpServer.visibility(({ target }) =>
   Effect.map(
     BusCaller,
-    (caller) =>
-      caller === "resident" ||
-      (caller !== undefined && (target === "bus_join" || target === "bus_read"))
+    (caller) => caller === "resident" || (caller !== undefined && stationNames.has(target))
   )
 );
 

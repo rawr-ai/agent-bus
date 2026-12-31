@@ -4,6 +4,9 @@ import { isAbsolute, join } from "node:path";
 import type { ServeBinding } from "@agent-bus/installation-files/contract";
 import { readPrivateInstallationRecord } from "@agent-bus/installation-files/private-record";
 
+// The authority receives a new RPC envelope. Keep room for MCP metadata and
+// re-encoding a full 64 KiB local request without raising that caller limit.
+export const stationRequestBytes = 128 * 1024;
 export const stationHost = "bus-authority.test";
 export const stationPath = "/station/v1/mcp";
 export const stationUrl = `https://${stationHost}${stationPath}`;

@@ -3,13 +3,17 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ReadResult } from "@agent-bus/protocol/mailbox";
 import { Message, Origin, Presence } from "@agent-bus/protocol/messages";
+import { QueryEnvelope } from "@agent-bus/protocol/query";
 import { BUILD } from "@agent-bus/protocol/version";
 import type { Ledger } from "@agent-bus/store/contract";
 import { RequestOrigin } from "@agent-bus/store/observation";
+import { checkReference } from "@agent-bus/viewer-contract";
+import type { ViewerClient } from "@agent-bus/viewer-contract/rpc";
 import type { ServerLocalPluginContext } from "@habitat-ai/sdk/plugins/server/local";
-import { isDefinedError } from "@orpc/client";
+import { createORPCClient, isDefinedError } from "@orpc/client";
+import { RPCLink } from "@orpc/client/fetch";
 import { Deferred, Effect, Fiber, Schema } from "effect";
-import { McpProtocol } from "effect/ai";
+import { McpProtocol, McpSchema } from "effect/ai";
 import { startStation } from "../apps/agent-bus/src/participant-station.ts";
 import { stationLink } from "../apps/agent-bus/src/station-link.ts";
 import {
@@ -19,11 +23,13 @@ import {
   stationUrl,
   targetHeader,
 } from "../apps/agent-bus/src/station-transport.ts";
+import { createViewer } from "../apps/viewer/web.ts";
 import type { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
 import type { AddressPermits } from "../resources/coordination/contract.ts";
 import type { ServeBinding } from "../resources/installation/contract.ts";
 import type { Native } from "../resources/native/contract.ts";
 import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
+import { cliProof } from "./habitat-cli-support.ts";
 
 type BoundBus = ServerLocalPluginContext<typeof busMcp.services>["clients"]["bus"];
 type Owner = ReturnType<BoundBus["withInvocation"]>;
@@ -192,6 +198,53 @@ function rawRead(remote: StationFixture, target: StationTarget, input: Record<st
     });
 }
 
+// Use the station port for every viewer read. A later publication distinguishes
+// the saved observation from a fresh page at the current head.
+function viewerProof(
+  url: URL,
+  participant: ModernHttp,
+  ids: [string, string],
+  publish: () => ReturnType<Owner["messaging"]["publish"]>
+) {
+  return Effect.gen(function* () {
+    const viewer = yield* Effect.acquireRelease(
+      Effect.promise(() => createViewer({ port: 0, busPort: Number(url.port), assets: new Map() })),
+      (server) => Effect.promise(() => server.close())
+    );
+    const client: ViewerClient = createORPCClient(
+      new RPCLink({ origin: viewer.url.origin, url: "/rpc" })
+    );
+    const page = yield* Effect.promise(() =>
+      participant.callTool({
+        name: "bus_run_query",
+        arguments: { name: "history", args: { direction: "forward" } },
+      })
+    );
+    const envelope = yield* Schema.decodeUnknownEffect(QueryEnvelope)(page.structuredContent);
+    const content = page.content[0];
+    if (content?.type !== "text") throw new Error("Missing history text");
+    expect(JSON.parse(content.text)).toEqual(page.structuredContent);
+    const { ledger, t, catalogueVersion, name, args } = envelope;
+    const { limit: _, ...criteria } = args;
+    const checked = checkReference({ ledger, t, catalogueVersion, name, criteria });
+    if (!("reference" in checked)) throw new Error(checked.refused);
+    const later = yield* publish();
+    if (!later.id) throw new Error("Missing later station message");
+    const pinned = yield* Effect.promise(() =>
+      client.investigationPage({ reference: checked.reference })
+    );
+    expect(pinned.entries.map(({ message }) => message.id)).toEqual(ids);
+    const tree = yield* Effect.promise(() => client.thread({ id: ids[0], ledger, t }));
+    expect(tree.snapshot.t).toBe(t);
+    expect(tree.messages[0]?.id).toBe(ids[0]);
+    const peers = yield* Effect.promise(() => client.peers({}));
+    expect(peers.peers.map((peer) => peer.address)).toContain(sender);
+    const fresh = yield* Effect.promise(() => client.history({ limit: 50 }));
+    expect(fresh.messages.map((message) => message.id)).toContain(later.id);
+    return later.id;
+  }).pipe(Effect.scoped);
+}
+
 export function stationHttpProof(
   remote: StationFixture,
   binding: ServeBinding,
@@ -216,13 +269,50 @@ export function stationHttpProof(
     const { client, tools } = yield* stationLink(stationExchange(link));
     const ready = Promise.withResolvers<URL>();
     yield* startStation(0, link, ready.resolve);
-    const participant = modernHttp(
-      yield* Effect.promise(() => ready.promise),
-      "participant",
-      {},
-      { name: "agent-bus", version: BUILD }
+    const url = yield* Effect.promise(() => ready.promise);
+    const participant = modernHttp(url, "participant", {}, { name: "agent-bus", version: BUILD });
+    const expected = [
+      "bus_join",
+      "bus_orient",
+      "bus_peers",
+      "bus_queries",
+      "bus_read",
+      "bus_run_query",
+    ];
+    expect(tools.map((t) => t.name).sort()).toEqual(expected);
+    const listed = (yield* Effect.promise(() => participant.listTools())).tools;
+    expect(listed.map((tool) => tool.name).sort()).toEqual(expected);
+    const readSchema = listed.find((tool) => tool.name === "bus_read")?.inputSchema;
+    expect(readSchema?.required).toEqual(expect.arrayContaining(["readId", "maxResultBytes"]));
+    expect(readSchema?.properties).not.toHaveProperty("peek");
+    const joinSchema = listed.find((tool) => tool.name === "bus_join")?.inputSchema;
+    expect(joinSchema?.properties).not.toHaveProperty("codexThreadId");
+    expect(joinSchema?.properties?.runtime).toMatchObject({ enum: ["other", "human"] });
+    expect(listed.find((tool) => tool.name === "bus_queries")?.description).toContain("resident");
+    const queries = yield* Effect.promise(() =>
+      participant.callTool({ name: "bus_queries", arguments: {} })
     );
-    expect(tools.map((t) => t.name).sort()).toEqual(["bus_join", "bus_read"]);
+    expect(queries.structuredContent).toMatchObject({
+      ledger: target.incarnation,
+      raw: { tool: "bus_query", note: expect.stringContaining("resident") },
+    });
+
+    const invalid = yield* Effect.promise(() =>
+      participant.callTool({
+        name: "bus_run_query",
+        arguments: { name: "history", args: { limit: 0 } },
+      })
+    );
+    expect(invalid).toMatchObject({
+      isError: true,
+      _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "failure", tag: "InvalidQuery" } },
+    });
+    expect(invalid.structuredContent).toBeUndefined();
+    expect(invalid.content[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("limit"),
+    });
+
     const descriptor = tools.find((t) => t.name === "bus_read");
     if (!descriptor) throw new Error("Missing read tool");
     const call = (name: string, args: Record<string, unknown>) =>
@@ -242,10 +332,25 @@ export function stationHttpProof(
       })).isError
     ).toBe(true);
     const joined = yield* Effect.promise(() =>
-      participant.callTool({ name: "bus_join", arguments: { ...holder, ...member } })
+      participant.callTool({ name: "bus_join", arguments: { ...holder, ...member, orient: true } })
     );
     expect(joined.isError).not.toBe(true);
-    expect(joined.structuredContent).toMatchObject({ address: holder.address });
+    const guidance = yield* Effect.promise(() =>
+      participant.callTool({ name: "bus_orient", arguments: { cwd: member.cwd } })
+    );
+    const orientation = {
+      status: "COMPLETE",
+      cut: { incarnation: target.incarnation },
+      candidates: { args: { cwd: member.cwd } },
+    };
+    expect(guidance.structuredContent).toMatchObject(orientation);
+    expect(joined.structuredContent).toMatchObject({ address: holder.address, orientation });
+    const peers = yield* Effect.promise(() =>
+      participant.callTool({ name: "bus_peers", arguments: {} })
+    );
+    expect(peers.structuredContent).toMatchObject({
+      peers: [{ address: inbox, runtime: member.runtime }],
+    });
 
     expect((yield* ledger.presenceAt()).entries[0]?.presence?.installation).toBe(remote.peer);
     yield* owner.membership.join({ ...member, address: sender, session: sessionFor(sender) });
@@ -287,6 +392,13 @@ export function stationHttpProof(
     expect(yield* Effect.flip(call("bus_leave", holder))).toMatchObject({
       reason: { code: -32602 },
     });
+    const raw = { query: "SELECT * WHERE { ?s ?p ?o } LIMIT 1" };
+    expect(yield* Effect.flip(call("bus_query", raw))).toMatchObject({ reason: { code: -32602 } });
+    yield* Effect.promise(async () => {
+      await expect(
+        participant.callTool({ name: "bus_query", arguments: raw })
+      ).rejects.toMatchObject({ code: -32602 });
+    });
     for (const args of [
       { ...holder, maxResultBytes: input.maxResultBytes },
       { ...input, peek: true },
@@ -315,8 +427,9 @@ export function stationHttpProof(
     });
     yield* Fiber.interrupt(reading);
     yield* Deferred.succeed(release, undefined);
-    const later = yield* publish("later");
-    if (!later.id) throw new Error("Missing later station message");
+    const laterId = yield* viewerProof(url, participant, [first.id, second.id], () =>
+      publish("later")
+    );
     expect((yield* residentRead()).isError).toBe(true);
     const head = yield* ledger.end;
     const read = (readId: string) =>
@@ -336,10 +449,38 @@ export function stationHttpProof(
     });
     expect(yield* ledger.end).toBe(head);
     expect(gate.appends).toBe(1);
-    expect((yield* read(replay.nextReadId)).messages.map((m) => m.id)).toEqual([later.id]);
+    expect((yield* read(replay.nextReadId)).messages.map((m) => m.id)).toEqual([laterId]);
     expect(yield* refused({})).toBe(200);
+    const publisher = { from: sender, session: sessionFor(sender), expected: null };
+    yield* owner.orientation.directory({
+      ...publisher,
+      operation: Bun.randomUUIDv7(),
+      audience: [inbox],
+      directory: {
+        id: "project",
+        name: "Project",
+        aliases: ["/workspace/project"],
+        concerns: [{ id: "delivery", name: "Delivery", topic: "delivery" }],
+      },
+    });
+    yield* owner.orientation.bulletin({
+      ...publisher,
+      operation: Bun.randomUUIDv7(),
+      scope: { kind: "programme" },
+      action: "publish",
+      body: "Fixture handoff",
+    });
+    yield* cliProof(url, ledger, remote.peer);
     rmSync(join(remote.stationRoot, `${remote.peer}.key`));
     expect(yield* refused({})).toBe(403);
+    const unavailable = yield* Effect.promise(() =>
+      participant.callTool({ name: "bus_peers", arguments: {} })
+    );
+    expect(unavailable).toMatchObject({
+      isError: true,
+      _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "internal" } },
+    });
+    expect(unavailable.structuredContent).toBeUndefined();
   });
 }
 

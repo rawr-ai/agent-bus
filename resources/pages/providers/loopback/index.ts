@@ -1,7 +1,7 @@
 import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
 import { Context, Duration, Effect, Exit, Layer, RcRef, Schema, Scope, Semaphore } from "effect";
-import { McpClient, McpClientError, McpProtocol } from "effect/ai";
+import { McpClient, McpClientError, McpProtocol, McpSchema } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
 import { PageReadError, type Pages } from "../../contract.ts";
 import { pagesResource } from "../../runtime.ts";
@@ -11,9 +11,14 @@ export const MAX_CONCURRENT_READS = 8;
 /** The one business tool the viewer calls. */
 export const QUERY_TOOL = "bus_run_query";
 
-/** The bus answered with an error result: it carries no tag, and its text is never used. */
-const isToolError = (error: unknown): error is McpClientError.McpClientError =>
-  McpClientError.isMcpClientError(error) && error.reason._tag === "ToolError";
+// A station may lose its authority while its own MCP endpoint is healthy.
+// Keep ordinary tool refusals distinct without inspecting diagnostic text.
+const isToolErrorInfo = Schema.is(McpSchema.ToolErrorInfo);
+const isToolRefusal = (error: unknown) => {
+  if (!McpClientError.isMcpClientError(error) || error.reason._tag !== "ToolError") return false;
+  const info = error.reason.result._meta?.[McpSchema.TOOL_ERROR_META_KEY];
+  return !isToolErrorInfo(info) || info.kind !== "internal";
+};
 
 export interface ConnectionOptions {
   readonly busPort: number;
@@ -67,7 +72,7 @@ export const connect = (options: ConnectionOptions): Effect.Effect<Pages, never,
         });
       }).pipe(
         Effect.mapError(
-          (error) => new PageReadError({ reason: isToolError(error) ? "tool" : "unavailable" })
+          (error) => new PageReadError({ reason: isToolRefusal(error) ? "tool" : "unavailable" })
         )
       );
     return { permits, timeout, runQuery };
