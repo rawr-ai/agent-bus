@@ -9,12 +9,13 @@ import {
   DispatchKey,
   type DispatchReturn,
   fitsDispatchReturn,
+  isQueueAction,
   sameDispatchKey,
 } from "@agent-bus/protocol/wake";
 import { Effect, Schema } from "effect";
 
 export const record = Schema.Struct({
-  key: DispatchKey,
+  key: DispatchKey.check(Schema.makeFilter((key) => isQueueAction(key.action))),
   // Recheck the original target after a wording change without retaining executable input.
   nudgeDigest: DispatchKey.fields.targetDigest,
   client: Schema.NonEmptyString,

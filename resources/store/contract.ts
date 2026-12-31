@@ -290,11 +290,7 @@ export class Ledger extends Context.Service<
      * checked together; prior history and unlinked orphan receipts are not audited by this read.
      * Damage, deadline or response-budget exhaustion fails instead of returning an older position.
      */
-    readonly mailboxAt: (
-      address: string,
-      cut: Pin,
-      requireClosed?: boolean
-    ) => StoreIO<MailboxState>;
+    readonly mailboxAt: (address: string, cut: Pin, guarded?: boolean) => StoreIO<MailboxState>;
     /** Backends without these methods cannot dispatch. A null revision means first absence. */
     readonly dispatchAt?: (address: string, cut: Pin) => StoreIO<DispatchState>;
     /** Only the original live request can use OPENED. A repeated key cannot recover permission. */

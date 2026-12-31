@@ -147,11 +147,15 @@ export const DispatchKey = Schema.Struct({
   joinId: Identity,
   generation: Identity,
   operation: Schema.String.check(Schema.isUUID(7), Schema.isLowercased()),
-  action: Schema.Literals(["add", "remove"]),
+  action: Schema.Literals(["add", "remove", "resume", "start"]),
   targetDigest: dispatchDigest,
   prior: Schema.NullOr(Identity),
 });
 export type DispatchKey = typeof DispatchKey.Type;
+
+const queueAction = DispatchKey.fields.action.pick(["add", "remove"]);
+export const isQueueAction = Schema.is(queueAction);
+export const isIssueAction = Schema.is(DispatchKey.fields.action.pick(["resume", "start"]));
 
 /** Only the original live request can use a new grant. Recovery can only retire it. */
 export const DispatchDecision = Schema.Union([
@@ -184,7 +188,7 @@ export const sameDispatchKey = (a: DispatchKey, b: DispatchKey) =>
 export const DispatchObservation = Schema.Union([
   Schema.Struct({
     status: Schema.Literal("ACTION"),
-    action: Schema.Literals(["add", "remove"]),
+    action: queueAction,
     marks: Schema.Array(dispatchDigest),
     prior: Schema.NullOr(Identity),
   }),

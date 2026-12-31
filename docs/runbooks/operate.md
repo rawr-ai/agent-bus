@@ -557,6 +557,13 @@ reopens the original journal without a routes file. Two checks after
 simulated consumption leave the ledger head unchanged. Fresh mail can prompt
 a new add on a separately admitted route. *Rehearsed 2026-12-31.*
 
+The private dispatch test also opens a resume and a daemon start without
+running Codex. A reader can acknowledge and replay during either action.
+A takeover or competing action must fail until retirement. The ledger test
+delays an acknowledgement over the transition from resume to queue add.
+It must find no receipt for that request and the queue guard must remain
+intact. *Rehearsed 2026-12-31.*
+
 **Check the fixed home after retirement.** Run the home recovery test
 above. An outstanding dispatch or stale revision must prevent settlement.
 A confirmed submission must retain its bytes without a queue lookup. For

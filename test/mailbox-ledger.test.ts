@@ -1345,6 +1345,38 @@ describe("mailbox Fluree boundaries", () => {
     15000
   );
 
+  test("an ACK prepared during resume cannot cross into a queue grant", async () => {
+    const { store, basis, key, ack, delayed } = await dispatchFixture();
+    const resume = { ...key(), action: "resume" as const };
+    expect(await store.open(resume, basis)).toBe("OPENED");
+    const open = await store.cut();
+    expect((await store.admit(presence(), open)).status).toBe("REFUSED");
+    const replay = presence(address, "replacement");
+    const start = { ...starting(replay, open, "replay"), position: 0 };
+    expect((await store.start(replay, start, open)).status).toBe("REFUSED");
+
+    const stale = ack();
+    let queue = key();
+    let next = open;
+    const result = await delayed(
+      1,
+      (slow) => slow.ack(stale, basis),
+      async () => {
+        expect(await store.close(resume)).toBe("CLOSED");
+        const closed = await store.cut();
+        const state = await store.dispatch(closed);
+        if (state.status !== "CLOSED" || !state.revision) throw new Error("missing predecessor");
+        queue = { ...queue, prior: state.revision };
+        expect(await store.open(queue, closed)).toBe("OPENED");
+        next = await store.cut();
+      }
+    );
+    expect(result.status).toBe("CONFLICT");
+    expect(await store.cut()).toEqual(next);
+    expect((await store.receipt(stale.operation, next)).status).toBe("ABSENT");
+    expect(await store.dispatch(next)).toEqual({ status: "OPEN", key: queue });
+  }, 15000);
+
   test("a prepared dispatch return cannot clear the next open", async () => {
     const { store, basis, key, delayed } = await dispatchFixture();
     const a = key();
