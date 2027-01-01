@@ -996,6 +996,7 @@ for (const status of ["interrupted", "failed"] as const) {
 test("fixed Desktop blocks fresh mail while an interruption could still be live or ambiguous", () => {
   const { a, threadId, turn, user, restart } = desktopAttempt();
   a.listed?.(threadId, []);
+  expect(a.missingClient?.(threadId)).toBe(user.clientId);
   const projected = { ...turn, completedAt: null };
   const live = { ...projected, status: "inProgress" } as const;
   for (const turns of [
@@ -1965,12 +1966,14 @@ test("fixed dispatch binds the grant to the original and consumes it once", asyn
   expect(await run(a.pending)).toEqual(add.key);
   expect(await run(f.start().recover(add.key))).toEqual(add);
   await run(a.settled(add.key));
+  f.listings.length = 0;
   const edited = await run(
     a.execute(observeDispatch("remove", "next"), (k) => {
       f.edit();
       return grantDispatch(k);
     })
   );
+  expect(f.listings).toEqual(["cleanup", "cleanup"]);
   if (!edited || edited === "idle") throw new Error("missing removal");
   expect(edited.outcome).toBe("unused");
   await run(a.settled(edited.key));

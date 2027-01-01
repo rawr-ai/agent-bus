@@ -593,12 +593,16 @@ for await (const line of console) {
   });
   const run = Effect.gen(function* () {
     const queue = yield* appServerQueue(bin, home, Duration.seconds(2), gate);
-    for (const message of [archived, missing, wrong, archived, short, missing, missing]) {
+    for (const message of [archived, missing, wrong, archived, short, missing]) {
       expect(yield* Effect.result(queue.list(thread))).toMatchObject({
         _tag: "Failure",
         failure: { method: list, message },
       });
     }
+    expect(yield* Effect.result(queue.list(thread))).toMatchObject({
+      _tag: "Failure",
+      failure: { method: "thread/read", message: missing },
+    });
     yield* Effect.annotateCurrentSpan(key, cursor).pipe(Effect.withSpan("Bus.originFor"));
   });
   const { collector, wire, batches } = nativeCollector();
@@ -1258,13 +1262,12 @@ for await (const line of createInterface({input:process.stdin})) {
   let result;
   if(method==="initialize") result={codexHome:process.env.CODEX_HOME};
   else {
-    // A lost queue row needs completion evidence. A rollout lookup without
-    // turns would instead mean the writer had entered its borrow path.
-    const op=method==="thread/read" && params.includeTurns===true ? "history" : method;
+    // Desktop settlement first selects the history mode without loading the conversation.
+    const op=method==="thread/read" && typeof params.includeTurns==="boolean" ? "history" : method;
     appendFileSync(file,[op,process.env.CODEX_HOME,params.threadId].join(" ")+"\\n");
     if(method==="thread/queue/list") result={data:[]};
     else if(method==="thread/queue/add") result={queuedSubmission:{id:"queue",...params}};
-    else if(op==="history") result={thread:{id:params.threadId,turns:[]}};
+    else if(op==="history") result={thread:{id:params.threadId,historyMode:"legacy",turns:[]}};
     else process.exit(2);
   }
   console.log(JSON.stringify({jsonrpc:"2.0",id,result}));

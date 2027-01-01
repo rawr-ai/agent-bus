@@ -180,8 +180,11 @@ export interface Queue {
   readonly covered?: (marks: readonly string[]) => boolean;
   /** After a complete listing, an earlier acceptance still needs terminal evidence. */
   readonly awaitingCompletion?: (threadId: string) => boolean;
-  /** Each item waiting in the thread's queue. */
-  readonly list: (threadId: string) => Effect.Effect<ReadonlyArray<Queued>, CodexError>;
+  /** Fixed Desktop cleanup needs the complete queue but cannot settle a vanished add. */
+  readonly list: (
+    threadId: string,
+    purpose?: "cleanup"
+  ) => Effect.Effect<ReadonlyArray<Queued>, CodexError>;
   /** Notify the caller even on interruption when a sent add received no matching answer.
    * Check the enclosing nudge's absolute monotonic deadline before sending. */
   readonly add: (
@@ -254,6 +257,8 @@ export interface HomeActivity {
   readonly refused: (threadId: string, clientUserMessageId: string) => void;
   readonly accepted: (threadId: string, item: Queued) => void;
   readonly removed: (threadId: string, id: string) => void;
+  /** Only this accepted client can supply the missing Desktop turn. */
+  readonly missingClient?: (threadId: string) => string | undefined;
   readonly needsHistory?: (threadId: string) => boolean;
   readonly observed?: (threadId: string, turns: readonly CodexTurn[]) => void;
   readonly covered?: (marks: readonly string[]) => boolean;

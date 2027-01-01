@@ -2473,7 +2473,11 @@ describe("codex delivery", () => {
   const desktopFixture = Effect.gen(function* () {
     const { bus, join, holds } = yield* setup;
     const fixed = fakeQueue();
-    const holder = { confirmed: true, checks: Array<string>() };
+    const holder = {
+      confirmed: true,
+      checks: Array<string>(),
+      listings: Array<"cleanup" | undefined>(),
+    };
     fixed.queueState.rollout = () => {
       throw new Error("Desktop must stop before rollout");
     };
@@ -2493,10 +2497,11 @@ describe("codex delivery", () => {
               ? queue.add(...args)
               : Effect.fail(new CodexError({ method: "desktop-holder", message: "unconfirmed" }));
           },
-          list: (threadId: string) =>
+          list: (threadId: string, purpose?: "cleanup") =>
             queue.list(threadId).pipe(
               Effect.tap(() =>
                 Effect.sync(() => {
+                  holder.listings.push(purpose);
                   if (withdrawOnList) enabled = false;
                 })
               )
@@ -2658,6 +2663,21 @@ describe("codex delivery", () => {
         })
       )
   );
+
+  test("fixed Desktop cleanup checks only the queue once after pickup", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, fixed, sweep, holder } = yield* desktopFixture;
+        yield* sweep;
+        fixed.runNext("t-1");
+        yield* takeMail(bus, "codex/a", "t-1");
+        yield* sweep;
+        yield* sweep;
+        expect(holder.listings).toEqual([undefined, "cleanup"]);
+        expect(fixed.queueState.removed).toEqual([]);
+        expect(fixed.waiting("t-1")).toEqual([]);
+      })
+    ));
 
   test("fixed Desktop can clean up a posted nudge during back-off after a failed list", () =>
     run(
@@ -4016,6 +4036,7 @@ const fakeCodex = (
     | "silent"
     | "stubborn"
     | "missing-home"
+    | "desktop-history"
     | "receipt-ok"
     | "receipt-lost"
     | "receipt-conflict"
@@ -4077,11 +4098,12 @@ for await (const line of console) {
     if (mode === "receipt-metadata") item.responsesapiClientMetadata = { attribution: "owner" };
     await Bun.write(${JSON.stringify(join(dir, "posted"))}, JSON.stringify(item));
   }
-  else if (mode.startsWith("receipt-") && message.method === "thread/queue/list") {
+  else if ((mode === "desktop-history" || mode.startsWith("receipt-")) && message.method === "thread/queue/list") {
     const posted = Bun.file(${JSON.stringify(join(dir, "posted"))});
     reply(message.id, { result: { data: await posted.exists() ? [await posted.json()] : [] } });
   }
   else if (message.method === "thread/queue/list") reply(message.id, { result: { data: [{ id: "q1", clientUserMessageId: "c1", input: [{ type: "text", text: "waiting", text_elements: [] }] }, { id: "q2", input: [{ type: "image", url: 7 }] }, { id: "q3" }], nextCursor: null } });
+  else if (mode === "desktop-history" && message.method === "thread/read") reply(message.id, { result: { thread: { id: message.params.threadId, historyMode:"paginated", path: process.env.CODEX_HOME+"/sessions/rollout.jsonl" } } });
   else if (message.method === "thread/read" && message.params.includeTurns) reply(message.id, { result: { thread: ${JSON.stringify(threadHistory)} } });
   else if (message.method === "thread/read") reply(message.id, { result: { thread: { id: message.params.threadId, historyMode: "legacy", path: message.params.threadId === "t-ephemeral" ? null : ${JSON.stringify(rollout)} } } });
   else if (message.method === "thread/queue/delete") reply(message.id, { result: mode === "receipt-incomplete" ? {} : { deleted: message.params.queuedSubmissionId === "q1" } });
@@ -4294,6 +4316,160 @@ describe("codex app-server queue", () => {
     itemsView: "full",
     items: [userItem],
   };
+
+  test.each([
+    "completed",
+    "interrupted",
+    "failed",
+    "inProgress",
+    "duplicate client",
+    "duplicate turn",
+    "foreign terminal",
+    "malformed item",
+    "no time",
+    "gap",
+    "partial",
+    "changed",
+    "reappeared",
+    "rollback",
+    "fork by reference",
+    "oversized record",
+    "oversized turn index",
+  ] as const)("fixed Desktop settles from complete saved events only (%s)", async (scenario) => {
+    const codex = fakeCodex("desktop-history");
+    const home = realpathSync(dirname(codex.bin));
+    mkdirSync(join(home, "sessions"));
+    const path = join(home, "sessions", "rollout.jsonl");
+    const start = { type: "task_started", turn_id: "turn" };
+    const user = {
+      type: "item_completed",
+      thread_id: "t-1",
+      turn_id: "turn",
+      item: {
+        type: "UserMessage",
+        id: userItem.id,
+        client_id: userItem.clientId,
+        content: userItem.content,
+      },
+      started_at_ms: 10,
+      completed_at_ms: 12,
+    };
+    const end = {
+      type: scenario === "interrupted" ? "turn_aborted" : "task_complete",
+      turn_id: "turn",
+      completed_at: scenario === "no time" ? null : 99,
+      ...(scenario === "failed" && { error: { message: "fixture" } }),
+      ...(scenario === "foreign terminal" && { thread_id: "other" }),
+    };
+    const rows: unknown[] = [];
+    const append = (payload: unknown, type = "event_msg") =>
+      rows.push({ type, ordinal: rows.length, payload });
+    append(
+      {
+        id: "t-1",
+        history_mode: "paginated",
+        ...(scenario === "fork by reference" && { history_base: { thread_id: "parent" } }),
+      },
+      "session_meta"
+    );
+    if (scenario === "duplicate client") {
+      append({ ...start, turn_id: "earlier" });
+      append({ ...user, turn_id: "earlier" });
+      append({ ...end, turn_id: "earlier" });
+    }
+    // The limit applies to one record. A duplicate before a long interval still counts.
+    const content = "x".repeat(scenario === "oversized record" ? 8 * 1024 * 1024 : 130_000);
+    const records = scenario === "completed" || scenario === "duplicate client" ? 70 : 1;
+    for (let i = 0; i < records; i++) append({ type: "message", content }, "response_item");
+    append(start);
+    append(user);
+    if (scenario !== "inProgress") append(end);
+    if (scenario === "duplicate turn") append(start);
+    if (scenario === "oversized turn index") {
+      for (const c of ["a", "b"]) append({ ...start, turn_id: c.repeat(4 * 1024 * 1024) });
+    }
+    if (scenario === "malformed item") append({ type: "item_completed" });
+    if (scenario === "gap") rows.splice(1, 1);
+    if (scenario === "rollback") append({ type: "thread_rolled_back", num_turns: 1 });
+    const save = () =>
+      writeFileSync(
+        path,
+        rows.map((r) => JSON.stringify(r)).join("\n") + (scenario === "partial" ? "\n{" : "\n")
+      );
+    save();
+    let lists = 0;
+    const observations: unknown[] = [];
+    const { gate, events } = enrolledHome({
+      missingClient: () => userItem.clientId,
+      needsHistory: () => lists !== 3 || scenario !== "reappeared",
+      listed: (_, items) => {
+        lists++;
+        if (lists === 2 && scenario === "reappeared")
+          writeFileSync(
+            join(home, "posted"),
+            JSON.stringify({
+              id: "q1",
+              clientUserMessageId: userItem.clientId,
+              input: userItem.content,
+            })
+          );
+        if (lists === 3 && scenario === "changed") {
+          append({ ...start, turn_id: "new" });
+          save();
+        }
+        if (lists === 3 && scenario === "reappeared") expect(items[0]?.id).toBe("q1");
+      },
+      observed: (_, turns) => observations.push(turns),
+    });
+    const result = await Effect.runPromise(
+      Effect.result(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const queue = yield* appServerQueue(codex.bin, home, Duration.seconds(1), gate, {
+              desktop: true,
+              instance: "desk",
+              executable: "unused",
+            });
+            expect(yield* queue.list("t-1", "cleanup")).toEqual([]);
+            expect(queue.awaitingCompletion?.("t-1")).toBe(true);
+            expect(codex.requests().map((r) => r.method)).toEqual([
+              "initialize",
+              "initialized",
+              "thread/queue/list",
+            ]);
+            return yield* queue.list("t-1");
+          })
+        )
+      )
+    );
+    expect(events.at(-1)).toEqual(cleanHome);
+    expect(
+      codex
+        .requests()
+        .filter((r) => r.method === "thread/read")
+        .map((r) => r.params)
+    ).toEqual([{ threadId: "t-1", includeTurns: false }]);
+    if (["completed", "interrupted", "failed", "inProgress"].includes(scenario)) {
+      expect(result._tag).toBe("Success");
+      expect(lists).toBe(3);
+      expect(observations).toEqual([
+        [
+          {
+            turnId: "turn",
+            status: scenario,
+            completedAt: scenario === "inProgress" ? null : 99,
+            users: [{ clientId: "client", itemId: "item-0", text: "nudge", plainText: true }],
+          },
+        ],
+      ]);
+    } else {
+      expect(observations).toEqual([]);
+      if (scenario === "reappeared")
+        expect(result).toMatchObject({ _tag: "Success", success: [{ id: "q1" }] });
+      else
+        expect(result).toMatchObject({ _tag: "Failure", failure: { method: "desktop-history" } });
+    }
+  });
 
   test.each(["completed", "inProgress", "interrupted"] as const)(
     "an enrolled queue observes stored turns only after a missing receipt (%s)",
