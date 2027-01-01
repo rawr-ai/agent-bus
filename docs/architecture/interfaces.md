@@ -645,7 +645,7 @@ Enabled Events also requires its independently initialized watch-map sibling, ow
 | `bind-existing-ledger` | Bind a separately initialized identity to an independently identified existing history once; the same intact binding can be verified again, but a lost binding is recovered rather than reissued | the configured existing ledger, read-only; local binding and attachment spend |
 | `join` | Join as an address from the current directory; prints the effective topic list when returned by the server | `bus_join`, or `bus_takeover` with `--takeover` |
 | `orient` | Read orientation without joining or advancing a cursor | `bus_orient` |
-| `publish` | Send a message; prints the new id, and on stderr one `address: standing at t=…` line per recipient listed in `wake`, then `N more not listed at t=…` when `unlisted` is set | `bus_publish` |
+| `publish` | Print the stored message ID on success. On stderr print one `address: standing at t=…` line per recipient listed in `wake`, then `N more not listed at t=…` when `unlisted` is set | `bus_publish` |
 | `codex-path` | Print the absolute path of the default Codex queue helper | Local runtime |
 | `check-desktop-routes` | Check a [proposed Desktop route file](../runbooks/operate.md#enroll-fixed-desktops) against the local installation and fixed enrollment. Exit zero means the files agree. Only the running writer can admit a route. | Local files only |
 | `peers` | List joined peers, one per line: `address (runtime) on host #topics — note` | `bus_peers` |
@@ -688,12 +688,16 @@ Enabled Events also requires its independently initialized watch-map sibling, ow
 | `publish` | `--issue-ref` | no | none | One quoted JSON object for [`issueRef`](#bus_publish) |
 | `publish` | `--pr-ref` | no | none | One quoted JSON object for [`prRef`](#bus_publish) |
 | `publish` | `--reply-to` | no | none | The id of the message you answer |
-| `publish` | `--operation` | no | none | A lowercase UUIDv7 naming this send; repeat it to retry an unconfirmed send. A replay prints the original id, and `already sent: nothing was written` on stderr |
+| `publish` | `--operation` | no | Fresh UUIDv7 when supported | A lowercase UUIDv7 naming one send. A replay prints the original ID and reports `already sent: nothing was written` on stderr |
 | `publish` | `--runtime` | no | The runtime `--from` joined with | Picks the session id's variable |
 | `publish` | `--session` | no | By runtime, see below | Your session id |
 | `compact-context` | `--runtime` | yes | none | `claude` or `codex`; identity and absolute cwd come from native compact stdin, never environment fallback |
 
-`peers` and `claude-wake` take no flags. `join` takes its working directory from where it runs; there is no flag for it.
+Both CLI entrypoints check the local `bus_publish` descriptor before sending. If it advertises a string `operation`, the CLI supplies the key before the call. Otherwise an explicit key prevents dispatch and an ordinary unkeyed send has no recovery key. Supply and save your own key first if the shell process or its output could disappear.
+
+If the reply is lost, the CLI exits unsuccessfully with empty stdout. Keep the `--operation` value from stderr and [check the send](../../plugin/skills/agent-bus/references/queries.md#check-an-uncertain-send). An authorized holder can repeat the identical command with that key if both calls support it. A retry can send a missing message. If the reported ID differs from the key, inspect both IDs without resending. With no key, inspect history. The CLI never retries a send automatically.
+
+`peers` and `claude-wake` take no flags. `join` takes its working directory from where it runs. There is no flag for it.
 
 `compact-context` accepts only native `SessionStart` input with `source: compact`, a usable `session_id` and absolute `cwd`. Its four-second deadline includes stdin, MCP connection, tool discovery and the call, and interrupts/finalizes pending work. Missing identity, non-compact or malformed input, no holdings, unavailable/older servers and errors exit 0 without output or retries. The complete fixed context, JSON-quoted address list and cwd, including the trailing newline, must fit 2048 UTF-8 bytes; overflow emits nothing. It names the runtime's own session variable, not its value, and routes to non-consuming `bus_orient`. No notes, bulletin bodies or raw failures enter hook context.
 

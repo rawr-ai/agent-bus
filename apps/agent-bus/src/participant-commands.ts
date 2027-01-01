@@ -138,7 +138,7 @@ const publish = Command.make(
     ),
     operation: Flag.String("operation").pipe(
       Flag.withDescription(
-        "A lowercase UUIDv7 naming this send and its retries; repeat it to retry an unconfirmed send"
+        "A lowercase UUIDv7 for one send. The CLI chooses one when supported. Supply it in advance to survive CLI interruption. Reuse it only for an identical retry."
       ),
       Flag.optional
     ),
