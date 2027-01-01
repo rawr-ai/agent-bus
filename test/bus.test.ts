@@ -60,7 +60,11 @@ import {
   recoverQueue,
   startDaemon,
 } from "../resources/native/providers/codex/connections.ts";
-import { MAX_PAGES } from "../resources/native/providers/codex/limits.ts";
+import {
+  MAX_PAGES,
+  ROLLOUT_CHUNK,
+  ROLLOUT_SCAN_CHUNK,
+} from "../resources/native/providers/codex/limits.ts";
 import {
   latestSettings,
   readCompatibility,
@@ -5214,6 +5218,30 @@ describe("codex thread eligibility", () => {
   const event = (type: string, reason?: string) => ({
     type: "event_msg",
     payload: { type, ...(reason === undefined ? {} : { reason }) },
+  });
+
+  test("an older scan rejoins the owner's split UTF-8 snapshot after a newline at the tail boundary", async () => {
+    const profile = { type: "disabled", label: "λ" };
+    const own = JSON.stringify(snapshot("t-1", "never", { profile }));
+    // Split λ between its two bytes. The older read also includes the next newline
+    // and a foreign snapshot. Only the owner can supply the permission profile.
+    const suffix = Buffer.byteLength(own.slice(own.indexOf("λ"))) - 1;
+    const foreign = JSON.stringify(snapshot("other", "never", { profileId: ":read-only" }));
+    // rolloutOf appends a newline, leaving the preceding one at offset zero.
+    const file = rolloutOf([
+      { type: "session_meta", payload: { id: "t-1" } },
+      own,
+      foreign.padEnd(ROLLOUT_SCAN_CHUNK - suffix - 1),
+      JSON.stringify(event("task_complete")).padEnd(ROLLOUT_CHUNK - 2),
+    ]);
+    const settings = await latest(file);
+    expect(settings).toEqual({
+      session: { dynamicTools: 0, forked: false },
+      approval: "never",
+      snapshot: { profileId: undefined, profile, mode: "default" },
+      status: { type: "task_complete", reason: undefined },
+    });
+    expect(resumeCompatibility(settings)).toEqual({ compatible: true });
   });
 
   test("a thread whose last turn was interrupted isn't eligible, since Codex runs no queued input then", async () => {

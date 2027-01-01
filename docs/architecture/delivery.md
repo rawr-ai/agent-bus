@@ -431,7 +431,8 @@ The [local listener](../../apps/agent-bus/src/listener.ts) owns the HTTP idle ti
 | `QUEUE_PAGE_SIZE` | 100 | `resources/native/providers/codex/connections.ts` | Items requested per queue or loaded-thread page |
 | `READ_TIMEOUT` | 5 s | `resources/native/providers/codex/rollout.ts` | Reading a rollout for eligibility, outside the lock. A slower read is not eligible |
 | `MAX_FIRST_LINE` | 8 MiB | `resources/native/providers/codex/rollout.ts` | Maximum size of the first rollout record. A larger record rules out borrowing |
-| `ROLLOUT_CHUNK` | 64 KiB | `resources/native/providers/codex/rollout.ts` | The bytes read at a time, backwards from a rollout's end |
+| `ROLLOUT_CHUNK` | 64 KiB | `resources/native/providers/codex/rollout.ts` | Read the first record in chunks of this size and check the last chunk for settings and status |
+| `ROLLOUT_SCAN_CHUNK` | 1 MiB | `resources/native/providers/codex/rollout.ts` | Continue backwards in larger chunks only if the last chunk did not settle eligibility |
 | `BORROW_TIMEOUT` | 15 s | `resources/native/providers/codex/connections.ts` | Time the pass waits for connection, listing and resume including one closing retry |
 | `RESUME_GRACE` | 2 s | `resources/native/providers/codex/connections.ts`, `resources/native/providers/codex/index.ts` | Additional time a sent resume can wait for a reply in the background before unsubscribe |
 | `START_TIMEOUT` | 10 s | `resources/native/providers/codex/connections.ts` | `codex app-server daemon start`. Together with `BORROW_TIMEOUT` this sets a 25 s deadline for the whole borrow |

@@ -1,6 +1,6 @@
 import { Duration, Effect } from "effect";
 import type { ResumeCompatibility } from "../../contract.ts";
-import { MAX_FIRST_LINE, READ_TIMEOUT, ROLLOUT_CHUNK } from "./limits.ts";
+import { MAX_FIRST_LINE, READ_TIMEOUT, ROLLOUT_CHUNK, ROLLOUT_SCAN_CHUNK } from "./limits.ts";
 
 const yes: ResumeCompatibility = { compatible: true };
 const no = (reason: string): ResumeCompatibility => ({ compatible: false, reason });
@@ -128,18 +128,24 @@ const concat = (parts: ReadonlyArray<Uint8Array>) => {
  * has the latest status event and the thread's own snapshot, or at an approval
  * policy that makes it ineligible anyway. A failure says only what kind it was.
  */
-export const latestSettings = (path: string, threadId: string, chunkSize = ROLLOUT_CHUNK) =>
+export const latestSettings = (path: string, threadId: string, fixedChunkSize?: number) =>
   Effect.tryPromise({
     try: async (signal): Promise<Settings> => {
       const file = Bun.file(path);
       // A missing file reads as empty.
       if (!(await file.exists())) throw new Unreadable("it doesn't exist");
-      const read = async (start: number, end: number) => {
+      const checkReading = () => {
         if (signal.aborted) throw new Unreadable("reading it was abandoned");
-        return new Uint8Array(await file.slice(start, end).arrayBuffer());
+      };
+      const read = async (start: number, end: number) => {
+        checkReading();
+        const bytes = await file.slice(start, end).arrayBuffer();
+        checkReading();
+        return new Uint8Array(bytes);
       };
       const decoder = new TextDecoder();
 
+      let chunkSize = fixedChunkSize ?? ROLLOUT_CHUNK;
       const head: Array<Uint8Array> = [];
       for (let start = 0; start < file.size; start += chunkSize) {
         if (start >= MAX_FIRST_LINE) throw new Unreadable("its first record is too long");
@@ -171,14 +177,21 @@ export const latestSettings = (path: string, threadId: string, chunkSize = ROLLO
       while (end > 0 && !done) {
         const start = Math.max(0, end - chunkSize);
         const chunk = await read(start, end);
+        const bytes = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
         let lineEnd = chunk.length;
-        for (let at = chunk.length - 1; at >= 0 && !done; at--) {
-          if (chunk[at] !== NEWLINE) continue;
-          done = take(concat([chunk.subarray(at + 1, lineEnd), ...rest]));
+        // A negative offset would restart lastIndexOf at the end.
+        while (lineEnd > 0 && !done) {
+          const at = bytes.lastIndexOf(NEWLINE, lineEnd - 1);
+          if (at < 0) break;
+          const part = chunk.subarray(at + 1, lineEnd);
+          done = take(rest.length ? concat([part, ...rest]) : part);
           rest = [];
           lineEnd = at;
         }
-        rest.unshift(chunk.subarray(0, lineEnd));
+        // A short prefix must not keep the entire scan buffer alive across reads.
+        if (!done && lineEnd > 0)
+          rest.unshift(lineEnd === chunk.length ? chunk : chunk.slice(0, lineEnd));
+        chunkSize = fixedChunkSize ?? ROLLOUT_SCAN_CHUNK;
         end = start;
       }
       if (!done) take(concat(rest));
