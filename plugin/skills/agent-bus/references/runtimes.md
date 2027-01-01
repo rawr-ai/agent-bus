@@ -85,7 +85,11 @@ For a new or renewed join, confirm `wake: "recorded"` before observation. Every 
 
 **Private observation.** From the same original, call native `bus_observe_wake` once with `address` and `session`. Give the operator only the complete `binding` and `observationCut` privately, even if `ready` is false. That flag describes eligible unread mail. If the tool or evidence is missing, report it privately and leave the pair held.
 
-On a first join, `binding.run` is the join ID. For an existing or renewed holding, the operator must verify the current join ID at that cut. Keep `nextReadId` for reads. For the agreed delivery check after the grant, match the nudge to a completed turn in this original and confirm the exact message ID in your own `bus_read`. Repeat that keyed read with the same `readId` and verify the same batch and cursor range with `replayed: true`.
+On a first join, `binding.run` is the join ID. For an existing or renewed holding, the operator must verify the current join ID at that cut.
+
+**Standing delivery check.** After the grant, agree on two direct messages with the sender. For each, match the nudge to a completed turn it started automatically in this original. Use that turn’s consuming `bus_read` batch containing the message ID, even if it took several batches. Replay it in the same run of joins with its `receipt.readId` and the same limits. Compare ordered IDs, `receipt.from` and `receipt.through`, with `replayed` first false and then true. Avoid a fresh read just to check delivery.
+
+Only after the first turn finishes and its checks pass should the sender publish the second message with a new operation ID. Require a second automatic turn and repeat the checks. A replay proves only the batch. Report missing evidence without reposting.
 
 **After Stop**, leave queued input for the owner to continue voluntarily. Never start, remove or repost it to check. A manager pause is separate. Keep the same login and owner until accepted work settles.
 

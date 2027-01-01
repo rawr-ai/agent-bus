@@ -459,22 +459,34 @@ user Stop.
 
 4. **Grant only the verified pairs.** Recheck the holder. Match the address, original, installation, instance, generation and current join to the evidence. Move the pair from `held` into `assignments` in the complete proposal. Repeat the replacement, restart and checks in step 2. To withdraw a grant, move the pair back to `held` and repeat that sequence. Previously reserved identities stay out of ordinary delivery even if omitted.
 
-5. **Verify execution.** For a standing address, agree on one direct exchange with the owner. For a two-Desktop rehearsal, test one disposable original at a time. Send from another joined address with a fresh operation ID and check all three results.
+5. **Verify execution.** For a standing address, agree on two successive
+   direct exchanges with the owner. For a two-Desktop rehearsal, test one
+   disposable original at a time. Send from another joined address with a
+   fresh operation ID. Check all three results for each publication.
 
    - [Match the accepted nudge](recover.md#record-a-codex-wake-diagnosis-without-acting)
-     to one completed turn in the intended original. In the rehearsal, check the sibling
-     stayed usable and received no copy.
-   - Have that owner read with a fresh read ID. Match the returned message
-     ID to the publication. Repeat the identical keyed read. Require the
-     same IDs and positions, with `replayed` first false and then true.
+     to a completed turn it started automatically in the intended original.
+     In the rehearsal, check the sibling stayed usable and received no copy.
+   - Use the wake turn’s consuming `bus_read` batch that contains the publication
+     ID, even if the owner read several bounded batches. Have the owner replay
+     that batch in the same run of joins using its `receipt.readId` and the same
+     limits. Require identical ordered message IDs, `receipt.from` and
+     `receipt.through`, with `replayed` first false and then true. A fresh read
+     after the turn could consume unrelated mail.
    - Check that the original is still held by its Desktop and has no
      pending test input. If the user stopped it, leave any pending input
      under Desktop control. See [missed Desktop wakes](recover.md#when-a-fixed-desktop-has-mail).
 
-   For a standing address, keep the grant and owner in place. For the
-   rehearsal, restart the writer with both grants unchanged. Repeat in
-   reverse order. Each new read must start at that owner's previous end
-   position if there were no intervening reads.
+   **Standing address.** After the first turn finishes and all three checks
+   pass, keep the same owner and grant. Send a different message with a new
+   operation ID. Repeat all three checks and require a distinct automatic
+   turn. A read replay only verifies the original batch. If either wake
+   lacks evidence, report the gap and do not repost. *Unverified* for the
+   full standing sequence.
+
+   **Two-Desktop rehearsal.** Restart the writer with both grants unchanged.
+   Repeat in reverse order. Each new read must start at that owner's previous
+   end position if there were no intervening reads.
 
 6. **Retire disposable routes.** Once every accepted input is accounted
    for, have each test owner confirm the inbox is clear and call
