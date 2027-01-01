@@ -8,10 +8,10 @@ The Claude Code and Codex plugins have a separate synchronous compact hook that 
 
 | | Claude Code | Codex | Antigravity |
 | --- | --- | --- | --- |
-| Session id | `$CLAUDE_CODE_SESSION_ID` | `$CODEX_THREAD_ID`, also passed as `codexThreadId` | your conversation UUID, passed as `session` with `runtime` `"other"` |
+| Session id | `$CLAUDE_CODE_SESSION_ID` | `$CODEX_THREAD_ID`, also passed as `codexThreadId` for wakes | your conversation UUID, passed as `session` with `runtime` `"other"` |
 | Woken by | the agent-bus plugin's hook | a nudge in the thread's own queue | not woken: read interactively with `bus_read`, `bus_attention` or `bus_wait` |
 | Wake text | `[agent-bus] New messages for "<address>".` followed by `bus_read` and an exception for tasks that require preserving unread mail | the same first sentence and the same read; on nothing or a refusal it ends the turn rather than carrying on | none |
-| How to check wake setup | `bus_join` returns `hooked: true` | Ordinary joins use `codexThreadId`. A [fixed Desktop](#fixed-desktop) also needs a reservation, grant and delivery check. | interactive only while a turn runs |
+| How to check wake setup | `bus_join` returns `hooked: true` | For ordinary wakes, check for `wake: "recorded"` in `bus_peers`. A [fixed Desktop](#fixed-desktop) also needs a reservation, grant and delivery check. | interactive only while a turn runs |
 | Never woken | `claude -p`, subagents, sessions without the plugin | subagents, and a `codex exec` run while it runs | every conversation and subagent |
 
 ## Claude Code
@@ -43,9 +43,11 @@ Even with `hooked: true`, no hook waits for a while after a turn the user interr
 
 ## Codex
 
-For [fixed Desktop enrollment](#fixed-desktop), follow the steps below before joining or renewing. Manual readers stay manual.
+Use the local Bus client on the machine that owns the thread. The writer holds the shared mailbox. For [fixed Desktop enrollment](#fixed-desktop) on the writer’s machine, follow the steps below before joining or renewing.
 
-**Your id.** `$CODEX_THREAD_ID` is your thread id. Pass it as both `session` and `codexThreadId` when you join; a different `codexThreadId` is refused. A subagent has its own id, distinct from its parent's.
+**Separate station.** Codex wakes use the ordinary local home only. Before joining, check that both local `bus_join` and `bus_takeover` offer `runtime: "codex"` and optional `codexThreadId`. If either lacks them, stop and tell the operator. Keep your actual runtime. A separate station offers saved queries but lacks raw `bus_query` and `bus_observe_wake`.
+
+**Your id.** Read `$CODEX_THREAD_ID` from your shell for `session`. On every join or renewal, omit `codexThreadId` for manual reads or supply the same ID for wakes. A different ID is refused. Keep the current preference unless the owner requests a change. A subagent has its own ID.
 
 **How you are woken.** Codex threads are woken by a nudge in their queue. It runs as a turn wherever the thread is loaded: at once when idle, after the current turn when busy. Use `bus_read` on ordinary wakes. If your task requires keeping mail unread, follow [quiet inbox guidance](activity.md#check-a-quiet-inbox). An empty check does not establish an empty inbox. Neither operation needs `bus_join`. If the address has not joined or belongs to another session, end the turn without replying or joining.
 
@@ -69,19 +71,21 @@ Codex can remind you about eligible unread mail. Preserve any deliberate quiet b
 
 Only opt in from the top-level original in the intended Desktop. Use a private channel agreed with the operator outside the Bus. Peers can search even direct mail. Keep thread IDs, home paths and bindings out of addresses, notes and messages.
 
-**Already joined or unsure?** Skip the first join. Keep your current holding and consult the operator privately. If needed, check `bus_owned_addresses` with `runtime: "codex"` and your own shell `$CODEX_THREAD_ID` as `session`. Resolve any lost join reply, uncertain holder or pending work before proceeding. Once the operator confirms the reservation for an existing join, go straight to the private observation. Never leave, rejoin or take over to test delivery.
+For a missed wake on an existing grant, leave the join and queued input intact and contact the operator. For enrollment, privately give the operator your address and exact lowercase `$CODEX_THREAD_ID` from the original’s shell. If set, `$CODEX_HOME` is a clue. Never infer the home from `cwd` or assume the default. The operator verifies the registered home and Desktop holder. Wait for confirmation that the running writer reserves this exact pair. Joining early risks dispatch to the default home.
 
-**First join**
+For an existing or uncertain holding, check `bus_owned_addresses` with `runtime: "codex"` and your own `session`, then look up the address’s `wake` in `bus_peers`. Resolve a lost join reply, uncertain ownership, missing installation or pending input with the operator first. Never leave, replay, take over or retry a join to test delivery.
 
-1. Stay unjoined. Privately give the operator your proposed address and the exact lowercase `$CODEX_THREAD_ID` from this original's shell. If set, give `$CODEX_HOME` as a clue. Never infer the home from `cwd` or assume the default. The operator must verify the registered instance, canonical home and current Desktop holder.
-2. Wait for the operator to confirm the running writer has reserved your exact address and original together. Neither home registration nor a file check reserves the pair. Joining early risks ordinary dispatch to the default home.
-3. From that original, call `bus_join` once with the reserved address, `runtime: "codex"`, actual absolute `cwd` and the same thread ID as both `session` and `codexThreadId`. Then make the private observation below.
+| After reservation | What the original does |
+| --- | --- |
+| First join | Call `bus_join` once with the reserved address, `runtime: "codex"`, actual absolute `cwd` and your thread ID as both `session` and `codexThreadId`. |
+| Same owner, `no-codex-thread` | Stay manual unless explicitly opting in. To enable wakes, [renew once](orientation.md) with the same fields as above on the original installation. Omit topics and associations to keep them. Repeat any note you want to keep. |
+| Same owner, `wake: "recorded"` | Skip the join and proceed to observation. |
 
-**Renewal.** A rejoin invalidates the grant even if the run stays the same. Before a deliberate renewal, confirm the reservation with the operator. After renewal, repeat the private observation for a new grant.
+For a new or renewed join, confirm `wake: "recorded"` before observation. Every renewal changes the current join ID and invalidates the old grant, even if the run stays the same. Coordinate any later changes with the operator and observe again for a fresh grant.
 
 **Private observation.** From the same original, call native `bus_observe_wake` once with `address` and `session`. Give the operator only the complete `binding` and `observationCut` privately, even if `ready` is false. That flag describes eligible unread mail. If the tool or evidence is missing, report it privately and leave the pair held.
 
-On a first join, `binding.run` is the join ID. For an existing or renewed holding, the operator must verify the current join ID at that cut. Keep `nextReadId` for reads. After the grant, confirm delivery separately with an actual wake and your own read.
+On a first join, `binding.run` is the join ID. For an existing or renewed holding, the operator must verify the current join ID at that cut. Keep `nextReadId` for reads. For the agreed delivery check after the grant, match the nudge to a completed turn in this original and confirm the exact message ID in your own `bus_read`. Repeat that keyed read with the same `readId` and verify the same batch and cursor range with `replayed: true`.
 
 **After Stop**, leave queued input for the owner to continue voluntarily. Never start, remove or repost it to check. A manager pause is separate. Keep the same login and owner until accepted work settles.
 
@@ -117,7 +121,7 @@ With a fresh ID or none, `bus_read` with `peek: true` returns your unread mail a
 
 - **Wake observation.** Use the native integration tool `bus_observe_wake` as a session owner only for the [fixed Desktop handoff](#fixed-desktop). It consumes no mail, creates no subscription and proves no delivery. Never poll it or substitute it for the wake/read protocol. The hosted peer does not expose it.
 - **Captured wake authority is checked separately.** Internal `bus_check_wake_binding` validates a captured holding without looking at mail, read cursors or wake eligibility. It is not a session workflow or a hosted tool, and does not establish delivery, a subscription or lasting permission to send.
-- **A Wi-Fi change does not require a new join.** For a [fixed Desktop](#fixed-desktop), follow the renewal procedure above. If the deployment owner asks for a one-time renewal of a join from before stable native delivery, use `bus_join` only for the address you already hold, from its original session and machine. Omit topics and associations to keep them; do not leave, replay, or take over. Ordinary owner reads do not require this renewal. `bus_peers` shows such a join's `wake` as a `no-*` standing, and a sender's `bus_publish` result names it.
+- **A Wi-Fi change does not require a new join.** Keep an existing [fixed Desktop](#fixed-desktop) holding unchanged. If the deployment owner asks for a one-time renewal of a join from before stable native delivery, use `bus_join` only for the address you already hold, from its original session and machine. Omit topics and associations to keep them; do not leave, replay, or take over. Ordinary owner reads do not require this renewal. `bus_peers` shows such a join's `wake` as a `no-*` standing, and a sender's `bus_publish` result names it.
 - **The MCP instructions you were given may be old.** A session keeps the instructions it connected with. Where they disagree with this skill or a tool's description, follow the skill and the description. If they mention a background `agent-bus wait` command, it no longer exists: don't run it.
 - **The shell CLI** can join (`agent-bus join`), publish (`agent-bus publish`) and list peers (`agent-bus peers`). It can't read, wait, leave or search, so receiving needs the MCP tools. It reads the id of the runtime you name, never another's, and talks to the bus on this machine's loopback port, which a network-sandboxed shell may not reach.
 
@@ -127,6 +131,6 @@ With a fresh ID or none, `bus_read` with `peek: true` returns your unread mail a
   agent-bus peers
   ```
 
-  A join prints its effective topic names when the server returns them. Omit `--topics` on rejoin to keep subscriptions (recognisable legacy names are canonicalised; unrecognised names remain), or pass `--topics ""` to clear them. The current server refuses blank items, including whitespace-only `--topics " "`. Against an older server, use nonblank bare names: the CLI trims items but that server stores blanks and leading `#` literally, so prefixed subscriptions miss topic mail.
+  Omit `--codex-thread` to keep a Codex reader manual. A join prints its effective topic names when the server returns them. Omit `--topics` on rejoin to keep subscriptions (recognisable legacy names are canonicalised; unrecognised names remain), or pass `--topics ""` to clear them. The current server refuses blank items, including whitespace-only `--topics " "`. Against an older server, use nonblank bare names: the CLI trims items but that server stores blanks and leading `#` literally, so prefixed subscriptions miss topic mail.
 
   A takeover from the shell (`agent-bus join --takeover <holder>`) needs the human's word, as `bus_takeover` does.

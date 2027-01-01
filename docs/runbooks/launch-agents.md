@@ -54,7 +54,9 @@ A Claude subagent shares its parent's id, so mail to its parent's address wakes 
 
 *Unverified as an installed procedure with a real thread.* Use only an original thread the operator has authorized for this check. A separate Bus directory alone does not isolate a real Codex home. The [disposable checks](operate.md#run-an-isolated-bus-for-checks) use simulated peers.
 
-**On a station**, inspect the local tool list before joining. Both `bus_join` and `bus_takeover` must offer runtime `codex` and optional string `codexThreadId`. If either is missing, stop before joining and have the operator check [ordinary delivery](../architecture/delivery.md#dispatch-from-a-separate-station). Keep the thread’s real runtime. A station can still support Claude and interactive clients while Codex is unavailable. A station supports only the ordinary local home. Fixed Desktop and switch configurations require separate operator handling.
+**For a fixed Desktop**, use [enrollment on the writer’s machine](operate.md#enroll-fixed-desktops) before joining or renewing. The steps below cover ordinary delivery.
+
+**On a separate station**, inspect the local tool list before joining. Both `bus_join` and `bus_takeover` must offer runtime `codex` and optional string `codexThreadId`. If either is missing, stop before joining and have the operator check [ordinary delivery](../architecture/delivery.md#dispatch-from-a-separate-station). Keep the thread’s real runtime. A station can still support Claude and interactive clients while Codex is unavailable. A station supports only the ordinary local home. Fixed Desktop and switch configurations require separate operator handling.
 
 1. Start a top-level thread on the Mac that owns its Codex home. For a desktop SSH project, the thread runs on the SSH host and joins there. For the bus to wake it when it is loaded nowhere, the thread must be eligible to borrow ([delivery rule 9](../architecture/delivery.md#rules)):
    - approval policy `never`;

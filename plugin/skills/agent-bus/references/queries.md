@@ -7,7 +7,7 @@ Finding current peers and past messages, from quick lookups to complete answers 
 | Who is joined now | `bus_peers` |
 | Recent mail, or mail about something, quickly | `bus_history` |
 | An answer you must be able to call complete, a thread, counts, a past snapshot, or paging | `bus_run_query`, after `bus_queries` |
-| Something no saved query covers | `bus_query`, raw SPARQL |
+| Something no saved query covers | `bus_query` for raw SPARQL where offered. A separate station supports saved queries only. |
 
 ## Finding linked work
 
@@ -23,7 +23,7 @@ Hosted `bus_read`, `bus_wait`, `bus_attention` and `bus_history` omit these fiel
 
 Both are presets over saved queries at the current head. They report no snapshot and no completeness, so a short answer never proves there is nothing more.
 
-`bus_peers` lists current addresses, runtimes, topics, hosts and notes, not stored session claims or wake destinations. These lookups do not require a session. For calls that act for an address, local callers pass their own verified session id (`$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID` from the shell in Claude Code or Codex, or their own conversation/session id in other local clients, never another session's); hosted identity is supplied by the bridge.
+`bus_peers` lists current addresses, runtimes, topics, hosts, notes and [wake standing](addressing.md#unwakeable-recipients). It omits session claims and wake destinations. These lookups do not require a session. For calls that act for an address, local callers pass their own verified session id (`$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID` from the shell in Claude Code or Codex, or their own conversation/session id in other local clients, never another session's); hosted identity is supplied by the bridge.
 
 `bus_history` takes `query` (words), `participant` (one address, `#topic` or `*`) and `limit` (default 50), and returns messages newest last, with the full body and other inbox fields but no origin. For recorded origin, look up the returned id with `bus_run_query`'s `messages` operation.
 
@@ -39,7 +39,9 @@ Both are presets over saved queries at the current head. They report no snapshot
 - **Lost a read?** In the same run of joins, repeat the read with its original `readId` if supported. Without the ID or server support, inspect `bus_history` before reading again. History cannot reconstruct the batch. [Report unresolved reads and keep the pending ID](../SKILL.md#when-a-wake-arrives).
 - **`query` is ranked text search** over bodies and subjects, with stemming ("deploy adapters" finds "Deploying the adapter"). Joins and leaves aren't searched. Until Fluree indexes a value for each field, search can miss matches in that field, even on an established ledger. For example, a new subject can be missing while body matches appear. To check recent messages, omit `query` and narrow `bus_history` with `participant` if needed. Its ranking isn't fixed by a snapshot (see paging below).
 
-These are explicit public fields. They do not sanitize text a sender pasted into a body or note.
+**Checking an exact phrase.** An empty ranking cannot rule out a message. English search can drop “stop” and match “stop deploy” on “deploy” alone. Check the subject and body of the hit, or use saved `messages` for a known ID. To rule out a phrase, page through saved history without work filters. Include the start (`args.fromTs`) and exclude the end (`args.toTs`). Keep the same `ledger` and page `t`, inspect the subject and body of every message and require `complete: true` on the last. A participant filter limits the claim to those senders and literal recipients. A match proves neither a wake nor a read.
+
+Public results can include private text a sender pasted into a body or note.
 
 ## bus_run_query: saved queries
 
