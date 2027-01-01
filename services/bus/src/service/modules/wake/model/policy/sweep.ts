@@ -66,6 +66,19 @@ export function makeSweep({
     }
     hints.repeats.clear();
   }
+  // A direct offer can arrive after its peer was sampled. Keep pending order
+  // among direct peers and spend the preference only when it changes the visit.
+  let preferredDirect = false;
+  const firstVisit = () => {
+    const first = pendingHints.values().next().value;
+    if (preferredDirect || direct.size === 0) return first;
+    for (const peer of pendingHints) {
+      if (direct.get(peer) !== "ready") continue;
+      preferredDirect = peer !== first;
+      return peer;
+    }
+    return first;
+  };
   let promoted = false;
 
   return Effect.gen(function* () {
@@ -109,9 +122,7 @@ export function makeSweep({
     const next: Subscriber | undefined =
       seen.size === 0 || promoted || priority(ordinary) === 0
         ? undefined
-        : (revisits.values().next().value ??
-          pendingHints.values().next().value ??
-          repeats.values().next().value);
+        : (revisits.values().next().value ?? firstVisit() ?? repeats.values().next().value);
     const peer: Subscriber = next ?? ordinary;
     // Like other local hints, an early repeat preserves the ordinary visit for later mail.
     if (repeats.delete(peer)) direct.set(peer, "ready");

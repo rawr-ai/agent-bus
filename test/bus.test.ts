@@ -1368,6 +1368,48 @@ describe("codex delivery", () => {
       })
     ));
 
+  test("one direct first visit per pass can precede a sampled peer in pending order", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, control, gate, sweep, visits } = yield* slowSweep;
+        for (const name of ["e", "f", "g", "h", "i"])
+          yield* bus.join({
+            address: "codex/" + name,
+            runtime: "codex",
+            session: name,
+            cwd: process.cwd(),
+            codexThreadId: name,
+          });
+        yield* Deferred.succeed(gate, undefined);
+        const direct = makeRecipientHints();
+        let sampled = false;
+        const sample = Effect.sync(() => {
+          if (sampled) return [];
+          sampled = true;
+          // F already leads the sample. Its direct offer must leave the choice available.
+          direct.note("codex/f", 41);
+          return ["codex/f", "codex/g", "codex/h", "codex/i"];
+        });
+        control.after = (address) => {
+          if (visits.length === 1) return TestClock.adjust("15 seconds");
+          if (address === "codex/h" && visits.length === 6) return TestClock.adjust("15 seconds");
+          if (address === "codex/f" && visits.length === 2) {
+            direct.note("codex/a", 42);
+            direct.note("codex/i", 43);
+            direct.note("codex/h", 44);
+          }
+          return Effect.void;
+        };
+        yield* sweep(sample, direct.take);
+        // A revisits first. H was pending before I. G still precedes I after H passes it.
+        expect(visits).toEqual(
+          ["a", "f", "b", "a", "c", "h", "d", "g", "e", "i", "f", "h", "i"].map(
+            (name) => "codex/" + name
+          )
+        );
+      })
+    ));
+
   test("an early local visit keeps its ordinary slot for later unsampled mail", () =>
     run(
       Effect.gen(function* () {
