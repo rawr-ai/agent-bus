@@ -383,9 +383,11 @@ For a source installation, use the full installer when service provisioning must
 
 ## Enroll fixed Desktops
 
-Use one writer for separate Codex homes with logins fixed. Keep manual readers unchanged. A [holder check](../architecture/delivery.md#codex-threads) identifies the current holder. It cannot reserve a future executor. Finish any account switch first and settle accepted work before another switch.
+Enroll fixed Desktops on the writer’s machine. A [separate station](launch-agents.md#start-a-codex-thread-the-bus-can-wake) supports only ordinary Codex delivery. Keep logins fixed and leave intentional manual readers unchanged. A [holder check](../architecture/delivery.md#codex-threads) identifies the current holder. It cannot reserve a future executor. Finish any account switch first and settle accepted work before another switch.
 
-**Reserve the address and the original thread before the first join.** Even on an enrolled home, a new pair can otherwise take the ordinary route. A manager pause cannot reserve it. If the owner already joined or lost the reply, reconcile the current holding and [any accepted input](recover.md#when-a-fixed-desktop-has-mail) with the owner before changing routes. Do not retry the join, take over or start an extra listener.
+For a missed wake on an existing grant, start with [the holder and pending input](recover.md#when-a-fixed-desktop-has-mail). Keep the current join.
+
+**Reserve the address and the original thread before the first join or a manual reader’s opt-in.** Even on an enrolled home, a new pair can otherwise take the ordinary route. A manager pause cannot reserve it. If the owner already joined or lost the reply, reconcile the current holding and [any accepted input](recover.md#when-a-fixed-desktop-has-mail) with the owner before changing routes. Do not retry the join, take over or start an extra listener.
 
 *Rehearsed 2027-01-01* with two disposable originals already held by
 [separate signed-in Desktops](../platforms/codex.md#who-can-run-pending-input).
@@ -441,29 +443,50 @@ user Stop.
 
    Look for `Codex Desktop inventory loaded at first reconcile` in the log **from this start**. An older line, HTTP health or the file check alone cannot establish admission. If the line is missing or the file changed, [check enrollment](#if-it-fails). Announce return with any limits. Give the private go-ahead only for pairs confirmed held in that unchanged inventory. It records one observation. Check the current holder and delivery separately.
 
-3. **Observe the join.** Have each new original [join](../architecture/interfaces.md#bus_join) once with its own thread ID as both `session` and `codexThreadId` and its actual `cwd`. For an existing holding, skip the join. From the owning original call [`bus_observe_wake`](../architecture/interfaces.md#bus_observe_wake) with `address` and `session`. Collect only the complete `binding` and `observationCut` privately, even when `ready` is false. That flag describes unread mail. For the first join, `binding.run` is the current join ID. Never use `nextReadId` for a grant.
+3. **Check the holding before observation.** After the private go-ahead, have an existing owner verify the address with `bus_owned_addresses` using their own session and runtime. Check that address’s `wake` in `bus_peers`. Resolve uncertain ownership or a missing installation before proceeding.
 
-   For an existing holding or a renewal, use the saved [queries](../architecture/interfaces.md#bus_run_query) at the owner's observation cut. Pin both reads to `ledger = observationCut.incarnation` and `t = observationCut.head`. Find the address's current joined row in `peers`. Read `history` with `participants: [address]`, `kinds: ["presence"]` and `direction: "backward"`. Follow each cursor as needed at the same cut. Require one matching row at the joined row's `t` with that address as `from`, a joined Codex presence and an undamaged result. Its `id` is the current join ID. Keep the pair held if the match is missing or uncertain. A changed join requires a new observation and grant.
+   | Original | Action |
+   | --- | --- |
+   | New | Have the original [join once](../architecture/interfaces.md#bus_join) with the reserved address, `runtime: "codex"`, actual absolute `cwd` and its own thread ID as both `session` and `codexThreadId`. |
+   | Same owner, `no-codex-thread`, opting into wakes | Have the original renew once on the same installation with the fields above. Omit topics and associations to preserve them. Resupply the note to keep it. Never leave, replay or take over for this change. |
+   | Same owner, `recorded` | Keep the join and proceed to observation. |
+
+   *Observed live 2027-01-01* for a same-owner renewal. The current join changed and the thread was recorded. The run, topics, associations, activity and mutes stayed the same.
+
+   Confirm `wake: "recorded"` in `bus_peers` before proceeding. This confirms the route was recorded. Verify delivery in step 5. From the owning original call [`bus_observe_wake`](../architecture/interfaces.md#bus_observe_wake) with `address` and `session`. Collect only the complete `binding` and `observationCut` privately, even when `ready` is false. That flag describes unread mail. For the first join, `binding.run` is the current join ID. Never use `nextReadId` for a grant.
+
+   For an existing holding or a renewal, use the saved [queries](../architecture/interfaces.md#bus_run_query) at the owner's observation cut. Pin both reads to `ledger = observationCut.incarnation` and `t = observationCut.head`. Require `wake: "recorded"` on the address's current joined Codex row in `peers`. Read `history` with `participants: [address]`, `kinds: ["presence"]` and `direction: "backward"`. Follow each cursor as needed at the same cut. Require one matching row at the joined row's `t` with that address as `from`, a joined Codex presence and an undamaged result. Its `id` is the current join ID. Keep the pair held if the match is missing or uncertain. A changed join requires a new observation and grant.
 
 4. **Grant only the verified pairs.** Recheck the holder. Match the address, original, installation, instance, generation and current join to the evidence. Move the pair from `held` into `assignments` in the complete proposal. Repeat the replacement, restart and checks in step 2. To withdraw a grant, move the pair back to `held` and repeat that sequence. Previously reserved identities stay out of ordinary delivery even if omitted.
 
-5. **Verify execution.** From another joined address, send a distinct
-   message to each test original in turn. Use a fresh operation ID for each
-   send. Before sending the next message, check all three results.
+5. **Verify execution.** For a standing address, agree on two successive
+   direct exchanges with the owner. For a two-Desktop rehearsal, test one
+   disposable original at a time. Send from another joined address with a
+   fresh operation ID. Check all three results for each publication.
 
    - [Match the accepted nudge](recover.md#record-a-codex-wake-diagnosis-without-acting)
-     to one completed turn in the intended original. Check the sibling
-     stayed usable and received no copy.
-   - Have that owner read with a fresh read ID. Match the returned message
-     ID to the publication. Repeat the identical keyed read. Require the
-     same IDs and positions, with `replayed` first false and then true.
+     to a completed turn it started automatically in the intended original.
+     In the rehearsal, check the sibling stayed usable and received no copy.
+   - Use the wake turn’s consuming `bus_read` batch that contains the publication
+     ID, even if the owner read several bounded batches. Have the owner replay
+     that batch in the same run of joins using its `receipt.readId` and the same
+     limits. Require identical ordered message IDs, `receipt.from` and
+     `receipt.through`, with `replayed` first false and then true. A fresh read
+     after the turn could consume unrelated mail.
    - Check that the original is still held by its Desktop and has no
      pending test input. If the user stopped it, leave any pending input
      under Desktop control. See [missed Desktop wakes](recover.md#when-a-fixed-desktop-has-mail).
 
-   Restart the writer normally with both grants unchanged. Repeat in
-   reverse order. Each new read must start at that owner's previous end
-   position if there were no intervening reads.
+   **Standing address.** After the first turn finishes and all three checks
+   pass, keep the same owner and grant. Send a different message with a new
+   operation ID. Repeat all three checks and require a distinct automatic
+   turn. A read replay only verifies the original batch. If either wake
+   lacks evidence, report the gap and do not repost. *Unverified* for the
+   full standing sequence.
+
+   **Two-Desktop rehearsal.** Restart the writer with both grants unchanged.
+   Repeat in reverse order. Each new read must start at that owner's previous
+   end position if there were no intervening reads.
 
 6. **Retire disposable routes.** Once every accepted input is accounted
    for, have each test owner confirm the inbox is clear and call

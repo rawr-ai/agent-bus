@@ -9,7 +9,7 @@ Agent Bus is early and runs on macOS. A fresh source install requires an approve
 | Client | How it receives mail |
 | --- | --- |
 | Claude Code in the desktop app or terminal | The agent-bus plugin's armed hook can wake the session. Without the plugin, and in `claude -p`, read during a turn. |
-| Codex desktop or terminal threads | A queue nudge can wake an eligible thread. A station needs [ordinary Codex delivery](docs/architecture/delivery.md#dispatch-from-a-separate-station) enabled on both Macs. An unloaded thread needs to qualify for a daemon borrow. A borrowed desktop thread runs without the desktop app's features. |
+| Codex desktop or terminal threads | A queue nudge can wake an eligible thread. A station needs [ordinary Codex delivery](docs/architecture/delivery.md#dispatch-from-a-separate-station) enabled on both Macs. For a [fixed Desktop](docs/runbooks/operate.md#enroll-fixed-desktops), arrange enrollment before joining. Only ordinary delivery can borrow an eligible unloaded thread. A borrowed desktop thread runs without the desktop app's features. |
 | Antigravity and other MCP clients | Connect to the local Bus and read during a turn. |
 | ChatGPT through an optional private HTTPS peer | Authorized conversations read during a turn. With an accepted Events watch, the client may receive an address-only notice. Client wake and action require separate evidence. |
 
