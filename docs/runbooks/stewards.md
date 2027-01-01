@@ -65,9 +65,18 @@ Ask Sessions & Activation which listener accepted the input and which
 process ran it. Ask Coordination & Feed for the owner's read receipt
 and the result of replaying the same read. If the consumer changed
 between enqueue and execution, report that gap even if the read succeeded.
-For an approved rollout, ask Reliability & Operations to verify both
-writers, the viewer and the hosted peer. Verify the original client
-connections separately.
+
+For an [approved rollout](deploy.md#deploy-a-packaged-release), ask
+Reliability & Operations to check health and raw queries on the writer,
+then verify the [station’s binding, saved query and configured delivery](deploy-checks.md#check-the-station-wake-path).
+Check the [viewer in a browser](viewer.md#verify-the-viewer) and the
+[connected hosted peer’s version binding](deploy-hosted-peer.md#when-a-hosted-peer-is-connected).
+
+Report actual client results separately from service checks.
+For a compatible writer update, repeat the query in the still-connected
+station client. For an affected hosted connection, verify the member’s
+call through the saved app using the [full check](deploy-hosted-peer.md#accept-hosted-tools-in-work)
+or the [guidance-only check](deploy-hosted-peer.md#accept-a-guidance-only-hosted-release) when eligible.
 
 ### Start or resume a standing peer
 
