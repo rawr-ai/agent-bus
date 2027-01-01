@@ -167,6 +167,19 @@ End to end from a send, add the ledger's change detection (Fluree's event stream
 
 ### Who can run pending input
 
+**Verified live on macOS, 2027-01-01.** Two signed-in Desktop instances
+(ChatGPT 26.1218.102019, bundled Codex 0.180.0-alpha.5.1) each held a
+different top-level original in its own Codex home. One was a project chat
+and the other was projectless. With both logins fixed, the Codex 0.180.0
+queue helper posted one nudge to each home. After a Bus writer restart, it
+posted one to each in the opposite order. Each of the four accepted inputs
+matched exactly one completed turn in the intended original. Neither
+Desktop needed a manual open, an explicit queue start or a resume.
+
+Both Desktops retained their originals throughout the checks. This result
+does not establish delivery to an unloaded thread, coalescing of several
+pending messages, or execution after an account switch.
+
 **Verified with two disposable homes, 2026-12-29.** The bundled Codex 0.180.0-alpha.5.1 app-servers each held a different original. The Codex 0.180.0 helper posted into the selected home's shared queue. A stopped original left its item waiting for the full 23 s observation while its sibling executed. A fresh voluntary turn then let the unchanged item run. In the [two-backend writer trial](../frames/fixed-desktop-delivery.md), the two processes completed five matching turns with no explicit queue start. Both used signed-out local model endpoints. This tests native execution with distinct homes and stable holders. Signed-in application selection and later login changes require separate evidence.
 
 **Verified on the same disposable builds, 2026-12-29.** After pickup, the helper saw a live turn as `interrupted` with `completedAt: null`. The holder still saw it running. After the holder interrupted the turn, the helper saw the same client message ID and turn with a positive end time. This survived a later completed turn. The [app-server projection](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/src/request_processors/thread_lifecycle.rs#L1648-L1662) can change status by itself. A status alone cannot establish a terminal interruption.

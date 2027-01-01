@@ -414,7 +414,15 @@ Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). For [
 
 ### When a fixed Desktop has mail
 
-*Rehearsed 2026-12-29* on isolated homes. Start with the original's own manual read or peek. The Bus never borrows a [fixed Desktop original](operate.md#enroll-fixed-desktops).
+*Rehearsed 2026-12-29* on isolated homes. The Bus never borrows a [fixed Desktop original](operate.md#enroll-fixed-desktops). Use a peek from the original to check unread mail without advancing its position.
+
+For a `desktop-holder` timeout, check the time of the warning and the next
+visit to that address. The logged delay tells you when a retry becomes
+eligible. A long delivery pass can reach the address later. A holder
+timeout occurs before a new queue add. Leave the original publication
+in place and check any earlier accepted input separately.
+*Checked read-only 2027-01-01* during a signed-in wake that recovered
+on the same writer.
 
 1. Confirm the current grant against the exact join, session and home. Recheck `desktop-holder` using the enrollment procedure. Missing evidence, an edited route file, a renewed join or an unavailable manager can defer posting. Keep the local journal and seed intact.
 2. Look for `Desktop queue accepted a nudge for <address>`. This shows acceptance only. If the line includes `nudgeRef`, [compare the input with an existing owner event](#record-a-codex-wake-diagnosis-without-acting). An interrupted original may hold the notification until its owner chooses to continue. If the original stopped after pickup, the same notification can be spent while the message remains unread. A later notification can wait in the queue until voluntary activity. Never start, remove or repost an item to test that theory.
