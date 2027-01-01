@@ -11,6 +11,18 @@ import { type StationLink, stationExchange } from "./station-transport";
 
 export type { StationLink } from "./station-transport";
 
+// Verification and serving require the same authenticated tool catalogue.
+const prepareStation = Effect.fnUntraced(function* (link: StationLink) {
+  const exchange = yield* Effect.try(() => stationExchange(link));
+  const { client, tools } = yield* stationLink(exchange);
+  const stopping = Deferred.makeUnsafe<void>();
+  const plugin = yield* Effect.try(() => participantMcp(client, tools, Deferred.await(stopping)));
+  return { client, stopping, plugin };
+});
+
+export const checkStation = (link: StationLink) =>
+  prepareStation(link).pipe(Effect.asVoid, Effect.scoped);
+
 // Acquire the private link first. Shut down the whole loopback listener before
 // closing the transport, including when startup is interrupted.
 export const startStation = Effect.fnUntraced(function* (
@@ -18,10 +30,7 @@ export const startStation = Effect.fnUntraced(function* (
   link: StationLink,
   onListening?: (endpoint: URL) => void
 ) {
-  const exchange = yield* Effect.try(() => stationExchange(link));
-  const { client, tools } = yield* stationLink(exchange);
-  const stopping = Deferred.makeUnsafe<void>();
-  const plugin = yield* Effect.try(() => participantMcp(client, tools, Deferred.await(stopping)));
+  const { client, stopping, plugin } = yield* prepareStation(link);
   const app = defineApp({ id: "agent-bus", plugins: [plugin] });
   const { station } = defineProcessCatalog({
     station: { id: "station", roles: ["server"], pluginIdentities: [{ pluginId: plugin.id }] },

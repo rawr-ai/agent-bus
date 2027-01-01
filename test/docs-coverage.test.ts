@@ -152,6 +152,8 @@ const participantSources = [
 const SOURCES = (() => {
   const sources = [
     "apps/agent-bus/src/bin.ts",
+    "apps/agent-bus/src/participant-commands.ts",
+    "apps/agent-bus/src/station-bin.ts",
     "apps/agent-bus/src/installation.ts",
     "resources/upstream/providers/loopback/transport.ts",
     "services/participant/src/service/modules/commands/model/policy/caller.ts",

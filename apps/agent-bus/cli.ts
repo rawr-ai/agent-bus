@@ -3,9 +3,7 @@ import {
   type Commands as InstallationCommands,
   installationTopic,
 } from "@agent-bus/plugin-installation";
-import { type Commands, participantTopic } from "@agent-bus/plugin-participant";
 import { LedgerError } from "@agent-bus/protocol/errors";
-import { BusCallError } from "@agent-bus/upstream/contract";
 import { defineEntrypoint } from "@habitat-ai/sdk/app";
 import { ORPCError } from "@orpc/client";
 import { Effect, FileSystem } from "effect";
@@ -15,41 +13,8 @@ import { processes } from "./runtime/processes";
 import { type FirstUse, installationProfile } from "./runtime/profiles/installation";
 import { invoke } from "./src/argv";
 
-function refusal(error: unknown) {
-  if (error instanceof ORPCError && error.defined && error.code === "BUS_CALL") {
-    return new BusCallError({ message: error.message });
-  }
-  throw error;
-}
-
-export function run<K extends keyof Commands>(port: number, command: K, input: Commands[K]) {
-  return Effect.gen(function* () {
-    const { clientProfile } = yield* Effect.promise(() => import("./runtime/profiles/client"));
-    const entrypoint = defineEntrypoint({
-      id: "cli",
-      app,
-      process: processes.client,
-      profile: clientProfile(port),
-      identity: {
-        app: app.id,
-        process: processes.client.id,
-        entrypoint: "cli",
-        deployment: "local",
-        source: "cli",
-      },
-    });
-    return yield* invoke(
-      entrypoint,
-      participantTopic,
-      command,
-      input,
-      import.meta.dir,
-      refusal
-    ).pipe(Effect.asVoid);
-  });
-}
-
-export type { Commands };
+export type { Commands } from "@agent-bus/plugin-participant";
+export { run } from "./src/participant-cli";
 
 function installationRefusal(error: unknown) {
   if (error instanceof ORPCError && error.defined) {

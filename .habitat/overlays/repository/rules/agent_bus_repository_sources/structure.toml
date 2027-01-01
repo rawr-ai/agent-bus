@@ -176,6 +176,7 @@ required = [
   "service-wire.test.ts",
   "source-isolation.ts",
   "stable-native-delivery.test.ts",
+  "station-bundle.ts",
   "station-dispatch.ts",
   "station-identity.ts",
   "station-transport.test.ts",
