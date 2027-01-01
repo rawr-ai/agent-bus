@@ -1663,7 +1663,7 @@ test.skipIf(process.platform !== "darwin")(
 
 test
   .skipIf(process.platform !== "darwin")
-  .each(["mismatch", "confirmed", "silent", "partial-add", "partial-delete"])(
+  .each(["mismatch", "confirmed", "silent", "partial-add", "partial-delete", "lost-retirement"])(
   "ordinary station dispatch keeps the listener check and accounts for %s",
   async (mode) => {
     const { daemonFixture } = await import("./delivery.ts");
@@ -1693,11 +1693,33 @@ console.log(${JSON.stringify(JSON.stringify(verdict))});
           { mode: 0o700 }
         );
         const server = daemonFixture(() => home).standIn(
-          () => ({ result: { process: { id: 321 } } }),
+          (method) =>
+            method === "thread/resume"
+              ? { error: { message: "thread is closing" } }
+              : { result: { process: { id: 321 } } },
           join(control, "app-server-control.sock")
         );
         try {
           const report = await command("dispatch-" + mode);
+          if (mode === "lost-retirement") {
+            const grant = JSON.parse(readFileSync(join(root, "grant"), "utf8"));
+            expect(grant.action).toBe("resume");
+            const retired = [{ key: grant, outcome: "unknown" }];
+            expect(report).toEqual({ result: "dispatch", decisions: 1, retired });
+            // A closing refusal warrants another comparison. The unresolved
+            // predecessor prevents another send, even through exact recovery.
+            expect(events()).toEqual(["compare-owner", "compare-owner"]);
+            expect(await command("dispatch-recover")).toEqual({
+              result: { status: "retired", outcome: "unknown" },
+              action: { address: "codex/ordinary", operation: grant.operation },
+              retired,
+            });
+            expect(await command("dispatch-recover")).toEqual({ status: "ok", actions: [] });
+            expect(
+              server.requests.filter((r) => r.method.startsWith("thread/")).map((r) => r.method)
+            ).toEqual(["thread/loaded/list", "thread/resume", "thread/loaded/list"]);
+            return;
+          }
           const mismatch = mode === "mismatch";
           const removing = mode === "confirmed" || mode === "partial-delete";
           const partial = mode === "partial-delete";

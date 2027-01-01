@@ -1,6 +1,7 @@
 import {
   type CodexConnections,
   CodexRouteCurrent,
+  type DaemonIssue,
   type DesktopQueue,
   type OrdinaryStore,
   type Queued,
@@ -13,17 +14,21 @@ import {
   type DispatchKey,
   type DispatchObservation,
   fitsDispatchReturn,
+  isIssueAction,
   sameDispatchKey,
   type WakeBinding,
 } from "@agent-bus/protocol/wake";
 import { Clock, Duration, Effect, Schema } from "effect";
 
+import type { DispatchAuthority } from "../../../../model/ports/index.js";
 import {
   checked,
   type Destination,
   destinations,
   digest,
   invalid,
+  issueRecord,
+  issueTarget,
   journal,
   type RecordOfAction,
   record,
@@ -228,5 +233,73 @@ export function makeDispatchExecutor(route: FixedRoute | OrdinaryRoute) {
     return terminal;
   }, Effect.scoped);
 
-  return { execute, pending, recover, settled };
+  // The provider scopes each grant to one send or spawn. A subsequent
+  // borrow, including a closing retry, must observe a new predecessor.
+  const bindIssue = (authority: DispatchAuthority): DaemonIssue =>
+    Effect.fn("Station.daemonIssue")(function* (action, deadline, owner, thread) {
+      if (
+        route.kind !== "ordinary" ||
+        owner !== store ||
+        thread !== threadId ||
+        !isIssueAction(action)
+      )
+        return yield* invalid();
+      const clock = yield* Clock.Clock;
+      const valid = () => current() && clock.monotonicTimeNanosUnsafe() < deadline;
+      const slot = yield* claim;
+      if ((yield* read(slot)) || !valid()) return yield* invalid();
+      const observed = yield* authority.observe(binding, joinId);
+      if (
+        observed.status !== "ACTION" ||
+        observed.action !== "add" ||
+        !observed.marks.length ||
+        !valid()
+      )
+        return yield* invalid();
+      const key: DispatchKey = {
+        binding,
+        joinId,
+        generation,
+        action,
+        operation: Bun.randomUUIDv7(),
+        targetDigest: issueTarget(destination, threadId, action),
+        prior: observed.prior,
+      };
+      const row = { key, outcome: "pending" } as const;
+      if (!Schema.is(issueRecord)(row) || !fitsDispatchReturn(key)) return yield* invalid();
+
+      let live = true;
+      let spent = false;
+      const finish = Effect.gen(function* () {
+        live = false;
+        // Mark spent even on a partial write. A daemon reply is never evidence
+        // for retiring permission and cannot change this outcome.
+        const terminal = yield* retire(home, slot, row, spent ? "unknown" : "unused");
+        const result = yield* authority.retire(terminal);
+        if (result.status === "CLOSED") yield* checked(() => slot.write(undefined));
+      });
+      // Register disarm with the intent, before decide can open a durable
+      // grant. Any failed settlement leaves this exact slot for recovery.
+      yield* Effect.acquireRelease(
+        checked(() => slot.write(JSON.stringify(row))),
+        () => Effect.ignore(finish)
+      );
+      const response = yield* authority.decide(structuredClone(key));
+      const grant = yield* checked(() => decision(response));
+      if (
+        grant.status !== "GRANTED" ||
+        !sameDispatchKey(key, grant.key) ||
+        !grant.marks.length ||
+        !valid()
+      )
+        return yield* invalid();
+      return () => {
+        if (!live) return false;
+        live = false;
+        spent = valid();
+        return spent;
+      };
+    });
+
+  return { execute, pending, recover, settled, bindIssue };
 }

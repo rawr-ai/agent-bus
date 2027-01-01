@@ -9,6 +9,7 @@ import {
   DispatchKey,
   type DispatchReturn,
   fitsDispatchReturn,
+  isIssueAction,
   isQueueAction,
   sameDispatchKey,
 } from "@agent-bus/protocol/wake";
@@ -23,10 +24,19 @@ export const record = Schema.Struct({
   outcome: Schema.Literals(["pending", "unused", "confirmed", "unknown"]),
 });
 export type RecordOfAction = typeof record.Type;
-type Slot = Effect.Success<ReturnType<NonNullable<DispatchStore["dispatch"]>>>;
-const decode = Schema.decodeUnknownSync(Schema.fromJsonString(record), {
-  onExcessProperty: "error",
+// The daemon right authorizes one synchronous issue, never a native result.
+// It cannot supply a queue receipt, or be recovered as a queue command.
+export const issueRecord = Schema.Struct({
+  key: DispatchKey.check(Schema.makeFilter((key) => isIssueAction(key.action))),
+  outcome: Schema.Literals(["pending", "unused", "unknown"]),
 });
+type Slot = Effect.Success<ReturnType<NonNullable<DispatchStore["dispatch"]>>>;
+const decode = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Union([record, issueRecord])),
+  {
+    onExcessProperty: "error",
+  }
+);
 export const invalid = () =>
   new CodexError({ method: "dispatch", message: "Cannot verify dispatch" });
 export const checked = <A>(work: () => A) => Effect.try({ try: work, catch: invalid });
@@ -67,6 +77,17 @@ export const target = (
       nudgeDigest,
     ])
   );
+
+export const issueTarget = (
+  destination: Destination,
+  threadId: string,
+  action: DispatchKey["action"]
+) => {
+  if (destination.kind !== "ordinary" || !isIssueAction(action)) throw invalid();
+  return digest(
+    JSON.stringify(["ordinary-issue-v1", destination.home, destination.identity, threadId, action])
+  );
+};
 
 export function destinations(store: Store): readonly Destination[] | undefined {
   if ("kind" in store) {
@@ -118,11 +139,15 @@ export function journal(
         !Schema.is(DesktopId)(session) ||
         !Schema.is(DesktopId)(key.joinId) ||
         !fitsDispatchReturn(key) ||
-        (key.action === "add") !== (row.item === null)
+        ("item" in row && (key.action === "add") !== (row.item === null))
       )
         throw invalid();
       const matches = homes.filter(
-        (home) => key.targetDigest === target(home, session, row.client, row.item, row.nudgeDigest)
+        (home) =>
+          key.targetDigest ===
+          ("item" in row
+            ? target(home, session, row.client, row.item, row.nudgeDigest)
+            : issueTarget(home, session, key.action))
       );
       const [original] = matches;
       if (
@@ -133,17 +158,18 @@ export function journal(
         throw invalid();
       return { row, home: original.home };
     });
-  // Neither a timeout nor an interrupted caller proves that the helper has exited.
-  // Keep the exclusive witness through the terminal write, including on restart.
+  // Queue helpers can outlive the writer, so keep their exclusive exit witness
+  // through the terminal write. A daemon issue callback exists only inside
+  // this writer's address claim and is disarmed before releasing the claim.
   const retire = (
     home: string,
     slot: Slot,
-    row: RecordOfAction,
+    row: RecordOfAction | typeof issueRecord.Type,
     outcome: DispatchReturn["outcome"]
   ) =>
     Effect.scoped(
       Effect.gen(function* () {
-        yield* store.exclusive;
+        if ("item" in row) yield* store.exclusive;
         yield* checked(() => {
           if (!store.current(home)) throw invalid();
           slot.write(JSON.stringify({ ...row, outcome }));

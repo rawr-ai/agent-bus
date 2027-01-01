@@ -3,13 +3,18 @@ import { AckInput } from "@agent-bus/protocol/mailbox";
 import type { DispatchKey, StationVisit, WakeBinding } from "@agent-bus/protocol/wake";
 import type { Ledger } from "@agent-bus/store/contract";
 import type { ServerLocalPluginContext } from "@habitat-ai/sdk/plugins/server/local";
-import { Deferred, Effect, Fiber, Schema } from "effect";
-import { dispatchAuthority, openDispatch } from "../apps/agent-bus/src/station-dispatch.ts";
+import { Clock, Deferred, Duration, Effect, Fiber, Schema } from "effect";
+import {
+  dispatchAuthority,
+  openDispatch,
+  openOrdinaryDispatch,
+} from "../apps/agent-bus/src/station-dispatch.ts";
 import { dispatchExchange, type StationLink } from "../apps/agent-bus/src/station-transport.ts";
 import type { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
 import type { ServeBinding } from "../resources/installation/contract.ts";
 import {
   CodexError,
+  type DaemonIssue,
   type OrdinaryStore,
   type Queue,
   type Queued,
@@ -25,6 +30,8 @@ import type { StationFixture } from "./habitat-station-support.ts";
 
 function queueFixture(binding: WakeBinding, pause?: Deferred.Deferred<() => boolean>) {
   let occupied = false;
+  let failWrite = false;
+  let probe: (() => boolean) | undefined;
   let slot: string | undefined;
   let helper = false;
   let current = true;
@@ -43,12 +50,18 @@ function queueFixture(binding: WakeBinding, pause?: Deferred.Deferred<() => bool
           return Effect.succeed({
             read: () => slot,
             write: (value: string | undefined) => {
+              if (failWrite) {
+                failWrite = false;
+                throw denied;
+              }
               slot = value;
             },
           });
         }),
         () =>
           Effect.sync(() => {
+            if (probe) expect(probe()).toBe(false);
+            probe = undefined;
             occupied = false;
           })
       ),
@@ -91,6 +104,12 @@ function queueFixture(binding: WakeBinding, pause?: Deferred.Deferred<() => bool
     covered: (marks: readonly string[]) =>
       marks.length > 0 && marks.every((mark) => spent.has(mark)),
     controls: {
+      probeRelease: (admit: () => boolean) => {
+        probe = admit;
+      },
+      failNextWrite: () => {
+        failWrite = true;
+      },
       current: () => current,
       writes: () => writes,
       consume: () => {
@@ -428,7 +447,13 @@ function routeProof(
       expect(yield* attempt()).toEqual({ status: "idle" });
       expect(yield* ledger.end).toBe(empty);
 
-      if (name === "ordinary") yield* borrowGrants(owner, ledger, link, guard.key, send);
+      if (route.kind === "ordinary") {
+        yield* borrowGrants(owner, ledger, link, guard.key, send);
+        const eligible = yield* send("daemon issue");
+        fixture.block(true); // An unrelated queue helper still holds the shared lock.
+        yield* issueProof(route, fixture, link, ledger);
+        expect((yield* owner.mailbox.read(local)).messages.map((m) => m.id)).toEqual([eligible]);
+      }
     });
 }
 
@@ -644,4 +669,153 @@ export function sweepProof(remote: StationFixture, probe: SweepProbe) {
       expect(calls).toBe(end + 2);
       expect(yield* ledger.end).toBe(before + 5);
     });
+}
+
+// Keep the actual authority and address claim. The provider tests exercise
+// the synchronous send, late reply and local handback around this boundary.
+function issueProof(
+  route: Extract<DispatchRoute, { kind: "ordinary" }>,
+  fixture: ReturnType<typeof queueFixture>["controls"],
+  link: StationLink,
+  ledger: Ledger["Service"]
+) {
+  return Effect.gen(function* () {
+    const {
+      store,
+      threadId,
+      binding: { address },
+    } = route;
+    const { issue, dispatch } = openOrdinaryDispatch(link, route);
+    const exchange = dispatchExchange(link);
+    const authority = dispatchAuthority(exchange);
+    const recover = (journal = store) =>
+      createClient({ store: journal, authority: { retire: authority.retire } }).dispatch;
+    const recovery = recover();
+    const inspect = ledger.dispatchAt;
+    if (!inspect) throw new Error("Missing dispatch store");
+    const slot = ledger.presenceAt().pipe(Effect.flatMap(({ cut }) => inspect(address, cut)));
+    const deadline =
+      (yield* Clock.Clock).monotonicTimeNanosUnsafe() +
+      Duration.toNanosUnsafe(Duration.seconds(45));
+    const denied = (work: ReturnType<DaemonIssue>) =>
+      work.pipe(
+        Effect.scoped,
+        Effect.result,
+        Effect.map((result) => result._tag === "Failure")
+      );
+    const before = yield* ledger.end;
+    expect(yield* denied(issue("resume", deadline, { ...store }, threadId))).toBe(true);
+    expect(yield* denied(issue("resume", deadline, store, Bun.randomUUIDv7()))).toBe(true);
+    expect(yield* denied(issue("start", 0n, store, threadId))).toBe(true);
+    expect(yield* ledger.end).toBe(before);
+
+    // Interrupt before issue. Retiring or replacing this still-live grant
+    // must fail even when the operator presents its exact operation.
+    const paused = yield* Deferred.make<() => boolean, CodexError>();
+    const worker = yield* issue("resume", deadline, store, threadId).pipe(
+      Deferred.into(paused),
+      Effect.andThen(Effect.never),
+      Effect.scoped,
+      Effect.forkChild
+    );
+    const escaped = yield* Deferred.await(paused);
+    const held = yield* slot;
+    if (held.status !== "OPEN") throw new Error("Missing live resume");
+    fixture.probeRelease(escaped);
+    const unresolved = { status: "unresolved" } as const;
+    expect(
+      yield* Effect.promise(() => recovery.retire({ address, operation: held.key.operation }))
+    ).toEqual(unresolved);
+    expect(yield* Effect.promise(() => dispatch())).toEqual(unresolved);
+    expect(yield* slot).toEqual(held);
+    yield* Fiber.interrupt(worker);
+    expect(escaped()).toBe(false);
+    expect(yield* slot).toMatchObject({ status: "CLOSED" });
+
+    const lost = dispatchAuthority(async (request) => {
+      const result = await exchange(request);
+      await result.body?.cancel();
+      throw new Error("Lost issue response");
+    });
+    const bind = (port: typeof authority) => {
+      let callback: DaemonIssue | undefined;
+      createClient({
+        route,
+        authority: port,
+        attachIssue: (issue) => {
+          callback = issue;
+        },
+      });
+      if (!callback) throw new Error("Missing issue callback");
+      return callback;
+    };
+    const withdrawn: DispatchKey[] = [];
+    const lostGrant = bind({
+      ...authority,
+      decide: lost.decide,
+      retire: (terminal) => {
+        expect(terminal.outcome).toBe("unused");
+        withdrawn.push(terminal.key);
+        return authority.retire(terminal);
+      },
+    });
+    const start = yield* ledger.end;
+    expect(yield* denied(lostGrant("resume", deadline, store, threadId))).toBe(true);
+    expect(yield* ledger.end).toBe(start + 2);
+    expect(yield* slot).toMatchObject({ status: "CLOSED" });
+    expect(withdrawn).toHaveLength(1);
+    const operations = new Set([held.key.operation, ...withdrawn.map((key) => key.operation)]);
+    expect(operations.size).toBe(2);
+
+    let sends = 0;
+    const lostRetirement = bind({ ...authority, retire: lost.retire });
+    for (const action of ["start", "resume"] as const) {
+      const acquire = action === "start" ? lostRetirement : issue;
+      const predecessor = yield* slot;
+      if (predecessor.status !== "CLOSED") throw new Error("Missing prior retirement");
+      const key = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const admit = yield* acquire(action, deadline, store, threadId);
+          const opened = yield* slot;
+          if (opened.status !== "OPEN") throw new Error("Missing live grant");
+          expect(opened.key.action).toBe(action);
+          expect(opened.key.prior).toBe(predecessor.revision);
+          expect(operations.has(opened.key.operation)).toBe(false);
+          operations.add(opened.key.operation);
+          if (admit()) sends++;
+          expect(admit()).toBe(false);
+          if (action === "resume") fixture.failNextWrite();
+          return opened.key;
+        })
+      );
+      // Lost retirement leaves a terminal row. Failed terminal persistence
+      // leaves pending intent. Neither can be used for another native send.
+      const saved = yield* slot;
+      expect(saved.status).toBe(action === "start" ? "CLOSED" : "OPEN");
+      const request = { address, operation: key.operation };
+      expect(yield* denied(issue(action, deadline, store, threadId))).toBe(true);
+      expect(yield* Effect.promise(() => recovery.outstanding())).toEqual({
+        status: "ok",
+        actions: [request],
+      });
+      const wrong = recover({ ...store, identity: Bun.randomUUIDv7() });
+      expect(yield* Effect.promise(() => wrong.retire(request))).toEqual(unresolved);
+      expect(
+        yield* Effect.promise(() => recovery.retire({ ...request, operation: Bun.randomUUIDv7() }))
+      ).toEqual(unresolved);
+      expect(yield* slot).toEqual(saved);
+      const prior = yield* ledger.end;
+      expect(yield* Effect.promise(() => recovery.retire(request))).toEqual({
+        status: "retired",
+        outcome: "unknown",
+      });
+      expect(yield* ledger.end).toBe(prior + (saved.status === "OPEN" ? 1 : 0));
+      expect(yield* slot).toMatchObject({ status: "CLOSED" });
+      expect(yield* Effect.promise(() => recovery.outstanding())).toEqual({
+        status: "ok",
+        actions: [],
+      });
+      expect(sends).toBe(action === "start" ? 1 : 2);
+    }
+  });
 }

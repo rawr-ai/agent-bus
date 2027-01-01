@@ -1,3 +1,4 @@
+import type { DaemonIssue } from "@agent-bus/native/contract";
 import {
   fixedInspection,
   recoverDesktopStore,
@@ -77,12 +78,32 @@ export function dispatchAuthority(
 
 type DispatchRoute = Parameters<typeof createClient>[0]["route"];
 
-/** One locally selected original per lifetime. */
-export function openDispatch(link: StationLink, route: DispatchRoute) {
+function localAuthority(link: StationLink, route: DispatchRoute) {
   if (route.binding.installation !== link.target.station)
     throw new Error("Unexpected dispatch installation.");
-  const authority = dispatchAuthority(dispatchExchange(link));
-  return createClient({ route, authority }).dispatch.dispatch;
+  return dispatchAuthority(dispatchExchange(link));
+}
+
+/** One locally selected original per lifetime. */
+export function openDispatch(link: StationLink, route: DispatchRoute) {
+  return createClient({ route, authority: localAuthority(link, route) }).dispatch.dispatch;
+}
+
+/** Queue and daemon issue share the same local selection and journal. */
+export function openOrdinaryDispatch(
+  link: StationLink,
+  route: Extract<DispatchRoute, { kind: "ordinary" }>
+) {
+  let issue: DaemonIssue | undefined;
+  const client = createClient({
+    route,
+    authority: localAuthority(link, route),
+    attachIssue: (capability) => {
+      issue = capability;
+    },
+  });
+  if (!issue) throw new Error("Missing ordinary dispatch permission.");
+  return { dispatch: client.dispatch.dispatch, issue };
 }
 
 /** The operator holds only the original journal and the right to retire its actions. */

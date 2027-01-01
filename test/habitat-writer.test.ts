@@ -431,9 +431,12 @@ test("the writer exports only an observed active-writer refusal on Codex.resume"
         expect(server.requests.filter((r) => r.method === "thread/resume")).toHaveLength(3);
         expect(server.requests.some((r) => r.method === "thread/unsubscribe")).toBe(false);
 
-        // The outer held mapping also recognizes this text during listing.
+        // An active-writer message from discovery is a failed listing.
         const listing = yield* serve(true);
-        expect(yield* connect(listing.socket).borrow(thread)).toBe("held");
+        expect(yield* Effect.result(connect(listing.socket).borrow(thread))).toMatchObject({
+          _tag: "Failure",
+          failure: { method: "thread/loaded/list" },
+        });
         expect(listing.requests.some((r) => r.method === "thread/resume")).toBe(false);
         yield* Effect.annotateCurrentSpan(key, marker).pipe(Effect.withSpan("Bus.originFor"));
       });
