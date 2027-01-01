@@ -291,6 +291,14 @@ during a history read. A pull can run out of time even when the transport
 is healthy. Verify subsequent progress with a native decision and a
 separate read receipt. *Checked read-only 2027-01-01*.
 
+### Locate a slow home check
+
+Use the [writer trace](#trace-the-local-writer) on the installation with the enrolled default home. *Rehearsed 2027-01-01* for the resume check with a disposable manager, daemon and local OTLP receiver. *Unverified* for add and start in the collector and for installed deferrals.
+
+1. Find `Codex.status` with `codex.status.outcome=timeout`. Group by action and process instance. Preserve interruption and other failures separately. The duration in the warning is the configured budget. Use span and event times for elapsed time.
+2. In each span, compare [the command events](../architecture/interfaces.md#configuration-and-environment) up to `Codex.status.release`. A long gap between spawn and handle return points to the launch path. A first byte without an output end may be a partial line. If both streams ended, check for exit. If exit came first, look for a stream still open. Inspect cleanup separately.
+3. If the caller saw no output before cleanup, it cannot distinguish slow startup, command work, buffering or delayed observation. Check for dropped telemetry before drawing conclusions from missing events. Follow [the home check](recover.md#when-the-default-home-is-paused) and keep the existing guard in place.
+
 ### Compare slow reads after a restart
 
 Use existing traces and host measurements. *Checked read-only 2026-12-31* on two writers sharing a virtualized provider.

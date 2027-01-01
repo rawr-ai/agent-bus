@@ -51,15 +51,35 @@ const verdict = Effect.fnUntraced(function* (line: string) {
   return holder;
 });
 
-async function bounded(reader: ReadableStreamDefaultReader<Uint8Array>, limit: number) {
+type StatusMark = (
+  event:
+    | "spawn"
+    | "spawned"
+    | "stdout"
+    | "stdoutEnd"
+    | "stderrEnd"
+    | "exit"
+    | "release"
+    | "released"
+) => void;
+
+async function bounded(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  limit: number,
+  end: "stdoutEnd" | "stderrEnd",
+  mark?: StatusMark
+) {
   const bytes = new Uint8Array(limit);
   let used = 0;
   while (true) {
     const { value, done } = await reader.read();
-    if (done)
+    if (done) {
+      mark?.(end);
       return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
         bytes.subarray(0, used)
       );
+    }
+    if (end === "stdoutEnd" && used === 0 && value.length > 0) mark?.("stdout");
     if (value.length > limit - used) throw ownerUnavailable();
     bytes.set(value, used);
     used += value.length;
@@ -103,7 +123,8 @@ function observe(
     | { readonly thread: string; readonly home: string },
   remainingMs: () => number,
   current: () => boolean,
-  uncertainHelper?: () => void
+  uncertainHelper?: () => void,
+  mark?: StatusMark
 ) {
   return Effect.acquireUseRelease(
     Effect.try({
@@ -115,6 +136,7 @@ function observe(
         )
           throw ownerUnavailable();
         if (!current()) throw ownerUnavailable();
+        mark?.("spawn");
         const child = Bun.spawn(
           target === "status"
             ? [owner.executable, "status", owner.instance]
@@ -139,6 +161,7 @@ function observe(
             stderr: "pipe",
           }
         );
+        mark?.("spawned");
         return { child, out: child.stdout.getReader(), err: child.stderr.getReader() };
       },
       catch: ownerUnavailable,
@@ -146,10 +169,17 @@ function observe(
     ({ child, out, err }) =>
       Effect.tryPromise({
         try: async () => {
+          // Observe the exit awaited by this check. Bun's onExit callback can run later.
+          const exited = mark
+            ? child.exited.then((code) => {
+                mark("exit");
+                return code;
+              })
+            : child.exited;
           const [exit, line] = await Promise.all([
-            child.exited,
-            bounded(out, 256),
-            bounded(err, 0),
+            exited,
+            bounded(out, 256, "stdoutEnd", mark),
+            bounded(err, 0, "stderrEnd", mark),
           ]);
           if (exit !== 0 || child.signalCode) throw ownerUnavailable();
           return line;
@@ -158,6 +188,7 @@ function observe(
       }),
     ({ child, out, err }, exit) =>
       Effect.promise(async () => {
+        mark?.("release");
         // Reaping CIM after interruption does not establish that it released
         // all of its own helpers before a replacement executor can start.
         if (Exit.hasInterrupts(exit) || child.signalCode || child.exitCode === null)
@@ -166,6 +197,7 @@ function observe(
           await stopComparison(child, remainingMs);
         } finally {
           await Promise.allSettled([child.exited, out.cancel(), err.cancel()]);
+          mark?.("released");
         }
       })
   );
@@ -220,9 +252,10 @@ export const statusUnavailable = () =>
 export const checkStatus = Effect.fnUntraced(function* (
   owner: StatusCheck,
   remainingMs: () => number,
-  current: () => boolean
+  current: () => boolean,
+  mark: StatusMark
 ) {
-  const line = yield* observe(owner, "status", remainingMs, current).pipe(
+  const line = yield* observe(owner, "status", remainingMs, current, undefined, mark).pipe(
     Effect.mapError(statusUnavailable)
   );
   // All four fields are scalar. Reject duplicate keys before JSON parsing collapses them.

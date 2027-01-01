@@ -22,6 +22,11 @@ export const packet = Schema.decodeUnknownSync(
                   parentSpanId: Schema.optionalKey(Schema.String),
                   kind: Schema.Number,
                   attributes: labels,
+                  events: Schema.optionalKey(
+                    Schema.Array(
+                      Schema.Struct({ name: Schema.String, timeUnixNano: Schema.String })
+                    )
+                  ),
                   startTimeUnixNano: Schema.String,
                   endTimeUnixNano: Schema.String,
                   status: Schema.Struct({ code: Schema.Number }),
