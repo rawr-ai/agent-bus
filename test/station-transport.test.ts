@@ -3,9 +3,9 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { InvalidQuery } from "@agent-bus/protocol/errors";
+import { InvalidQuery, NotOwner } from "@agent-bus/protocol/errors";
 import { MIN_READ_RESULT_BYTES, READ_ID } from "@agent-bus/protocol/mailbox";
-import { Bulletin, Directory, ListPeers, Query } from "@agent-bus/protocol/mcp";
+import { ListPeers, Query } from "@agent-bus/protocol/mcp";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { CallToolResultSchema, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
@@ -230,7 +230,7 @@ const julyRequest = (name: string, args: Record<string, unknown>, signal?: Abort
 };
 
 type Args = Record<string, unknown>;
-type Fault = "rpc" | "internal" | "lost" | "mismatch";
+type Fault = "rpc" | "internal" | "lost" | "mismatch" | "extra" | "text" | "append";
 
 const fixture = Effect.gen(function* () {
   const holder = { address: "fixture/inbox", session: "owner" };
@@ -277,24 +277,45 @@ const fixture = Effect.gen(function* () {
   });
   let fault: Fault | undefined;
   let dropped: unknown;
-  let corrupt: "extra" | "text" | undefined;
   // A batch without a receipt and a different joined address both fit the success schemas.
   // A newer authority can add tools without changing the station's local surface.
   const tools = Toolkit.make(
     ...Object.values(stationTools),
     Query,
-    Directory,
-    Bulletin,
     BusToolkit.tools.bus_observe_wake,
     BusToolkit.tools.bus_check_wake_binding
   );
+  const cut = { head: page.t, incarnation: page.ledger };
+  const notification = {
+    ...message,
+    from: holder.address,
+    to: ["*"],
+    origin: { host: "first-authority" },
+  };
+  const write = ({ operation, expected }: { operation: string; expected: string | null }) =>
+    Effect.succeed({
+      status: "APPLIED" as const,
+      operation: operation.toLowerCase(),
+      expected: expected?.toLowerCase() ?? null,
+      revision: fault === "mismatch" ? nextReadId : operation.toLowerCase(),
+      notification,
+      cut,
+    });
+  const claim = ({ address, runtime }: { address: string; runtime: string }) =>
+    Effect.succeed({
+      ...(runtime === "claude" && address === holder.address ? { hooked: true as const } : {}),
+      address: fault === "mismatch" ? "fixture/other" : address,
+      cursor: 0,
+      associations: [],
+      nextReadId,
+    });
   const handlers = tools.toLayer({
     bus_query: () => Effect.die("No raw access"),
     bus_observe_wake: () => Effect.die("No hosted observation"),
     bus_check_wake_binding: () => Effect.die("No hosted binding check"),
     bus_wake: () => Effect.succeed({ addresses: [holder.address], owns: true, superseded: false }),
-    bus_directory: () => Effect.die("No directory writes"),
-    bus_bulletin: () => Effect.die("No bulletin writes"),
+    bus_directory: write,
+    bus_bulletin: write,
     bus_owned_addresses: () => Effect.succeed({ addresses: [holder.address] }),
     bus_history: ({ query }) =>
       query === "refused"
@@ -318,10 +339,25 @@ const fixture = Effect.gen(function* () {
         mutes: [],
       }),
     bus_peers: () => Effect.succeed({ peers: [] }),
-    bus_queries: () => Effect.die("Unexpected catalogue call"),
+    bus_queries: () =>
+      Effect.succeed({
+        catalogueVersion: page.catalogueVersion,
+        ledger: page.ledger,
+        headT: page.t,
+        operations: [],
+        raw: {
+          tool: "bus_query" as const,
+          prefixes: {},
+          predicates: [],
+          maxRows: 1,
+          maxQueryLength: 1,
+          note: "Resident only",
+        },
+      }),
     bus_orient: () => Effect.die("Unexpected orientation call"),
-    bus_ack: () => Effect.die("Unexpected acknowledgement"),
-    bus_attention: () => Effect.die("Unexpected attention call"),
+    bus_ack: ({ receipt: { readId, from, through } }) =>
+      Effect.succeed({ receipt: { readId, from, through, replayed: false }, nextReadId }),
+    bus_attention: () => Effect.succeed({ items: [] }),
     bus_read: ({ readId, maxResultBytes }) =>
       maxResultBytes === MIN_READ_RESULT_BYTES
         ? Effect.fail(new InvalidQuery({ message: "Read allowance too small" }))
@@ -342,14 +378,18 @@ const fixture = Effect.gen(function* () {
         )
       );
     },
-    bus_join: ({ address, runtime }) =>
-      Effect.succeed({
-        ...(runtime === "claude" && address === holder.address ? { hooked: true as const } : {}),
-        address: fault === "mismatch" ? "fixture/other" : address,
-        cursor: 0,
-        associations: [],
-        nextReadId,
-      }),
+    bus_join: (input) =>
+      input.session === "successor"
+        ? Effect.fail(
+            new NotOwner({
+              address: input.address,
+              message: `Held by another session. Only with human approval use bus_takeover, holder "${message.id}".`,
+            })
+          )
+        : claim(input),
+    bus_takeover: claim,
+    bus_leave: ({ address }) =>
+      Effect.succeed({ address: fault === "mismatch" ? "fixture/other" : address }),
   });
   let remote = yield* inProcess(
     "/station/v1/mcp",
@@ -388,16 +428,30 @@ const fixture = Effect.gen(function* () {
     }
     const response = await remote(request);
     // Corrupt the encoded result after the toolkit has applied its public schema.
-    if (corrupt) {
-      const mode = corrupt;
-      corrupt = undefined;
+    if (fault === "text" || fault === "append") {
+      const rpc = (await response.json()) as { result: McpSchema.CallToolResult };
+      const { content, structuredContent } = rpc.result;
+      // Make a transport failure distinguishable from a rejected success.
+      if (
+        rpc.result.isError ||
+        structuredContent === undefined ||
+        content.length !== 1 ||
+        content[0]?.type !== "text" ||
+        content[0].text !== JSON.stringify(structuredContent)
+      )
+        return Response.json(rpc);
+      const block = { type: "text", text: JSON.stringify({ detail: "private-text" }) };
+      const changed = fault === "append" ? [...content, block] : [block];
+      fault = undefined;
+      return Response.json({ ...rpc, result: { ...rpc.result, content: changed } });
+    }
+    if (fault === "extra") {
+      fault = undefined;
       const structuredContent =
-        mode === "text"
-          ? { addresses: [holder.address] }
-          : params.name === "bus_history"
-            ? { messages: [{ ...message, origin: "private-origin" }] }
-            : { addresses: [holder.address], session: "private-session" };
-      const text = mode === "text" ? "private-text" : JSON.stringify(structuredContent);
+        params.name === "bus_history"
+          ? { messages: [{ ...message, origin: "private-origin" }] }
+          : { addresses: [holder.address], session: "private-session" };
+      const text = JSON.stringify(structuredContent);
       await response.body?.cancel();
       return Response.json({
         jsonrpc: "2.0",
@@ -472,10 +526,19 @@ const fixture = Effect.gen(function* () {
     expect(JSON.stringify(result)).not.toContain("private-");
     const text = JSON.stringify(result.content);
     expect(text).toMatch(/uncertain/i);
+    if (problem === "text" || problem === "append") expect(text).toContain("invalid tool result");
     const sent = calls[prior]!;
     expect(sent.name).toBe(name);
     expect(sent.arguments).toMatchObject(args);
-    if (name !== "bus_join") {
+    if (name === "bus_directory" || name === "bus_bulletin")
+      expect(text).toContain(`expected ${args.expected}`);
+    if (name === "bus_join" || name === "bus_takeover" || name === "bus_leave") {
+      expect(text).toContain("bus_owned_addresses");
+      expect(text).toContain("bus_peers");
+      expect(text).not.toMatch(/readId|operation|retry/i);
+    } else if (name === "bus_ack") {
+      expect(text).toContain("Repeat bus_ack with the same peek receipt");
+    } else {
       const key = sent.arguments.readId ?? sent.arguments.operation;
       expect(key).toMatch(READ_ID);
       expect(text).toContain(String(key));
@@ -491,6 +554,7 @@ const fixture = Effect.gen(function* () {
     holder,
     page,
     message,
+    notification,
     november,
     july,
     catalog,
@@ -499,7 +563,7 @@ const fixture = Effect.gen(function* () {
     waits,
     hold,
     corruptNext: (mode: "extra" | "text") => {
-      corrupt = mode;
+      fault = mode;
     },
     sessionId: () => transport.sessionId,
     loseWake: async (call: typeof november | typeof july, args: Args) => {
@@ -531,17 +595,19 @@ const withStation = (run: (s: Effect.Success<typeof fixture>) => Promise<void>) 
 
 test("station filters discovery and preserves declared failures and recovery guidance", () =>
   withStation(async ({ catalog, holder, november, calls, uncertain, lose }) => {
-    expect(catalog.tools).toHaveLength(14);
+    expect(catalog.tools).toHaveLength(18);
+    const takeover = catalog.tools.find((tool) => tool.name === "bus_takeover");
+    expect(takeover?.annotations?.destructiveHint).toBe(true);
+    expect(takeover?.description).toContain("human");
+    expect(takeover?.inputSchema.required).toContain("holder");
+    expect(takeover?.inputSchema.properties).not.toHaveProperty("codexThreadId");
+    expect(takeover?.inputSchema.properties?.runtime).toMatchObject({
+      enum: ["other", "human", "claude"],
+    });
     expect(
       catalog.tools.find((tool) => tool.name === "bus_join")?.inputSchema.properties?.runtime
     ).toMatchObject({ enum: ["other", "human", "claude"] });
-    for (const name of [
-      "bus_query",
-      "bus_directory",
-      "bus_bulletin",
-      "bus_observe_wake",
-      "bus_check_wake_binding",
-    ])
+    for (const name of ["bus_query", "bus_observe_wake", "bus_check_wake_binding"])
       expect(catalog.tools.some((tool) => tool.name === name)).toBe(false);
     expect(
       catalog.tools.find((tool) => tool.name === "bus_publish")?.inputSchema.required
@@ -614,6 +680,86 @@ test("the station refuses mismatched pages and forwards a full July request once
   }));
 
 for (const revision of ["november", "july"] as const) {
+  test(`${revision} correlates both revision writes and preserves the original notification`, () =>
+    withStation(async (station) => {
+      const { holder, notification, calls, uncertain } = station;
+      const call = station[revision];
+      const sender = { from: holder.address, session: holder.session };
+      const create = {
+        ...sender,
+        operation: Bun.randomUUIDv7(),
+        expected: null,
+        directory: { id: "test", name: "Test", aliases: [], concerns: [] },
+        audience: ["*"],
+      };
+      const replace = {
+        ...sender,
+        operation: Bun.randomUUIDv7(),
+        expected: Bun.randomUUIDv7(),
+        scope: { kind: "programme" },
+        action: "publish",
+        body: "News",
+      };
+      for (const [name, args] of [
+        ["bus_directory", create],
+        ["bus_bulletin", replace],
+      ] as const) {
+        const before = calls.length;
+        const { expected, ...missing } = args;
+        expect((await call(name, missing)).isError).toBe(true);
+        expect(calls).toHaveLength(before);
+        await uncertain(call, name, args, "lost");
+        const retry = await call(name, args);
+        expect(retry.structuredContent).toMatchObject({
+          status: "APPLIED",
+          operation: args.operation,
+          expected,
+          revision: args.operation,
+          notification,
+        });
+        expect(retry.content).toEqual([
+          { type: "text", text: JSON.stringify(retry.structuredContent) },
+        ]);
+        await uncertain(call, name, args, "mismatch");
+        expect(calls.slice(before)).toEqual(Array(3).fill({ name, arguments: args }));
+      }
+    }));
+
+  test(`${revision} preserves holder refusal and checks membership after unconfirmed changes`, () =>
+    withStation(async (station) => {
+      const { holder, message, calls, uncertain } = station;
+      const call = station[revision];
+      const successor = { address: holder.address, session: "successor" };
+      const join = { ...successor, runtime: "claude", cwd: "/test" };
+      const takeover = { ...join, holder: message.id };
+      for (const input of [
+        join,
+        { ...takeover, runtime: "codex" },
+        { ...takeover, codexThreadId: successor.session },
+      ])
+        expect((await call("bus_takeover", input)).isError).toBe(true);
+      expect(calls).toHaveLength(0);
+      const refusal = await call("bus_join", join);
+      expect(refusal).toMatchObject({
+        isError: true,
+        _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "failure", tag: "NotOwner" } },
+      });
+      expect(refusal.structuredContent).toBeUndefined();
+      expect(JSON.stringify(refusal.content)).toContain(message.id);
+      expect(calls).toEqual([{ name: "bus_join", arguments: join }]);
+      for (const [name, args] of [
+        ["bus_takeover", takeover],
+        ["bus_leave", successor],
+      ] as const) {
+        expect((await call(name, args)).structuredContent).toMatchObject({
+          address: holder.address,
+          ...(name === "bus_takeover" ? { hooked: true } : {}),
+        });
+        for (const fault of ["lost", "mismatch"] as const)
+          expect(await uncertain(call, name, args, fault)).toEqual(args);
+      }
+    }));
+
   test(`${revision} forwards ownership and history without exposing private fields`, () =>
     withStation(async (station) => {
       const { holder, message, calls, corruptNext } = station;
@@ -644,6 +790,10 @@ for (const revision of ["november", "july"] as const) {
         ["bus_owned_addresses", owned, "extra"],
         ["bus_history", history, "extra"],
         ["bus_owned_addresses", owned, "text"],
+        ["bus_peers", {}, "text"],
+        ["bus_queries", {}, "text"],
+        ["bus_run_query", { name: "history" }, "text"],
+        ["bus_attention", holder, "text"],
       ] as const) {
         corruptNext(mode);
         const rejected = await call(name, args);
@@ -652,9 +802,10 @@ for (const revision of ["november", "july"] as const) {
           _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "internal" } },
         });
         expect(rejected.structuredContent).toBeUndefined();
+        expect(JSON.stringify(rejected.content)).toContain("invalid tool result");
         expect(JSON.stringify(rejected)).not.toContain("private-");
       }
-      expect(calls).toHaveLength(5);
+      expect(calls).toHaveLength(9);
       const refused = await call("bus_history", { query: "refused" });
       expect(refused).toMatchObject({
         isError: true,
@@ -703,7 +854,7 @@ for (const revision of ["november", "july"] as const) {
       expect(sessionId()).toBe(original);
     }));
 
-  test(`${revision} exposes the effective key after private loss and forwards an explicit retry unchanged`, () =>
+  test(`${revision} recovers keyed calls after loss or inconsistent text and forwards explicit retries unchanged`, () =>
     withStation(async (station) => {
       const { holder, message, uncertain, calls } = station;
       const call = station[revision];
@@ -715,15 +866,18 @@ for (const revision of ["november", "july"] as const) {
         body: "hello",
       };
       const activity = { ...holder, activity: "inactive", operation: Bun.randomUUIDv7() };
-      for (const [name, args] of [
+      for (const [name, args, problem] of [
         // Identical unkeyed requests must receive distinct keys.
-        ["bus_read", holder],
-        ["bus_read", holder],
-        ["bus_wait", holder],
-        ["bus_publish", publish],
-        ["bus_activity", activity],
+        ["bus_read", holder, "lost"],
+        ["bus_read", holder, "text"],
+        ["bus_wait", holder, "lost"],
+        ["bus_wait", holder, "append"],
+        ["bus_publish", publish, "lost"],
+        ["bus_publish", publish, "text"],
+        ["bus_activity", activity, "lost"],
+        ["bus_activity", { ...activity, operation: Bun.randomUUIDv7() }, "text"],
       ] as const) {
-        const sent = await uncertain(call, name, args, "lost");
+        const sent = await uncertain(call, name, args, problem);
         const key = sent.readId ?? sent.operation;
         expect(keys.has(key)).toBe(false);
         keys.add(key);
@@ -736,6 +890,9 @@ for (const revision of ["november", "july"] as const) {
         const retry = await call(name, retryArgs);
         expect(calls).toHaveLength(prior + 1);
         expect(calls[prior]).toEqual({ name, arguments: sent });
+        expect(retry.content).toEqual([
+          { type: "text", text: JSON.stringify(retry.structuredContent) },
+        ]);
         expect(retry.structuredContent).toMatchObject(
           name === "bus_publish"
             ? { id: key }
@@ -764,6 +921,33 @@ for (const revision of ["november", "july"] as const) {
         { ...activity, operation: Bun.randomUUIDv7() },
         "mismatch"
       );
+    }));
+
+  test(`${revision} rejects inconsistent ACK text and preserves the original peek for retry`, () =>
+    withStation(async (station) => {
+      const { holder, calls, uncertain, page, message } = station;
+      const call = station[revision];
+      const receipt = {
+        readId: Bun.randomUUIDv7(),
+        from: 0,
+        through: 1,
+        replayed: false,
+        basis: { ledger: page.ledger, t: page.t },
+        served: {
+          count: 1,
+          digest: new Bun.CryptoHasher("sha256").update(JSON.stringify([message.id])).digest("hex"),
+        },
+      };
+      const args = { ...holder, receipt };
+      await uncertain(call, "bus_ack", args, "text");
+      const retry = await call("bus_ack", args);
+      expect(calls).toEqual(Array(2).fill({ name: "bus_ack", arguments: args }));
+      expect(retry.structuredContent).toMatchObject({
+        receipt: { readId: receipt.readId, from: 0, through: 1 },
+      });
+      expect(retry.content).toEqual([
+        { type: "text", text: JSON.stringify(retry.structuredContent) },
+      ]);
     }));
 
   test(`${revision} cancellation releases only its own private wait and leaves the client usable`, () =>

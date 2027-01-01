@@ -7,6 +7,7 @@ import {
   ATTENTION_ITEMS,
   type ReadInput,
 } from "@agent-bus/protocol/mailbox";
+import type { BulletinUpdate, DirectoryUpdate } from "@agent-bus/protocol/orientation";
 import { MAX_ENVELOPE_BYTES } from "@agent-bus/protocol/query";
 import { defineServerMcpPlugin } from "@habitat-ai/sdk/plugins/server/mcp";
 import { Cause, Effect, Option, Schema } from "effect";
@@ -32,6 +33,12 @@ const isProperties = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
 const strict = <S extends Schema.ConstraintDecoder<unknown>>(schema: S) =>
   Schema.decodeUnknownOption(schema, { onExcessProperty: "error" });
 const join = strict(stationTools.bus_join.parametersSchema);
+const takeover = strict(stationTools.bus_takeover.parametersSchema);
+const leave = strict(stationTools.bus_leave.parametersSchema);
+const left = strict(stationTools.bus_leave.successSchema);
+const directory = strict(stationTools.bus_directory.parametersSchema);
+const bulletin = strict(stationTools.bus_bulletin.parametersSchema);
+const written = strict(stationTools.bus_directory.successSchema);
 const read = strict(stationTools.bus_read.parametersSchema);
 const wait = strict(stationTools.bus_wait.parametersSchema);
 const ack = strict(stationTools.bus_ack.parametersSchema);
@@ -117,13 +124,13 @@ function matchesAttention(value: unknown, before?: string) {
   );
 }
 
-function matchesPage(value: unknown, input: typeof StationQueryInput.Type) {
+function matchesPage(value: unknown, text: string, input: typeof StationQueryInput.Type) {
   return (
     isPage(value) &&
     value.name === input.name &&
     (input.ledger === undefined || input.ledger === value.ledger) &&
     (input.t === undefined || input.t === value.t) &&
-    Buffer.byteLength(JSON.stringify(value)) <= (input.maxPageBytes ?? MAX_ENVELOPE_BYTES)
+    Buffer.byteLength(text) <= (input.maxPageBytes ?? MAX_ENVELOPE_BYTES)
   );
 }
 
@@ -169,10 +176,47 @@ function matchesActivity(value: unknown, operation: string) {
     : value.cut === undefined && value.reason === undefined;
 }
 
+// A replay carries its original notification, even after a newer revision.
+function matchesWrite(value: unknown, input: DirectoryUpdate | BulletinUpdate) {
+  const result = written(value);
+  if (Option.isNone(result)) return false;
+  const { status, operation, expected, revision, notification, current, cut } = result.value;
+  if (
+    operation !== input.operation.toLowerCase() ||
+    expected !== (input.expected?.toLowerCase() ?? null)
+  )
+    return false;
+  if (status === "APPLIED")
+    return (
+      cut !== undefined &&
+      current === undefined &&
+      revision === operation &&
+      notification?.from === input.from &&
+      notification.id !== operation &&
+      notification.to.length > 0
+    );
+  if (revision !== undefined || notification !== undefined) return false;
+  if (status === "CONFLICT")
+    return cut !== undefined && current !== undefined && current !== expected;
+  return current === undefined && (status === "UNKNOWN" ? cut === undefined : cut !== undefined);
+}
+
 interface Check {
   readonly effective?: Record<string, unknown>;
-  readonly matches: (value: unknown, content: McpSchema.CallToolResult["content"]) => boolean;
+  readonly matches: (value: unknown, text: string) => boolean;
   readonly recovery?: string;
+}
+
+// Every station tool uses Effect's default object projection. Check the exact
+// wire value before decoding can discard fields or change property order.
+function matchesSuccess({ content, structuredContent }: McpSchema.CallToolResult, request: Check) {
+  const [block] = content;
+  return (
+    content.length === 1 &&
+    block?.type === "text" &&
+    block.text === JSON.stringify(structuredContent) &&
+    request.matches(structuredContent, block.text)
+  );
 }
 
 // These operations have no local policy or recovery key. Reject extra fields in
@@ -186,11 +230,7 @@ function passthrough(
 ) {
   const input = strict(tool.parametersSchema);
   const output = strict(tool.successSchema);
-  const matches: Check["matches"] = (value, content) =>
-    Option.isSome(output(value)) &&
-    content.length === 1 &&
-    content[0]?.type === "text" &&
-    content[0].text === JSON.stringify(value);
+  const matches = (value: unknown) => Option.isSome(output(value));
   return (args: Record<string, unknown>): Check | string =>
     Option.isSome(input(args)) ? { matches } : `Invalid ${tool.name} arguments.`;
 }
@@ -200,19 +240,48 @@ const orient = passthrough(stationTools.bus_orient);
 const ownedAddresses = passthrough(stationTools.bus_owned_addresses);
 const history = passthrough(stationTools.bus_history);
 
+const membershipRecovery =
+  "The membership outcome is uncertain. Check bus_owned_addresses with your session and runtime, then bus_peers for the address and topics. These show current state. Do not repeat a change already in effect.";
+
 const retry = (operation: string) =>
   `The outcome is uncertain. Retry only the identical call with the same operation ${operation}.`;
 
 // Correlate a response with its request without running a local Bus handler.
 function check(name: string, args: Record<string, unknown>): Check | string {
   switch (name) {
-    case "bus_join": {
-      const input = join(args);
-      if (Option.isNone(input) || !acceptsJoin(input.value)) return stationJoin;
+    case "bus_join":
+    case "bus_takeover": {
+      const input: Option.Option<typeof JoinInput.Type> =
+        name === "bus_join" ? join(args) : takeover(args);
+      if (Option.isNone(input) || !acceptsJoin(input.value))
+        return name === "bus_join"
+          ? stationJoin
+          : `For bus_takeover, supply the holder ID from the refusal only with human approval to replace an ended session. ${stationJoin}`;
       return {
         matches: (value) => matchesJoin(value, input.value),
-        recovery:
-          "The join outcome is uncertain. Ask the operator to check whether this session holds the address before joining again.",
+        recovery: membershipRecovery,
+      };
+    }
+    case "bus_leave": {
+      const input = leave(args);
+      if (Option.isNone(input)) return "Pass your address and session to bus_leave.";
+      return {
+        matches: (value) => {
+          const result = left(value);
+          return Option.isSome(result) && result.value.address === input.value.address;
+        },
+        recovery: membershipRecovery,
+      };
+    }
+    case "bus_directory":
+    case "bus_bulletin": {
+      const input: Option.Option<DirectoryUpdate | BulletinUpdate> =
+        name === "bus_directory" ? directory(args) : bulletin(args);
+      if (Option.isNone(input))
+        return `Invalid ${name} arguments. Supply operation and expected (null only for the first revision).`;
+      return {
+        matches: (value) => matchesWrite(value, input.value),
+        recovery: `${retry(input.value.operation)} Keep expected ${input.value.expected ?? "null"}.`,
       };
     }
     case "bus_wake":
@@ -275,7 +344,7 @@ function check(name: string, args: Record<string, unknown>): Check | string {
       const input = query(args);
       return Option.isNone(input)
         ? savedQueries
-        : { matches: (value) => matchesPage(value, input.value) };
+        : { matches: (value, text) => matchesPage(value, text, input.value) };
     }
     case "bus_owned_addresses":
       return ownedAddresses(args);
@@ -345,6 +414,14 @@ function hasOperation(tool: McpSchema.Tool | undefined, ...fields: string[]) {
   );
 }
 
+function hasDesignation(tool: McpSchema.Tool | undefined) {
+  return (
+    tool?.inputSchema.required?.includes("expected") &&
+    tool.inputSchema.properties?.expected &&
+    hasOperation(tool, "operation", "expected", "status", "revision", "notification")
+  );
+}
+
 function hasInbox(tool: McpSchema.Tool | undefined) {
   const schema = tool?.inputSchema;
   const output = tool?.outputSchema?.properties;
@@ -373,12 +450,17 @@ export function participantMcp(
   const tools = authorityTools.filter((tool) => stationNames.has(tool.name));
   const catalogue = new Map(tools.map((tool) => [tool.name, tool]));
   const member = catalogue.get("bus_join");
+  const takeoverTool = catalogue.get("bus_takeover");
   const ackOutput = catalogue.get("bus_ack")?.outputSchema?.properties;
   if (
     !member ||
+    !takeoverTool?.annotations?.destructiveHint ||
+    !takeoverTool.inputSchema.required?.includes("holder") ||
     tools.length !== stationNames.size ||
     catalogue.size !== tools.length ||
     tools.some((tool) => !tool.outputSchema) ||
+    !hasDesignation(catalogue.get("bus_directory")) ||
+    !hasDesignation(catalogue.get("bus_bulletin")) ||
     !hasOperation(catalogue.get("bus_publish"), "id", "ts") ||
     !hasOperation(catalogue.get("bus_activity"), "operation", "status", "cut") ||
     !hasInbox(catalogue.get("bus_read")) ||
@@ -389,7 +471,9 @@ export function participantMcp(
     !isProperties(member.outputSchema?.properties) ||
     !member.outputSchema.properties.nextReadId
   )
-    throw new Error("Expected station tools with keyed reads, publication and activity.");
+    throw new Error(
+      "Expected station tools with guarded takeover and keyed reads, publication, activity and revision writes."
+    );
   return defineServerMcpPlugin({
     capability: "bus",
     services: {},
@@ -431,7 +515,7 @@ export function participantMcp(
                     _meta: result._meta,
                   });
                 }
-                return request.matches(result.structuredContent, result.content)
+                return matchesSuccess(result, request)
                   ? result
                   : uncertain("The authority returned an invalid tool result.", request);
               },

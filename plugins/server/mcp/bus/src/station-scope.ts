@@ -14,8 +14,9 @@ export const savedQueries =
 // transport budget for framing so a committed read can always be replayed.
 export const readLimit = 4 * 1024 * 1024;
 const joinRuntimes: ReadonlyArray<typeof JoinInput.Type.runtime> = ["other", "human", "claude"];
-export const stationJoin =
-  "Use bus_join with your own address, session and runtime (other, human or claude). Claude Code uses the Agent Bus plugin hook for wake. Other and human sessions read manually. Set orient to true for current guidance.";
+const stationRuntime =
+  "Use your session, absolute cwd and runtime (other, human or claude). Claude Code uses the Agent Bus plugin hook for wake. Other and human sessions read manually. Set orient to true for current guidance.";
+export const stationJoin = `Use bus_join with your own address. ${stationRuntime}`;
 export const readGuide = `For bus_read and bus_wait, maxResultBytes defaults to ${readLimit} (range ${MIN_READ_RESULT_BYTES} to ${readLimit}). The station supplies a missing readId. To recover even if the station reply is lost, pass your last nextReadId as readId before calling. Retry an uncertain call with the same readId and maxResultBytes.`;
 export const publishGuide =
   "The station supplies a missing operation. To recover even if the station reply is lost, choose a lowercase UUIDv7 operation before sending. Retry only the identical send with that operation.";
@@ -52,9 +53,11 @@ function describe(tool: McpSchema.Tool) {
   let description = tool.description;
   switch (tool.name) {
     case "bus_join":
+    case "bus_takeover":
       delete properties.codexThreadId;
       properties.runtime = { type: "string", enum: joinRuntimes };
-      description = stationJoin;
+      description =
+        tool.name === "bus_join" ? stationJoin : [description, stationRuntime].join(" ");
       break;
     case "bus_read":
     case "bus_wait": {

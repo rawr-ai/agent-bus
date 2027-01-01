@@ -521,7 +521,7 @@ A bus of your own lets you call tools, join addresses and break things without t
 command -v fluree && fluree --version
 command -v openssl && openssl version
 bun --no-env-file test test/station-transport.test.ts test/peer-batch-capacity.test.ts test/viewer-investigation-page.test.ts
-bun --no-env-file test test/habitat-mailbox.test.ts -t 'authenticated station|original station clients|station compact|station history|isolates station'
+bun --no-env-file test test/habitat-mailbox.test.ts -t 'authenticated station|original station clients|station participants|station compact|station history|isolates station'
 ```
 
 Expect both test commands to pass. The first checks private transport, query limits and viewer errors. The second exercises the CLI, hooks and viewer over a private connection. Verify these results.
@@ -529,6 +529,7 @@ Expect both test commands to pass. The first checks private transport, query lim
 - The relocated station bundle refuses a mismatched ledger, another installation’s ID and a public target file before it opens a listener. With the correct binding, verification succeeds silently. Serving prints the loopback URL. The station needs no Fluree credential.
 - CLI publication through that same bundle works with and without a supplied operation. All four viewer procedures work. A fresh peek and attention leave the cursor in place.
 - After lost replies and an authority replacement, both original clients recover a publication, activity change, acknowledgement and waiting read.
+- Repeating a directory update after a lost response returns the original notification without sending another. A different audience with the same operation fails. A targeted bulletin reaches its audience. After an uncertain takeover or leave, the clients can verify the current owner and the pending mail survives the transfer.
 - After a lost ownership reply, the compact hook stays quiet. After a transfer and restart it identifies only the new owner’s address.
 - With the same Claude session ID on two installations, replacing one waiter leaves the other active. Only the intended hook receives a hint. Reading and replaying the mail commits one acknowledgement.
 - A history window at the station limit succeeds. A larger window fails without a partial result. The same client can still retrieve a smaller window.
