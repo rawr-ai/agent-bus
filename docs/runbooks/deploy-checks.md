@@ -83,7 +83,15 @@ If Codex asks for sign-in again, [check the original exchange](recover.md#attrib
 
 Use `curl` and `jq` for this check before and after deployment and after a rollback. In a [rolling deployment](deploy.md#deploy-a-packaged-release), send the linked return as soon as service is available. Check one installation at a time.
 
-On the writer, run the script as shown. On the station, first [verify the running listener](deploy.md#qualify-a-packaged-station), then omit only the `until_ok … healthy` line in `body` because the health check applies to the writer. Keep the MCP session, hook, read and cleanup checks on both installations. *Unverified* for the station variant.
+On the writer, run the script as shown. On the station, first [verify the running listener](deploy.md#qualify-a-packaged-station) and [compare a saved query with the writer at the same cut](#check-the-station-wake-path). The binding check alone does not test the local listener.
+
+For the station, replace only `until_ok "serve does not answer on port $port" healthy || return 1` in `body()` with this line. Leave the rest of the script unchanged, including the unused `healthy` function.
+
+```sh
+  agent-bus verify-station-binding || { msg="station binding"; return 1; }
+```
+
+*Observed live 2027-01-01.* The hook check passed on the writer as shown and on the station with this substitution.
 
 Each health request has two seconds and each MCP request has five. Each wait allows 30 seconds for attempts within a 90-second window. A call in progress and its cleanup can finish later.
 
