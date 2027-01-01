@@ -461,8 +461,9 @@ user Stop.
 
 5. **Verify execution.** For a standing address, agree on two successive
    direct exchanges with the owner. For a two-Desktop rehearsal, test one
-   disposable original at a time. Send from another joined address with a
-   fresh operation ID. Check all three results for each publication.
+   disposable original at a time. Before each send, confirm the intended
+   original is idle. Send from another joined address with a fresh operation
+   ID. Check all three results for each publication.
 
    - [Match the accepted nudge](recover.md#record-a-codex-wake-diagnosis-without-acting)
      to a completed turn it started automatically in the intended original.
@@ -481,8 +482,14 @@ user Stop.
    pass, keep the same owner and grant. Send a different message with a new
    operation ID. Repeat all three checks and require a distinct automatic
    turn. A read replay only verifies the original batch. If either wake
-   lacks evidence, report the gap and do not repost. *Unverified* for the
-   full standing sequence.
+   lacks evidence, report the gap and do not repost.
+
+   *Observed live 2027-01-01* on one previously manual original after
+   same-owner renewal. Two fresh publications on the same grant each
+   passed all three checks from idle. The queue was empty after each
+   turn. The sibling Desktop remained usable and did not hold the original.
+   An earlier delayed message ran once and was counted separately.
+   Account switching and recovery after a user Stop were outside this check.
 
    **Two-Desktop rehearsal.** Restart the writer with both grants unchanged.
    Repeat in reverse order. Each new read must start at that owner's previous
