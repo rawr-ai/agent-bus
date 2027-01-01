@@ -122,6 +122,7 @@ export function makeVisitor({ store, native, generation }: VisitHome) {
         })
       )
     );
+    yield* Effect.annotateCurrentSpan({ "station.action": action, "station.outcome": outcome });
     return { visit, outcome, posted: cleanup.posted !== undefined } satisfies VisitReport;
   });
 }

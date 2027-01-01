@@ -160,5 +160,5 @@ export const ordinaryStation = Effect.fnUntraced(function* (
   const check = finished("verify-station-binding");
   expect(yield* check).toEqual({ code: 0, stdout: "", stderr: "" });
   expect(existsSync(join(dir, "codex-ordinary"))).toBe(false);
-  return { peer, start, check };
+  return { dir, peer, start, check };
 });
