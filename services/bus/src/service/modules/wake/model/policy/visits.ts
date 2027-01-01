@@ -16,7 +16,18 @@ import type { NativeDelivery } from "./delivery";
 import { wakeMarks } from "./inventory";
 import { afterResident, type Covered, type QueueCheck, reminderDue, retryDelay } from "./reminders";
 import { makeSweep, type Sweep } from "./sweep";
-import { NUDGE_TIMEOUT, RESIDENT_RECHECK } from "./timing";
+import { RESIDENT_RECHECK } from "./timing";
+
+// Inspection includes permit acquisition and the ten-second history read.
+// The station's native post has its own deadline after discovery.
+const INSPECTION_TIMEOUT = Duration.seconds(15);
+const PULL_TIMEOUT = Duration.seconds(20);
+
+interface Pull {
+  readonly startBefore: bigint;
+  readonly wait: boolean;
+  advanced: boolean;
+}
 
 interface Reminder extends Covered {
   readonly queued?: QueueCheck | undefined;
@@ -123,6 +134,7 @@ export function makeVisitPull(
   const hints = { takeDirect, unserved: new Set<string>(), repeats: new Set<string>() };
   const progress = new Map<string, Progress>();
   let sweep: Sweep | undefined;
+  let healthyPass = false;
   let inspecting: Subscriber | undefined;
   let offer: Offer | undefined;
 
@@ -197,12 +209,15 @@ export function makeVisitPull(
       return selected;
     });
 
-  const pass = Effect.gen(function* () {
+  const pass = Effect.fnUntraced(function* (pull: Pull) {
     if (!sweep) {
       const startedAt = yield* Clock.monotonicTimeNanos;
+      // After a late signal or the old tail, leave fresh discovery to the next pull.
+      if (startedAt >= pull.startBefore) return pull.advanced ? idle : unknown;
       const peers = (yield* localPeers).filter(eligible);
       const active = new Set(peers.map((peer) => peer.address));
       for (const key of progress.keys()) if (!active.has(key)) progress.delete(key);
+      healthyPass = peers.length === 0;
       sweep = makeSweep({
         peers,
         startedAt,
@@ -217,17 +232,28 @@ export function makeVisitPull(
       // inspection before a new roster can put the same slow peers first.
       inspecting ??= (yield* sweep)?.peer;
       if (!inspecting) break;
-      const selected = yield* visit(inspecting).pipe(
-        Effect.timeout(NUDGE_TIMEOUT),
-        Effect.orElseSucceed(() => undefined)
+      // Selection can sample recipients. Check the remaining time after it
+      // and retain the slot for a full inspection on the next pull.
+      if ((yield* Clock.monotonicTimeNanos) >= pull.startBefore)
+        return pull.wait && pull.advanced ? idle : unknown;
+      const result = yield* visit(inspecting).pipe(
+        Effect.timeout(INSPECTION_TIMEOUT),
+        Effect.result
       );
       inspecting = undefined;
+      pull.advanced = true;
+      if (result._tag === "Failure") continue;
+      healthyPass = true;
+      const selected = result.success;
       if (selected) {
         offer = selected;
         return selected.candidate;
       }
     }
     sweep = undefined;
+    // A pass in which every peer failed cannot establish an idle roster.
+    if (!healthyPass) return unknown;
+    pull.advanced = true;
     return undefined;
   });
 
@@ -235,6 +261,14 @@ export function makeVisitPull(
     Effect.suspend(() => {
       let waiting = false;
       return Effect.gen(function* () {
+        const pull = {
+          startBefore:
+            (yield* Clock.monotonicTimeNanos) +
+            Duration.toNanosUnsafe(PULL_TIMEOUT) -
+            Duration.toNanosUnsafe(INSPECTION_TIMEOUT),
+          wait,
+          advanced: false,
+        };
         if (report !== undefined) {
           if (!offer || report.visit !== offer.candidate.visit) return unknown;
           const now = yield* Clock.currentTimeMillis;
@@ -242,16 +276,16 @@ export function makeVisitPull(
         }
         // An explicit reconnect without a report cannot spend the proposal.
         offer = undefined;
-        if (!wait) return (yield* pass) ?? idle;
+        if (!wait) return (yield* pass(pull)) ?? idle;
         // Subscribe before discovery. On reconnect finish the old tail, then
         // revisit addresses passed before this subscription, even at the same head.
         const signals = yield* Stream.toQueue(changes, { capacity: 1, strategy: "sliding" });
         if (sweep) {
-          const result = yield* pass;
+          const result = yield* pass(pull);
           if (result) return result;
         }
         while (true) {
-          const result = yield* pass;
+          const result = yield* pass(pull);
           if (result) return result;
           waiting = true;
           yield* Queue.take(signals);
@@ -260,7 +294,7 @@ export function makeVisitPull(
       }).pipe(
         Effect.scoped,
         Effect.provideService(NativePresenceRead, true),
-        Effect.timeoutOption(Duration.seconds(20)),
+        Effect.timeoutOption(PULL_TIMEOUT),
         Effect.map(Option.getOrElse(() => (waiting ? idle : unknown))),
         Effect.orElseSucceed(() => unknown)
       );

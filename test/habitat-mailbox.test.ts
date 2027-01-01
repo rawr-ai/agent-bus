@@ -1449,38 +1449,133 @@ const stationPeer = (session: string) => ({
   },
 });
 
-test("a station sweep resumes the final inspection interrupted by the pull deadline", () =>
+test.each([
+  ["a slow peer", true, "IDLE"],
+  ["a slow peer", false, "UNKNOWN"],
+  ["a wedged peer", true, "IDLE"],
+  ["a wedged peer", false, "UNKNOWN"],
+  ["a single-peer timeout", true, "UNKNOWN"],
+] as const)(
+  "a station sweep offers slow pending mail in one inspection after %s (wait=%s)",
+  (first, wait, expected) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const subscriber = stationPeer("pending");
+        const binding = wakeBinding(subscriber, { head: 2, incarnation: "ledger" });
+        const peers =
+          first === "a single-peer timeout" ? [subscriber] : [stationPeer("first"), subscriber];
+        const started: string[] = [];
+        const pull = makeVisitPull(
+          { localPeers: Effect.succeed(peers) },
+          (address, select) =>
+            Effect.gen(function* () {
+              started.push(address);
+              if (started.length === 1) {
+                if (first !== "a slow peer") return yield* Effect.never;
+                yield* Effect.sleep("9 seconds");
+                return undefined;
+              }
+              if (address !== subscriber.address) return undefined;
+              yield* Effect.sleep("9 seconds");
+              return yield* select(
+                {
+                  subscriber,
+                  messages: [{ id: "mail", to: [address] }],
+                  unread: ["mail"],
+                  cursor: 1,
+                },
+                (prior) => ({ news: !prior, coverage: { cursor: 1, rung: ["mail"] } }),
+                binding,
+                () => true,
+                null
+              );
+            }),
+          Stream.never,
+          { take: () => [], recentRecipients: undefined }
+        );
+        const next = pull({ method: "next", wait });
+        const initial = yield* Effect.forkChild(next);
+        yield* TestClock.adjust(first === "a slow peer" ? 8999 : 14999);
+        expect(initial.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust(1);
+        expect(initial.pollUnsafe()).toBeDefined();
+        expect(yield* Fiber.join(initial)).toEqual({ status: expected });
+        // No other peer may start with less than a full inspection left.
+        expect(started).toEqual([peers[0]!.address]);
+        const report = { visit: Bun.randomUUIDv7(), outcome: "covered" as const, posted: true };
+        expect(yield* pull({ method: "next", wait: false, report })).toEqual({ status: "UNKNOWN" });
+        expect(started).toHaveLength(1);
+
+        // The unfinished tail gets the next slot. A sole timed-out inbox is still eligible.
+        const resumed = yield* Effect.forkChild(next);
+        yield* TestClock.adjust("9 seconds");
+        expect(started).toEqual([peers[0]!.address, subscriber.address]);
+        expect(resumed.pollUnsafe()).toBeDefined();
+        expect(yield* Fiber.join(resumed)).toMatchObject({
+          status: "VISIT",
+          action: "add",
+          binding,
+        });
+      }).pipe(Effect.provide(TestClock.layer()))
+    )
+);
+
+test("a station sweep retains a peer when roster discovery uses the whole start window", () =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const peers = ["a", "b", "c", "d"].map(stationPeer);
-      const started: string[] = [];
-      let completed = 0;
+      const peer = stationPeer("a");
+      const events: string[] = [];
       const pull = makeVisitPull(
-        { localPeers: Effect.succeed(peers) },
+        {
+          localPeers: Effect.gen(function* () {
+            events.push("roster");
+            yield* Effect.sleep("5 seconds");
+            return [peer];
+          }),
+        },
         (address) =>
-          Effect.gen(function* () {
-            started.push(address);
-            // Three six-second timeouts leave just two seconds for the last peer.
-            if (address !== "codex/d") return yield* Effect.never;
-            yield* Effect.sleep("3 seconds");
-            completed++;
+          Effect.sync(() => {
+            events.push(address);
             return undefined;
           }),
         Stream.never,
         { take: () => [], recentRecipients: undefined }
       );
-      const advance = (seconds: number) =>
-        Effect.gen(function* () {
-          const next = yield* Effect.forkChild(pull({ method: "next", wait: false }));
-          yield* TestClock.adjust(seconds * 1000);
-          expect(next.pollUnsafe()).toBeDefined();
-          return yield* Fiber.join(next);
-        });
-      expect(yield* advance(20)).toEqual({ status: "UNKNOWN" });
-      expect(started).toEqual(["codex/a", "codex/b", "codex/c", "codex/d"]);
-      expect(completed).toBe(0);
-      expect(yield* advance(3)).toEqual({ status: "IDLE" });
-      expect(completed).toBe(1);
+      const next = yield* Effect.forkChild(pull({ method: "next", wait: true }));
+      yield* TestClock.adjust("5 seconds");
+      expect(next.pollUnsafe()).toBeDefined();
+      expect(yield* Fiber.join(next)).toEqual({ status: "UNKNOWN" });
+      expect(events).toEqual(["roster"]);
+      expect(yield* pull({ method: "next", wait: false })).toEqual({ status: "IDLE" });
+      expect(events).toEqual(["roster", peer.address]);
+    }).pipe(Effect.provide(TestClock.layer()))
+  ));
+
+test("a station sweep retries an explicitly interrupted inspection before the remaining tail", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const started: string[] = [];
+      const pull = makeVisitPull(
+        { localPeers: Effect.succeed(["a", "b", "c"].map(stationPeer)) },
+        (address) =>
+          Effect.gen(function* () {
+            started.push(address);
+            if (address === "codex/b") yield* Effect.sleep("3 seconds");
+            return undefined;
+          }),
+        Stream.never,
+        { take: () => [], recentRecipients: undefined }
+      );
+      const interrupted = yield* Effect.forkChild(pull({ method: "next", wait: true }));
+      yield* TestClock.adjust("1 second");
+      expect(started).toEqual(["codex/a", "codex/b"]);
+      yield* Fiber.interrupt(interrupted);
+      expect(Exit.hasInterrupts(yield* Fiber.await(interrupted))).toBe(true);
+      const resumed = yield* Effect.forkChild(pull({ method: "next", wait: false }));
+      yield* TestClock.adjust("3 seconds");
+      expect(started).toEqual(["codex/a", "codex/b", "codex/b", "codex/c"]);
+      expect(resumed.pollUnsafe()).toBeDefined();
+      expect(yield* Fiber.join(resumed)).toEqual({ status: "IDLE" });
     }).pipe(Effect.provide(TestClock.layer()))
   ));
 

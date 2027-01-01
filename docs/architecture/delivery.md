@@ -310,9 +310,16 @@ installation consumes its own direct suggestions and its own copy of a
 shared recipient sample. A suggestion can move a visit earlier. An ordinary
 pass still reaches peers with no suggestion.
 
-The authority keeps the pass between requests, including an inspection
-interrupted by the request deadline. A peer that exhausts its own allowance
-yields its place. After finishing an old pass, a waiting caller checks a
+The authority keeps the pass between requests. Each pull has 20 seconds.
+It starts a peer inspection only in the first five seconds, leaving the
+full 15 seconds for permit acquisition and inspection, including a history
+read of up to ten seconds. The six-second native post starts separately.
+A peer that uses its full allowance yields its place. An interrupted
+inspection keeps its place for the next pull.
+
+After progress, a waiting station can receive `IDLE` and pull again
+immediately to continue the pass. A full pass in which every peer failed
+returns `UNKNOWN`. After finishing an old pass, the authority checks a
 fresh roster before sleeping on the shared change feed. Neither the wait
 nor a station round trip holds the address permit.
 
@@ -418,7 +425,7 @@ The [local listener](../../apps/agent-bus/src/listener.ts) owns the HTTP idle ti
 | `WAKE_RETRY` | 5 s | `apps/agent-bus/src/claude.ts` | The pause between the hook's failing calls |
 | `WAKE_FAILING_FOR` | 10 min | `apps/agent-bus/src/claude.ts` | How long the hook keeps retrying failing calls before it gives up until the next arming point |
 | `QUEUE_TIMEOUT` | 2 s | `resources/native/providers/codex/connections.ts` | Each request to `serve`'s own app-server (`initialize`, each list page, `add`, `delete` and `thread/read`) |
-| `NUDGE_TIMEOUT` | 6 s | `services/bus/src/service/modules/wake/model/policy/codex.ts`, `services/bus/src/service/modules/wake/model/policy/visits.ts`, `services/bus/src/service/modules/wake/model/policy/sender.ts` | A whole post including a resident recheck within that visit. The helper checks the deadline before sending an add. Removal has a separate budget. |
+| `NUDGE_TIMEOUT` | 6 s | `services/bus/src/service/modules/wake/model/policy/codex.ts`, `services/bus/src/service/modules/wake/model/policy/sender.ts` | A whole post including a resident recheck within that visit. The helper checks the deadline before sending an add. Removal has a separate budget. |
 | `APP_SERVER_EXIT_GRACE` | 500 ms | `resources/native/providers/codex/connections.ts` | How long `serve`'s app-server has to exit after its input ends, before it is killed |
 | `MAX_PAGES` | 20 | `resources/native/providers/codex/connections.ts` | Maximum pages per queue or loaded-thread listing. An incomplete listing or repeated cursor fails the check |
 | `QUEUE_PAGE_SIZE` | 100 | `resources/native/providers/codex/connections.ts` | Items requested per queue or loaded-thread page |
