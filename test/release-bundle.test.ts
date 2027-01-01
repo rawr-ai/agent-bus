@@ -315,6 +315,7 @@ test("hooks, help, parsing failures and helper lookup need neither command host 
   // Distinct exit codes make evaluation observable even if the host catches a defect.
   writeFileSync(join(copy, "cli.ts"), "process.exit(73);");
   writeFileSync(join(copy, "src/serve.ts"), "process.exit(74);");
+  writeFileSync(join(copy, "src/participant-cli.ts"), "process.exit(75);");
   const probe = (...args: string[]) =>
     Bun.spawnSync([process.execPath, "--no-env-file", join(copy, "src/bin.ts"), ...args], {
       cwd: decoy,
@@ -333,7 +334,8 @@ test("hooks, help, parsing failures and helper lookup need neither command host 
   const malformed = probe("join");
   expect(malformed.exitCode).toBe(1);
   expect(malformed.stderr.toString() + malformed.stdout.toString()).toContain("--address");
-  expect(probe("peers").exitCode).toBe(73);
+  expect(probe("verify-serve-binding").exitCode).toBe(73);
+  expect(probe("peers").exitCode).toBe(75);
   expect(probe("serve").exitCode).toBe(74);
 }, 20_000);
 

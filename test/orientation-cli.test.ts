@@ -360,7 +360,10 @@ test("association CLI preserves a real owner refusal without changing presence o
   }
 });
 
-const publishFixture = (properties?: Record<string, unknown>) => {
+const publishFixture = (
+  properties?: Record<string, unknown>,
+  entry: "bin" | "station-bin" = "bin"
+) => {
   const dir = mkdtempSync(join(tmpdir(), "bus-cli-caller-"));
   const { server, calls, requests } = recordingServer("publish", properties);
   const invoke = async (...args: string[]) => {
@@ -368,7 +371,7 @@ const publishFixture = (properties?: Record<string, unknown>) => {
       [
         process.execPath,
         "--no-env-file",
-        join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
+        join(import.meta.dir, `../apps/agent-bus/src/${entry}.ts`),
         ...args,
       ],
       {
@@ -377,7 +380,7 @@ const publishFixture = (properties?: Record<string, unknown>) => {
         stderr: "pipe",
         timeout: 8000,
         env: {
-          ...process.env,
+          ...(entry === "bin" ? process.env : {}),
           AGENT_BUS_DIR: dir,
           AGENT_BUS_PORT: server.url.port,
           CODEX_THREAD_ID: "codex-id",
@@ -495,6 +498,43 @@ test("explicit callers publish once despite a new wake standing and inherited id
         },
       ]);
     }
+  } finally {
+    close();
+  }
+}, 30000);
+
+test("station CLI offers participant commands without writer or installation commands", async () => {
+  const { invoke, publish, calls, requests, close } = publishFixture(undefined, "station-bin");
+  try {
+    const help = await invoke("--help");
+    expect(help.code).toBe(0);
+    expect(help.out).toContain("verify-station-binding");
+    expect(help.out).toContain("compact-context");
+    expect(help.out).toContain("claude-wake");
+    expect(help.out).not.toMatch(
+      /initialize-installation|bind-existing-ledger|verify-serve-binding|codex-path|check-desktop-routes|\brex\b/
+    );
+    expect((await invoke(...publish, "--session", "")).code).toBe(1);
+    expect(requests()).toBe(0);
+
+    const operation = Bun.randomUUIDv7();
+    expect(await invoke(...publish, "--session", "given", "--operation", operation)).toEqual({
+      code: 0,
+      out: "committed\n",
+      err: "fixture/to: future-state at t=7\n3 more not listed at t=7\n",
+    });
+    expect(calls).toEqual([
+      {
+        name: "bus_publish",
+        arguments: {
+          from: "fixture/from",
+          to: ["fixture/to"],
+          body: "hello",
+          session: "given",
+          operation,
+        },
+      },
+    ]);
   } finally {
     close();
   }

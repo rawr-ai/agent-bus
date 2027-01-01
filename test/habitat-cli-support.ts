@@ -11,7 +11,7 @@ import { formatWake } from "../apps/agent-bus/src/claude.ts";
 import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
 
 /** Run the participant commands in fresh processes with only the fixture writer available. */
-function isolatedCli(url: URL) {
+function isolatedCli(url: URL, executable = join(import.meta.dir, "../apps/agent-bus/src/bin.ts")) {
   return Effect.gen(function* () {
     expect(url.hostname).toBe("127.0.0.1");
     expect(url.port).not.toBe("");
@@ -28,32 +28,24 @@ function isolatedCli(url: URL) {
       stdin: Blob | "ignore" = "ignore"
     ) =>
       Effect.promise(async (signal) => {
-        const child = Bun.spawn(
-          [
-            process.execPath,
-            "--no-env-file",
-            join(import.meta.dir, "../apps/agent-bus/src/bin.ts"),
-            ...args,
-          ],
-          {
-            cwd: home,
-            env: {
-              HOME: home,
-              PATH: "/usr/bin:/bin",
-              AGENT_BUS_DIR: dir,
-              AGENT_BUS_PORT: url.port,
-              AGENT_BUS_SESSION: session,
-              CLAUDE_CODE_SESSION_ID: "unrelated-claude",
-              CODEX_THREAD_ID: "unrelated-codex",
-            },
-            stdin,
-            stdout: "pipe",
-            stderr: "pipe",
-            timeout: 5000,
-            killSignal: "SIGKILL",
-            signal,
-          }
-        );
+        const child = Bun.spawn([process.execPath, "--no-env-file", executable, ...args], {
+          cwd: home,
+          env: {
+            HOME: home,
+            PATH: "/usr/bin:/bin",
+            AGENT_BUS_DIR: dir,
+            AGENT_BUS_PORT: url.port,
+            AGENT_BUS_SESSION: session,
+            CLAUDE_CODE_SESSION_ID: "unrelated-claude",
+            CODEX_THREAD_ID: "unrelated-codex",
+          },
+          stdin,
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 5000,
+          killSignal: "SIGKILL",
+          signal,
+        });
         const [code, stdout, stderr] = await Promise.all([
           child.exited,
           new Response(child.stdout).text(),
@@ -70,9 +62,14 @@ function isolatedCli(url: URL) {
   });
 }
 
-export function cliProof(url: URL, ledger: Ledger["Service"], station?: string) {
+export function cliProof(
+  url: URL,
+  ledger: Ledger["Service"],
+  station?: string,
+  executable?: string
+) {
   return Effect.gen(function* () {
-    const { run, dir, session } = yield* isolatedCli(url);
+    const { run, dir, session } = yield* isolatedCli(url, executable);
     const before = yield* ledger.end;
     const address = "fixture/cli";
     const associations = '[{"directory":"project","concerns":["delivery"]}]';
@@ -166,10 +163,15 @@ export function cliProof(url: URL, ledger: Ledger["Service"], station?: string) 
 }
 
 /** A hook replaces the waiter for its own installation, even when session IDs coincide. */
-export function stationWakeProof(url: URL, local: ModernHttp, ledger: Ledger["Service"]) {
+export function stationWakeProof(
+  url: URL,
+  local: ModernHttp,
+  ledger: Ledger["Service"],
+  executable: string
+) {
   return Effect.gen(function* () {
     const station = modernHttp(url, "participant", {}, { name: "agent-bus", version: BUILD });
-    const { run, dir } = yield* isolatedCli(url);
+    const { run, dir } = yield* isolatedCli(url, executable);
     const session = Bun.randomUUIDv7();
     const address = "claude/station";
     const sibling = "claude/resident";

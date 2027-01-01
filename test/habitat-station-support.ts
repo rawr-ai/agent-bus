@@ -37,6 +37,7 @@ import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
 import { mailboxServedDigest } from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { cliProof, stationWakeProof } from "./habitat-cli-support.ts";
 import { stationHistoryProof } from "./habitat-query-support.ts";
+import { bundledStation } from "./station-bundle.ts";
 
 type BoundBus = ServerLocalPluginContext<typeof busMcp.services>["clients"]["bus"];
 type Owner = ReturnType<BoundBus["withInvocation"]>;
@@ -815,9 +816,7 @@ export function stationHttpProof(
     };
     const link = { root: remote.stationRoot, target };
     const { client, tools } = yield* stationLink(transport.stationExchange(link));
-    const ready = Promise.withResolvers<URL>();
-    yield* startStation(0, link, ready.resolve);
-    const url = yield* Effect.promise(() => ready.promise);
+    const { url, entry } = yield* bundledStation(remote.stationRoot, target);
     const participant = modernHttp(url, "participant", {}, { name: "agent-bus", version: BUILD });
     const expected = [
       "bus_ack",
@@ -1043,8 +1042,8 @@ export function stationHttpProof(
       action: "publish",
       body: "Fixture handoff",
     });
-    yield* cliProof(url, ledger, remote.peer);
-    yield* stationWakeProof(url, local, ledger);
+    yield* cliProof(url, ledger, remote.peer, entry);
+    yield* stationWakeProof(url, local, ledger, entry);
     rmSync(join(remote.stationRoot, `${remote.peer}.key`));
     expect(yield* refused({})).toBe(403);
     const unavailable = yield* Effect.promise(() =>

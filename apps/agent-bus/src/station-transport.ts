@@ -59,6 +59,8 @@ async function record(root: string, name: string) {
   return value;
 }
 
+export const stationTargetRecord = (root: string) => record(root, "target.json");
+
 export async function credential(root: string, station: string) {
   if (!installation.test(station)) throw new Error("Invalid station installation.");
   const key = (await record(root, `${station}.key`)).trim();

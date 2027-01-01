@@ -526,7 +526,8 @@ bun --no-env-file test test/habitat-mailbox.test.ts -t 'authenticated station|or
 
 Expect both test commands to pass. The first checks private transport, query limits and viewer errors. The second exercises the CLI, hooks and viewer over a private connection. Verify these results.
 
-- CLI publication works with and without a supplied operation. All four viewer procedures work. A fresh peek and attention leave the cursor in place.
+- The relocated station bundle refuses a mismatched ledger, another installation’s ID and a public target file before it opens a listener. With the correct binding, verification succeeds silently. Serving prints the loopback URL. The station needs no Fluree credential.
+- CLI publication through that same bundle works with and without a supplied operation. All four viewer procedures work. A fresh peek and attention leave the cursor in place.
 - After lost replies and an authority replacement, both original clients recover a publication, activity change, acknowledgement and waiting read.
 - After a lost ownership reply, the compact hook stays quiet. After a transfer and restart it identifies only the new owner’s address.
 - With the same Claude session ID on two installations, replacing one waiter leaves the other active. Only the intended hook receives a hint. Reading and replaying the mail commits one acknowledgement.

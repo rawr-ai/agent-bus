@@ -1,7 +1,8 @@
 import { type Entrypoint, startApp } from "@habitat-ai/sdk/app";
 import type { LoweredCliCommand } from "@habitat-ai/sdk/runtime/harnesses";
 import { Effect } from "effect";
-import { harness } from "../runtime/processes";
+
+export const harness = "bun.argv";
 
 // Effect CLI has already parsed the arguments. Bind only the selected command
 // and keep the application alive through interruption and provider release.

@@ -1,5 +1,4 @@
 import { installationTopic } from "@agent-bus/plugin-installation";
-import { participantTopic } from "@agent-bus/plugin-participant";
 import { defineProcessCatalog } from "@habitat-ai/sdk/app";
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
 import { TelemetryRuntimeResource } from "@habitat-ai/sdk/telemetry";
@@ -10,7 +9,9 @@ import { switchApi } from "../../../plugins/server/api/switch/src/index.ts";
 import { reconcile } from "../../../plugins/server/local/reconcile/src/index.ts";
 import { busMcp } from "../../../plugins/server/mcp/bus/src/index.ts";
 
-export const harness = "bun.argv";
+import { harness } from "../src/argv";
+
+export { harness };
 export const processes = defineProcessCatalog({
   writer: {
     id: "writer",
@@ -31,11 +32,5 @@ export const processes = defineProcessCatalog({
     roles: ["cli"],
     harness,
     pluginIdentities: [{ pluginId: installationTopic.id }],
-  },
-  client: {
-    id: "client",
-    roles: ["cli"],
-    harness,
-    pluginIdentities: [{ pluginId: participantTopic.id }],
   },
 });
