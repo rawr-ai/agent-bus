@@ -53,7 +53,8 @@ export interface DeliveryOptions<E> {
   readonly idle?: (
     subscriber: Subscriber,
     binding: WakeBinding,
-    unchanged: () => boolean
+    unchanged: () => boolean,
+    prior?: string | null
   ) => Effect.Effect<void, E>;
 }
 
@@ -170,7 +171,8 @@ export function makeDelivery(
         pending: Pending<M>,
         coverageSince: CoverageSince,
         binding: WakeBinding,
-        unchanged: () => boolean
+        unchanged: () => boolean,
+        prior?: string | null
       ) => Effect.Effect<A, E>,
       { accepts, idle }: DeliveryOptions<E2> = {}
     ) =>
@@ -181,17 +183,18 @@ export function makeDelivery(
         if (subscriber?.presence.status !== "joined" || !local(subscriber)) return undefined;
         const binding = wakeBinding(subscriber, cut);
         if (accepts?.(subscriber, binding) === false) return undefined;
-        const { pending } = yield* inspect(subscriber, cut);
+        const { pending, prior } = yield* inspect(subscriber, cut);
         if (pending === "suppressed") return undefined;
         if (pending === "idle") {
-          if (idle !== undefined) yield* idle(subscriber, binding, watchHolding(address));
+          if (idle !== undefined) yield* idle(subscriber, binding, watchHolding(address), prior);
           return undefined;
         }
         return yield* nudge(
           pending,
           (previous) => cover(previous, pending),
           binding,
-          watchHolding(address)
+          watchHolding(address),
+          prior
         );
       }).pipe(permits.exclusive(address), Effect.withSpan("Bus.deliver"));
   const deliver = deliverWith(inspectWith(wholeRead));

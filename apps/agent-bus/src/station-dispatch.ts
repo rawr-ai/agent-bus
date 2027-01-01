@@ -9,6 +9,8 @@ import {
   type DispatchRequest,
   DispatchSettlement,
   MAX_DISPATCH_BYTES,
+  type NextVisit,
+  VisitResult,
 } from "@agent-bus/protocol/wake";
 import { createClient, type Deps } from "@agent-bus/station/client";
 import { Effect, Schema } from "effect";
@@ -42,7 +44,9 @@ async function responseBody(response: Response) {
 // a lost successful response, never asks the authority to issue it again.
 export function dispatchAuthority(
   exchange: (request: Request) => Promise<Response>
-): Deps["authority"] {
+): Deps["authority"] & {
+  readonly next: (request: NextVisit) => Effect.Effect<VisitResult>;
+} {
   const call = <A>(request: DispatchRequest, schema: Schema.Codec<A>) =>
     Effect.tryPromise(async (signal) => {
       const body = JSON.stringify(request);
@@ -60,10 +64,11 @@ export function dispatchAuthority(
         await responseBody(response)
       );
     }).pipe(
-      Effect.timeout("6 seconds"),
+      Effect.timeout(request.method === "next" ? "26 seconds" : "6 seconds"),
       Effect.orElseSucceed(() => unknown)
     );
   return {
+    next: (request) => call(request, VisitResult),
     observe: (binding, joinId) => call({ method: "observe", binding, joinId }, DispatchObservation),
     decide: (key) => call({ method: "decide", key }, DispatchDecision),
     retire: (terminal) => call({ method: "retire", terminal }, DispatchSettlement),

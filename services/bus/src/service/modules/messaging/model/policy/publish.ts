@@ -136,18 +136,17 @@ export function makePublish(
   {
     ownedIn,
     local,
-    onResident,
     peers,
     touch,
     now,
     conflict,
-  }: Pick<Ownership, "ownedIn" | "local" | "onResident" | "peers" | "touch" | "now" | "conflict">,
+  }: Pick<Ownership, "ownedIn" | "local" | "peers" | "touch" | "now" | "conflict">,
   ledger: Pick<Ledger["Service"], "presenceAt" | "admit" | "readEntry" | "end">,
   permits: Pick<AddressPermits, "claiming">,
   standing: StandingPolicy,
   originFor: EntryOrigin,
   storedEntryBytes: number,
-  noteDirect?: (address: string, t: number) => void
+  noteDirect?: (address: string, t: number, installation: string) => void
 ) {
   /**
    * Ownership and the wake notice come from one presence read under the sender's claiming
@@ -257,14 +256,14 @@ export function makePublish(
         const peer = all.get(address);
         if (
           peer?.presence.status !== "joined" ||
-          !onResident(peer) ||
+          !peer.presence.installation ||
           peer.presence.runtime !== "codex" ||
           peer.presence.codexThreadId === undefined
         ) {
           return;
         }
         try {
-          noteDirect(address, t);
+          noteDirect(address, t, peer.presence.installation);
         } catch {
           // Losing a scheduling hint cannot turn a settled send into a failure.
         }

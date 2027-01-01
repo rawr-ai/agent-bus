@@ -13,6 +13,8 @@ import { latestPresences } from "../../../../model/policy/subscriptions";
 import { type NativeDelivery, wakeBinding } from "./delivery";
 import { wakeMarks } from "./inventory";
 
+import type { makeVisitPull } from "./visits";
+
 const unknown = { status: "UNKNOWN" } as const;
 const blocked = { status: "BLOCKED" } as const;
 const refused = { status: "REFUSED" } as const;
@@ -23,9 +25,12 @@ export function makeStationDispatch(
   installation: string,
   { permits, local }: WakeAccess,
   ledger: Ledger["Service"],
-  inspect: NativeDelivery["inspectWake"]
+  inspect: NativeDelivery["inspectWake"],
+  openVisits: () => ReturnType<typeof makeVisitPull>
 ) {
+  let pull: ReturnType<typeof makeVisitPull> | undefined;
   return (request: DispatchRequest): Effect.Effect<DispatchResult> => {
+    if (request.method === "next") return Effect.suspend(() => (pull ??= openVisits())(request));
     const { binding, joinId } =
       request.method === "observe"
         ? request

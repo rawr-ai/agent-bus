@@ -16,42 +16,24 @@ import {
   sameWakeBinding,
   type WakeBinding,
 } from "@agent-bus/protocol/wake";
-import { type Ledger, POLL_INTERVAL } from "@agent-bus/store/contract";
+import type { Ledger } from "@agent-bus/store/contract";
 import { Clock, Duration, Effect } from "effect";
 import type { Ownership } from "../../../../model/policy";
 import { validEntryId } from "../../../../model/policy/entry-identity.ts";
 import { NativePresenceRead } from "../../../../model/policy/native-activity.ts";
 import { runOf, type Subscriber } from "../../../../model/policy/subscriptions";
-import type { Coverage, CoverageSince, NativeDelivery, WakePending } from "./delivery";
+import type { CoverageSince, NativeDelivery, WakePending } from "./delivery";
 import { wakeMarks } from "./inventory";
+import { afterResident, type Covered, reminderDue, retryDelay } from "./reminders";
 import type { Enrollment, openSender } from "./sender";
-import {
-  FIRST_RETRY,
-  LAST_RETRY,
-  NUDGE_TIMEOUT,
-  RECIPIENT_HINT_TIMEOUT,
-  RECONCILE,
-  RESIDENT_RECHECK,
-  UNREAD_WARNING_AGE,
-} from "./timing.ts";
+import { makeSweep, type SweepHints } from "./sweep";
+import { NUDGE_TIMEOUT, UNREAD_WARNING_AGE } from "./timing";
 
 /**
  * Only this installation's Codex peers with a thread to wake.
  */
 const hasCodexThread = (peer: Subscriber) =>
   peer.presence.runtime === "codex" && peer.presence.codexThreadId !== undefined;
-
-const reconcileDelay = (reconciles: number) =>
-  RECONCILE[Math.min(reconciles, RECONCILE.length - 1)] ?? Duration.minutes(60);
-
-/** Unread mail an attempt covered, and when. */
-interface Covered {
-  /** The eligible mail it covered, while unread, and the read position then. */
-  readonly coverage: Coverage;
-  readonly at: number;
-  /** The attempts since the first, on the reconcile schedule. */
-  readonly reconciles: number;
-}
 
 /** A nudge of ours as Codex queued it: the only item the deliverer ever removes. */
 interface Posted {
@@ -274,13 +256,9 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
     destinations: CodexDestinations,
     holds: Holds,
     recentRecipients?: Ledger["Service"]["recentRecipients"],
-    hints?: {
-      readonly takeDirect: () => Iterable<string>;
-      readonly unserved: Set<string>;
-      readonly repeats: Set<string>;
-    }
+    hints?: SweepHints
   ) {
-    let sampled = yield* Clock.monotonicTimeNanos;
+    const startedAt = yield* Clock.monotonicTimeNanos;
     const stalled = new Set<CodexConnections["daemon"]>();
     const targets = (yield* localPeers).filter(hasCodexThread);
     const nativeFor = typeof destinations === "function" ? destinations : undefined;
@@ -307,95 +285,16 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         });
       }
     }
-    // An earlier daemon timeout gives deferred peers first place in the ordinary sweep.
-    const priority = (peer: Subscriber) => (holds.get(peer.address)?.queued?.deferred ? 0 : 1);
-    targets.sort((a, b) => priority(a) - priority(b));
-    const local = new Map(targets.map((peer) => [peer.address, peer]));
-    const remaining = new Set(targets);
-    // An early local visit leaves its ordinary slot intact for later remote mail.
-    // Track visits separately so another hint still joins the revisit FIFO.
-    const seen = new Set<Subscriber>();
-    const revisits = new Set<Subscriber>();
-    const pendingHints = new Set<Subscriber>();
-    const enqueue = (peer: Subscriber) => (seen.has(peer) ? revisits : pendingHints).add(peer);
-    // A hot address gets one local extra per sampling interval. Coalesce any
-    // further sends until the next sample attempt or an intervening visit.
-    const direct = new Map<Subscriber, "ready" | "spent" | "repeat">();
-    const collect = (addresses: Iterable<string>) => {
-      for (const address of addresses) {
-        const peer = local.get(address);
-        if (!peer) continue;
-        const state = direct.get(peer);
-        if (state === undefined) {
-          direct.set(peer, "ready");
-          enqueue(peer);
-        } else if (state === "spent") {
-          // Keep waiting repeats in order of the first send after their visit.
-          direct.delete(peer);
-          direct.set(peer, "repeat");
-        }
-      }
-    };
-    // A missed ready revisit keeps its place. Coalesced repeats get only a
-    // spare promotion after fresh hints. Resolve both against this roster.
-    const repeats = new Set<Subscriber>();
-    if (hints) {
-      collect(hints.unserved);
-      hints.unserved.clear();
-      for (const address of hints.repeats) {
-        const peer = local.get(address);
-        if (peer) repeats.add(peer);
-      }
-      hints.repeats.clear();
-    }
-    let promoted = false;
-    while (remaining.size > 0) {
-      if (hints) collect(hints.takeDirect());
-      if (!promoted && recentRecipients !== undefined) {
-        const tick = yield* Clock.monotonicTimeNanos;
-        if (tick - sampled >= Duration.toNanosUnsafe(POLL_INTERVAL)) {
-          sampled = tick;
-          const recipients = yield* recentRecipients.pipe(
-            Effect.timeout(RECIPIENT_HINT_TIMEOUT),
-            Effect.orElseSucceed(() => [])
-          );
-          // Sampled sends have their own evidence and never wait on a local repeat.
-          for (const address of recipients) {
-            const target = local.get(address);
-            if (target) enqueue(target);
-          }
-          for (const [target, state] of direct) {
-            if (state === "spent") direct.delete(target);
-            if (state === "repeat") {
-              direct.set(target, "ready");
-              enqueue(target);
-            }
-          }
-          if (hints) collect(hints.takeDirect());
-        }
-      }
-      // Start in ordinary order. At most N-1 extras fit between N ordinary slots.
-      const ordinary = remaining.values().next().value;
-      if (ordinary === undefined) break;
-      const next: Subscriber | undefined =
-        seen.size === 0 || promoted || priority(ordinary) === 0
-          ? undefined
-          : (revisits.values().next().value ??
-            pendingHints.values().next().value ??
-            repeats.values().next().value);
-      const peer: Subscriber = next ?? ordinary;
-      // Like other local hints, an early repeat preserves the ordinary visit for later mail.
-      if (repeats.delete(peer)) direct.set(peer, "ready");
-      const ready = direct.get(peer) === "ready";
-      // A first visit prompted only by the ledger still consumes its ordinary slot.
-      const preserve = ready || seen.has(peer);
-      promoted = next !== undefined && !(peer === ordinary && preserve);
-      if (!promoted || !preserve) remaining.delete(peer);
-      if (ready && !promoted) direct.delete(peer);
-      else if (direct.has(peer)) direct.set(peer, "spent");
-      seen.add(peer);
-      revisits.delete(peer);
-      pendingHints.delete(peer);
+    const nextVisit = makeSweep({
+      peers: targets,
+      startedAt,
+      // An earlier daemon timeout gives deferred peers first place in the ordinary sweep.
+      deferred: (peer) => holds.get(peer.address)?.queued?.deferred === true,
+      recentRecipients,
+      hints,
+    });
+    for (let step = yield* nextVisit; step !== undefined; step = yield* nextVisit) {
+      const { peer, promoted } = step;
       const now = yield* Clock.currentTimeMillis;
       // A hint can revisit a stale discovery after a rejoin. Respect the actual holder's
       // refusal and back-off, allowing removal of an unchanged nudge during back-off.
@@ -542,11 +441,9 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
           if ((joined()?.until ?? 0) > now) return undefined;
           const retry = current()?.queued;
           const covered = retry ?? current()?.covered;
-          const { news, coverage } = coverageSince(covered?.coverage);
-          const again = covered !== undefined && !news;
-          const early =
-            again && now < covered.at + Duration.toMillis(reconcileDelay(covered.reconciles));
-          if (early && (retry === undefined || (retry.recheckAt ?? 0) > now)) return undefined;
+          const due = reminderDue(now, coverageSince, covered, retry);
+          if (!due) return undefined;
+          const { news, coverage, early, reconciles } = due;
           // An unchanged earlier post cannot be borrowed yet. New coverage, a due
           // reconcile and cleanup after an owner read must still inspect the queue.
           if (early && retry !== undefined && target.kind === "default") {
@@ -557,7 +454,6 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
               return undefined;
             }
           }
-          const reconciles = again ? covered.reconciles + (early ? 0 : 1) : 0;
           const start = yield* Clock.monotonicTimeNanos;
           const deadline = handoffDeadline ?? start + Duration.toNanosUnsafe(NUDGE_TIMEOUT);
           if (deadline <= start) return yield* noAnswerWithin("queue nudge", NUDGE_TIMEOUT);
@@ -647,7 +543,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
                 queued: {
                   coverage,
                   ours: posted !== undefined && (!waiting || matchesPost(waiting, posted)),
-                  at: early ? covered.at : yield* Clock.currentTimeMillis,
+                  at: early ? due.at : yield* Clock.currentTimeMillis,
                   recheckAt: early ? retry?.recheckAt : undefined,
                   deferred: false,
                   reconciles,
@@ -787,10 +683,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
         // A previous pass may already have posted before a deferred borrow.
         const queued = current()?.queued;
         hold({
-          queued:
-            woken.borrowed === "resident" && queued && queued.recheckAt === undefined
-              ? { ...queued, recheckAt: at + Duration.toMillis(RESIDENT_RECHECK) }
-              : undefined,
+          queued: woken.borrowed === "resident" ? afterResident(queued, at) : undefined,
           covered: { coverage: woken.coverage, at, reconciles: woken.reconciles },
           warned: ineligible,
           listener: undefined,
@@ -843,8 +736,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       const deferred = error.helperDeferred || managerDeferred(error);
       const previous = missingListener ? joined()?.listener?.failures : joined()?.failures;
       const failures = (previous ?? 0) + 1;
-      const first = deferred ? POLL_INTERVAL : FIRST_RETRY;
-      const delay = Duration.min(Duration.times(first, 2 ** (failures - 1)), LAST_RETRY);
+      const delay = retryDelay(deferred, failures);
       const until = (yield* Clock.currentTimeMillis) + Duration.toMillis(delay);
       const queued = queueObservation === undefined ? "" : `${queueObservation}; `;
       const pending = current()?.queued;
@@ -871,11 +763,6 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       yield* Effect.logWarning(
         `Codex wake step failed for ${peer.address}: ${queued}${error.method}: ${reason}. Next attempt in ${Duration.format(delay)}.`
       );
-    }
-    // An intervening visit has already spent its repeat.
-    if (hints) {
-      for (const peer of revisits) hints.unserved.add(peer.address);
-      for (const [peer, state] of direct) if (state === "repeat") hints.repeats.add(peer.address);
     }
   },
   Effect.provideService(NativePresenceRead, true)

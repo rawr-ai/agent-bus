@@ -18,7 +18,7 @@ export interface Seen {
 export function makeOwnership(
   installation: string,
   ledger: Pick<Ledger["Service"], "presenceAt">,
-  resident = { installation, holdings: new Map<string, symbol>() }
+  holdings = new Map<string, symbol>()
 ) {
   const now = Effect.map(Clock.currentTimeMillis, (millis) => new Date(millis).toISOString());
 
@@ -29,7 +29,6 @@ export function makeOwnership(
     Array.from(all.values()).filter((peer) => peer.presence.status === "joined")
   ).pipe(Effect.withSpan("Bus.peers"));
 
-  const { holdings } = resident;
   const local = (peer: Subscriber) => peer.presence.installation === installation;
   const localPeers = Effect.map(peers, (all) => all.filter(local));
 
@@ -102,8 +101,6 @@ export function makeOwnership(
     peers,
     localPeers,
     local,
-    // Direct scheduling feeds the resident reconciler regardless of which station published.
-    onResident: (peer: Subscriber) => peer.presence.installation === resident.installation,
     ownedIn,
     owned,
     noSession,

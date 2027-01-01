@@ -27,4 +27,5 @@ export {
 } from "./sender";
 export { commitMarks, type Mark, type Moved, makeSessionWake, restoreMarks } from "./session";
 export { desktopInventory, residentSwitch } from "./switch";
+export { makeVisitPull } from "./visits";
 export { makeWriterWake } from "./writer";

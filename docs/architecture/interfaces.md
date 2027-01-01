@@ -878,6 +878,16 @@ the private socket. Neither the installed command nor `stationPeer` enables
 that mount. It has no public tool. The trusted listener supplies the station
 identity to the [API plugin](../../plugins/server/api/station/src/index.ts).
 
+- `next` asks for one advisory visit. Supply `wait: false` for the rest of
+  one pass or `wait: true` to wait for work for up to 20 seconds. The
+  station allows 26 seconds for the full call. A `VISIT` carries an ID,
+  the exact holding and join, closed predecessor, a proposed add, recheck
+  or removal and opaque coverage marks. It grants no native permission.
+  An idle pass or quiet wait returns `IDLE`. An interrupted inspection,
+  conflicting pull or mismatched report can return `UNKNOWN`.
+  Attach the previous visit ID, outcome and whether the station retains
+  a confirmed post to the next pull. Reconnecting without a report records
+  no progress on the previous visit.
 - `observe` returns an action with the closed predecessor and evidence of
   eligible mail, or reports idle, blocked or unknown. It never grants a write.
 - `decide` checks the proposed action against a fresh cut. An `add`, a
