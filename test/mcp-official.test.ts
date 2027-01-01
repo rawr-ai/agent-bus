@@ -38,14 +38,14 @@ const storeWithLeaveRefusal = Layer.effect(
   Effect.map(Ledger, (ledger) =>
     Ledger.of({
       ...ledger,
-      admit: (entry, basis) => {
+      admit: (entry, basis, mode) => {
         const attempts = refusedLeaves.get(entry.from);
         if (
           attempts === undefined ||
           entry.kind !== "presence" ||
           entry.presence?.status !== "left"
         )
-          return ledger.admit(entry, basis);
+          return ledger.admit(entry, basis, mode);
         return Effect.gen(function* () {
           attempts.push(entry);
           return yield* new InvalidQuery({ message: leaveRefusal });
@@ -387,8 +387,11 @@ describe("official client over the stateful protocol", () => {
     });
     await succeed("bus_join", joining(b));
     const body = `over ${version}`;
-    const published = await succeed("bus_publish", { from: b, session: sid(b), to: [a], body });
-    expect(published).toEqual({ id: expect.any(String), ts: expect.any(String) });
+    const operation = Bun.randomUUIDv7();
+    const send = { from: b, session: sid(b), to: [a], body, operation };
+    const published = await succeed("bus_publish", send);
+    expect(published).toEqual({ id: operation, ts: expect.any(String) });
+    expect(await succeed("bus_publish", send)).toEqual({ ...published, replayed: true });
     const observed = await succeed("bus_observe_wake", { address: a, session: sid(a) });
     expect(observed).toMatchObject({
       ready: true,

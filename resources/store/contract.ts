@@ -265,11 +265,14 @@ export class Ledger extends Context.Service<
      * Appends an entry only if no presence for its sender was written after `basis`, the cut
      * its ownership decision read. One attempt with a fresh id, never resent: a resent id
      * is never stored twice, but its status may report the original admission.
+     * For a keyed send, use the returned observation even on failure. Perform
+     * a separate lookup only when the store omitted the `settled` field.
      */
     readonly admit: (
       entry: Message,
-      basis: Pin
-    ) => Effect.Effect<Admission, LedgerError | InvalidQuery>;
+      basis: Pin,
+      mode?: "keyed"
+    ) => Effect.Effect<Admission & { readonly settled?: EntryRead }, LedgerError | InvalidQuery>;
     /**
      * The address's current receipt at one cut. The marker, sole pointer and named receipt are
      * checked together; prior history and unlinked orphan receipts are not audited by this read.

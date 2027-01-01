@@ -14,11 +14,12 @@ export const makeLedger = (
   recipients = makeRecipientHints()
 ) => {
   const { witnessesAt, transition, ...reads } = makeActivityStore(activity, guarded);
+  const { readEntryIfCurrent, ...entries } = makeEntryStore(guarded);
   return Ledger.of({
     ...source,
     ...reads,
-    ...makeEntryStore(guarded),
-    ...makeAdmission({ ...guarded, transition, presenceAt: reads.presenceAt }),
+    ...entries,
+    ...makeAdmission({ ...guarded, transition, presenceAt: reads.presenceAt, readEntryIfCurrent }),
     ...makeMailboxHistory({ ...history, witnessesAt, recipients }),
   });
 };

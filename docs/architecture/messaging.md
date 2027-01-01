@@ -248,6 +248,10 @@ To settle a retried send, activity command or [orientation write](orientation.md
 
 Independent lookups check the ledger incarnation before and after reading. A designation with a transaction response checks the witness at that transaction. An absent witness permits a conflict check only against a valid designation or a genuinely empty scope. A partial scope cannot establish a conflict.
 
+After a send with an `operation`, the update can report a commit where another attempt won. If that commit is still the head and follows the ownership check, one guarded lookup reads the stored message and its assertion transaction. The writer checks the stored intent even when the assertion and the update name the same commit. An earlier assertion or an absent entry means the insert was refused, so the writer rechecks ownership. A failed or ambiguous lookup leaves the send unconfirmed. The writer makes no second lookup in that call.
+
+If the head has moved, the writer checks admission at the reported commit and reads the entry at a fresh head. If the update reply was lost, it checks the ledger for the original entry. Neither path resends the message.
+
 ## Rules
 
 1. **An address belongs to the session that joined it,** identified by its runtime and that session's own verified id: `$CODEX_THREAD_ID` or `$CLAUDE_CODE_SESSION_ID` read from the shell in Codex or Claude Code, or the conversation or session id of its own in other clients (never another session's). Every call that acts for the address passes it as `session`. A missing or blank id, or a placeholder that was never expanded (`${…}`, or a value starting with `$`), is refused. A join compares runtime and id, so the same id under another runtime can't join a held address; the later calls compare the id alone, so they accept it under any runtime.

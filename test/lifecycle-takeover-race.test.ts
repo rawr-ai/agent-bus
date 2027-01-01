@@ -57,7 +57,7 @@ type Outcome<A> =
 const machine = async (config: Config, url: string) => {
   const root = mkdtempSync(join(tmpdir(), "agent-bus-lifecycle-"));
   const runtime = ManagedRuntime.make(
-    layerBus("test-installation").pipe(
+    layerBus("test-installation", () => (url === config.url ? "direct" : "relayed")).pipe(
       Layer.provideMerge(layerFluree({ ...config, url }).pipe(Layer.provide(platform))),
       Layer.provide(platform)
     )
@@ -143,9 +143,10 @@ const machine = async (config: Config, url: string) => {
 };
 type Machine = Awaited<ReturnType<typeof machine>>;
 
-type Fault = "forwarded" | "unforwarded" | "unsettled";
+type Fault = "forwarded" | "unforwarded" | "unsettled" | "replaced-after-point" | "entry-503";
 interface Plan {
   readonly before?: () => Promise<void>;
+  readonly after?: () => Promise<void>;
   readonly fault?: Fault;
 }
 
@@ -164,12 +165,15 @@ const writeNode = Schema.decodeUnknownOption(
 const writeRelay = (upstream: string) => {
   let nextPresence: Plan | undefined;
   let nextMessage: Plan | undefined;
-  let settleUnavailable = false;
+  let settlementFault: Fault | undefined;
   let writes = 0;
   const attempts: Array<string | undefined> = [];
   /** Per presence attempt: whether its mailbox start travelled in the same request. */
   const starts: Array<boolean> = [];
   const messageAttempts: Array<string | undefined> = [];
+  // Count both commit-only and whole-entry queries for the latest message update.
+  const pointPins: number[] = [];
+  let fullPoints = 0;
   /** Every armed plan that actually ran, in order. */
   const fired: Array<{ readonly kind: "presence" | "message"; readonly plan: Plan }> = [];
   const server = Bun.serve({
@@ -191,8 +195,26 @@ const writeRelay = (upstream: string) => {
           body,
           signal: request.signal,
         });
-      if (settleUnavailable && url.pathname.startsWith("/v1/fluree/show/")) {
-        return new Response(null, { status: 503 });
+      if (url.pathname.startsWith("/v1/fluree/show/")) {
+        if (settlementFault === "unsettled") return new Response(null, { status: 503 });
+        // Let the acknowledged write and its real entry through, then change
+        // the incarnation for both the closing check and any fresh lookup.
+        if (settlementFault === "replaced-after-point" && pointPins.length > 0)
+          return Response.json({ id: "replacement" });
+      }
+      const last = messageAttempts.at(-1);
+      if (last && body && url.pathname.startsWith("/v1/fluree/query/")) {
+        const text = new TextDecoder().decode(body);
+        if (text.includes(messageIri(last)) && text.includes('"bus:json"')) {
+          pointPins.push(Number(decodeURIComponent(url.pathname).split("@t:").at(-1)));
+          const select: unknown = JSON.parse(text).select;
+          if (Array.isArray(select) && select.includes("?json")) {
+            fullPoints++;
+            // A second lookup would succeed, hiding an automatic retry.
+            if (settlementFault === "entry-503" && fullPoints === 1)
+              return new Response(null, { status: 503 });
+          }
+        }
       }
       if (
         body === undefined ||
@@ -220,6 +242,10 @@ const writeRelay = (upstream: string) => {
       if (node === undefined) return forward();
       const presence = node["@type"] === "bus:Presence";
       const id = node["bus:id"];
+      if (!presence) {
+        pointPins.length = 0;
+        fullPoints = 0;
+      }
       (presence ? attempts : messageAttempts).push(typeof id === "string" ? id : id["@value"]);
       if (presence)
         starts.push(
@@ -246,9 +272,10 @@ const writeRelay = (upstream: string) => {
       if (plan?.before !== undefined) await plan.before();
       if (plan?.fault === "unforwarded") return new Response(null, { status: 503 });
       const response = await forward();
+      if (plan?.after !== undefined) await plan.after();
+      settlementFault = plan?.fault;
       if (plan?.fault === "forwarded" || plan?.fault === "unsettled") {
         await response.arrayBuffer();
-        settleUnavailable = plan.fault === "unsettled";
         return new Response(null, { status: 504 });
       }
       return response;
@@ -262,13 +289,15 @@ const writeRelay = (upstream: string) => {
     armMessage: (plan: Plan) => {
       nextMessage = plan;
     },
-    /** Ends an `unsettled` fault, so a later call can read the ledger again. */
+    /** Restore normal incarnation reads for the retry. */
     settle: () => {
-      settleUnavailable = false;
+      settlementFault = undefined;
     },
     attempts,
     starts,
     messageAttempts,
+    pointPins,
+    fullPoints: () => fullPoints,
     fired,
     writeCount: () => writes,
     stop: () => server.stop(true),
@@ -1218,9 +1247,15 @@ describe("publish with an operation across serves", () => {
   /** A body Fluree must keep byte for byte, or every retry would be a mismatch. */
   const awkward = "line one\r\nline two \u00e9 e\u0301 \u{1f680}  ";
 
-  for (const fault of ["forwarded", "unsettled", "unforwarded"] as const) {
+  for (const fault of [
+    "forwarded",
+    "unsettled",
+    "unforwarded",
+    "replaced-after-point",
+    "entry-503",
+  ] as const) {
     test(
-      `response loss (${fault}) then a retry with the operation: stored once`,
+      `settlement fault (${fault}) then a retry with the operation: stored once`,
       () =>
         stagedSend("publish-op-loss", async ({ config, relay, a }, receiver) => {
           const operation = Bun.randomUUIDv7();
@@ -1233,7 +1268,10 @@ describe("publish with an operation across serves", () => {
             expect(first.id).toBe(operation);
           } else {
             expectRefused(result, "LedgerError", "it may have committed");
+            if (!result.ok) expect(result.error.message).toContain(operation);
           }
+          if (fault === "replaced-after-point") expect(relay.pointPins).toHaveLength(1);
+          if (fault === "entry-503") expect(relay.fullPoints()).toBe(1);
           const retry = await a.publish(holder, awkward, { operation });
           if (!retry.ok || !("message" in retry.value)) throw new Error("the retry failed");
           expect(retry.value.message.id).toBe(operation);
@@ -1264,15 +1302,15 @@ describe("publish with an operation across serves", () => {
               });
               if (!raced.ok || !("message" in raced.value)) throw new Error("the racer failed");
               racer = raced.value;
-              // A later attempt carries a later time, so it can't pass for the racer's entry.
-              await Bun.sleep(2);
             },
           });
           const result = await a.publish(holder, "raced", { operation });
           if (racer === undefined) throw new Error("the relay did not stage the race");
           // A's insert was forwarded, found the id taken and committed nothing.
           expect(relay.messageAttempts).toEqual([operation]);
-          expect(await commitsOf(config, operation)).toHaveLength(1);
+          const commits = await commitsOf(config, operation);
+          expect(commits).toHaveLength(1);
+          expect(commits).toEqual(relay.pointPins);
           const kept = await stored(config, operation);
           expect(kept).toHaveLength(1);
           expect(Schema.decodeUnknownSync(MessageJson)(kept[0]).body).toBe(
@@ -1281,8 +1319,9 @@ describe("publish with an operation across serves", () => {
           if (same) {
             if (!result.ok || !("message" in result.value)) throw new Error("A failed");
             expect(result.value.replayed).toBe(true);
-            expect(result.value.message.id).toBe(operation);
-            expect(result.value.message.ts).toBe(racer.message.ts);
+            // The winner has a distinct origin even when both attempts share a timestamp.
+            expect(racer.message).toMatchObject({ id: operation, origin: { host: "direct" } });
+            expect(result.value.message).toEqual(racer.message);
           } else {
             expectRefused(result, "InvalidQuery", "Nothing was written");
             if (!result.ok) expect(result.error.code).toBe("IDENTITY_MISMATCH");
@@ -1296,12 +1335,21 @@ describe("publish with an operation across serves", () => {
   test(
     "the point read returns the entry at its own commit, a presence, absence and damage",
     () =>
-      stagedSend("publish-op-entry", async ({ config, a, b }) => {
+      stagedSend("publish-op-entry", async ({ config, relay, a, b }) => {
         const operation = Bun.randomUUIDv7();
-        published(await a.publish(holder, awkward, { operation }));
+        // Move the head between the successful update and A receiving its response.
+        relay.armMessage({
+          after: async () => {
+            published(await b.publish(holder, "later"));
+          },
+        });
+        const sent = published(await a.publish(holder, awkward, { operation }));
         const found = await b.entry(operation);
         if (found.status !== "FOUND") throw new Error(`entry was ${found.status}`);
-        expect([found.t]).toEqual((await commitsOf(config, operation)) as Array<number>);
+        expect(await commitsOf(config, operation)).toEqual([found.t]);
+        expect(found.cut.head).toBeGreaterThan(found.t);
+        expect(relay.pointPins).toContain(found.cut.head);
+        expect(sent).toEqual(found.message);
         expect(found.message.body).toBe(awkward);
 
         const joinId = (await b.peer())?.joinId;
@@ -1355,6 +1403,7 @@ describe("publish with an operation across serves", () => {
         if (!first.ok || !("message" in first.value)) {
           throw new Error(`the large send failed: ${first.ok ? "preview" : first.error.message}`);
         }
+        const firstPins = relay.pointPins.slice();
         const retry = await a.publish(holder, "near the bound", { to: toOf(pad), operation });
         if (!retry.ok || !("message" in retry.value)) {
           throw new Error(`the retry failed: ${retry.ok ? "preview" : retry.error.message}`);
@@ -1363,7 +1412,9 @@ describe("publish with an operation across serves", () => {
         expect(retry.value.message.id).toBe(operation);
         expect(retry.value.message.ts).toBe(first.value.message.ts);
         expect(relay.messageAttempts.filter((id) => id === operation)).toHaveLength(1);
-        expect(await commitsOf(config, operation)).toHaveLength(1);
+        const commits = await commitsOf(config, operation);
+        expect(commits).toHaveLength(1);
+        expect(commits).toEqual(firstPins);
         expect((await receiver.takeMessageIds()).filter((id) => id === operation)).toEqual([
           operation,
         ]);
