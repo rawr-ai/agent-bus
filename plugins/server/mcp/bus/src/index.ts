@@ -117,14 +117,19 @@ export const busMcp = defineServerMcpPlugin({
             : { actor: "interactive" as const, installation: caller.installation };
         return run(clients.bus.withInvocation({ invocation }));
       }).pipe(Effect.catch(toolFailure));
+    // Takeover can claim a free address, so both paths need the same guard.
+    const claim = <A, E extends ServiceError>(
+      args: typeof tools.tools.bus_join.parametersSchema.Type,
+      run: (client: View) => Effect.Effect<A, E>
+    ) =>
+      Effect.flatMap(BusCaller, (caller) =>
+        caller !== "resident" && !acceptsJoin(args)
+          ? Effect.fail(new InvalidQuery({ message: stationJoin }))
+          : invoke(run)
+      );
     const handlers = tools.toLayer({
-      bus_join: (args) =>
-        Effect.flatMap(BusCaller, (caller) =>
-          caller !== "resident" && !acceptsJoin(args)
-            ? Effect.fail(new InvalidQuery({ message: stationJoin }))
-            : invoke((client) => client.membership.join(args))
-        ),
-      bus_takeover: (args) => invoke((client) => client.membership.takeover(args)),
+      bus_join: (args) => claim(args, (client) => client.membership.join(args)),
+      bus_takeover: (args) => claim(args, (client) => client.membership.takeover(args)),
       bus_owned_addresses: (args) => invoke((client) => client.membership.ownedAddresses(args)),
       bus_leave: (args) => invoke((client) => client.membership.leave(args)),
       bus_publish: (args) =>

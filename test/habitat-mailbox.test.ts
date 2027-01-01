@@ -64,6 +64,7 @@ import {
   stationHistoryClientProof,
   stationHttpProof,
   stationMailboxProof,
+  stationParticipantProof,
   stationServiceProof,
   stationWriteProof,
 } from "./habitat-station-support.ts";
@@ -1424,6 +1425,10 @@ for (const [name, proof] of [
   [
     "original station clients recover lost acknowledgement and wait replies after authority replacement",
     stationMailboxProof,
+  ],
+  [
+    "station participants recover targeted guidance and inspect uncertain membership across authority replacement",
+    stationParticipantProof,
   ],
   [
     "station compact hook follows transferred holdings across authority replacement",

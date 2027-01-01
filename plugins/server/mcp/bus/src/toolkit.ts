@@ -87,8 +87,12 @@ export const BusToolkit = Toolkit.make(
 // Both local revisions use the same subset of the authority's Effect tools.
 export const stationTools = Struct.pick(BusToolkit.tools, [
   "bus_join",
+  "bus_takeover",
+  "bus_leave",
   "bus_publish",
   "bus_activity",
+  "bus_directory",
+  "bus_bulletin",
   "bus_orient",
   "bus_attention",
   "bus_read",

@@ -3,6 +3,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { AckResult, MIN_READ_RESULT_BYTES, ReadResult } from "@agent-bus/protocol/mailbox";
 import { Message, Origin, Presence } from "@agent-bus/protocol/messages";
+import { WriteResult } from "@agent-bus/protocol/orientation";
 import { QueryEnvelope } from "@agent-bus/protocol/query";
 import { BUILD } from "@agent-bus/protocol/version";
 import type { Ledger } from "@agent-bus/store/contract";
@@ -497,6 +498,184 @@ export function stationWriteProof(remote: StationFixture, open: OpenStationWrite
   });
 }
 
+// The notification is pending when ownership changes. Keep both clients
+// alive so the other client can recover the operation against a new writer.
+export function stationParticipantProof(remote: StationFixture, open: OpenStationWriter) {
+  return Effect.gen(function* () {
+    const { july, november, ledger, lost, sent, restart, connection, session } =
+      yield* stationWithLoss(remote, open, ["bus_directory", "bus_takeover", "bus_leave"]);
+    const viaJuly = (name: string, args: object) =>
+      Effect.promise(() => july.callTool({ name, arguments: args }));
+    const viaNovember = (name: string, args: Record<string, unknown>) =>
+      Effect.promise(() => november.callTool({ name, arguments: args }));
+    const publisher = yield* joinStationSender(july);
+    const address = "claude/guidance";
+    const original = { address, session: "original" };
+    const successor = { address, session: "successor" };
+    const member = { runtime: "claude", cwd: "/station" };
+    const joined = yield* viaJuly("bus_join", { ...original, ...member });
+    expect(joined.structuredContent).toMatchObject({ address });
+    const before = yield* ledger.presenceAt();
+    const holder = before.entries.find((e) => e.from === address)?.id;
+    if (!holder) throw new Error("Missing original holder");
+    const claim = { ...successor, ...member, holder, orient: true };
+    const request = {
+      from: sender,
+      session: publisher.session,
+      operation: Bun.randomUUIDv7(),
+      expected: null,
+      audience: [address],
+      directory: {
+        id: "station",
+        name: "Station",
+        aliases: [member.cwd],
+        concerns: [{ id: "delivery", name: "Delivery", topic: "delivery" }],
+      },
+    };
+    const uncertain = (reply: unknown, guidance: RegExp) => {
+      expect(reply).toMatchObject({
+        isError: true,
+        _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "internal" } },
+        content: [{ type: "text", text: expect.stringMatching(guidance) }],
+      });
+      expect(reply).not.toHaveProperty("structuredContent");
+    };
+    uncertain(
+      yield* viaJuly("bus_directory", request),
+      new RegExp("uncertain.*retry.*" + request.operation + ".*null", "i")
+    );
+    expect(sent).toEqual(["bus_directory"]);
+    const saved = yield* Schema.decodeUnknownEffect(
+      Schema.Struct({ result: Schema.Struct({ structuredContent: WriteResult }) })
+    )(lost.get("bus_directory"));
+    const { notification } = saved.result.structuredContent;
+    if (!notification) throw new Error("Missing committed directory notice");
+    expect(notification).toMatchObject({ from: sender, to: [address] });
+    expect(saved.result.structuredContent).toMatchObject({
+      status: "APPLIED",
+      operation: request.operation,
+      expected: null,
+      revision: request.operation,
+    });
+    const refused = yield* viaNovember("bus_join", { ...member, ...successor });
+    expect(refused).toMatchObject({
+      isError: true,
+      _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "failure", tag: "NotOwner" } },
+      content: [{ type: "text", text: expect.stringContaining(holder) }],
+    });
+    const membership = /bus_owned_addresses.*bus_peers/s;
+    uncertain(yield* viaNovember("bus_takeover", claim), membership);
+    expect(sent).toEqual(["bus_directory", "bus_takeover"]);
+    expect(lost.get("bus_takeover")).toMatchObject({
+      result: {
+        structuredContent: {
+          address,
+          cursor: joined.structuredContent?.cursor,
+          orientation: { directory: { revision: request.operation } },
+        },
+      },
+    });
+    const head = yield* ledger.end;
+    const next = yield* restart;
+    expect(connection.sessionId).toBe(session);
+    const owned = (session: string) =>
+      viaJuly("bus_owned_addresses", { session, runtime: member.runtime }).pipe(
+        Effect.map((r) => r.structuredContent)
+      );
+    expect(yield* owned(original.session)).toEqual({ addresses: [] });
+    expect(yield* owned(successor.session)).toEqual({ addresses: [address] });
+    // The original holder is stale after the transfer. A refusal must name
+    // the new join without disclosing the successor's private session.
+    const current = (yield* next.ledger.presenceAt()).entries.find(
+      (e) => e.from === address && e.presence?.session === successor.session
+    )?.id;
+    if (!current || current === holder) throw new Error("Missing takeover");
+    const denied = yield* viaJuly("bus_takeover", { ...claim, session: original.session });
+    expect(denied).toMatchObject({
+      isError: true,
+      _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "failure", tag: "NotOwner" } },
+      content: [{ type: "text", text: expect.stringContaining(current) }],
+    });
+    expect(JSON.stringify(denied.content)).not.toContain(successor.session);
+    expect(yield* next.ledger.end).toBe(head);
+
+    // Advance the designation before retrying. A lookup of the current
+    // directory cannot stand in for the original notification receipt.
+    const replacement = {
+      ...request,
+      operation: Bun.randomUUIDv7(),
+      expected: request.operation,
+      directory: { ...request.directory, name: "Updated station" },
+      audience: ["fixture/elsewhere"],
+    };
+    expect((yield* viaJuly("bus_directory", replacement)).structuredContent).toMatchObject({
+      status: "APPLIED",
+      operation: replacement.operation,
+      expected: request.operation,
+      revision: replacement.operation,
+      notification: { to: replacement.audience },
+    });
+    expect(yield* next.ledger.end).toBe(head + 1);
+    const retry = yield* viaNovember("bus_directory", request);
+    expect(retry.structuredContent).toMatchObject({
+      status: "APPLIED",
+      operation: request.operation,
+      expected: null,
+      revision: request.operation,
+      notification,
+    });
+    expect(
+      (yield* viaJuly("bus_directory", { ...request, audience: [sender] })).structuredContent
+    ).toMatchObject({ status: "IDENTITY_MISMATCH", operation: request.operation, expected: null });
+    const stale = { ...request, operation: Bun.randomUUIDv7() };
+    expect((yield* viaNovember("bus_directory", stale)).structuredContent).toMatchObject({
+      status: "CONFLICT",
+      operation: stale.operation,
+      expected: null,
+      current: replacement.operation,
+    });
+    expect(yield* next.ledger.end).toBe(head + 1);
+    const notices = (yield* next.ledger.read(before.cut.head)).entries.filter(
+      ({ message }) => message.kind === "message"
+    );
+    expect(notices.map(({ message }) => message)).toEqual([
+      notification,
+      expect.objectContaining({ to: replacement.audience }),
+    ]);
+    expect((yield* viaJuly("bus_read", successor)).structuredContent).toMatchObject({
+      messages: [{ id: notification.id, from: sender, to: [address], body: notification.body }],
+    });
+
+    const bulletin = {
+      from: sender,
+      session: publisher.session,
+      operation: Bun.randomUUIDv7(),
+      expected: null,
+      scope: { kind: "concern", directory: request.directory.id, concern: "delivery" },
+      action: "publish",
+      body: "Delivery guidance",
+    };
+    expect((yield* viaNovember("bus_bulletin", bulletin)).structuredContent).toMatchObject({
+      status: "APPLIED",
+      operation: bulletin.operation,
+      expected: null,
+      revision: bulletin.operation,
+      notification: { to: ["#delivery"] },
+    });
+    // The direct recipient did not subscribe to the concern.
+    expect((yield* viaJuly("bus_read", successor)).structuredContent).toMatchObject({
+      messages: [],
+    });
+    uncertain(yield* viaJuly("bus_leave", successor), membership);
+    expect(lost.get("bus_leave")).toMatchObject({ result: { structuredContent: { address } } });
+    expect(sent.filter((name) => name === "bus_leave")).toHaveLength(1);
+    expect(yield* owned(successor.session)).toEqual({ addresses: [] });
+    expect((yield* viaNovember("bus_peers", {})).structuredContent).toMatchObject({
+      peers: [{ address: sender }],
+    });
+  });
+}
+
 // Each batch below exhausts a single direct message. Its receipt must
 // describe that message at the data cut immediately preceding the append.
 const savedAck = (from: number, through: number, id: string) => ({
@@ -822,8 +1001,11 @@ export function stationHttpProof(
       "bus_ack",
       "bus_activity",
       "bus_attention",
+      "bus_bulletin",
+      "bus_directory",
       "bus_history",
       "bus_join",
+      "bus_leave",
       "bus_orient",
       "bus_owned_addresses",
       "bus_peers",
@@ -831,6 +1013,7 @@ export function stationHttpProof(
       "bus_queries",
       "bus_read",
       "bus_run_query",
+      "bus_takeover",
       "bus_wait",
       "bus_wake",
     ];
@@ -841,9 +1024,11 @@ export function stationHttpProof(
     expect(readSchema?.required).not.toContain("readId");
     expect(readSchema?.required).not.toContain("maxResultBytes");
     expect(readSchema?.properties).toHaveProperty("peek");
-    const joinSchema = listed.find((tool) => tool.name === "bus_join")?.inputSchema;
-    expect(joinSchema?.properties).not.toHaveProperty("codexThreadId");
-    expect(joinSchema?.properties?.runtime).toMatchObject({ enum: ["other", "human", "claude"] });
+    for (const name of ["bus_join", "bus_takeover"]) {
+      const schema = listed.find((tool) => tool.name === name)?.inputSchema;
+      expect(schema?.properties).not.toHaveProperty("codexThreadId");
+      expect(schema?.properties?.runtime).toMatchObject({ enum: ["other", "human", "claude"] });
+    }
     expect(listed.find((tool) => tool.name === "bus_queries")?.description).toContain("resident");
     const queries = yield* Effect.promise(() =>
       participant.callTool({ name: "bus_queries", arguments: {} })
@@ -879,14 +1064,25 @@ export function stationHttpProof(
     const holder = { address: inbox, session: sessionFor(inbox) };
     const input = { ...holder, readId: Bun.randomUUIDv7(), maxResultBytes: 1_000_000 };
     const member = { runtime: "other" as const, cwd: "/station" };
-    expect(
-      (yield* call("bus_join", {
-        ...holder,
+    // Bypass station validation while the address is free. A takeover
+    // on a vacant address otherwise follows the normal join path.
+    const unclaimed = yield* ledger.end;
+    const thread = Bun.randomUUIDv7();
+    for (const name of ["bus_join", "bus_takeover"]) {
+      const denied = yield* call(name, {
         ...member,
+        address: inbox,
+        session: thread,
         runtime: "codex",
-        codexThreadId: holder.session,
-      })).isError
-    ).toBe(true);
+        codexThreadId: thread,
+        ...(name === "bus_takeover" && { holder: Bun.randomUUIDv7() }),
+      });
+      expect(denied).toMatchObject({
+        isError: true,
+        _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "failure", tag: "InvalidQuery" } },
+      });
+      expect(yield* ledger.end).toBe(unclaimed);
+    }
     const joined = yield* Effect.promise(() =>
       participant.callTool({ name: "bus_join", arguments: { ...holder, ...member, orient: true } })
     );
@@ -961,9 +1157,6 @@ export function stationHttpProof(
       );
     }
     expect(gate.reads).toBe(dispatched);
-    expect(yield* Effect.flip(call("bus_leave", holder))).toMatchObject({
-      reason: { code: -32602 },
-    });
     const raw = { query: "SELECT * WHERE { ?s ?p ?o } LIMIT 1" };
     expect(yield* Effect.flip(call("bus_query", raw))).toMatchObject({ reason: { code: -32602 } });
     yield* Effect.promise(async () => {
