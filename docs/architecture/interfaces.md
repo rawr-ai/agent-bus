@@ -890,8 +890,11 @@ listener supplies the station identity to the [API plugin](../../plugins/server/
   station allows 26 seconds for the full call. A `VISIT` carries an ID,
   the exact holding and join, closed predecessor, a proposed add, recheck
   or removal and opaque coverage marks. It grants no native permission.
-  An idle pass or quiet wait returns `IDLE`. An interrupted inspection,
-  conflicting pull or mismatched report can return `UNKNOWN`.
+  `IDLE` means pull again. It can follow a quiet wait or a waiting pull
+  that made progress and left another peer for the next request. It conveys
+  no proof of an empty mailbox. An unfinished nonwaiting pass, a pass in
+  which every peer failed, an interrupted inspection, a conflicting pull
+  or a mismatched report can return `UNKNOWN`.
   Attach the previous visit ID, outcome and whether the station retains
   a confirmed post to the next pull. Reconnecting without a report records
   no progress on the previous visit.

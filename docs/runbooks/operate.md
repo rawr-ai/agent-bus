@@ -280,6 +280,13 @@ Use the same [collector settings](../architecture/interfaces.md#configuration-an
 2. If the client reports a failure, inspect `station.forward`. For `exchange`, check connectivity. For `response`, check the binding, protocol and returned status. For `tool`, follow the tool's explanation. A category alone cannot determine whether a write committed. Preserve the original operation or read ID. For wake interruptions, check the most recent `station.delivery` event and verify the current route independently.
 3. Find `Station.visit` and inspect its action and outcome. Follow the actual Codex children, including `Codex.resume` when present. To check the authority, look for `Bus.stationVisit` and `Bus.stationDispatch` there. The two processes have separate traces. Use [independent evidence](recover.md#record-a-codex-wake-diagnosis-without-acting) for execution, handback and receipt.
 
+If the station reports intermittent unavailability while ordinary calls
+succeed, compare the duration of `Bus.stationVisit` with its `Bus.deliver`
+children on the same authority trace. Check whether an inspection ended
+during a history read. A pull can run out of time even when the transport
+is healthy. Verify subsequent progress with a native decision and a
+separate read receipt. *Checked read-only 2027-01-01*.
+
 ### Compare slow reads after a restart
 
 Use existing traces and host measurements. *Checked read-only 2026-12-31* on two writers sharing a virtualized provider.
