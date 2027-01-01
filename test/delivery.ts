@@ -59,6 +59,7 @@ export function daemonFixture(root: () => string) {
   ) => {
     const late: Array<(reply?: { result: unknown } | { error: { message: string } }) => void> = [];
     const requests: Array<{ method: string; params?: unknown }> = [];
+    const frames: Array<{ id: number; method: string; params?: { threadId?: string } }> = [];
     const counts = new Map<string, number>();
     const state = { open: 0 };
     const server = Bun.serve({
@@ -82,6 +83,7 @@ export function daemonFixture(root: () => string) {
           };
           requests.push({ method: message.method, params: message.params });
           if (message.id === undefined) return;
+          frames.push({ ...message, id: message.id });
           const count = (counts.get(message.method) ?? 0) + 1;
           counts.set(message.method, count);
           const reply =
@@ -112,7 +114,7 @@ export function daemonFixture(root: () => string) {
       for (let i = 0; state.open > 0 && i < 150; i++) yield* Effect.sleep("10 millis");
       if (state.open !== 0) throw new Error("The stand-in daemon still has open connections");
     });
-    return { socket, requests, state, late, disconnected, stop: () => server.stop(true) };
+    return { socket, requests, frames, state, late, disconnected, stop: () => server.stop(true) };
   };
   const ok = (method: string, _count = 1, threadId = "t-1") => ({
     result:

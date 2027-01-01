@@ -1,10 +1,12 @@
 import {
   type CodexConnections,
+  type CodexError,
   CodexRouteCurrent,
   type DaemonIssue,
   type DesktopQueue,
   type OrdinaryStore,
   type Queued,
+  type Rollout,
   type SwitchStore,
   timeLimit,
 } from "@agent-bus/native/contract";
@@ -64,8 +66,21 @@ interface Route {
 const decision = Schema.decodeUnknownSync(DispatchDecision, { onExcessProperty: "error" });
 const timeout = Duration.seconds(6);
 
+export interface Cleanup {
+  posted?: { client: string; item: string } | undefined;
+}
+
+/** Local evidence from the same queue helper that checked the offer. */
+export interface VisitQueue {
+  readonly early: boolean;
+  observed?: "absent" | "covered" | "queued" | "deferred";
+  rollout?: Rollout;
+  failure?: CodexError;
+  issued?: boolean;
+}
+
 /** Bind a locally selected original once. The service supplies no native input or item IDs. */
-export function makeDispatchExecutor(route: FixedRoute | OrdinaryRoute) {
+export function makeDispatchExecutor(route: FixedRoute | OrdinaryRoute, cleanup: Cleanup = {}) {
   const { store, native, binding, joinId, generation, threadId, nudge } = route;
   const destination: Destination =
     route.kind === "ordinary"
@@ -94,7 +109,6 @@ export function makeDispatchExecutor(route: FixedRoute | OrdinaryRoute) {
       : route.native.enrolled && store.current(home)) &&
     route.current();
   // Only a confirmed add in this provider lifetime confers one cleanup attempt.
-  let posted: { client: string; item: string } | undefined;
   const matches = (items: readonly Queued[], client: string, item: string | null) => {
     if (item === null) return !items.some((q) => q.text.startsWith(route.nudgeHead));
     const found = items.filter(
@@ -116,11 +130,12 @@ export function makeDispatchExecutor(route: FixedRoute | OrdinaryRoute) {
 
   const execute = Effect.fn("Station.dispatch")(function* (
     { action, prior, marks }: Extract<DispatchObservation, { status: "ACTION" }>,
-    decide: (key: DispatchKey) => Effect.Effect<DispatchDecision>
+    decide: (key: DispatchKey) => Effect.Effect<DispatchDecision>,
+    visit?: VisitQueue
   ) {
     const slot = yield* claim;
     if ((yield* read(slot)) || !current() || (route.kind !== "ordinary" && !selected())) return;
-    const receipt = action === "remove" ? posted : undefined;
+    const receipt = action === "remove" ? cleanup.posted : undefined;
     if ((action === "remove") !== (marks.length === 0)) return yield* invalid();
     if (action === "remove" && !receipt) return "idle" as const;
     const client = receipt?.client ?? Bun.randomUUIDv7();
@@ -147,33 +162,63 @@ export function makeDispatchExecutor(route: FixedRoute | OrdinaryRoute) {
     const admit = () => {
       if (issued || !valid()) return false;
       issued = true;
+      if (visit) visit.issued = true;
       return true;
     };
     const attempt = Effect.gen(function* () {
-      const queue = yield* native.openQueue;
-      // Even a failed listing consumes the only cleanup attempt after helper admission.
-      if (receipt) posted = undefined;
+      // Opening can fail after the helper starts. Only explicit pre-start
+      // deferral proves that a visit still owns its one cleanup attempt.
+      if (visit && receipt) cleanup.posted = undefined;
+      const queue = yield* native.openQueue.pipe(
+        Effect.tapError((error) =>
+          Effect.sync(() => {
+            if (visit && receipt && error.helperDeferred && current()) cleanup.posted = receipt;
+          })
+        )
+      );
+      if (!visit && receipt) cleanup.posted = undefined;
       const actions =
         route.kind === "ordinary"
           ? queue.ordinary?.boundTo(route.store) && queue.ordinary
           : queue.fixed?.boundTo(route.store, route.instanceId, home) && queue.fixed;
       if (!actions) return yield* invalid();
-      const check = (coverage: readonly string[]) =>
+      const check = (coverage: readonly string[], first = false) =>
         queue.list(threadId).pipe(
           Effect.map((items) => {
             if (!valid()) return "blocked";
+            if (item === null && first && visit) {
+              const waiting = items.filter((q) => q.text.startsWith(route.nudgeHead));
+              const previous = cleanup.posted;
+              if (previous && !matches(items, previous.client, previous.item))
+                cleanup.posted = undefined;
+              if (waiting.length) {
+                const exact =
+                  waiting.length === 1 && waiting[0]?.plainText && waiting[0].text === nudge;
+                return exact ? "waiting" : "spent";
+              }
+              if (visit.early) return "absent";
+            }
             if (item === null && queue.covered?.(coverage)) return "spent";
-            if (
-              !matches(items, client, item) ||
-              (item === null && queue.awaitingCompletion?.(threadId))
-            )
-              return "blocked";
+            if (item === null && queue.awaitingCompletion?.(threadId)) return "deferred";
+            if (!matches(items, client, item)) return "blocked";
             return "ready";
           })
         );
       // Observation marks can suppress work. Only the fresh grant can authorize a write.
-      const initial = yield* check(marks);
-      if (initial === "spent") return "idle" as const;
+      const rollout = Effect.gen(function* () {
+        if (!visit) return;
+        visit.observed = "queued";
+        visit.rollout = yield* queue.rollout(threadId);
+      });
+      const initial = yield* check(marks, true);
+      if (initial === "waiting") {
+        yield* rollout;
+        return "idle" as const;
+      }
+      if (initial === "spent" || initial === "absent" || (visit && initial === "deferred")) {
+        if (visit) visit.observed = initial === "spent" ? "covered" : initial;
+        return "idle" as const;
+      }
       if (initial !== "ready") return false;
       yield* checked(() => slot.write(JSON.stringify(row)));
       prepared = true;
@@ -205,6 +250,7 @@ export function makeDispatchExecutor(route: FixedRoute | OrdinaryRoute) {
       )
         return false;
       addedId = added.id;
+      yield* rollout;
       return true;
     });
     const result = yield* attempt.pipe(
@@ -218,6 +264,7 @@ export function makeDispatchExecutor(route: FixedRoute | OrdinaryRoute) {
       Effect.scoped,
       Effect.result
     );
+    if (visit && result._tag === "Failure") visit.failure = result.failure;
     if (!prepared) {
       if (result._tag === "Failure") return yield* result.failure;
       if (result.success === "idle") return "idle" as const;
@@ -225,11 +272,11 @@ export function makeDispatchExecutor(route: FixedRoute | OrdinaryRoute) {
     }
     const outcome = !issued
       ? "unused"
-      : result._tag === "Success" && result.success === true
+      : addedId || (result._tag === "Success" && result.success === true)
         ? "confirmed"
         : "unknown";
     const terminal = yield* retire(home, slot, row, outcome);
-    if (outcome === "confirmed" && addedId) posted = { client, item: addedId };
+    if (outcome === "confirmed" && addedId) cleanup.posted = { client, item: addedId };
     return terminal;
   }, Effect.scoped);
 
@@ -301,5 +348,5 @@ export function makeDispatchExecutor(route: FixedRoute | OrdinaryRoute) {
       };
     });
 
-  return { execute, pending, recover, settled, bindIssue };
+  return { execute, pending, recover, settled, bindIssue, current };
 }

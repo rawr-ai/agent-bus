@@ -47,7 +47,13 @@ import {
 } from "../services/bus/src/service/modules/wake/model/policy/switch.ts";
 import { createClient } from "../services/station/src/client.ts";
 import { makeDispatchExecutor } from "../services/station/src/service/modules/dispatch/model/policy";
-import { helperDescriptor, installation, openWriter, ordinaryThread } from "./codex-home-writer.ts";
+import {
+  helperDescriptor,
+  installation,
+  openWriter,
+  ordinaryThread,
+  stationCodexPeer,
+} from "./codex-home-writer.ts";
 import { ownership } from "./processes.ts";
 import { fixedQueue } from "./station-dispatch.ts";
 
@@ -1659,6 +1665,93 @@ test.skipIf(process.platform !== "darwin")(
       });
     }),
   20000
+);
+
+test.skipIf(process.platform !== "darwin").each(["late", "forced"] as const)(
+  "ordinary station shutdown after a sent resume (%s)",
+  async (mode) => {
+    const root = realpathSync.native(mkdtempSync("/tmp/ab-"));
+    try {
+      writeFileSync(join(root, "installation-id"), installation, { mode: 0o600 });
+      await withOrdinaryHelper(root, "station", async ({ command }) => {
+        const methods = [["thread/resume", ordinaryThread]];
+        if (mode === "late") methods.push(["thread/unsubscribe", ordinaryThread]);
+        expect(await command("station-" + mode)).toEqual({
+          methods,
+          unanswered: mode === "late" ? 0 : 1,
+          released: true,
+          sameOriginal: true,
+        });
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  12000
+);
+
+test.skipIf(process.platform !== "darwin")(
+  "ordinary station lifetime keeps its original journal through queue and daemon shutdown",
+  async () => {
+    const { spawnSupervised } = await import("./supervised.ts");
+    const { availableLock } = await import("./codex-home-writer.ts");
+    const root = realpathSync.native(mkdtempSync("/tmp/ab-"));
+    const owned = ownership();
+    try {
+      const interrupted = Bun.randomUUIDv7();
+      writeFileSync(join(root, "installation-id"), installation, { mode: 0o600 });
+      const peer = await stationCodexPeer(root, root, [interrupted]);
+      try {
+        const child = owned.supervisor(
+          spawnSupervised(
+            [
+              process.execPath,
+              "--no-env-file",
+              join(import.meta.dir, "codex-home-writer.ts"),
+              root,
+              "station-lifetime",
+              interrupted,
+            ],
+            {
+              cwd: root,
+              env: { HOME: root, PATH: "/usr/bin:/bin" },
+              stdout: "pipe",
+              stderr: "inherit",
+            }
+          )
+        );
+        const report = await new Response(child.stdout).text();
+        expect(await child.exited).toBe(0);
+        expect(JSON.parse(report)).toEqual({
+          wrongHome: true,
+          enrolled: true,
+          eligible: { compatible: true },
+          stopped: { compatible: false, reason: expect.stringContaining("interrupted") },
+          borrowed: "loaded",
+          draining: true,
+          late: "Failure",
+          released: true,
+          sameOriginal: true,
+        });
+        expect(peer.queue().map((r) => r.method)).toEqual([
+          "thread/queue/list",
+          "thread/read",
+          "thread/read",
+        ]);
+        expect(peer.daemon.frames.filter((r) => r.params?.threadId)).toMatchObject([
+          { method: "thread/resume", params: { threadId: ordinaryThread } },
+          { method: "thread/unsubscribe", params: { threadId: ordinaryThread } },
+        ]);
+        expect(availableLock(join(root, "codex-ordinary", "helper.lock"), "exclusive")).toBe(true);
+      } finally {
+        await peer.daemon.stop();
+      }
+    } finally {
+      await owned.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  15000
 );
 
 test

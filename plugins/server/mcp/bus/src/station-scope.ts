@@ -13,16 +13,25 @@ export const savedQueries =
 // The carrier includes both result channels. Reserve the rest of the 8 MiB
 // transport budget for framing so a committed read can always be replayed.
 export const readLimit = 4 * 1024 * 1024;
-const joinRuntimes: ReadonlyArray<typeof JoinInput.Type.runtime> = ["other", "human", "claude"];
-const stationRuntime =
-  "Use your session, absolute cwd and runtime (other, human or claude). Claude Code uses the Agent Bus plugin hook for wake. Other and human sessions read manually. Set orient to true for current guidance.";
-export const stationJoin = `Use bus_join with your own address. ${stationRuntime}`;
+const nonCodexRuntimes: ReadonlyArray<typeof JoinInput.Type.runtime> = ["other", "human", "claude"];
+const stationRuntime = (codex: boolean) =>
+  `Use your session, absolute cwd and runtime (${codex ? "other, human, claude or codex" : "other, human or claude"}). Claude Code uses the Agent Bus plugin hook for wake. Other and human sessions read manually. Set orient to true for current guidance.` +
+  (codex
+    ? " For Codex, omit codexThreadId to read manually or set it to your own session for wakes. A recorded route does not confirm a wake."
+    : "");
+export const stationJoin = (codex: boolean) =>
+  `Use bus_join with your own address. ${stationRuntime(codex)}`;
 export const readGuide = `For bus_read and bus_wait, maxResultBytes defaults to ${readLimit} (range ${MIN_READ_RESULT_BYTES} to ${readLimit}). The station supplies a missing readId. To recover even if the station reply is lost, pass your last nextReadId as readId before calling. Retry an uncertain call with the same readId and maxResultBytes.`;
 export const publishGuide =
   "The station supplies a missing operation. To recover even if the station reply is lost, choose a lowercase UUIDv7 operation before sending. Retry only the identical send with that operation.";
 
-export const acceptsJoin = (input: typeof JoinInput.Type) =>
-  joinRuntimes.includes(input.runtime) && input.codexThreadId === undefined;
+export const stationInstructions = (codex: boolean) =>
+  [stationJoin(codex), readGuide, publishGuide, savedQueries].join(" ");
+
+export const acceptsJoin = (input: typeof JoinInput.Type, codex: boolean) =>
+  input.runtime === "codex"
+    ? codex && (input.codexThreadId === undefined || input.codexThreadId === input.session)
+    : nonCodexRuntimes.includes(input.runtime) && input.codexThreadId === undefined;
 
 export const acceptsRead = (input: typeof ReadInput.Type) =>
   input.readId !== undefined &&
@@ -47,17 +56,21 @@ const supplied = (name: string) => {
 };
 
 // Keep the registered Effect tool's schemas, applying only station restrictions.
-function describe(tool: McpSchema.Tool) {
+function describe(tool: McpSchema.Tool, codex: boolean) {
   const { inputSchema } = tool;
   const properties = { ...inputSchema.properties };
   let description = tool.description;
   switch (tool.name) {
     case "bus_join":
     case "bus_takeover":
-      delete properties.codexThreadId;
-      properties.runtime = { type: "string", enum: joinRuntimes };
+      if (!codex) {
+        delete properties.codexThreadId;
+        properties.runtime = { type: "string", enum: nonCodexRuntimes };
+      }
       description =
-        tool.name === "bus_join" ? stationJoin : [description, stationRuntime].join(" ");
+        tool.name === "bus_join"
+          ? stationJoin(codex)
+          : [stationTools.bus_takeover.description, stationRuntime(codex)].join(" ");
       break;
     case "bus_read":
     case "bus_wait": {
@@ -91,7 +104,8 @@ function describe(tool: McpSchema.Tool) {
   });
 }
 
-export function participantTool(tool: McpSchema.Tool) {
+export function participantTool(tool: McpSchema.Tool, codex: boolean) {
+  if (tool.name === "bus_join" || tool.name === "bus_takeover") return describe(tool, codex);
   const fields = supplied(tool.name);
   if (!fields.length) return tool;
   const required = (tool.inputSchema.required ?? []).filter((key) => !fields.includes(key));
@@ -100,9 +114,10 @@ export function participantTool(tool: McpSchema.Tool) {
 
 // Apply only while registering the private authority. Keep the toolkit's
 // handlers, strict decoding, failure encoding and visibility middleware.
-export const projectStation = (
-  server: McpServer.McpServer["Service"]
-): McpServer.McpServer["Service"] => ({
-  ...server,
-  addTool: (registration) => server.addTool({ ...registration, tool: describe(registration.tool) }),
-});
+export const projectStation =
+  (codex: boolean) =>
+  (server: McpServer.McpServer["Service"]): McpServer.McpServer["Service"] => ({
+    ...server,
+    addTool: (registration) =>
+      server.addTool({ ...registration, tool: describe(registration.tool, codex) }),
+  });

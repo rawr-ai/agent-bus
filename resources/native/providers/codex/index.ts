@@ -1,8 +1,9 @@
+import { accessSync, constants, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
-import { Effect, Exit, Scope } from "effect";
+import { Duration, Effect, Exit, Scope } from "effect";
 import {
   type CodexConnections,
   CodexError,
@@ -13,9 +14,12 @@ import {
 } from "../../contract.ts";
 import { nativeResource } from "../../runtime.ts";
 import { makeAdmission, releaseHome } from "./admission.ts";
-import { appServerQueue, codexConnections } from "./connections.ts";
+import { appServerQueue, codexConnections, ordinaryConnections } from "./connections.ts";
+import { defaultCodex } from "./helper.ts";
 import type { HelperAdmissions } from "./helper-admission.ts";
+import { RESUME_GRACE, UNSUBSCRIBE_TIMEOUT } from "./limits.ts";
 import { makeOriginFor } from "./origin";
+import { ordinaryStore } from "./switch-store.ts";
 
 export { fixedInspection, ordinaryConnections } from "./connections.ts";
 export { helperAdmissions } from "./helper-admission.ts";
@@ -27,6 +31,68 @@ export {
   recoverOrdinaryStore,
   switchStore,
 } from "./switch-store";
+
+/** One ordinary station lifetime. Visits use their own queue scopes. Close
+ * admission and drain the borrower before relinquishing the original journal. */
+export const openOrdinaryNative = Effect.fn("Codex.openOrdinaryNative")(function* (
+  busDir: string,
+  installation: string
+) {
+  const root = join(busDir, "codex-ordinary");
+  const refused = new CodexError({ method: "admission", message: "Ordinary Codex unavailable" });
+  const selected = () => {
+    try {
+      const configured = process.env.CODEX_HOME;
+      return (
+        (configured === undefined ||
+          (isAbsolute(configured) &&
+            realpathSync.native(configured) === realpathSync.native(join(homedir(), ".codex")))) &&
+        !lstatSync(join(busDir, "codex-switch", "enrolled"), { throwIfNoEntry: false }) &&
+        !lstatSync(join(busDir, "codex-desktops", "enrolled"), { throwIfNoEntry: false })
+      );
+    } catch {
+      return false;
+    }
+  };
+  yield* Effect.try({
+    try: () => {
+      if (process.platform !== "darwin" || !selected()) throw refused;
+      // Resolve the same frozen source or release payload used by the queue and daemon.
+      const helper = defaultCodex();
+      if (!lstatSync(helper).isFile()) throw refused;
+      accessSync(helper, constants.X_OK);
+      if (!lstatSync(root, { throwIfNoEntry: false })) mkdirSync(root, { mode: 0o700 });
+    },
+    catch: () => refused,
+  });
+  const journal = Scope.makeUnsafe();
+  const loads = Scope.makeUnsafe();
+  const closeJournal = Scope.close(journal, Exit.void);
+  return yield* Effect.acquireRelease(
+    Effect.gen(function* () {
+      const original = yield* Scope.provide(ordinaryStore(root, installation), journal);
+      const store = {
+        ...original,
+        current: (home: string) => selected() && original.current(home),
+      };
+      const native = ordinaryConnections(store, undefined, loads);
+      if (!native.admission || native.admission.isClosed()) return yield* refused;
+      return { store, native };
+    }).pipe(Effect.onError(() => closeJournal)),
+    ({ native: { admission } }) =>
+      Effect.gen(function* () {
+        // A cancelled visitor can leave a sent resume on the provider scope.
+        // Let it hand back a late load before forcing the connection closed.
+        if (admission) {
+          yield* admission.close;
+          yield* Effect.timeoutOption(
+            admission.drained,
+            Duration.sum(RESUME_GRACE, UNSUBSCRIBE_TIMEOUT)
+          );
+        }
+      }).pipe(Effect.ensuring(releaseHome(loads, admission)), Effect.ensuring(closeJournal))
+  );
+});
 
 export interface CodexOptions {
   readonly control?: { readonly store: SwitchStore } | "disabled";

@@ -2,6 +2,7 @@ import { expect } from "bun:test";
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -15,6 +16,7 @@ import { BUILD } from "@agent-bus/protocol/version";
 import { Effect } from "effect";
 import type { StationTarget } from "../apps/agent-bus/src/station-transport.ts";
 import { externalImports } from "../scripts/release.ts";
+import { stationCodexPeer } from "./codex-home-writer.ts";
 import { firstLine } from "./processes.ts";
 import { sourceIsolated } from "./source-isolation.ts";
 import { spawnSupervised } from "./supervised.ts";
@@ -41,7 +43,13 @@ async function buildStation(entry: string) {
   }
   expect(emitted.has("apps/agent-bus/src/participant-station.ts")).toBe(true);
   const forbidden = [...emitted].filter((file) => {
-    if (file === "resources/installation/private-record.ts") return false;
+    if (
+      file === "resources/installation/private-record.ts" ||
+      file === "resources/native/contract.ts" ||
+      file === "resources/native/runtime.ts" ||
+      file.startsWith("resources/native/providers/codex/")
+    )
+      return false;
     return (
       /^services\/(bus|installation)\//.test(file) ||
       /^resources\/(store|coordination|native|installation)\//.test(file) ||
@@ -55,15 +63,13 @@ async function buildStation(entry: string) {
   await Bun.write(entry, bundle);
 }
 
-export const bundledStation = Effect.fnUntraced(function* (
-  authority: string,
-  target: StationTarget
-) {
+const prepare = Effect.fnUntraced(function* (authority: string, target: StationTarget) {
   const home = yield* Effect.acquireRelease(
     Effect.sync(() => mkdtempSync("/tmp/bus-client-")),
     (path) => Effect.sync(() => rmSync(path, { recursive: true, force: true }))
   );
-  const entry = join(home, "station.js");
+  mkdirSync(join(home, "app"));
+  const entry = join(home, "app/station.js");
   yield* Effect.promise(() => buildStation(entry));
   const dir = join(home, "bus");
   const root = join(dir, "station");
@@ -73,11 +79,19 @@ export const bundledStation = Effect.fnUntraced(function* (
   symlinkSync(join(authority, "bus.sock"), join(root, "bus.sock"));
   const identity = join(dir, "installation-id");
   writeFileSync(identity, `${target.station}\n`, { mode: 0o600 });
-  const bind = (ledger: string) => {
+  const bind = (ledger: string, ordinary = false) => {
     const { station, authority, incarnation, era, anchor } = target;
     writeFileSync(
       join(root, "target.json"),
-      JSON.stringify({ station, authority, ledger, incarnation, era, anchor }),
+      JSON.stringify({
+        station,
+        authority,
+        ledger,
+        incarnation,
+        era,
+        anchor,
+        ...(ordinary && { codex: "ordinary" }),
+      }),
       { mode: 0o600 }
     );
   };
@@ -112,6 +126,24 @@ export const bundledStation = Effect.fnUntraced(function* (
       return { code, stdout, stderr };
     }).pipe(Effect.scoped);
 
+  const start = Effect.gen(function* () {
+    const child = yield* run("serve");
+    const address = yield* Effect.promise(() => firstLine(child.stdout)).pipe(
+      Effect.timeout("5 seconds")
+    );
+    const url = new URL(address);
+    expect(url.hostname).toBe("127.0.0.1");
+    expect(url.pathname).toBe("/mcp");
+    return url;
+  });
+  return { home, dir, root, identity, bind, entry, start, finished };
+});
+
+export const bundledStation = Effect.fnUntraced(function* (
+  authority: string,
+  target: StationTarget
+) {
+  const { dir, root, identity, bind, entry, start, finished } = yield* prepare(authority, target);
   // Same authority and keys. A mismatched history must fail before readiness.
   bind(target.ledger + "-other");
   expect(yield* finished("serve")).toMatchObject({
@@ -143,13 +175,31 @@ export const bundledStation = Effect.fnUntraced(function* (
     });
   chmodSync(record, 0o600);
   expect(yield* finished("verify-station-binding")).toEqual({ code: 0, stdout: "", stderr: "" });
-  const child = yield* run("serve");
-  const address = yield* Effect.promise(() => firstLine(child.stdout)).pipe(
-    Effect.timeout("5 seconds")
-  );
-  const url = new URL(address);
-  expect(url.hostname).toBe("127.0.0.1");
-  expect(url.pathname).toBe("/mcp");
+  const url = yield* start;
   expect(readdirSync(dir).sort()).toEqual(["installation-id", "station"]);
   return { url, entry };
+});
+
+export const ordinaryStation = Effect.fnUntraced(function* (
+  authority: string,
+  target: StationTarget,
+  interrupted: string
+) {
+  const { home, dir, bind, start, finished } = yield* prepare(authority, target);
+  const peer = yield* Effect.acquireRelease(
+    Effect.promise(() => stationCodexPeer(home, dir, [interrupted])),
+    (peer) =>
+      Effect.promise(async () => {
+        await peer.daemon.stop();
+      })
+  );
+  const bin = join(home, "runtime/codex/bin");
+  mkdirSync(bin, { recursive: true });
+  copyFileSync(peer.executable, join(bin, "codex"));
+  chmodSync(join(bin, "codex"), 0o700);
+  bind(target.ledger, true);
+  const check = finished("verify-station-binding");
+  expect(yield* check).toEqual({ code: 0, stdout: "", stderr: "" });
+  expect(existsSync(join(dir, "codex-ordinary"))).toBe(false);
+  return { peer, start, check };
 });

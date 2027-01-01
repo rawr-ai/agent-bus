@@ -6,6 +6,7 @@ import { Message, Origin, Presence } from "@agent-bus/protocol/messages";
 import { WriteResult } from "@agent-bus/protocol/orientation";
 import { QueryEnvelope } from "@agent-bus/protocol/query";
 import { BUILD } from "@agent-bus/protocol/version";
+import { formatNudge } from "@agent-bus/protocol/wake";
 import type { Ledger } from "@agent-bus/store/contract";
 import { RequestOrigin } from "@agent-bus/store/observation";
 import { checkReference } from "@agent-bus/viewer-contract";
@@ -38,7 +39,7 @@ import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
 import { mailboxServedDigest } from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { cliProof, stationWakeProof } from "./habitat-cli-support.ts";
 import { stationHistoryProof } from "./habitat-query-support.ts";
-import { bundledStation } from "./station-bundle.ts";
+import { bundledStation, ordinaryStation } from "./station-bundle.ts";
 
 type BoundBus = ServerLocalPluginContext<typeof busMcp.services>["clients"]["bus"];
 type Owner = ReturnType<BoundBus["withInvocation"]>;
@@ -162,6 +163,7 @@ export function retainedOriginProof(
 export interface StationFixture {
   readonly stationRoot: string;
   readonly writes?: boolean;
+  readonly ordinary?: boolean;
   readonly prepare?:
     | ((membership: Owner["membership"], ledger: Ledger["Service"]) => Effect.Effect<void, unknown>)
     | undefined;
@@ -196,7 +198,8 @@ interface StationWriter {
   readonly appends: () => number;
 }
 type OpenStationWriter = (
-  prepare?: StationFixture["prepare"]
+  prepare?: StationFixture["prepare"],
+  ordinary?: boolean
 ) => Effect.Effect<StationWriter, never, Scope.Scope>;
 
 function stationWithLoss(
@@ -690,6 +693,140 @@ const savedAck = (from: number, through: number, id: string) => ({
     servedDigest: mailboxServedDigest([id]),
   },
 });
+
+// Exercise the shipped command against two separate queue records. The peers
+// record native frames. They never imply that a signed-in agent executed a turn.
+export function stationDriverProof(remote: StationFixture, open: OpenStationWriter) {
+  return Effect.gen(function* () {
+    const scope = yield* Scope.Scope;
+    const authority = yield* Scope.fork(scope);
+    const { ledger, binding } = yield* open(undefined, true).pipe(Scope.provide(authority));
+    const holder = (address: string) => ({ address, session: Bun.randomUUIDv7() });
+    const first = holder("codex/station-active");
+    const stopped = holder("codex/station-stopped");
+    const { start, peer, check } = yield* ordinaryStation(
+      remote.stationRoot,
+      { ...binding, station: remote.peer, authority: binding.installation },
+      stopped.session
+    );
+    const connect = start.pipe(
+      Effect.map((url) => modernHttp(url, "participant", {}, { name: "agent-bus", version: BUILD }))
+    );
+    const station = yield* Scope.fork(scope);
+    const client = yield* connect.pipe(Scope.provide(station));
+    const call = (name: string, args: object, caller = client) =>
+      Effect.promise(() => caller.callTool({ name, arguments: args }));
+    const member = (owner: typeof first) => ({
+      ...owner,
+      runtime: "codex",
+      cwd: "/station",
+      codexThreadId: owner.session,
+    });
+    const publisher = yield* joinStationSender(client);
+    const standing = (wake: string) =>
+      Effect.gen(function* () {
+        const result = yield* call("bus_run_query", { name: "peers", args: {} });
+        expect(result.structuredContent?.rows).toContainEqual(
+          expect.objectContaining({ address: first.address, wake })
+        );
+      });
+    yield* call("bus_join", { ...first, runtime: "codex", cwd: "/station" });
+    yield* standing("no-codex-thread");
+    for (const owner of [first, stopped])
+      expect((yield* call("bus_join", member(owner))).structuredContent).toMatchObject({
+        address: owner.address,
+      });
+    const position = (address: string) =>
+      Effect.gen(function* () {
+        const result = yield* ledger.mailboxAt(address, (yield* ledger.presenceAt()).cut);
+        if (result.status !== "FOUND") throw new Error("Missing station mailbox");
+        return result.position;
+      });
+    yield* standing("recorded");
+    const before = yield* position(first.address);
+    const sibling = yield* position(stopped.address);
+    expect(peer.queue()).toEqual([]);
+    const send = (owner: typeof first) =>
+      Effect.gen(function* () {
+        const result = yield* call("bus_publish", {
+          from: publisher.address,
+          session: publisher.session,
+          to: [owner.address],
+          operation: Bun.randomUUIDv7(),
+          body: owner.address,
+        });
+        const id = result.structuredContent?.id;
+        if (typeof id !== "string") throw new Error("Missing publication");
+        return id;
+      });
+    const id = yield* send(first);
+    const second = yield* send(stopped);
+    const until = (ready: () => boolean) =>
+      Effect.gen(function* () {
+        while (!ready()) yield* Effect.sleep("40 millis");
+      }).pipe(Effect.timeout("10 seconds"));
+    const events = (method: string) =>
+      peer.daemon.frames
+        .filter((frame) => frame.method === method)
+        .map((frame) => frame.params?.threadId);
+    yield* until(
+      () =>
+        events("thread/unsubscribe").includes(first.session) &&
+        peer
+          .queue()
+          .some((q) => q.method === "thread/read" && q.params.threadId === stopped.session)
+    );
+    for (const owner of [first, stopped])
+      expect(peer.items(owner.session)).toMatchObject([
+        { input: [{ text: formatNudge(owner.address) }] },
+      ]);
+    expect(events("thread/resume")).toEqual([first.session]);
+    expect(events("thread/unsubscribe")).toEqual([first.session]);
+    expect(yield* position(first.address)).toBe(before);
+    expect(yield* position(stopped.address)).toBe(sibling);
+    const item = peer.items(first.session)[0]!;
+    const stillWaiting = peer.items(stopped.session);
+    const request = { ...first, readId: Bun.randomUUIDv7() };
+    const read = (args: object, source = client) =>
+      call("bus_read", args, source).pipe(
+        Effect.flatMap((reply) => Schema.decodeUnknownEffect(ReadResult)(reply.structuredContent))
+      );
+    const batch = yield* read(request);
+    expect(batch.messages.map((row) => row.id)).toEqual([id]);
+    if (!batch.receipt) throw new Error("Missing station read receipt");
+    expect(batch.receipt).toMatchObject({ readId: request.readId, from: before, replayed: false });
+    yield* until(() => !peer.items(first.session).length);
+    expect(peer.queue().filter((q) => q.method === "thread/queue/delete")).toMatchObject([
+      { params: { threadId: first.session, queuedSubmissionId: item.id } },
+    ]);
+    expect(peer.items(stopped.session)).toEqual(stillWaiting);
+
+    yield* Scope.close(station, Exit.void);
+    const next = yield* connect;
+    const replay = yield* read(request, next);
+    expect(replay.receipt).toEqual({ ...batch.receipt, replayed: true });
+    expect(replay.messages).toEqual(batch.messages);
+    expect(yield* position(first.address)).toBe(batch.receipt.through);
+    expect(yield* position(stopped.address)).toBe(sibling);
+    expect((yield* read(stopped, next)).messages.map((row) => row.id)).toEqual([second]);
+    expect(peer.queue().filter((p) => p.method === "thread/queue/add")).toHaveLength(2);
+    expect(events("thread/resume")).toEqual([first.session]);
+
+    // Reuse the original local station after a downgrade at the same binding.
+    yield* Scope.close(authority, Exit.void);
+    const manual = yield* open();
+    expect(manual.binding).toEqual(binding);
+    expect((yield* check).code).toBe(1);
+    const free = member(holder("codex/station-fresh"));
+    const head = yield* manual.ledger.end;
+    expect((yield* call("bus_join", free, next)).isError).toBe(true);
+    expect(
+      (yield* call("bus_takeover", { ...free, holder: Bun.randomUUIDv7() }, next)).isError
+    ).toBe(true);
+    expect(yield* manual.ledger.end).toBe(head);
+    expect((yield* read(request, next)).receipt).toEqual(replay.receipt);
+  });
+}
 
 // Keep later mail pending across both retries so a fresh read is observable.
 export function stationMailboxProof(remote: StationFixture, open: OpenStationWriter) {

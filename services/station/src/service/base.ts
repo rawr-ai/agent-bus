@@ -1,7 +1,7 @@
 import type { FixedInspection, OrdinaryStore, SwitchStore } from "@agent-bus/native/contract";
 import type { WakeBinding } from "@agent-bus/protocol/wake";
 import type { DispatchAuthority } from "./model/ports/index.js";
-import type { makeDispatchExecutor } from "./modules/dispatch/model/policy/index.js";
+import type { makeDispatchExecutor, makeVisitor } from "./modules/dispatch/model/policy/index.js";
 
 type Empty = Readonly<Record<PropertyKey, never>>;
 
@@ -28,4 +28,8 @@ export type HomeContext = Omit<Context, "deps" | "scope"> & {
   readonly scope: { readonly journal: SwitchStore };
 };
 
-export type StationContext = Context | RecoveryContext | HomeContext;
+type VisitContext = Omit<Context, "scope"> & {
+  readonly scope: { readonly visit: ReturnType<typeof makeVisitor> };
+};
+
+export type StationContext = Context | RecoveryContext | HomeContext | VisitContext;

@@ -23,6 +23,7 @@ import {
   readGuide,
   readLimit,
   savedQueries,
+  stationInstructions,
   stationJoin,
   stationNames,
 } from "./station-scope";
@@ -247,16 +248,16 @@ const retry = (operation: string) =>
   `The outcome is uncertain. Retry only the identical call with the same operation ${operation}.`;
 
 // Correlate a response with its request without running a local Bus handler.
-function check(name: string, args: Record<string, unknown>): Check | string {
+function check(name: string, args: Record<string, unknown>, codex: boolean): Check | string {
   switch (name) {
     case "bus_join":
     case "bus_takeover": {
       const input: Option.Option<typeof JoinInput.Type> =
         name === "bus_join" ? join(args) : takeover(args);
-      if (Option.isNone(input) || !acceptsJoin(input.value))
+      if (Option.isNone(input) || !acceptsJoin(input.value, codex))
         return name === "bus_join"
-          ? stationJoin
-          : `For bus_takeover, supply the holder ID from the refusal only with human approval to replace an ended session. ${stationJoin}`;
+          ? stationJoin(codex)
+          : `For bus_takeover, supply the holder ID from the refusal only with human approval to replace an ended session. ${stationJoin(codex)}`;
       return {
         matches: (value) => matchesJoin(value, input.value),
         recovery: membershipRecovery,
@@ -439,12 +440,27 @@ function hasInbox(tool: McpSchema.Tool | undefined) {
   );
 }
 
+function offersCodex({ inputSchema }: McpSchema.Tool) {
+  const runtime = inputSchema.properties?.runtime;
+  const thread = inputSchema.properties?.codexThreadId;
+  return (
+    isProperties(runtime) &&
+    runtime.type === "string" &&
+    Array.isArray(runtime.enum) &&
+    runtime.enum.includes("codex") &&
+    isProperties(thread) &&
+    thread.type === "string" &&
+    !inputSchema.required?.includes("codexThreadId")
+  );
+}
+
 // The authority supplies the descriptors and both result channels. This
 // station has no local Bus handlers, writer clients or installation services.
 export function participantMcp(
   client: McpClient.McpClient,
   authorityTools: ReadonlyArray<McpSchema.Tool>,
-  stopping: Effect.Effect<void>
+  stopping: Effect.Effect<void>,
+  ordinaryCodex = false
 ) {
   // Filter before indexing so extra descriptors cannot be listed or called.
   const tools = authorityTools.filter((tool) => stationNames.has(tool.name));
@@ -474,17 +490,19 @@ export function participantMcp(
     throw new Error(
       "Expected station tools with guarded takeover and keyed reads, publication, activity and revision writes."
     );
-  return defineServerMcpPlugin({
+  // Discovery can narrow the local invitation. The authority still checks every claim.
+  const codex = ordinaryCodex && offersCodex(member) && offersCodex(takeoverTool);
+  const plugin = defineServerMcpPlugin({
     capability: "bus",
     services: {},
     register: () =>
       McpServer.toolSource({
         owns: (name) => catalogue.has(name),
-        list: Effect.succeed(tools.map(participantTool)),
+        list: Effect.succeed(tools.map((tool) => participantTool(tool, codex))),
         call: (name, args) => {
           const tool = catalogue.get(name);
           if (!tool) return Effect.fail(new Cause.NoSuchElementError());
-          const request = check(name, args);
+          const request = check(name, args, codex);
           if (typeof request === "string")
             return Effect.fail(new McpSchema.InvalidParams({ message: request }));
           const timeout =
@@ -525,4 +543,5 @@ export function participantMcp(
         },
       }),
   });
+  return { plugin, instructions: stationInstructions(codex), codex };
 }

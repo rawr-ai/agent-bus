@@ -9,14 +9,17 @@ import { ListPeers, Query } from "@agent-bus/protocol/mcp";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { CallToolResultSchema, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
-import { Effect, Exit, Layer } from "effect";
+import { Context, Effect, Exit, Layer } from "effect";
 import { McpProtocol, McpSchema, McpServer, Toolkit } from "effect/ai";
 import { HttpEffect, HttpRouter } from "effect/http";
+import { checkStation, startStation } from "../apps/agent-bus/src/participant-station.ts";
 import { stationLink } from "../apps/agent-bus/src/station-link.ts";
 import { serverIdentity, stationExchange } from "../apps/agent-bus/src/station-transport.ts";
+import { busMcp, stationMcp } from "../plugins/server/mcp/bus/src/index.ts";
 import { participantMcp } from "../plugins/server/mcp/bus/src/participant.ts";
-import { projectStation } from "../plugins/server/mcp/bus/src/station-scope.ts";
+import { participantTool } from "../plugins/server/mcp/bus/src/station-scope.ts";
 import { BusToolkit, stationTools } from "../plugins/server/mcp/bus/src/toolkit.ts";
+import { driverRecoveryProof } from "./station-dispatch.ts";
 import { installStationIdentity } from "./station-identity.ts";
 
 const target = {
@@ -28,6 +31,11 @@ const target = {
   anchor: { head: 3, commit: "bpinned" },
 };
 const url = "https://bus-authority.test/station/v1/mcp";
+
+test(
+  "the station driver retires interrupted work before accepting a fresh grant",
+  driverRecoveryProof
+);
 
 test("an enrolled station authenticates every new connection before sending HTTP", async () => {
   const root = mkdtempSync("/tmp/bus-link-");
@@ -153,17 +161,24 @@ test("station exchange refuses redirects and forwards cancellation to the active
 
 const inProcess = (
   path: HttpRouter.PathInput,
-  registrations: Layer.Layer<never, unknown, McpServer.McpServer>
+  registrations: Layer.Layer<never, unknown, McpServer.McpServer>,
+  instructions = "",
+  caller = Context.empty()
 ) =>
   HttpRouter.toHttpEffect(
     McpServer.layerHttp({
       name: "fixture",
       version: "1",
       path,
+      instructions,
       registrations,
       protocols: [McpProtocol.v2026_07_28, McpProtocol.v2025_11_25],
     })
-  ).pipe(Effect.map((route) => HttpEffect.toWebHandler(Effect.interruptible(route))));
+  ).pipe(
+    Effect.map((route) =>
+      HttpEffect.toWebHandler(Effect.provideContext(Effect.interruptible(route), caller))
+    )
+  );
 
 test.each(["page", "item"])(
   "station discovery stops at its %s limit without accepting a partial catalogue",
@@ -232,7 +247,12 @@ const julyRequest = (name: string, args: Record<string, unknown>, signal?: Abort
 type Args = Record<string, unknown>;
 type Fault = "rpc" | "internal" | "lost" | "mismatch" | "extra" | "text" | "append";
 
-const fixture = Effect.gen(function* () {
+interface StationOptions {
+  readonly dispatch?: boolean;
+  readonly ordinaryCodex?: boolean;
+}
+
+const fixture = Effect.fnUntraced(function* (options: StationOptions) {
   const holder = { address: "fixture/inbox", session: "owner" };
   const nextReadId = Bun.randomUUIDv7();
   const message = {
@@ -391,12 +411,14 @@ const fixture = Effect.gen(function* () {
     bus_leave: ({ address }) =>
       Effect.succeed({ address: fault === "mismatch" ? "fixture/other" : address }),
   });
+  const authority = stationMcp(options.dispatch === true);
   let remote = yield* inProcess(
     "/station/v1/mcp",
     McpServer.toolkit(tools).pipe(
       Layer.provide(handlers),
-      Layer.updateService(McpServer.McpServer, projectStation)
-    )
+      Layer.updateService(McpServer.McpServer, authority.project)
+    ),
+    authority.instructions
   );
   const replacement = Toolkit.make(stationTools.bus_wake);
   const next = yield* inProcess(
@@ -464,19 +486,39 @@ const fixture = Effect.gen(function* () {
     if (params.name === "bus_wake") remote = next;
     throw new Error("private-detail");
   });
-  const plugin = participantMcp(link.client, link.tools, Effect.never);
-  const local = yield* inProcess(
-    "/mcp",
-    plugin.register({
-      clients: {},
-      resources: {
-        has: () => false,
-        get: () => {
-          throw new Error("Unexpected station resource");
-        },
-      },
-    })
+  const resources = {
+    has: () => false,
+    get: (): never => {
+      throw new Error("Unexpected station resource");
+    },
+  };
+  const { plugin, instructions } = participantMcp(
+    link.client,
+    link.tools,
+    Effect.never,
+    options.ordinaryCodex
   );
+  const local = yield* inProcess("/mcp", plugin.register({ clients: {}, resources }), instructions);
+  // Replace only the private listener. The public client retains its original catalogue.
+  let invoked = 0;
+  const manual = stationMcp(false);
+  const manualListener = inProcess(
+    "/station/v1/mcp",
+    busMcp
+      .register({
+        clients: {
+          get bus(): never {
+            invoked++;
+            throw new Error("A rejected claim reached the service");
+          },
+        },
+        resources,
+      })
+      .pipe(Layer.updateService(McpServer.McpServer, manual.project)),
+    manual.instructions,
+    manual.caller(target.station)
+  );
+  const downgraded = options.ordinaryCodex && options.dispatch ? yield* manualListener : undefined;
   const client = yield* Effect.acquireRelease(
     Effect.sync(() => new Client({ name: "participant", version: "1" })),
     (client) => Effect.promise(() => client.close())
@@ -558,6 +600,14 @@ const fixture = Effect.gen(function* () {
     november,
     july,
     catalog,
+    instructions: client.getInstructions(),
+    privateTools: link.tools,
+    remote,
+    downgrade: () => {
+      if (!downgraded) throw new Error("No replacement authority");
+      remote = downgraded;
+    },
+    invoked: () => invoked,
     uncertain,
     calls,
     waits,
@@ -586,8 +636,11 @@ const fixture = Effect.gen(function* () {
   };
 });
 
-const withStation = (run: (s: Effect.Success<typeof fixture>) => Promise<void>) =>
-  fixture.pipe(
+const withStation = (
+  run: (s: Effect.Success<ReturnType<typeof fixture>>) => Promise<void>,
+  options: StationOptions = {}
+) =>
+  fixture(options).pipe(
     Effect.flatMap((s) => Effect.promise(() => run(s))),
     Effect.scoped,
     Effect.runPromise
@@ -647,6 +700,192 @@ test("station filters discovery and preserves declared failures and recovery gui
     });
     expect(JSON.stringify(unavailable)).not.toMatch(/join|readId|private-detail/i);
   }));
+
+const claims = ["bus_join", "bus_takeover"] as const;
+for (const options of [
+  { dispatch: true, ordinaryCodex: false },
+  { dispatch: false, ordinaryCodex: true },
+]) {
+  test(`station keeps both claims manual with ${JSON.stringify(options)}`, () =>
+    withStation(async ({ catalog, instructions, calls, november, july, holder, privateTools }) => {
+      expect(instructions).not.toMatch(/codex/i);
+      for (const name of claims) {
+        const authority = privateTools.find((tool) => tool.name === name);
+        expect(authority?.inputSchema.properties?.codexThreadId !== undefined).toBe(
+          options.dispatch
+        );
+        const tool = catalog.tools.find((tool) => tool.name === name);
+        expect(tool?.description).not.toMatch(/codex/i);
+        expect(tool?.inputSchema.properties).not.toHaveProperty("codexThreadId");
+        expect(tool?.inputSchema.properties?.runtime).toMatchObject({
+          enum: ["other", "human", "claude"],
+        });
+        const args = {
+          ...holder,
+          runtime: "codex",
+          cwd: "/station",
+          ...(name === "bus_takeover" && { holder: "previous" }),
+        };
+        for (const call of [november, july]) {
+          expect((await call(name, args)).isError).toBe(true);
+          expect((await call(name, { ...args, codexThreadId: holder.session })).isError).toBe(true);
+        }
+      }
+      expect(calls).toHaveLength(0);
+    }, options));
+}
+
+test(
+  "ordinary verification requires both claims while startup can still serve manual clients",
+  () =>
+    withStation(
+      async ({ remote, holder }) => {
+        const root = mkdtempSync("/tmp/bus-claims-");
+        const link = { root, target };
+        try {
+          installStationIdentity(root);
+          writeFileSync(join(root, target.station + ".key"), randomBytes(32).toString("hex"), {
+            mode: 0o600,
+          });
+          let manual: (typeof claims)[number] | undefined;
+          const calls: string[] = [];
+          const server = Bun.serve({
+            unix: join(root, "bus.sock"),
+            tls: await serverIdentity(root),
+            async fetch(request) {
+              const method = request.headers.get("mcp-method");
+              if (method === "tools/call") calls.push(request.headers.get("mcp-name") ?? "");
+              const response = await remote(request);
+              if (method !== "tools/list" || !manual) return response;
+              const page = (await response.json()) as { result: { tools: McpSchema.Tool[] } };
+              page.result.tools = page.result.tools.map((tool) =>
+                tool.name === manual ? participantTool(tool, false) : tool
+              );
+              return Response.json(page);
+            },
+          });
+          try {
+            await Effect.runPromise(checkStation(link, true));
+            // A capable authority alone cannot start the pull.
+            expect(await Effect.runPromise(Effect.scoped(startStation(0, link)))).toBeUndefined();
+            const home = {};
+            const open = Effect.succeed(home);
+            expect(
+              await Effect.runPromise(Effect.scoped(startStation(0, link, undefined, open)))
+            ).toBe(home);
+            expect(
+              await Effect.runPromise(
+                Effect.scoped(startStation(0, link, undefined, Effect.fail("busy")))
+              )
+            ).toBeUndefined();
+            for (const name of claims) {
+              manual = name;
+              await Effect.runPromise(checkStation(link));
+              const error = await Effect.runPromise(Effect.flip(checkStation(link, true)));
+              expect(error).toMatchObject({
+                message: expect.stringContaining("bus_join and bus_takeover"),
+              });
+            }
+            expect(calls).toEqual([]);
+            const ready = Promise.withResolvers<URL>();
+            await Effect.gen(function* () {
+              const forbidden = Effect.die("A manual peer cannot open the local driver.");
+              expect(yield* startStation(0, link, ready.resolve, forbidden)).toBeUndefined();
+              const endpoint = yield* Effect.promise(() => ready.promise);
+              const client = yield* Effect.acquireRelease(
+                Effect.sync(() => new Client({ name: "manual", version: "1" })),
+                (client) => Effect.promise(() => client.close())
+              );
+              yield* Effect.promise(async () => {
+                await client.connect(new StreamableHTTPClientTransport(endpoint));
+                expect(client.getInstructions()).not.toMatch(/codex/i);
+                const { tools } = await client.listTools();
+                for (const name of claims) {
+                  const tool = tools.find((t) => t.name === name);
+                  expect(tool?.inputSchema.properties?.runtime).toMatchObject({
+                    enum: ["other", "human", "claude"],
+                  });
+                  expect(tool?.inputSchema.properties).not.toHaveProperty("codexThreadId");
+                }
+                const result = await client.callTool({
+                  name: "bus_join",
+                  arguments: { ...holder, runtime: "other", cwd: "/test" },
+                });
+                expect(result.structuredContent).toMatchObject({ address: holder.address });
+              });
+            }).pipe(Effect.scoped, Effect.runPromise);
+            expect(calls).toEqual(["bus_join"]);
+          } finally {
+            await server.stop(true);
+          }
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      },
+      { dispatch: true }
+    ),
+  20_000
+);
+
+test("Codex claims preserve consent and a cached catalogue cannot authorize either claim after downgrade", () =>
+  withStation(
+    async (station) => {
+      const { catalog, calls, november, july, holder, sessionId } = station;
+      const session = sessionId();
+      expect(station.instructions).toContain("codexThreadId");
+      expect(catalog.tools).toHaveLength(18);
+      const original = { ...holder, runtime: "codex", cwd: "/station" };
+      for (const name of claims) {
+        const tool = catalog.tools.find((tool) => tool.name === name);
+        expect(tool?.inputSchema.properties?.runtime).toMatchObject({
+          enum: expect.arrayContaining(["codex"]),
+        });
+        expect(tool?.inputSchema.properties?.codexThreadId).toMatchObject({ type: "string" });
+        expect(tool?.inputSchema.required).not.toContain("codexThreadId");
+        expect(tool?.description).toContain("codexThreadId");
+        if (name === "bus_takeover") {
+          expect(tool?.inputSchema.required).toContain("holder");
+          expect(tool?.annotations?.destructiveHint).toBe(true);
+        }
+        const args = { ...original, ...(name === "bus_takeover" && { holder: "previous" }) };
+        for (const call of [november, july]) {
+          const before = calls.length;
+          for (const invalid of [
+            { ...args, codexThreadId: "other" },
+            { ...args, runtime: "claude", codexThreadId: args.session },
+            { ...args, dispatch: true },
+          ])
+            expect((await call(name, invalid)).isError).toBe(true);
+          expect(calls).toHaveLength(before);
+          for (const input of [args, { ...args, codexThreadId: args.session }]) {
+            const result = await call(name, input);
+            expect(result.structuredContent).toMatchObject({ address: args.address });
+            expect(result.structuredContent).not.toHaveProperty("hooked");
+            expect(calls.at(-1)).toEqual({ name, arguments: input });
+          }
+          expect(calls).toHaveLength(before + 2);
+        }
+      }
+      station.downgrade();
+      const before = calls.length;
+      for (const name of claims) {
+        const claim = { ...original, ...(name === "bus_takeover" && { holder: "previous" }) };
+        for (const call of [november, july]) {
+          for (const args of [claim, { ...claim, codexThreadId: original.session }]) {
+            expect(await call(name, args)).toMatchObject({
+              isError: true,
+              _meta: { [McpSchema.TOOL_ERROR_META_KEY]: { kind: "failure", tag: "InvalidQuery" } },
+            });
+            expect(calls.at(-1)).toEqual({ name, arguments: args });
+          }
+        }
+      }
+      expect(calls).toHaveLength(before + 8);
+      expect(station.invoked()).toBe(0);
+      expect(sessionId()).toBe(session);
+    },
+    { dispatch: true, ordinaryCodex: true }
+  ));
 
 test("the station refuses mismatched pages and forwards a full July request once", () =>
   withStation(async ({ page, july, calls }) => {

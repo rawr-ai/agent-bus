@@ -30,7 +30,14 @@ const ConfigJson = Schema.fromJsonString(
     codexSwitch: Schema.optionalKey(Schema.Unknown),
     codexDesktops: Schema.optionalKey(Schema.Unknown),
     codexOwnerInstance: Schema.optionalKey(Schema.Unknown),
-    stationPeer: Schema.optionalKey(peerId),
+    // A bare peer opts into manual participation only. Bind native dispatch to
+    // the same explicit installation so replacing the peer cannot inherit it.
+    stationPeer: Schema.optionalKey(
+      Schema.Union([
+        peerId,
+        Schema.Struct({ installation: peerId, codex: Schema.Literal("ordinary") }),
+      ])
+    ),
     wakeEvidence: Schema.optionalKey(
       Schema.Struct({
         role: Schema.Literals(["serve", "request"]),

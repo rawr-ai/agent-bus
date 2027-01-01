@@ -1,20 +1,33 @@
 import { expect } from "bun:test";
 import { AckInput } from "@agent-bus/protocol/mailbox";
-import type { DispatchKey, StationVisit, WakeBinding } from "@agent-bus/protocol/wake";
+import {
+  type DispatchKey,
+  DispatchRequest,
+  type DispatchReturn,
+  formatNudge,
+  type StationVisit,
+  type VisitReport,
+  type WakeBinding,
+} from "@agent-bus/protocol/wake";
 import type { Ledger } from "@agent-bus/store/contract";
 import type { ServerLocalPluginContext } from "@habitat-ai/sdk/plugins/server/local";
-import { Clock, Deferred, Duration, Effect, Fiber, Schema } from "effect";
+import { Clock, Deferred, Duration, Effect, Queue as EffectQueue, Fiber, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import {
   dispatchAuthority,
   openDispatch,
   openOrdinaryDispatch,
 } from "../apps/agent-bus/src/station-dispatch.ts";
+import { runStationDriver } from "../apps/agent-bus/src/station-driver.ts";
 import { dispatchExchange, type StationLink } from "../apps/agent-bus/src/station-transport.ts";
 import type { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
 import type { ServeBinding } from "../resources/installation/contract.ts";
 import {
+  type Borrowed,
+  type CodexConnections,
   CodexError,
   type DaemonIssue,
+  helperDeferred,
   type OrdinaryStore,
   type Queue,
   type Queued,
@@ -112,6 +125,9 @@ function queueFixture(binding: WakeBinding, pause?: Deferred.Deferred<() => bool
       },
       current: () => current,
       writes: () => writes,
+      seed: (item: Queued) => {
+        items = [item];
+      },
       consume: () => {
         expect(items.length).toBe(1);
         for (const mark of issued) spent.add(mark);
@@ -448,6 +464,7 @@ function routeProof(
       expect(yield* ledger.end).toBe(empty);
 
       if (route.kind === "ordinary") {
+        yield* visitProof(route.binding);
         yield* borrowGrants(owner, ledger, link, guard.key, send);
         const eligible = yield* send("daemon issue");
         fixture.block(true); // An unrelated queue helper still holds the shared lock.
@@ -818,4 +835,349 @@ function issueProof(
       expect(sends).toBe(action === "start" ? 1 : 2);
     }
   });
+}
+
+// Drive the home client through the real procedure. Keep the queue mutable so
+// that native effects can disagree with the observations on either side.
+function visitProof(binding: WakeBinding) {
+  return Effect.gen(function* () {
+    const fixture = ordinaryQueue(binding);
+    const { store, generation } = fixture.route;
+    const queue = yield* fixture.route.native.openQueue;
+    const actions = queue.ordinary;
+    const nudge = formatNudge(binding.address);
+    const item = { id: "owner", text: nudge, plainText: true, clientUserMessageId: undefined };
+    const decisions: DispatchKey[] = [];
+    const retired: DispatchReturn[] = [];
+    const marks = ["a".repeat(64)];
+    let fault = "";
+    let helpers = 0;
+    let borrows = 0;
+    let borrowed: Borrowed = "resident";
+    const error = (method: string) => new CodexError({ method, message: "fixture failure" });
+    const admission = Effect.suspend(() => {
+      if (fault === "busy") return Effect.fail(helperDeferred);
+      if (fault === "startup") return Effect.fail(error("app-server"));
+      return Effect.void;
+    });
+    const native: CodexConnections = {
+      admission: fixture.route.native.admission,
+      openQueue: Effect.acquireRelease(
+        Effect.map(admission, () => {
+          helpers++;
+          return {
+            ...queue,
+            ordinary: {
+              ...actions,
+              add: (...args: Parameters<typeof actions.add>) => {
+                expect(args[4]).toEqual(marks);
+                if (fault === "compare") return Effect.fail(error("compare-owner"));
+                if (fault === "subagent")
+                  return Effect.suspend(() => {
+                    expect(args[2].admit()).toBe(true);
+                    return Effect.fail(
+                      new CodexError({
+                        method: "thread/queue/add",
+                        message: "direct app-server input is not allowed",
+                      })
+                    );
+                  });
+                const added = actions.add(...args);
+                return fault === "lost post"
+                  ? Effect.andThen(added, Effect.fail(error("add")))
+                  : added;
+              },
+            },
+            rollout: () =>
+              fault === "rollout"
+                ? Effect.fail(error("thread/read"))
+                : Effect.succeed({
+                    inspect: Effect.sync(() => {
+                      expect(helpers).toBe(0);
+                      expect(store.dispatchAddresses?.()).toEqual([]);
+                      return fault === "incompatible"
+                        ? { compatible: false as const, reason: "unsafe" }
+                        : { compatible: true as const };
+                    }),
+                  }),
+          };
+        }),
+        () =>
+          Effect.sync(() => {
+            helpers--;
+          })
+      ),
+      daemon: {
+        borrow: (thread, issue) =>
+          Effect.gen(function* () {
+            borrows++;
+            if (!issue) throw new Error("Missing scoped daemon permission");
+            if (fault === "borrow") return yield* error("connect");
+            if (fault === "deferred") return yield* error("compare-owner");
+            if (borrowed === "loaded") {
+              const deadline = (yield* Clock.Clock).monotonicTimeNanosUnsafe() + 1_000_000_000n;
+              expect(
+                yield* Effect.scoped(
+                  issue("resume", deadline, store, thread).pipe(Effect.map((admit) => admit()))
+                )
+              ).toBe(true);
+            }
+            return borrowed;
+          }),
+      },
+    };
+    const home = createClient({
+      store,
+      generation,
+      native,
+      authority: {
+        observe: () =>
+          Effect.succeed({ status: "ACTION", action: "add", prior: null, marks } as const),
+        decide: (key: DispatchKey) =>
+          Effect.sync(() => {
+            decisions.push(key);
+            if (fault === "lost grant") return { status: "UNKNOWN" as const };
+            if (fault === "refused grant") return { status: "REFUSED" as const };
+            if (fault === "race") fixture.seed(item);
+            return { status: "GRANTED" as const, key, marks: key.action === "remove" ? [] : marks };
+          }),
+        retire: (terminal) =>
+          Effect.sync(() => {
+            retired.push(terminal);
+            return {
+              status: fault === "lost retirement" ? ("UNKNOWN" as const) : ("CLOSED" as const),
+            };
+          }),
+      },
+    });
+    const run = (
+      action: StationVisit["action"],
+      outcome: VisitReport["outcome"],
+      posted = false,
+      target = binding,
+      joinId = target.run
+    ) =>
+      Effect.gen(function* () {
+        const visit = Bun.randomUUIDv7();
+        const report = yield* Effect.promise((signal) =>
+          home.dispatch.visit(
+            {
+              status: "VISIT",
+              visit,
+              action,
+              binding: target,
+              joinId,
+              prior: null,
+              marks: action === "remove" ? [] : ["b".repeat(64)],
+            },
+            { signal }
+          )
+        );
+        expect(report).toEqual({ visit, outcome, posted });
+      });
+
+    yield* run("recheck", "absent");
+    fixture.seed({ ...item, text: nudge + " edited" });
+    yield* run("add", "covered");
+    fixture.seed(item);
+    fault = "incompatible";
+    yield* run("add", "covered");
+    expect(borrows).toBe(0);
+    fault = "";
+    for (borrowed of ["resident", "pending", "full"] as const) yield* run("recheck", borrowed);
+    expect(borrows).toBe(3);
+    yield* run("remove", "idle");
+    expect(decisions).toEqual([]);
+    fixture.consume();
+
+    for (const [mode, outcome] of [
+      ["race", "failed"],
+      ["lost grant", "failed"],
+      ["refused grant", "failed"],
+      ["compare", "deferred"],
+    ] as const) {
+      fault = mode;
+      yield* run("add", outcome);
+      expect(retired.at(-1)?.outcome).toBe("unused");
+      if (mode === "race") fixture.consume();
+    }
+    expect(fixture.writes()).toBe(0);
+    fault = "subagent";
+    yield* run("add", "refused");
+    expect(retired.at(-1)?.outcome).toBe("unknown");
+    fault = "lost post";
+    yield* run("add", "unknown");
+    expect(borrows).toBe(3);
+    yield* run("remove", "idle");
+    expect(fixture.writes()).toBe(1);
+    fixture.consume();
+
+    fault = "lost retirement";
+    yield* run("add", "unknown", true);
+    const lost = retired.at(-1);
+    const count = decisions.length;
+    fault = "";
+    yield* run("add", "unknown", true);
+    expect(retired.at(-1)).toEqual(lost);
+    expect(decisions).toHaveLength(count);
+    expect(borrows).toBe(3);
+    yield* run("remove", "idle");
+
+    fault = "rollout";
+    yield* run("add", "borrow-failed", true);
+    expect(retired.at(-1)?.outcome).toBe("confirmed");
+    expect(borrows).toBe(3);
+    yield* run("remove", "idle");
+
+    fault = "borrow";
+    yield* run("add", "borrow-failed", true);
+    fault = "deferred";
+    yield* run("recheck", "borrow-deferred", true);
+    yield* run("remove", "idle", false, { ...binding, address: "codex/sibling" });
+    fault = "busy";
+    yield* run("remove", "deferred", true);
+    fault = "";
+    const renewed = Bun.randomUUIDv7();
+    yield* run("remove", "idle", false, binding, renewed);
+    expect(decisions.at(-1)).toMatchObject({ action: "remove", joinId: renewed, binding });
+
+    yield* run("add", "full", true);
+    const beforeStartup = decisions.length;
+    fault = "startup";
+    yield* run("remove", "failed");
+    fault = "";
+    yield* run("remove", "idle");
+    expect(decisions).toHaveLength(beforeStartup);
+    fixture.consume();
+
+    borrowed = "loaded";
+    yield* run("add", "covered", true);
+    expect(decisions.slice(-2).map((key) => key.action)).toEqual(["add", "resume"]);
+    const writes = fixture.writes();
+    yield* run("remove", "idle", false, { ...binding, run: Bun.randomUUIDv7() });
+    expect(fixture.writes()).toBe(writes);
+  });
+}
+
+// Hold each private response independently, even after abort. Only the ordinary
+// queue and its journal carry over when we replace the driver.
+export function driverRecoveryProof() {
+  return Effect.gen(function* () {
+    const binding: WakeBinding = {
+      address: "codex/driver",
+      session: Bun.randomUUIDv7(),
+      runtime: "codex",
+      installation: crypto.randomUUID(),
+      incarnation: "fixture",
+      run: Bun.randomUUIDv7(),
+    };
+    const fixture = ordinaryQueue(binding);
+    const { store, native } = fixture.route;
+    const queue = yield* native.openQueue;
+    const borrows: string[] = [];
+    const home = {
+      store,
+      native: {
+        ...native,
+        openQueue: Effect.succeed({
+          ...queue,
+          rollout: () => Effect.succeed({ inspect: Effect.succeed({ compatible: true as const }) }),
+        }),
+        daemon: {
+          borrow: (thread: string) =>
+            Effect.sync(() => {
+              borrows.push(thread);
+              return "resident" as const;
+            }),
+        },
+      },
+    };
+    const calls = yield* EffectQueue.unbounded<{
+      request: DispatchRequest;
+      signal: AbortSignal;
+      reply: (response: Response) => void;
+    }>();
+    const authority = dispatchAuthority(async (request) => {
+      const body = Schema.decodeUnknownSync(DispatchRequest)(await request.json());
+      const { promise, resolve } = Promise.withResolvers<Response>();
+      EffectQueue.offerUnsafe(calls, { request: body, signal: request.signal, reply: resolve });
+      return promise;
+    });
+    const take = EffectQueue.take(calls);
+    const retire = (key: DispatchKey, outcome: DispatchReturn["outcome"], status = 200) =>
+      Effect.gen(function* () {
+        const call = yield* take;
+        expect(call.request).toEqual({ method: "retire", terminal: { key, outcome } });
+        call.reply(Response.json({ status: "CLOSED" }, { status }));
+      });
+    const offer = (prior: string | null, report?: VisitReport) =>
+      Effect.gen(function* () {
+        const pull = yield* take;
+        expect(pull.request).toEqual({ method: "next", wait: true, ...(report && { report }) });
+        const visit = Bun.randomUUIDv7();
+        pull.reply(
+          Response.json({
+            status: "VISIT",
+            visit,
+            binding,
+            joinId: binding.run,
+            action: "add",
+            prior,
+            marks: ["a".repeat(64)],
+          })
+        );
+        const decision = yield* take;
+        if (decision.request.method !== "decide") throw new Error("Missing decision request");
+        const { key } = decision.request;
+        expect(key).toMatchObject({ action: "add", prior, binding });
+        return { ...decision, key, visit };
+      });
+    const grant = (key: DispatchKey) =>
+      Response.json({ status: "GRANTED", key, marks: ["a".repeat(64)] });
+    const driver = runStationDriver(home, authority);
+    const first = yield* Effect.forkChild(driver);
+    const lost = yield* offer(null);
+    yield* Fiber.interrupt(first);
+    expect(lost.signal.aborted).toBe(true);
+    expect(store.dispatchAddresses?.()).toEqual([binding.address]);
+
+    const replacement = yield* Effect.forkChild(driver);
+    yield* retire(lost.key, "unknown", 503);
+    const unavailable = yield* take;
+    expect(unavailable.request).toEqual({ method: "next", wait: true });
+    expect(store.dispatchAddresses?.()).toEqual([binding.address]);
+    yield* TestClock.adjust("31 seconds");
+    expect(unavailable.signal.aborted).toBe(true);
+    yield* retire(lost.key, "unknown");
+
+    // Both a late completion and an old grant returned to a new request must be inert.
+    const stale = yield* offer("closed-1");
+    expect(stale.key.generation).not.toBe(lost.key.generation);
+    expect(stale.key.operation).not.toBe(lost.key.operation);
+    lost.reply(grant(lost.key));
+    stale.reply(grant(lost.key));
+    yield* retire(stale.key, "unused");
+
+    const fresh = yield* offer("closed-2", {
+      visit: stale.visit,
+      posted: false,
+      outcome: "failed",
+    });
+    expect(fixture.writes()).toBe(0);
+    expect(borrows).toEqual([]);
+    expect(fresh.key.operation).not.toBe(stale.key.operation);
+    fresh.reply(grant(fresh.key));
+    yield* retire(fresh.key, "confirmed");
+    const done = yield* take;
+    expect(done.request).toEqual({
+      method: "next",
+      wait: true,
+      report: { visit: fresh.visit, posted: true, outcome: "resident" },
+    });
+    yield* Fiber.interrupt(replacement);
+    expect(done.signal.aborted).toBe(true);
+    expect(store.dispatchAddresses?.()).toEqual([]);
+    expect(fixture.writes()).toBe(1);
+    expect(borrows).toEqual([binding.session]);
+  }).pipe(Effect.provide(TestClock.layer()), Effect.timeout("3 seconds"), Effect.runPromise);
 }
