@@ -587,7 +587,11 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
                   })
                 )
               );
-              const item = (yield* queue.list(threadId)).find(({ id }) => id === posted.id);
+              const items = yield* queue.list(
+                threadId,
+                target.kind === "desktop" ? "cleanup" : undefined
+              );
+              const item = items.find(({ id }) => id === posted.id);
               if (item === undefined) return "recorded nudge not listed";
               if (!matchesPost(item, posted)) {
                 return "listed item no longer matched; left unchanged";

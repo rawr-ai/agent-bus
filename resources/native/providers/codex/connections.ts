@@ -27,6 +27,7 @@ import {
   timeLimit,
 } from "../../contract.ts";
 import { type Admission, makeAdmission } from "./admission.ts";
+import { desktopHistory } from "./desktop-history.ts";
 import { defaultCodex } from "./helper.ts";
 import { type HelperGate, helperAdmissions } from "./helper-admission.ts";
 import {
@@ -1332,7 +1333,11 @@ export const appServerQueue = (
         );
       });
     const listAll = Effect.fn("Codex.listQueue")(function* (threadId: string) {
-      const items = yield* listPages(server, threadId);
+      const items = yield* listPages(server, threadId).pipe(
+        Effect.mapError(
+          (cause) => new CodexError({ method: "thread/queue/list", message: cause.message })
+        )
+      );
       let needsHistory = false;
       if (
         !gate.record((journal) => {
@@ -1342,6 +1347,41 @@ export const appServerQueue = (
       )
         return yield* gate.refused;
       return { items, needsHistory };
+    });
+    const desktop = owner !== undefined && "desktop" in owner;
+    const history = Effect.fn("Codex.queueHistory")(function* (threadId: string) {
+      if (desktop) {
+        const info = yield* server.request("thread/read", { threadId, includeTurns: false });
+        const thread = field(info, "thread");
+        const mode = field(thread, "historyMode");
+        if (field(thread, "id") !== threadId || (mode !== "legacy" && mode !== "paginated"))
+          return yield* new CodexError({
+            method: "thread/read",
+            message: "unconfirmed Desktop thread",
+          });
+        if (mode === "paginated") {
+          const path = field(thread, "path");
+          let client: string | undefined;
+          if (
+            !gate.record((journal) => {
+              client = journal.missingClient?.(threadId);
+            }) ||
+            !client ||
+            typeof path !== "string"
+          )
+            return yield* gate.refused;
+          return yield* desktopHistory(home, path, threadId, client, codexInput).pipe(
+            timeLimit("desktop-history", timeout)
+          );
+        }
+      }
+      const read = yield* server.request("thread/read", { threadId, includeTurns: true });
+      const thread = field(read, "thread");
+      const turns =
+        threadId && field(thread, "id") === threadId
+          ? codexTurns(field(thread, "turns"))
+          : undefined;
+      return { turns, verify: Effect.void };
     });
     const remove = (threadId: string, id: string, admit?: () => boolean) =>
       Effect.suspend(() => {
@@ -1403,20 +1443,16 @@ export const appServerQueue = (
           !gate.admission.isClosed() && gate.record((journal) => journal.covered?.(marks) === true),
       }),
       // Every page, so a waiting nudge further down is still found.
-      list: (threadId) =>
+      list: (threadId, purpose?: "cleanup") =>
         Effect.gen(function* () {
           const before = yield* listAll(threadId);
-          if (!before.needsHistory) return before.items;
-          const read = yield* server.request("thread/read", { threadId, includeTurns: true });
+          if (!before.needsHistory || (desktop && purpose === "cleanup")) return before.items;
+          const evidence = yield* history(threadId);
           // A receipt may reappear while history is being read.
           const after = yield* listAll(threadId);
           if (!after.needsHistory) return after.items;
-          // This helper reads persisted turns. It cannot establish live status.
-          const thread = field(read, "thread");
-          const turns =
-            threadId && field(thread, "id") === threadId
-              ? codexTurns(field(thread, "turns"))
-              : undefined;
+          yield* evidence.verify;
+          const { turns } = evidence;
           if (!turns)
             return yield* new CodexError({
               method: "thread/read",
@@ -1425,11 +1461,7 @@ export const appServerQueue = (
           if (!gate.record((journal) => journal.observed?.(threadId, turns)))
             return yield* gate.refused;
           return after.items;
-        }).pipe(
-          Effect.mapError(
-            (cause) => new CodexError({ method: "thread/queue/list", message: cause.message })
-          )
-        ),
+        }),
       add: (threadId, text, onUnanswered?, deadlineNanos?, marks?) =>
         add(threadId, text, onUnanswered, undefined, deadlineNanos, marks),
       addReserved: (threadId, text, reservation) => add(threadId, text, undefined, reservation),

@@ -81,11 +81,16 @@ function queueFixture(binding: WakeBinding, pause?: Deferred.Deferred<() => bool
     exclusive: Effect.suspend(() => (helper ? Effect.fail(denied) : Effect.succeed(3))),
   };
   const denied = new CodexError({ method: "fixture", message: "busy" });
+  const listings: Array<"cleanup" | undefined> = [];
   const queue: Queue = {
     add: () => Effect.die("unreserved add"),
     remove: () => Effect.die("unreserved remove"),
     rollout: () => Effect.die("unexpected borrow"),
-    list: () => Effect.succeed(items),
+    list: (_, purpose) =>
+      Effect.sync(() => {
+        listings.push(purpose);
+        return items;
+      }),
   };
   const actions: Pick<NonNullable<Queue["fixed"]>, "add" | "remove"> = {
     add: (_, text, { clientUserMessageId, admit }, _deadline, marks) =>
@@ -117,6 +122,7 @@ function queueFixture(binding: WakeBinding, pause?: Deferred.Deferred<() => bool
     covered: (marks: readonly string[]) =>
       marks.length > 0 && marks.every((mark) => spent.has(mark)),
     controls: {
+      listings,
       probeRelease: (admit: () => boolean) => {
         probe = admit;
       },

@@ -182,8 +182,9 @@ export function makeDispatchExecutor(route: FixedRoute | OrdinaryRoute, cleanup:
           ? queue.ordinary?.boundTo(route.store) && queue.ordinary
           : queue.fixed?.boundTo(route.store, route.instanceId, home) && queue.fixed;
       if (!actions) return yield* invalid();
+      const purpose = route.kind !== "ordinary" && action === "remove" ? "cleanup" : undefined;
       const check = (coverage: readonly string[], first = false) =>
-        queue.list(threadId).pipe(
+        queue.list(threadId, purpose).pipe(
           Effect.map((items) => {
             if (!valid()) return "blocked";
             if (item === null && first && visit) {

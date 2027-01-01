@@ -276,6 +276,9 @@ function resident(store: SwitchStore, home: Home, initial: State, split: boolean
         const spent = new Set(s.submissions.flatMap((r) => r.wake ?? []));
         return marks.length > 0 && marks.every((mark) => spent.has(mark));
       },
+      missingClient: (threadId) =>
+        s.submissions.find((r) => r.threadId === threadId && r.disposition === "missing")
+          ?.clientUserMessageId,
       needsHistory: (threadId) =>
         current() &&
         s.submissions.some((r) => r.threadId === threadId && r.disposition === "missing"),
