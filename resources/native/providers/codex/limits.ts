@@ -13,8 +13,10 @@ export const QUEUE_PAGE_SIZE = 100;
 export const READ_TIMEOUT = Duration.seconds(5);
 /** The first record holds the base instructions; one longer than this many bytes isn't read. */
 export const MAX_FIRST_LINE = 8 * 1024 * 1024;
-/** The bytes read at a time, backwards from a rollout's end. */
+/** Read the first record and probe the tail in small chunks. */
 export const ROLLOUT_CHUNK = 64 * 1024;
+/** Amortize file reads when the tail lacks the settings or status. */
+export const ROLLOUT_SCAN_CHUNK = 1024 * 1024;
 
 /** A load's deadline, so a wedged daemon can't hold up the other peers. */
 export const BORROW_TIMEOUT = Duration.seconds(15);
