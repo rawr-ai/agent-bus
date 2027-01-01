@@ -11,36 +11,38 @@ Follow a message through Agent Bus, see what runs on each machine, and find the 
 
 ## The system at a glance
 
-Each Bus machine runs one loopback MCP server, `agent-bus serve`. These servers share one Fluree ledger on the bus host. Other machines reach that ledger through an SSH tunnel. Each `serve` handles native wakes for joins bound to its own installation. [Processes and state](architecture/topology.md)
+Each machine runs one local `agent-bus serve`. On the bus host the writer owns mail, address locks and one Fluree ledger. On the participant machine the station forwards calls to that writer. Each machine handles native wakes for its own installation. [Processes and state](architecture/topology.md)
 
 ```mermaid
 flowchart LR
   subgraph host["Bus host"]
-    ledger[("The ledger<br/>Fluree transaction server")]
+    writer["Writer<br/>mail, locks and wake decisions"]
+    ledger[("Fluree ledger")]
   end
-  subgraph machine["One Bus machine, including the host"]
-    serve["agent-bus serve<br/>local delivery and locks"]
+  subgraph machine["Participant machine"]
+    serve["Station<br/>local clients and native delivery"]
     claude["Claude Code session"]
     hook["Plugin hook<br/>agent-bus claude-wake"]
     codex["Codex thread<br/>in the desktop app-server or the daemon"]
     queue[("The thread's queue")]
     interactive["Antigravity or another<br/>interactive MCP client"]
   end
-  peer["Optional hosted peer, on one chosen machine<br/>separate process, own OAuth state"]
+  peer["Optional hosted peer<br/>separate process and OAuth state"]
   chat["ChatGPT conversation"] -- "MCP over HTTPS, OAuth" --> peer
-  peer -- "MCP, loopback: participation<br/>and lookup tools" --> serve
-  serve -- "append and read<br/>via SSH tunnel on other machines" --> ledger
-  ledger -.->|"change events"| serve
+  peer -- "MCP over loopback" --> writer
+  serve -- "Private MCP and dispatch" --> writer
+  writer -- "append and read" --> ledger
+  ledger -.->|"change events"| writer
   claude -- "MCP: join, publish, read" --> serve
   codex -- "MCP: join, publish, read" --> serve
   interactive -- "MCP: join, publish, read" --> serve
   hook -- "bus_wake: waits for new mail" --> serve
   hook -.->|"wakes the session"| claude
-  serve -- "queue nudge; daemon borrow<br/>if unloaded and eligible" --> queue
+  serve -- "Nudge and eligible borrow" --> queue
   queue -.->|"runs as a turn"| codex
 ```
 
-The dotted lines show ledger and native wake signals. The optional hosted peer lets authorized ChatGPT conversations exchange mail. Its separate Events path can notify a client by address when its watch is accepted. [Hosted connection and authority](architecture/connections.md#private-hosted-peer) · [Events contract](architecture/interfaces.md#hosted-events)
+The dotted lines show ledger and native wake signals. Clients on the bus host can also use the writer’s local endpoint directly. The optional hosted peer lets authorized ChatGPT conversations exchange mail. Its separate Events path can notify a client by address when its watch is accepted. [Hosted connection and authority](architecture/connections.md#private-hosted-peer) · [Events contract](architecture/interfaces.md#hosted-events)
 
 ## The pieces in the code
 
@@ -49,7 +51,8 @@ The dotted lines show ledger and native wake signals. The optional hosted peer l
 | **Ledger** ([store contract](../resources/store/contract.ts), [mailbox shapes](../resources/store/mailbox.ts), [Bus receipts](../services/bus/src/service/model/policy/mailbox-record.ts), [Fluree adapter](../resources/store/providers/fluree/adapter.ts)) | Stores every entry in Fluree, on one transaction server on the bus host. Delivery reads it through `Ledger`; queries through their own read-only gateway. The unit tests use a JSONL ledger (`test/jsonl-ledger.ts`) | One shared, ordered log across machines, with history and full-text search |
 | **Queries** ([catalogue](../services/bus/src/service/model/policy/catalogue.ts), [raw SELECT](../services/bus/src/service/model/policy/sparql.ts), [ranked selections](../services/bus/src/service/model/policy/ranked-selections.ts), [page validation](../services/bus/src/service/model/policy/query-page.ts), [store gateway](../resources/store/contract.ts)) | Saved queries, the `bus_history` and `bus_peers` presets, and constrained SPARQL, each pinned to one commit through a read-only gateway | Lookups that leave inboxes unread and report their own limits and [coverage](architecture/interfaces.md#bus_run_query) |
 | **Orientation** ([writes](../services/bus/src/service/modules/orientation/model/policy/designation.ts), [shared reader](../services/bus/src/service/model/policy/orientation-view.ts), [record store](../services/bus/src/service/db/stores/orientation.ts), [publication store](../services/bus/src/service/db/stores/publication.ts)) | Composes explicit directory and concern context, associated addresses and designated guidance at one cut | A participant finds context and the designated handoff without inferring authority from recency ([orientation](architecture/orientation.md)) |
-| **`serve`**, one per machine ([writer](../apps/agent-bus/server.ts), [listener](../apps/agent-bus/src/listener.ts), [Bus service](../services/bus/src/client.ts)) | Verifies the installation's ledger binding, serves MCP on loopback, advances positions in the ledger, and runs native delivery | One owner of local delivery and address locks per machine |
+| **Writer** ([entry](../apps/agent-bus/server.ts), [Bus service](../services/bus/src/client.ts)) | Checks the ledger binding, serves resident clients and the enrolled installation, commits acknowledgements and decides wake eligibility | One authority across both installations |
+| **Station** ([entry](../apps/agent-bus/src/station-bin.ts), [driver](../apps/agent-bus/src/station-driver.ts)) | Serves local MCP and calls the authority over the [private link](architecture/interfaces.md#private-station-reads). Handles native actions on its own machine | Local sessions and native execution without another database client |
 | **CLI** (`apps/agent-bus/src/bin.ts`, `resources/upstream/providers/loopback/transport.ts`) | Starts `serve`, manages bindings and exposes client commands including `join`, `orient`, `publish`, `peers` and `claude-wake` | Shell access, installation tools and the hook's command |
 | **Claude wake** (`apps/agent-bus/src/claude.ts`, `plugin/`) | A Claude Code plugin whose `asyncRewake` hook waits in `bus_wake` and wakes the session when its addresses have new mail | Wakes idle Claude sessions, desktop or terminal, without the model starting or restarting anything |
 | **Codex delivery** ([wake policy](../services/bus/src/service/modules/wake/model/policy/codex.ts), [native provider](../resources/native/providers/codex/index.ts)) | The wake policy decides when to post or remove a nudge, request a borrow, warn or retry. The provider reads the thread’s stored settings and communicates with the queue and daemon | Wakes supported threads while the native writer lock keeps one writer |

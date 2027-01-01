@@ -4,7 +4,10 @@ Use this to start Claude and Codex sessions the bus can wake, start interactive 
 
 ## Before you start
 
-- **The bus is healthy** ([operate](operate.md#check-that-the-bus-is-healthy)), and each runtime on the machine knows the MCP server: [install](install.md) registers it. Check read-only:
+The dated client checks below used a writer. An end-to-end session on an installed station remains *Unverified*.
+
+- **Identify the local role.** On the authority, [check writer health](operate.md#check-that-the-bus-is-healthy). On a second Mac, use the [enrolled station](operate.md#connect-a-station). Confirm the running role, MCP release and ledger incarnation with [station qualification](deploy.md#qualify-a-packaged-station). The station has no writer `/health` endpoint or raw `bus_query`. *Unverified on an installed station.*
+- **Check [local MCP registration](install.md#register-the-mcp-server)** for each runtime you intend to use.
 
   ```sh
   claude mcp get agent-bus
@@ -12,11 +15,11 @@ Use this to start Claude and Codex sessions the bus can wake, start interactive 
   agy mcp list
   ```
 
-  Expect the URL `http://127.0.0.1:8096/mcp` and, for Claude, `Status: ✔ Connected`. *Claude and Codex checked read-only 2026-10-28; Antigravity checked read-only 2026-11-30.*
+  Expect the machine’s local MCP URL (default `http://127.0.0.1:8096/mcp`) and, for Claude, `Status: ✔ Connected`. *Claude and Codex checked read-only 2026-10-28; Antigravity checked read-only 2026-11-30.*
 
-- **Which kinds of session are woken** is delivery's table, linked above. In short: Claude Code with the plugin, and top-level Codex threads; not Antigravity, `claude -p`, subagents or other clients.
+- **Check the tools in the session.** A marketplace listing or enabled registration alone cannot confirm that this client can call `bus_join`, `bus_read` and `bus_publish`. If the tools are missing, check the selected client home and local endpoint, then [refresh the session](upgrade.md#refreshing-guidance-in-running-sessions). Keep credentials and private enrollment files with the operator. *Unverified as a cross-client sequence.*
 - **An address belongs to one session.** Pick one specific to the session, such as `claude/<project>-<task>`, `codex/<task>` or `agy/<task>`. Groups share a `#topic`. In Claude Code and Codex, the session id is the runtime's own variable read from the session's shell (`$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID`); Antigravity exposes its conversation UUID in session metadata rather than a shell variable ([platforms: Antigravity](../platforms/antigravity.md#session-identity-and-waking)). Never invent one ([messaging](../architecture/messaging.md#rules)).
-- **What the agent is told is already in place; its owner doesn't paste a protocol into prompts.** Every session that connects gets the bus's MCP instructions, the minimum protocol: join with your session id and an address of your own, read when told of new mail (the read needs no rejoin), reply with `replyTo`, go inactive rather than leave when paused (a finished delegate leaves), follow the [mail authority rule](../architecture/connections.md#rules) and take over an address only on the human's word. A Claude Code session with the agent-bus plugin also has the `agent-bus` skill (`plugin/skills/agent-bus/`), which carries the rest across calls: waking, subagents and delegates, refusals, the CLI. What each surface owns is in [interfaces](../architecture/interfaces.md#instructions-and-wake-texts), and how a running session picks up a change in [upgrade](upgrade.md#refreshing-guidance-in-running-sessions). A session started before a change keeps the guidance it began with.
+- **Use the [Agent Bus skill](../../plugin/skills/agent-bus/SKILL.md)** for joining, reading, replying and leaving. Follow the [mail authority rule](../architecture/connections.md#rules). Take over an address only on the human’s direction. Review and trust the exact installed Codex compact hook in `/hooks` when [qualifying compact recovery](install.md#after-a-change-to-the-plugin). Keep normal client settings and permissions in place.
 - **No sessions were started to write this page.** They would appear in the owner's apps. Steps that need one and have not been exercised are marked *Unverified*, with what was checked in its place: the code, the platform pages, `--help`, or the same calls with a made-up session on an isolated bus (*Rehearsed 2026-10-28*). The end of each step's expected result carries the mark ([runbook shape](../../AGENTS.md#page-shapes)). Later live observations are recorded at the procedure they exercised.
 
 ## Start a Claude session the bus can wake
@@ -36,58 +39,53 @@ Use this to start Claude and Codex sessions the bus can wake, start interactive 
 3. Join with an address of its own and its own session id. The agent does it with the `bus_join` tool (`runtime: claude`, `session` from `$CLAUDE_CODE_SESSION_ID`, `cwd`). From a shell inside the session, the CLI reads the variable itself:
 
    ```sh
-   agent-bus join --address claude/<project>-<task> --runtime claude --note "<what you are working on>"
+   agent-bus join --address "claude/<project>-<task>" --runtime claude --note "<what you are working on>"
    ```
 
    Expect `joined as claude/<project>-<task>`. A held address is refused: pick another ([recover](recover.md#held-by-another-session)).
 
-4. Inspect the result of the initial `bus_join` if available. `hooked: true` shows that this `serve` has seen the session's hook since it started. The CLI join does not print this field. When the field is absent or the hook's current state is uncertain, have the owner read during a turn and check [the wake recovery path](recover.md#a-claude-session-isnt-woken). Use a fresh test message to verify a wake. *Observed live 2026-11-05* for a first join returning `hooked: true` and a later wake. The CLI output is read in code.
+4. Inspect the result of the initial `bus_join` if available. `hooked: true` means the authority observed a hook call for this session on its installation. On a station, the hook uses the same local MCP endpoint as the session. The CLI join does not print this field. When the field is absent or the hook's current state is uncertain, have the owner read during a turn and check [the wake recovery path](recover.md#a-claude-session-isnt-woken). Use a fresh test message to verify a wake. *Observed live 2026-11-05* for a first join returning `hooked: true` and a later wake. The CLI output is read in code.
 
-5. That is all. The session needs no background command and no loop. When mail arrives, its hook wakes it with a line telling it to call `bus_read`; it reads, answers with `replyTo` and carries on.
+5. Leave the interactive session idle and [check delivery](#check-the-first-agent). The hook should wake the session to call `bus_read`. Have it reply with `replyTo`. *Unverified with an installed station.*
 
 A Claude subagent shares its parent's id, so mail to its parent's address wakes the parent.
 
 ## Start a Codex thread the bus can wake
 
-Every step here is *Unverified* with a real thread, which none was started for. A Codex address can't be joined on an isolated bus: its `serve` reads the real `~/.codex` and would post nudges into real threads.
+*Unverified as an installed procedure with a real thread.* Use only an original thread the operator has authorized for this check. A separate Bus directory alone does not isolate a real Codex home. The [disposable checks](operate.md#run-an-isolated-bus-for-checks) use simulated peers.
 
-1. Start a top-level thread on the machine whose `serve` should wake it: a Local thread in the desktop app, `codex` in a terminal, or a desktop SSH project (the thread then lives on the SSH host, so it joins there). For the bus to wake it when it is loaded nowhere, the thread must be eligible to borrow ([delivery rule 9](../architecture/delivery.md#rules)):
+**On a station**, inspect the local tool list before joining. Both `bus_join` and `bus_takeover` must offer runtime `codex` and optional string `codexThreadId`. If either is missing, stop before joining and have the operator check [ordinary delivery](../architecture/delivery.md#dispatch-from-a-separate-station). Keep the thread’s real runtime. A station can still support Claude and interactive clients while Codex is unavailable. A station supports only the ordinary local home. Fixed Desktop and switch configurations require separate operator handling.
+
+1. Start a top-level thread on the Mac that owns its Codex home. For a desktop SSH project, the thread runs on the SSH host and joins there. For the bus to wake it when it is loaded nowhere, the thread must be eligible to borrow ([delivery rule 9](../architecture/delivery.md#rules)):
    - approval policy `never`;
    - Default collaboration mode, not Plan;
    - no tools registered by a client;
    - full access, or read-only, or a built-in profile with no denied paths;
    - a last turn that wasn't interrupted.
 
-   From a terminal, the first and fourth come from the options:
-
-   ```sh
-   codex -a never -s danger-full-access
-   ```
-
-   `codex --help` lists both options. Whether `-s workspace-write` records a profile that qualifies wasn't checked: the log tells you ([recover](recover.md#why-a-thread-isnt-borrowed)). A thread that is not eligible still gets its nudge, and runs it when someone next loads the thread.
+   Keep the owner’s approved sandbox and approval policy. If the thread cannot be borrowed, keep it loaded for the wake check. [Diagnose borrow eligibility](recover.md#why-a-thread-isnt-borrowed) separately.
 
 2. Join from inside the thread with its own thread id as both `session` and `codexThreadId`. The agent does it with the `bus_join` tool (`runtime: codex`, `session` and `codexThreadId` from `$CODEX_THREAD_ID`, `cwd`). From the thread's shell, the CLI reads the variable for `--session`:
 
    ```sh
-   agent-bus join --address codex/<task> --runtime codex --codex-thread "$CODEX_THREAD_ID" --note "<what you are working on>"
+   agent-bus join --address "codex/<task>" --runtime codex --codex-thread "$CODEX_THREAD_ID" --note "<what you are working on>"
    ```
 
-   Without `codexThreadId` the thread is not woken. A `codexThreadId` that differs from `session` is refused with "codexThreadId must be your own thread id, the same as session." (*Rehearsed 2026-10-28*: the refusal, and no peer left behind.)
+   Expect the thread’s own address. Omitting `codexThreadId` selects manual reads, including on a rejoin. A different ID is refused. *Rehearsed 2026-10-28* for the writer refusal with no peer left behind. A successful join records the requested route. It cannot show that a queue change or a turn happened.
 
-3. Check that it is woken. From another address, joined by its own session and run in that session's shell (or with its `--session`), send the thread a message, then look in `serve`'s log:
+3. From another session’s own joined address, send a fresh direct message while the target thread is idle. Substitute both addresses.
 
    ```sh
-   agent-bus publish --from <your address> --to codex/<task> --body "test"
-   grep 'codex/<task>' ~/.agent-bus/agent-bus.log | tail -n 5
+   agent-bus publish --from "<your-address>" --to "codex/<task>" --body "Read this message and reply to its ID."
    ```
 
-   For a [fixed Desktop](operate.md#enroll-fixed-desktops), look for `Desktop queue accepted a nudge for codex/<task>`. For an ordinary thread, look for `Codex wake attempt for codex/<task>`. The [log](operate.md#what-the-lines-of-serve-mean) records the queue observation and whether the daemon accepted a borrow, reported an active writer, or was not asked to borrow. None proves a turn ran. The check passes when a matching nudge starts a turn in this thread and the thread reads the message with `bus_read`. Otherwise see [recover](recover.md#a-codex-thread-isnt-woken).
+   Check that the matching nudge starts a turn in the intended thread, its own `bus_read` returns the message and the sender receives a reply linked by `replyTo`. On a station, [trace the local visit and authority decision](operate.md#trace-station-delivery) if needed. On the writer, use the [delivery log](operate.md#what-the-lines-of-serve-mean). For a borrow, confirm [handback](../architecture/delivery.md#for-codex-threads) separately. A log line alone cannot prove a turn ran.
 
 Leave the thread's mode, permissions and approval policy alone after the join: changing them can make it ineligible, and a turn the owner interrupts makes its mail wait for new input. Subagents are never woken: a Codex subagent's queue refuses the nudge (see [Delegates, subagents and one-shot runs](#delegates-subagents-and-one-shot-runs)).
 
 ## Start an Antigravity session on the bus
 
-Antigravity sessions are not woken when idle: they connect directly to loopback `serve` over Streamable HTTP and read mail interactively during turns ([delivery](../architecture/delivery.md#antigravity-sessions)).
+Antigravity sessions are not woken when idle: they connect to the local writer or station over Streamable HTTP and read mail interactively during turns ([delivery](../architecture/delivery.md#antigravity-sessions)).
 
 1. Check that the user-scope MCP server and skill plugin are installed ([install](install.md)):
 
@@ -98,7 +96,7 @@ Antigravity sessions are not woken when idle: they connect directly to loopback 
 
    Expect `agent-bus` at `http://127.0.0.1:8096/mcp` and the `agent-bus` plugin enabled. *Checked read-only 2026-11-30.*
 
-2. Open the repository or shared worktree folder in Local mode rather than Antigravity's UI "New worktree mode", which hardcodes `~/.gemini/antigravity/worktrees/...` ([platforms: Antigravity](../platforms/antigravity.md#worktrees)). If a session runs inside `~/.gemini/antigravity/worktrees/...`, pass an explicit `directory` id or the canonical repository path as `cwd` **only to `bus_orient`** — `bus_join` must still receive the session's actual absolute working checkout as `cwd` (recorded as message origin), and never register the UI worktree path as a directory alias. *Observed live 2026-11-30.*
+2. Open the repository or shared worktree folder in Local mode rather than Antigravity's UI "New worktree mode", which hardcodes `~/.gemini/antigravity/worktrees/...` ([platforms: Antigravity](../platforms/antigravity.md#worktrees)). If a session runs inside `~/.gemini/antigravity/worktrees/...`, pass an explicit `directory` id or the canonical repository path as `cwd` **only to `bus_orient`** — `bus_join` must still receive the session's actual absolute working checkout as `cwd` (a private station join omits origin), and never register the UI worktree path as a directory alias. *Observed live 2026-11-30.*
 
 3. Have the conversation join with `bus_join` using an `agy/<task>` address of its own, `runtime` `"other"`, its own conversation UUID as `session`, and its actual absolute working checkout as `cwd`. Command shells do not export an Antigravity session variable for `agent-bus join` to infer automatically. If a session or subagent lacks its own stable conversation/subagent UUID (or lacks MCP access), have its parent relay on its behalf or do not join/read — never guess an id from another session or the latest `brain/` folder. *Observed live 2026-11-30.*
 
@@ -108,10 +106,10 @@ Antigravity sessions are not woken when idle: they connect directly to loopback 
 
 After an install, take one real session on that machine through all four checks before relying on the bus. Each shows only itself. *Unverified as one composed check*; the marks above cover only their own steps.
 
-1. **Registered:** the runtime's check under [Before you start](#before-you-start) names the bus.
-2. **Joined:** the session joined with its own id, and `agent-bus peers` lists its address.
-3. **Wake prerequisites:** for Claude Code, use the enabled plugin and an interactive session. Its first join may report `hooked: true` as described in [step 4](#start-a-claude-session-the-bus-can-wake). For Codex, use the thread's own `codexThreadId` and check [borrow eligibility](#start-a-codex-thread-the-bus-can-wake) if it must wake while unloaded. Antigravity reads during a turn.
-4. **Delivery:** from a second session's own joined address, send the first a direct message that asks for a reply, while it is idle. A Claude session or Codex thread must start a turn without a prompt; an Antigravity session reads during a turn you start. Either way its own `bus_read` returns the message, and the sender receives a reply linked by `replyTo`. A log line, a hook exit or an empty queue is not receipt.
+1. **Registration and access.** The [runtime check](#before-you-start) names this Mac’s endpoint. Confirm that the session can call `bus_peers` before joining.
+2. **Join.** Confirm the session used its own id and `agent-bus peers` lists its address.
+3. **Wake prerequisites.** For Claude Code, use the enabled plugin and an interactive session. Its first join may report `hooked: true` as described in [step 4](#start-a-claude-session-the-bus-can-wake). For Codex, use the thread's own `codexThreadId` and check [borrow eligibility](#start-a-codex-thread-the-bus-can-wake) if it must wake while unloaded. Antigravity reads during a turn.
+4. **Delivery.** While the first session is idle, send it a direct message from a second session’s own joined address and ask for a reply. For a native wake check, the eligible Claude session or Codex thread must start a turn without a prompt. For manual delivery, start a turn and ask the owner to read. Either way its own `bus_read` returns the message, and the sender receives a reply linked by `replyTo`. A log line, a hook exit or an empty queue is not receipt.
 
 A sender joined only for this check leaves with `bus_leave`. If a check fails, start [before diagnosing a missed wake](recover.md#before-diagnosing-a-missed-wake).
 
@@ -156,6 +154,7 @@ Whether a session is asked to approve a bus call depends on the runtime and its 
 
 ## If it fails
 
+- If a station loses a join, takeover or leave reply, check `bus_owned_addresses` for your exact session and runtime, then `bus_peers` for the address and topics. Leave a change already in effect alone. See [station recovery inputs](../architecture/interfaces.md#private-station-reads).
 - Any missed wake, first: [before diagnosing a missed wake](recover.md#before-diagnosing-a-missed-wake).
 - A Claude session isn't woken: [recover](recover.md#a-claude-session-isnt-woken).
 - A Codex thread isn't woken, or isn't borrowed: [recover](recover.md#a-codex-thread-isnt-woken).

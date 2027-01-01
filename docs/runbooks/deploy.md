@@ -10,28 +10,28 @@ Record the reviewed commit and tree, runtime, affected components, previous bind
 
 ### Deploy a packaged release
 
-**Use a rolling update when both versions can serve the same ledger, interpret each other's writes and work with the installed clients.** A compatible application change needs no host reservation, simultaneous writer hold, storage copy or Fluree restart.
+**Release only the roles that changed.** For a compatible writer change, keep the station, its clients, SSH forward and viewer running. Check that the old and new builds agree on enrollment, tools, dispatch and recovery. For a change of role or an incompatible protocol, [sequence the transition](#when-versions-cannot-overlap) explicitly. Neither path routinely requires a Fluree restart.
 
 1. Run `bun run check` with the [project’s Node and Bun versions](../../AGENTS.md#verification) and verify the changed behavior. The [managed Codex workflow](../../.github/workflows/codex.yml) checks selected paths. It does not publish or install the application.
-2. Follow [packaged activation](deploy-activate.md#deploy-a-packaged-release) to build once per target platform, verify the package and [check its binding](#check-a-paired-admission-target) on each destination. Include an affected [hosted peer](deploy-hosted-peer.md#when-a-hosted-peer-is-connected) in the baseline before changing it.
-3. Prepare any [viewer browser check](viewer.md#verify-the-viewer) before the announcement. Have the development worktree, pinned runtime, dependencies and local Chrome ready. If the writers [share long wake scans](operate.md#pair-the-writers-for-long-wake-scans), **stage on both hosts before restarting either writer**. Confirm the second can proceed immediately after the first passes local checks. When hosted calls are quiet and either order is safe, prefer restarting the serving writer first. The requester can then [reuse valid wake scans](../architecture/delivery.md#reusing-a-native-mailbox-scan) until its own restart. While builds differ, fresh long scans can stall and `bus_attention` can fail on the requester.
+2. Follow [packaged activation](deploy-activate.md#deploy-a-packaged-release) to build once per platform and verify the selected [writer](#check-a-paired-admission-target) or [station](#qualify-a-packaged-station). Check the [hosted peer](deploy-hosted-peer.md#when-a-hosted-peer-is-connected) before changing its exact writer version.
+3. Prepare the [viewer browser check](viewer.md#verify-the-viewer) before the announcement. Record the active roles, release IDs, process IDs, start times and forward owner. On the station, keep a client open and read a known row. It will be the continuity check after a compatible writer update.
 4. Choose one sender who can verify all affected hosts. Have them [announce the expected interruption and return time](../architecture/interfaces.md#bus_publish) and explain that ordinary work can continue. Save the notice ID and exact `to` list privately, including manual readers. Prepare the return before restarting.
-5. Use the package installer on one host at a time. Verify the new process, a known result, refusal of a forbidden query and the changed local behavior. Move an existing viewer and rebind the private host where present. For a pair, proceed directly to the second installation once local checks pass. If interrupted, [restore a common build](deploy-activate.md#release-rollback-and-partial-failure).
-6. As soon as the affected services pass on a common build, the same sender publishes the return from their own session with the saved `to`, the notice ID as `replyTo` and a fresh `operation`. Only `to` routes the reply. If the publish result is unknown, retry only the identical request with that operation ID. State what is available and which checks remain. [Check paired wakes](deploy-checks.md#check-the-paired-wake-path) where configured and report [delivery and client checks](deploy-checks.md) separately.
+5. Update the selected role. For a writer, verify the new process, a known result, refusal of a forbidden query and the changed behavior. Refresh the configured hosted expectation where required. From the original station client, repeat the known query and check that the station, forward and viewer kept their recorded process identities. If interrupted, [reconcile the running roles](deploy-activate.md#release-rollback-and-partial-failure).
+6. As soon as the affected services pass on their selected builds, the same sender publishes the return from their own session with the saved `to`, the notice ID as `replyTo` and a fresh `operation`. Only `to` routes the reply. If the publish result is unknown, retry only the identical request with that operation ID. State what is available and which checks remain. [Check station wakes](deploy-checks.md#check-the-station-wake-path) where configured and report [delivery and client checks](deploy-checks.md) separately.
 
-After the return, run the [hook check](deploy-checks.md#check-the-bus-end-to-end) on one writer at a time. Check the browser separately. Keep other heavy verification work outside activation and these checks. Complete required checks before promoting guidance.
+After the return, run the [hook check](deploy-checks.md#check-the-bus-end-to-end) on one installation at a time. Check the browser separately. Keep other heavy verification work outside activation and these checks. Complete required checks before promoting guidance.
 
 If a hook check times out during join, [settle the original run](deploy-checks.md#check-the-bus-end-to-end) promptly. A join can commit late. Run the original leave-only cleanup after settlement and verify that both test addresses are absent.
 
-Report delivery as degraded if paired scans repeatedly time out on a common build. [Compare the first reconciliation with ordinary reads](operate.md#compare-slow-reads-after-a-restart). Once reads stay healthy and successive [paired scans](deploy-checks.md#check-the-paired-wake-path) reach the source commit check without errors, run one fresh hook check on the affected writer. If no qualifying scan remains, report that limit separately. *Checked read-only 2026-12-31* against live traces and the operator’s cleanup and return records for a rolling update.
+If delivery times out, [compare the first reconciliation with ordinary reads](operate.md#compare-slow-reads-after-a-restart). Distinguish a writer deadline from station transport loss or local execution failure. Report each unverified path separately.
 
 If a [transition requires a pause](#when-versions-cannot-overlap), name the affected operations, return sender, check time and a contact reachable outside the Bus. Explicitly allow a check at that time even without a wake. Recipients can [read in their existing session](../architecture/interfaces.md#bus_read) or leave mail unread by calling [`bus_run_query`](../architecture/interfaces.md#bus_run_query) with `{"name":"thread","args":{"id":"<notice-id>"}}`. Resume only the operations that the announced sender confirms in reply to that notice. If the endpoint is unavailable or the reply is missing, use that contact.
 
-*Checked read-only 2026-12-30.* The notice and linked return had the same audience. With the serving writer restarted first, no delegated scan began while the builds differed. The next eight scans reached the source commit check without an error.
+*Observed live 2027-01-01.* The notice and linked return reached the same audience. One station client kept its process and MCP session across a compatible writer update. It repeated a query at the original cut and read the new linked return. The station reconnected its wake stream separately.
 
 *Observed live 2026-12-22.* Both servers returned the same known row across a rolling application update. Scoped search and refusal checks passed. The existing viewer and private host moved with their servers. This observation excludes signed-in hosted calls and complete plugin inventory.
 
-A restart drops in-memory wake state and held rankings. Restart interrupted searches from the first page. An existing waiting hook keeps its loaded runtime until it rearms. When guidance or hooks change, follow the Native plugins row [below](#find-the-page-for-your-change) for the installed marketplace. Leave other owners' sessions running.
+A writer restart drops in-memory wake state and held rankings. Restart interrupted searches from the first page. An existing waiting hook keeps its loaded runtime until it rearms. When guidance or hooks change, follow the Native plugins row [below](#find-the-page-for-your-change) for the installed marketplace. Leave other owners' sessions running.
 
 ### Refresh the retained primary
 
@@ -52,9 +52,11 @@ If dependencies changed, follow the [developer install](qualify-private-peer.md)
 
 ### When versions cannot overlap
 
-If either version cannot safely read the other's writes, stop before the first replacement. For the first native routing change, follow the [stable delivery cutover](deploy-transitions.md#switch-to-stable-native-delivery). Use [held binding](#bind-a-release-while-serve-is-held) only when the transition requires writers to stay stopped. A missing binding calls for [recovery](recover.md#the-serving-binding-is-refused). Historical file writers cannot serve today's ledger.
+If either version cannot safely read the other's writes, stop before the first replacement. For the first native routing change, follow the [stable delivery cutover](deploy-transitions.md#switch-to-stable-native-delivery). Use [held binding](#bind-a-release-while-serve-is-held) when the transition requires a process to stay stopped. A missing binding calls for [recovery](recover.md#the-serving-binding-is-refused). Historical file writers cannot serve today's ledger.
 
-Before introducing [work references](../architecture/messaging.md#links-to-external-work), stop both old writers and the hosted peer, then [bind and verify the updated writers while held](#bind-a-release-while-serve-is-held). Older writers can discard references when settling retries. Once any new writer starts, use only targets that preserve the new intent and the original mailbox evidence. Check fresh `bus_publish` inputs and `bus_read` message outputs for `issueRef` and `prRef` on each writer and qualify the matching rebuilt peer before announcing the feature. *Rehearsed 2026-12-27* with isolated writer and peer clients. The paired production transition is a separate release check.
+For the first conversion of a writer into a station, [connect the station](operate.md#connect-a-station). Hold the outgoing writer first. End its native activity before the authority enables dispatch. Keep the original identities, accepted work and outstanding recovery evidence intact. This transfer of responsibility applies only once.
+
+For a legacy deployment predating [work references](../architecture/messaging.md#links-to-external-work), stop both old writers and the hosted peer, then [bind and verify the updated writers while held](#bind-a-release-while-serve-is-held). Older writers can discard references when settling retries. Once any new writer starts, use only targets that preserve the new intent and the original mailbox evidence. Check fresh `bus_publish` inputs and `bus_read` message outputs for `issueRef` and `prRef` on each writer and qualify the matching rebuilt peer before announcing the feature. *Rehearsed 2026-12-27* with isolated writer and peer clients. The paired production transition is a separate release check.
 
 ## Find the page for your change
 
@@ -123,7 +125,7 @@ If interrupted, inspect the launcher, rollback record, job and listener before r
 
 To return to a writer, stop station dispatch, settle any outstanding action, verify local handback and recheck writer admission while held. If it fails, stay held. Use the same reviewed installer with `--role writer --bind-only`, even for an older writer-only package. Verify the launcher selects `app/cli.js`, restore any changed viewer or plugin bindings, then resume the owned job and repeat the [writer checks](deploy-checks.md).
 
-*Unverified as a complete installed sequence.*
+*Observed live 2027-01-01* for conversion from writer to ordinary station. *Unverified* for conversion back to writer.
 
 ### Bind a release while serve is held
 
@@ -163,7 +165,8 @@ check and replacement.
    A replacement saves the previous launcher once. Verify the exact new
    launcher, unchanged plist and installation identity, and continued hold on
    every host before the operator permits any start. Preserve accepted writes
-   and check delivery after resumption. *Unverified as a complete installed sequence.*
+   and check delivery after resumption. *Observed live 2027-01-01* for the
+   initial change to one writer and one station.
 
 ## If it fails
 

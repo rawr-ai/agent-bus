@@ -65,7 +65,7 @@ A join or a leave writes a presence entry. It is addressed to `*`, but it is nev
 
 For each address, the latest presence with an owner is its complete state; absent association fields on older entries are not recovered from earlier entries. The addresses whose latest presence is a join are the peers that `bus_peers` lists. A leave clears the address's topics, preserves associations as historical evidence, takes it off the peer list, and stops the bus waking it.
 
-Each machine's `serve` also keeps, in memory, the last call it has seen for each address and how many waits are open on it. A refused join reports them, so the caller can tell a live holder from a dead one.
+The writer tracks the last call and the number of open waits for each address in memory, separately for each installation. A refused join reports those observations for the calling installation. Another installation may still have an active holder.
 
 ### Activity and mutes
 
@@ -126,7 +126,7 @@ flowchart TD
 
 An empty result writes no acknowledgement. Repeating a recorded `readId` within its valid run replays that batch. An unconfirmed acknowledgement may already have committed. After a lost response, retry with the same `readId` or peek receipt, as applicable. Without the id, look up candidate messages in history and report the uncertainty before reading again. History supplies messages but cannot identify the acknowledged batch. The [tool contracts](interfaces.md#bus_read) cover refusal and retry cases.
 
-[Wake paths](delivery.md) observe unread mail. They leave the acknowledged position in place. An empty scan can remember how far it checked in memory. Each `serve` shares one Fluree change stream across its waiters, with a 15-second poll and a check on reconnect.
+[Wake paths](delivery.md) observe unread mail. They leave the acknowledged position in place. An empty scan can remember how far it checked in memory. The writer shares one Fluree change stream across both installations, with a 15-second poll and a check on reconnect.
 
 On Fluree, each initialized mailbox has one marker and one reference to its current receipt. Only the receipt holds the position: the commit `t` through which mail has been acknowledged, or the starting cut before the first read. A join that sets a starting position writes the presence, receipt and reference in one commit; an offline import can also establish a position. An acknowledgement records the run, subscription, data cut, range, ordered message-id digest and result size. The same commit replaces the reference, conditional on both the marker and the previous reference still having the assertions the reader observed. A takeover inherits that reference rather than copying a position.
 
@@ -152,7 +152,7 @@ After dispatch, the writer checks the result afresh. When a receipt was written 
 
 ### Reading message history
 
-The Bus service’s mailbox history store selects the ranges and reconciles the evidence for local reads, attention and [paired wake scans](delivery.md). The Fluree provider binds each range to the admitted ledger, checks its history and enforces response limits and deadlines.
+The Bus service’s mailbox history store selects the ranges and reconciles the evidence for reads, attention and [wake scans](delivery.md#reusing-a-native-mailbox-scan) on every installation. The Fluree provider binds each range to the admitted ledger, checks its history and enforces response limits and deadlines.
 
 The reader takes the position, membership and mail from one pinned cut. It reads encoded entries in windows of 500 commits. It also finds every subject typed as a message, including one missing an id, recipient or encoded entry. To find changes, it asks for events with their transaction and operation, then filters the predicate by its exact IRI. [Starting with a fixed predicate can miss an assertion and its retraction](../platforms/fluree.md#mailbox-history-visibility).
 
@@ -178,7 +178,9 @@ The Bus service binds its activity, history, admission and entry stores once per
 
 The presence read that decides ownership reads every typed presence node under the activity log's law, and decodes each entry before deciding, including old entries superseded by a later presence. Each node must hold exactly one entry, one id that agrees with it and at most one sender, and an entry holding a session must also be the node its id names, recorded under its own sender. A node that breaks this, including one with no entry or no id, fails the read, so no ownership decision rests on a standing the activity log refuses. A failure does not infer an older owner or an unclaimed address.
 
-Each `serve` has two locks per address. One serializes reads, deliveries and anything else that moves the cursor. The other serializes ownership changes with sends. A join or leave takes both, ownership first. Across machines, a write checks the unused successor slot of the last presence at its decision commit, including a leave. An address with no prior presence has its own initial slot. A presence consumes the slot atomically with its entry; a send or mailbox acknowledgement checks the slot without consuming it. Two transitions from the same predecessor cannot both commit. The bus confirms a presence by reading its entry and matching successor fact at the same commit, not from the HTTP status (rule 8; [Fluree](../platforms/fluree.md#conditional-updates)).
+The writer shares two locks per address across both installations. One serializes reads, deliveries and cursor changes. The other serializes ownership changes with sends. A join or leave takes both, ownership first.
+
+The ledger also checks the unused successor slot of the last presence at the decision commit, including a leave. An address with no prior presence has its own initial slot. A presence consumes the slot atomically with its entry. A send or acknowledgement checks the slot without consuming it. Two transitions from the same predecessor cannot both commit. The writer confirms a presence by reading its entry and matching successor fact at the same commit (rule 8, [Fluree](../platforms/fluree.md#conditional-updates)).
 
 With [a separate station](delivery.md#dispatch-from-a-separate-station),
 the queue helper can outlive the connection. Current reads check the
@@ -327,7 +329,7 @@ A shared fact could expose a private native session ID through query history eve
 | **A new Claude Code id needs a new address.** After `/clear` or a fork, Claude Code has a new id, and the old address is still held by the old one | Known limit |
 | **`codexThreadId` is only a "wake me" flag.** It must equal `session` (rule 10), so deriving it from the runtime would drop a join field, a CLI flag and a check | Open |
 | **A replay reaches the address's whole history.** It delivers every message ever addressed to the address, its current topics or `*`, including mail an earlier owner read | Accepted, read in code: `bus_history` shows every message to every session anyway |
-| **Collision protection, not security.** Every process of the user can reach `serve` and the store, and can present any id ([connections](connections.md)) | Accepted |
+| **Local session claims rely on cooperating clients.** A local process can present another session ID to the loopback listener. A participant station has no direct store access. [Connections](connections.md) describes the separate checks on each path. | Accepted |
 
 ## Rests on
 

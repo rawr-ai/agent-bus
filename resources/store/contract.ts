@@ -2,17 +2,8 @@ import type { MailboxBootstrapTarget, Refusal } from "@agent-bus/installation-fi
 import type { AddressCommand } from "@agent-bus/protocol/activity";
 import type { InvalidQuery, LedgerError } from "@agent-bus/protocol/errors";
 import type { Message } from "@agent-bus/protocol/messages";
-import type { WakeScanResult as Evidence, WakeRange } from "@agent-bus/protocol/paired";
 import type { DispatchKey } from "@agent-bus/protocol/wake";
-import {
-  Context,
-  Duration,
-  type Effect,
-  type Layer,
-  type Option,
-  type Scope,
-  type Stream,
-} from "effect";
+import { Context, Duration, type Effect, type Layer, type Option, type Stream } from "effect";
 import type { HttpClient } from "effect/http";
 import type { MailboxAck, MailboxFact, MailboxStart, MailboxState } from "./mailbox.ts";
 
@@ -255,12 +246,6 @@ export class Ledger extends Context.Service<
       cut: Pin,
       accepts: (subjects: ReadonlyArray<string>) => boolean
     ) => Effect.Effect<MailboxAdvance, LedgerError>;
-    /** Optional provider-local wake evidence at the requested native commit on unrestricted history. */
-    readonly remoteWakeScan?: (
-      input: WakeScanInput,
-      commit: string,
-      basis: string
-    ) => Effect.Effect<WakeScanResult, LedgerError>;
     /** Lossy address hints for scheduling a slow native sweep. Never a delivery or read proof. */
     readonly recentRecipients?: Effect.Effect<ReadonlyArray<string>, LedgerError>;
     readonly end: Effect.Effect<number, LedgerError>;
@@ -507,31 +492,18 @@ export interface ActivitySource {
 /** Physical access to one history, before Bus constructs any domain stores. */
 export class StoreOpening extends Context.Service<
   StoreOpening,
-  Pick<
-    Ledger["Service"],
-    "instance" | "end" | "changes" | "sourceCommitAt" | "ownershipEraAt" | "remoteWakeScan"
-  > & {
+  Pick<Ledger["Service"], "instance" | "end" | "changes" | "sourceCommitAt" | "ownershipEraAt"> & {
     readonly history: MailboxHistorySource;
     readonly guarded: GuardedSource;
     readonly activity: ActivitySource;
   }
 >()("agent-bus/StoreOpening") {}
 
-export type WakeScanInput = typeof WakeRange.Type;
-export type WakeScanResult = typeof Evidence.Type;
-export type Route = WakeScanResult["routes"][number];
-
-/** The private Unix listener accepts only an authenticated fixed-path request.
- * Dispatch settles after the service finishes cancellation cleanup. */
-export type WakeDispatch = (request: Request) => Promise<Response | undefined>;
-
-/** The writer's dependencies all come from one admitted history. Only the
- * serving installation has a listener, scoped to its mounted local host. */
+/** The writer's dependencies all come from one admitted history. */
 export interface Store {
   readonly installation: string;
   readonly opening: StoreOpening["Service"];
   readonly gateway: QueryGateway["Service"];
-  readonly listen?: (dispatch: WakeDispatch) => Effect.Effect<void, LedgerError, Scope.Scope>;
 }
 
 /** Admission can check history without receiving append or general query access. */

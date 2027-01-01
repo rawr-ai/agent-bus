@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { run as runWriter } from "@agent-bus/app/server";
 import { LedgerError } from "@agent-bus/protocol/errors";
@@ -34,7 +34,8 @@ import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { writerTelemetry } from "../apps/agent-bus/runtime/telemetry.ts";
 import { localHost } from "../apps/agent-bus/src/local-host.ts";
-import { pairedApi } from "../plugins/server/api/paired/src/index.ts";
+import { dispatchAuthority } from "../apps/agent-bus/src/station-dispatch.ts";
+import { dispatchExchange, dispatchPath } from "../apps/agent-bus/src/station-transport.ts";
 import { stationApi } from "../plugins/server/api/station/src/index.ts";
 import { switchApi } from "../plugins/server/api/switch/src/index.ts";
 import { reconcile } from "../plugins/server/local/reconcile/src/index.ts";
@@ -47,7 +48,6 @@ import { codexProvider } from "../resources/native/providers/codex/index.ts";
 import { nativeResource } from "../resources/native/runtime.ts";
 import { openFluree } from "../resources/store/providers/fluree/adapter.ts";
 import { changesProvider, flureeProvider } from "../resources/store/providers/fluree/index.ts";
-import { attachRequester } from "../resources/store/providers/fluree/wake-evidence.ts";
 import { storeChanges, storeResource } from "../resources/store/runtime.ts";
 import { modernHttp } from "../scripts/private-modern-http.ts";
 import { contract } from "../services/bus/src/service/contract.ts";
@@ -102,7 +102,6 @@ test("Bus callers see only refusals available to their procedure", () => {
       const codes = procedure["~orpc"].errorMap;
       expect(Object.hasOwn(codes, "FORBIDDEN")).toBe(
         procedure === contract.wake.reconcile ||
-          procedure === contract.wake.scan ||
           procedure === contract.wake.dispatch ||
           procedure === contract.wake.switchHome
       );
@@ -198,8 +197,9 @@ type Scenario =
   | (StationFixture & {
       readonly dispatch?: ReturnType<typeof dispatchProof>;
       readonly probe?: SweepProbe;
+      readonly drain?: boolean;
+      readonly occupied?: boolean;
     })
-  | { readonly listenerRoot: string }
   | Activation
   | ReturnType<typeof queryProof>
   | "retained-local"
@@ -235,10 +235,6 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
   const activation = typeof scenario === "object" && "mode" in scenario ? scenario : undefined;
   const query = typeof scenario === "object" && "layer" in scenario ? scenario : undefined;
   const remote = typeof scenario === "object" && "stationRoot" in scenario ? scenario : undefined;
-  const serving =
-    typeof scenario === "object" && "listenerRoot" in scenario
-      ? { role: "serve" as const, root: scenario.listenerRoot, peer: crypto.randomUUID() }
-      : undefined;
   const { config, pin, binding } = seed ?? (await newWriter());
   const events: string[] = [];
   const listening = Promise.withResolvers<URL>();
@@ -290,11 +286,10 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
   }));
   const existing = openFluree(config, {
     existingOnly: true,
-    unfilteredHistory: serving !== undefined,
   }).pipe(Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpClient.layer)));
   const finalizing = Deferred.makeUnsafe<void>();
   const finish = Deferred.makeUnsafe<void>();
-  const proof = { writers: 0, reads: 0 };
+  const proof = { writers: 0 };
   let writerLedger: Ledger["Service"] | undefined;
   const instrumented = Layer.effect(StoreOpening)(
     Effect.gen(function* () {
@@ -314,26 +309,6 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
         proof.writers++;
         writerLedger = Ledger.of({
           ...ledger,
-          mailboxEvidenceAt: (from, cut) =>
-            !serving
-              ? ledger.mailboxEvidenceAt(from, cut)
-              : Effect.gen(function* () {
-                  proof.reads++;
-                  yield* ledger.mailboxEvidenceAt(from, cut);
-                  yield* Deferred.succeed(waiting, undefined);
-                  return yield* Effect.never;
-                }).pipe(
-                  Effect.onInterrupt(() =>
-                    Deferred.succeed(finalizing, undefined).pipe(
-                      Effect.andThen(Deferred.await(finish)),
-                      Effect.andThen(
-                        Effect.sync(() => {
-                          events.push("scan-finalized");
-                        })
-                      )
-                    )
-                  )
-                ),
           sourceCommitAt: (cut) =>
             disagreeOnCommit ? Effect.succeed(pin.commit) : ledger.sourceCommitAt(cut),
           presenceAt: (at) =>
@@ -393,6 +368,20 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
         changes: Stream.unwrap(
           Effect.gen(function* () {
             const origin = yield* RequestOrigin;
+            if (remote?.drain && origin === "codex_delivery")
+              return Stream.never.pipe(
+                Stream.onStart(Deferred.succeed(waiting, undefined)),
+                Stream.ensuring(
+                  Deferred.succeed(finalizing, undefined).pipe(
+                    Effect.andThen(Deferred.await(finish)),
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        events.push("visit-finalized");
+                      })
+                    )
+                  )
+                )
+              );
             if (remote?.probe?.last || remote?.ordinary) return opening.changes;
             if (origin === "bus_wake") {
               if (scenario !== "claude") return opening.changes;
@@ -432,7 +421,7 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
     services: {
       bus: busMcp.services.bus,
       resident: reconcile.services.bus,
-      paired: pairedApi.services.bus,
+      station: stationApi.services.bus,
       control: switchApi.services.bus,
     },
     resourceRequirements: [writer, store, feed, originHost],
@@ -442,12 +431,28 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
         events.push("entered");
         const { permits, pool } = resources.get(writer);
         const owner = clients.bus.withInvocation({ invocation: { actor: "interactive" } });
-        const { opening, gateway } = resources.get(store);
+        const { opening } = resources.get(store);
         const ledger = writerLedger;
         if (!ledger) throw new Error("No constructed writer");
         if (!activation) yield* Deferred.await(initial);
         if (remote) {
           const url = yield* Effect.promise(() => listening.promise);
+          if (remote.drain)
+            yield* Effect.promise(async () => {
+              // Neither the private transport path nor its internal handler belongs on resident TCP.
+              for (const path of [dispatchPath, "/dispatch"]) {
+                const request = { method: "next", wait: false };
+                const response = await fetch(new URL(path, url), {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify(
+                    path === dispatchPath ? request : { installation: remote.peer, request }
+                  ),
+                });
+                expect(response.status).toBe(404);
+                await response.body?.cancel();
+              }
+            });
           if (remote.dispatch) return yield* remote.dispatch(clients.bus, ledger, binding);
           if (remote.prepare) {
             // Seed native holdings at the service boundary without exposing native joins over MCP.
@@ -455,6 +460,11 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
               invocation: { actor: "interactive", installation: remote.peer },
             });
             return yield* remote.prepare(membership, ledger);
+          }
+          if (remote.occupied) {
+            const local = modernHttp(url, "resident", {}, server);
+            expect((yield* Effect.promise(() => local.listTools())).tools).toHaveLength(21);
+            return;
           }
           if (remote.writes) return; // The station test outlives this authority.
           return yield* stationHttpProof(
@@ -482,21 +492,23 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
 
           const remoteId = crypto.randomUUID();
           // Even a structurally compatible object cannot carry a station onto a local handle.
-          const peer = { actor: "peer", installation: remoteId } as const;
           const resident = { actor: "reconcile", installation: remoteId } as const;
           const control = { actor: "switch", installation: remoteId } as const;
-          expect(() => clients.bus.withInvocation({ invocation: peer })).toThrow();
-          expect(() => clients.paired.withInvocation({ invocation: peer })).toThrow();
+          expect(() => clients.bus.withInvocation({ invocation: resident })).toThrow();
+          expect(() =>
+            clients.station.withInvocation({ invocation: { actor: "dispatch", installation: "" } })
+          ).toThrow();
           expect(() => clients.resident.withInvocation({ invocation: resident })).toThrow();
           expect(() => clients.control.withInvocation({ invocation: control })).toThrow();
 
           return yield* stationServiceProof(residentWriter, clients.bus, permits, waiting, ackGate);
         }
-        if (serving || activation) {
+        if (activation) {
           expect(resources.get(feed)).toBe(opening.changes);
-          if (serving) expect(lstatSync(join(serving.root, "scan.sock")).isSocket()).toBe(true);
           const resident = clients.resident.withInvocation({ invocation: { actor: "reconcile" } });
-          const peer = clients.paired.withInvocation({ invocation: { actor: "peer" } });
+          const peer = clients.station.withInvocation({
+            invocation: { actor: "dispatch", installation: crypto.randomUUID() },
+          });
           const control = clients.control.withInvocation({ invocation: { actor: "switch" } });
           expect(grantedOperations(owner)).toEqual({
             membership: ["join", "leave", "ownedAddresses", "takeover"],
@@ -507,24 +519,12 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
             wake: ["checkWakeBinding", "observeWake", "wake"],
           });
           expect(grantedOperations(resident)).toEqual({ wake: ["reconcile"] });
-          expect(grantedOperations(peer)).toEqual({ wake: ["scan"] });
+          expect(grantedOperations(peer)).toEqual({ wake: ["dispatch"] });
           expect(grantedOperations(control)).toEqual({ wake: ["switchHome"] });
 
           // A reachable operation still has to authorize the invocation actor.
-          const wrongPeer = clients.paired.withInvocation({ invocation: { actor: "interactive" } });
-          const denied = yield* Effect.flip(
-            wrongPeer.wake.scan({
-              from: 0,
-              cut: { incarnation: pin.incarnation, head: pin.head },
-              address: inbox,
-              topics: [],
-              commit: pin.commit,
-            })
-          );
-          expect(isDefinedError(denied)).toBe(true);
-          expect(denied).toMatchObject({ code: "FORBIDDEN" });
           const attempt = { instanceId: "main", oldGenerationId: "g1", attemptId: "first" };
-          for (const actor of ["interactive", "peer", "reconcile"] as const) {
+          for (const actor of ["interactive", "reconcile"] as const) {
             const caller = clients.control.withInvocation({ invocation: { actor } });
             const refusal = yield* Effect.flip(
               caller.wake.switchHome({ action: "hold", ...attempt })
@@ -532,102 +532,91 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
             expect(isDefinedError(refusal)).toBe(true);
             expect(refusal).toMatchObject({ code: "FORBIDDEN" });
           }
-          expect(proof.reads).toBe(0);
-          if (activation) {
-            // Mutating the caller's input cannot elevate an already bound client.
-            const invocation: { actor: "interactive" | "reconcile" } = { actor: "interactive" };
-            const wrong = clients.resident.withInvocation({ invocation });
-            invocation.actor = "reconcile";
-            const refusal = yield* Effect.flip(wrong.wake.reconcile({}));
-            expect(isDefinedError(refusal)).toBe(true);
-            expect(refusal).toMatchObject({ code: "FORBIDDEN" });
-            const holding = { address: inbox, session: sessionFor(inbox) };
-            expect(yield* Effect.flip(owner.wake.observeWake(holding))).toMatchObject({
-              code: "NOT_JOINED",
+          // Mutating the caller's input cannot elevate an already bound client.
+          const invocation: { actor: "interactive" | "reconcile" } = { actor: "interactive" };
+          const wrong = clients.resident.withInvocation({ invocation });
+          invocation.actor = "reconcile";
+          const refusal = yield* Effect.flip(wrong.wake.reconcile({}));
+          expect(isDefinedError(refusal)).toBe(true);
+          expect(refusal).toMatchObject({ code: "FORBIDDEN" });
+          const holding = { address: inbox, session: sessionFor(inbox) };
+          expect(yield* Effect.flip(owner.wake.observeWake(holding))).toMatchObject({
+            code: "NOT_JOINED",
+          });
+          expect(activation.effects).toEqual([]);
+          const expected = activation.mode === "desktop" ? ["@desktops", "ordinary"] : ["attach"];
+          if (activation.scenario === "status" || activation.scenario === "failAttach") {
+            const status = () => control.wake.switchHome({ action: "status", ...attempt });
+            const result = activation.scenario === "failAttach" ? {} : attempt;
+            expect(yield* status()).toEqual({ ...result, phase: "unknown" });
+            expect(yield* status()).toEqual({ ...result, phase: "unknown" });
+          } else yield* resident.wake.reconcile({});
+          expect(activation.effects).toEqual(expected);
+          yield* resident.wake.reconcile({});
+          expect(activation.effects).toEqual(expected);
+          if (activation.mode === "desktop") {
+            const remote = clients.bus.withInvocation({
+              invocation: { actor: "interactive", installation: crypto.randomUUID() },
             });
-            expect(activation.effects).toEqual([]);
-            const expected = activation.mode === "desktop" ? ["@desktops", "ordinary"] : ["attach"];
-            if (activation.scenario === "status" || activation.scenario === "failAttach") {
-              const status = () => control.wake.switchHome({ action: "status", ...attempt });
-              const result = activation.scenario === "failAttach" ? {} : attempt;
-              expect(yield* status()).toEqual({ ...result, phase: "unknown" });
-              expect(yield* status()).toEqual({ ...result, phase: "unknown" });
-            } else yield* resident.wake.reconcile({});
-            expect(activation.effects).toEqual(expected);
-            yield* resident.wake.reconcile({});
-            expect(activation.effects).toEqual(expected);
-            if (activation.mode === "desktop") {
-              const remote = clients.bus.withInvocation({
-                invocation: { actor: "interactive", installation: crypto.randomUUID() },
+            const publishing = activation.scenario === "remotePublisher" ? remote : owner;
+            const publisher = { address: sender, session: sessionFor(sender) };
+            yield* publishing.membership.join({ ...publisher, runtime: "other", cwd: "/repo" });
+            const send = Effect.fnUntraced(function* (address: string, destination: typeof owner) {
+              const recipient = { address, session: Bun.randomUUIDv7() };
+              yield* destination.membership.join({
+                ...recipient,
+                runtime: "codex",
+                codexThreadId: recipient.session,
+                cwd: "/repo",
               });
-              const publishing = activation.scenario === "remotePublisher" ? remote : owner;
-              const publisher = { address: sender, session: sessionFor(sender) };
-              yield* publishing.membership.join({ ...publisher, runtime: "other", cwd: "/repo" });
-              const send = Effect.fnUntraced(function* (
-                address: string,
-                destination: typeof owner
-              ) {
-                const recipient = { address, session: Bun.randomUUIDv7() };
-                yield* destination.membership.join({
-                  ...recipient,
-                  runtime: "codex",
-                  codexThreadId: recipient.session,
-                  cwd: "/repo",
-                });
-                const { id } = yield* publishing.messaging.publish({
-                  from: sender,
-                  session: publisher.session,
-                  to: [address],
-                  body: "ordinary delivery",
-                });
-                return { recipient, id };
+              const { id } = yield* publishing.messaging.publish({
+                from: sender,
+                session: publisher.session,
+                to: [address],
+                body: "ordinary delivery",
               });
-              // A direct hint promotes a resident recipient and preserves its ordinary slot.
-              for (const address of ["fixture/earlier", "fixture/middle"]) {
-                const session = Bun.randomUUIDv7();
-                yield* owner.membership.join({
-                  address,
-                  session,
-                  runtime: "codex",
-                  codexThreadId: session,
-                  cwd: "/repo",
-                });
-              }
-              const foreign = yield* send("fixture/remote", remote);
-              const before = yield* send(neighbor, owner);
-              // Sampling suppresses only recipients already noted by a direct hint.
-              if (!ledger.recentRecipients) throw new Error("Missing recipient sample");
-              const sample = yield* ledger.recentRecipients;
-              expect(sample).toContain(foreign.recipient.address);
-              expect(sample).not.toContain(neighbor);
-              yield* resident.wake.reconcile({});
-              expect(desktopVisits).toEqual([
-                "fixture/earlier",
-                neighbor,
-                "fixture/middle",
-                neighbor,
-              ]);
-              expect(codex.waiting(foreign.recipient.session)).toEqual([]);
-              expect(codex.waiting(before.recipient.session)).toEqual([formatNudge(neighbor)]);
-              expect(codex.state.opened).toBe(1);
-              expect(codex.adds()).toBe(1);
-
-              // A fresh peer has no previous nudge or retry delay to hide a stale inventory.
-              routesCurrent = false;
-              const after = yield* send("fixture/after", owner);
-              yield* resident.wake.reconcile({});
-              expect(codex.state.opened).toBe(1);
-              expect(codex.adds()).toBe(1);
-              expect(yield* owner.mailbox.read(after.recipient)).toMatchObject({
-                messages: [{ id: after.id }],
+              return { recipient, id };
+            });
+            // A direct hint promotes a resident recipient and preserves its ordinary slot.
+            for (const address of ["fixture/earlier", "fixture/middle"]) {
+              const session = Bun.randomUUIDv7();
+              yield* owner.membership.join({
+                address,
+                session,
+                runtime: "codex",
+                codexThreadId: session,
+                cwd: "/repo",
               });
             }
-            return;
+            const foreign = yield* send("fixture/remote", remote);
+            const before = yield* send(neighbor, owner);
+            // Sampling suppresses only recipients already noted by a direct hint.
+            if (!ledger.recentRecipients) throw new Error("Missing recipient sample");
+            const sample = yield* ledger.recentRecipients;
+            expect(sample).toContain(foreign.recipient.address);
+            expect(sample).not.toContain(neighbor);
+            yield* resident.wake.reconcile({});
+            expect(desktopVisits).toEqual([
+              "fixture/earlier",
+              neighbor,
+              "fixture/middle",
+              neighbor,
+            ]);
+            expect(codex.waiting(foreign.recipient.session)).toEqual([]);
+            expect(codex.waiting(before.recipient.session)).toEqual([formatNudge(neighbor)]);
+            expect(codex.state.opened).toBe(1);
+            expect(codex.adds()).toBe(1);
+
+            // A fresh peer has no previous nudge or retry delay to hide a stale inventory.
+            routesCurrent = false;
+            const after = yield* send("fixture/after", owner);
+            yield* resident.wake.reconcile({});
+            expect(codex.state.opened).toBe(1);
+            expect(codex.adds()).toBe(1);
+            expect(yield* owner.mailbox.read(after.recipient)).toMatchObject({
+              messages: [{ id: after.id }],
+            });
           }
-          expect(yield* gateway.pin).toEqual({
-            head: yield* ledger.end,
-            incarnation: ledger.instance,
-          });
           return;
         }
         if (scenario === "position") {
@@ -1274,7 +1263,7 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
       binding,
     },
     onListening(url) {
-      if (!serving) events.push("listening");
+      events.push("listening");
       if (activation?.scenario === "failMount") throw new Error("Controlled MCP mount failure");
       listening.resolve(url);
     },
@@ -1283,7 +1272,7 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
   const background = activation ? [] : [reconcile];
   const app = defineApp({
     id: "agent-bus",
-    plugins: [local, ...background, busMcp, pairedApi, stationApi, switchApi],
+    plugins: [local, ...background, busMcp, stationApi, switchApi],
   });
   const { writer: processDefinition } = defineProcessCatalog({
     writer: {
@@ -1293,7 +1282,6 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
         { pluginId: local.id },
         ...background.map(({ id }) => ({ pluginId: id })),
         { pluginId: busMcp.id },
-        { pluginId: pairedApi.id },
         { pluginId: stationApi.id },
         { pluginId: switchApi.id },
       ],
@@ -1319,7 +1307,7 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
               config: { kind: "runtime.config", key: "telemetry" },
             }),
             providerSelection({
-              provider: flureeProvider([saved, provider, verifyServeHistory(saved), serving]),
+              provider: flureeProvider([saved, provider, verifyServeHistory(saved)]),
             }),
             providerSelection({ provider: changesProvider }),
             providerSelection({ provider: memoryProvider(Effect.never) }),
@@ -1367,25 +1355,6 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
     finalizing,
     finish,
     appends: () => ackGate.appends,
-    request: () =>
-      Effect.gen(function* () {
-        if (!serving) throw new Error("Expected paired fixture");
-        const peer = yield* attachRequester(
-          { instance: binding.incarnation, history: { unfiltered: true } },
-          { ...binding, installation: serving.peer },
-          { root: serving.root, role: "request", peer: binding.installation }
-        );
-        return yield* peer.remoteWakeScan(
-          {
-            from: 0,
-            cut: { incarnation: pin.incarnation, head: pin.head },
-            address: inbox,
-            topics: [],
-          },
-          pin.commit,
-          "test basis"
-        );
-      }),
   };
 }
 
@@ -1776,11 +1745,18 @@ test("Habitat keeps a failed switch attachment closed across status and reconcil
   await exercise({ mode: "switch", effects: [], scenario: "failAttach" });
 }, 30_000);
 
-test("the paired listener closes before the shared writer store is released", async () => {
-  const listenerRoot = mkdtempSync("/tmp/bus-listener-");
-  try {
-    writeFileSync(join(listenerRoot, "key"), randomBytes(32).toString("hex"), { mode: 0o600 });
-    const run = await fixture({ listenerRoot });
+test("an occupied station socket keeps its owner and leaves resident MCP available", async () => {
+  await withDispatch(async (remote) => {
+    const path = join(remote.stationRoot, "bus.sock");
+    writeFileSync(path, "occupied");
+    await exercise({ ...remote, occupied: true });
+    expect(readFileSync(path, "utf8")).toBe("occupied");
+  });
+}, 30_000);
+
+test("shutdown drains a subscribed station visit before releasing the shared writer store", async () => {
+  await withDispatch(async (remote) => {
+    const run = await fixture({ ...remote, ordinary: true, writes: true, drain: true });
     const started = await run.start(run.binding);
     const observe = (event: Deferred.Deferred<void>) =>
       Effect.runPromise(Deferred.await(event).pipe(Effect.timeout("4 seconds")));
@@ -1791,7 +1767,13 @@ test("the paired listener closes before the shared writer store is released", as
         Effect.promise(() => run.done).pipe(Effect.timeout("8 seconds"))
       );
       if (Exit.isFailure(outcome)) throw Cause.squash(outcome.cause);
-      const request = Effect.runPromiseExit(run.request());
+      const link = {
+        root: remote.stationRoot,
+        target: { ...run.binding, station: remote.peer, authority: run.binding.installation },
+      };
+      const request = Effect.runPromise(
+        dispatchAuthority(dispatchExchange(link)).next({ method: "next", wait: true })
+      );
       await observe(run.waiting);
       stop = started.stop().finally(() => {
         stopped = true;
@@ -1801,25 +1783,17 @@ test("the paired listener closes before the shared writer store is released", as
       expect(run.events).not.toContain("released");
       Deferred.doneUnsafe(run.finish, Effect.void);
       await stop;
-      const result = await request;
-      expect(Exit.isFailure(result) && Cause.squash(result.cause)).toBeInstanceOf(LedgerError);
-      expect(existsSync(join(listenerRoot, "scan.sock"))).toBe(false);
-      expect(run.proof).toEqual({ writers: 1, reads: 1 });
+      expect(await request).toEqual({ status: "UNKNOWN" });
+      expect(existsSync(join(remote.stationRoot, "bus.sock"))).toBe(false);
+      expect(run.proof.writers).toBe(1);
       expect(run.appends()).toBe(0);
-      expect(run.events.filter((event) => event !== "unsubscribed")).toEqual([
-        "acquired",
-        "entered",
-        "scan-finalized",
-        "released",
-      ]);
-      expect(run.events.filter((event) => event === "unsubscribed")).toHaveLength(1);
+      expect(run.events.slice(-2)).toEqual(["visit-finalized", "released"]);
+      expect(run.events.filter((event) => event === "released")).toHaveLength(1);
     } finally {
       Deferred.doneUnsafe(run.finish, Effect.void);
       await (stop ?? started.stop());
     }
-  } finally {
-    rmSync(listenerRoot, { recursive: true, force: true });
-  }
+  });
 }, 30_000);
 
 test("Habitat wake observation reconfirms the owner's empty scan before reporting no mail", async () => {

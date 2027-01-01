@@ -27,7 +27,6 @@ const invocation = Type.Object(
     actor: Type.Union([
       Type.Literal("interactive"),
       Type.Literal("reconcile"),
-      Type.Literal("peer"),
       Type.Literal("switch"),
     ]),
   },
@@ -59,7 +58,6 @@ export const dispatchDefinition = defineService({
   ...writer,
   invocation: RuntimeSchema.fromTypeBox(dispatchCaller),
 });
-export const pairedDefinition = defineService({ id: "bus.paired", ...writer });
 export const reconcileDefinition = defineService({ id: "bus.reconcile", ...writer });
 export const switchDefinition = defineService({ id: "bus.switch", ...writer });
 

@@ -10,14 +10,14 @@ Earlier full-install rehearsal marks refer to the previous installer. The manage
 
 **A fresh source install needs macOS, the Bun pinned in `package.json`, and access to the approved private build archive.** If you lack the archive or read access to `rawr-ai/mcp-openapi`, use the [overview](../overview.md) to evaluate the system. The archive is a source dependency. Running the private ChatGPT peer is a separate choice. A fresh full install with the current installer remains *Unverified* on launchd.
 
-Choose the path that matches the machine:
+Choose the path for this Mac.
 
-- **First bus host.** Use the approved canonical checkout that `serve` will run, kept clean and detached. Source bootstrap binds the managed launcher to that checkout and an exact Bun executable. See [deploy](deploy.md#before-you-start) for controlled rebinding.
-- **Another machine.** Start from a working bus host and check the [attachment prerequisites](#add-another-machine). A fresh installation can attach to a ledger born with the current ownership era. An existing paired migration with an era introduced after the first commit supports only its identified installations. Preserve its evidence and identity if attachment is refused. [Paired transition requirements](deploy-transitions.md#import-file-positions-into-the-ledger)
-- **Established installation.** Use [packaged deployment](deploy-activate.md#deploy-a-packaged-release) to bind the launcher to a sealed release and the matching installed Bun. This path reuses the installation's valid `installation-id`. Provision Fluree and the tunnel through source bootstrap first, and retain the source rollback material.
+- **First bus host.** This Mac runs Fluree and the Bus writer that acts as the authority. Source bootstrap binds the managed launcher to the approved clean, detached checkout and an exact Bun executable.
+- **Second Mac.** Prefer an [enrolled station](#add-another-machine). The packaged installer supports converting an existing managed installation. A Mac without an owned launcher and job has no direct station bootstrap command.
+- **Updating an existing role.** Use [packaged deployment](deploy-activate.md#deploy-a-packaged-release) for a writer or [station qualification](deploy.md#qualify-a-packaged-station) for a station. Preserve the installation’s original identity and rollback material.
 
-1. Check the prerequisites and [verify that the fresh job is absent](#check-for-an-existing-job) before installing.
-2. [Install on the bus host](#install-on-the-bus-host), then [add another machine](#add-another-machine) if needed.
+1. For a fresh writer, [check prerequisites](#check-the-prerequisites) and [verify job absence](#check-for-an-existing-job) before installing. A station conversion requires the existing job.
+2. [Install the authority](#install-on-the-bus-host) or [connect the second Mac](#add-another-machine).
 3. [Check MCP registration](#register-the-mcp-server) for each runtime. Add missing entries manually only for standalone clients.
 4. [Choose one plugin distribution owner](#select-the-plugin-marketplace), then follow the instructions for [Claude Code](#install-the-claude-plugin), [Codex](#install-the-codex-skill-plugin), or [Antigravity](#install-the-antigravity-skill-plugin).
 5. [Check the first agent](launch-agents.md#check-the-first-agent) for registration, join, and delivery.
@@ -26,16 +26,20 @@ What each machine needs:
 
 | Needs | On | Why |
 | --- | --- | --- |
-| macOS and `bun`, at the version pinned in `package.json` | Every machine | The installer writes LaunchAgents and runs `serve` with Bun. It selects `bun` on `PATH`, or an absolute executable supplied with `--bun` |
+| macOS and `bun`, at the version pinned in `package.json` | Every machine | The managed launcher runs the selected role with Bun. It selects `bun` on `PATH`, or an absolute executable supplied with `--bun` |
 | GitHub CLI (`gh`) signed in with read access to `rawr-ai/mcp-openapi`, or the approved archive | Every source install | See the [private archive procedure](qualify-private-peer.md#before-you-start). |
-| The `fluree` CLI on `PATH` | The bus host and any machine running database-backed checks | Only the [bus host](../architecture/topology.md#two-machine-roles) runs the shared server. Tests start disposable servers locally. |
+| The `fluree` CLI on `PATH` | The bus host and any machine running database-backed checks | Only the bus host runs the shared server. Tests start disposable servers locally. |
 | `~/.local/bin` on your shell's `PATH` | Every machine | `agent-bus` is the managed launcher there |
 | The Claude Code CLI, `claude` | Machines with Claude sessions | Registers the MCP server and installs the plugin |
 | The Codex CLI, `codex`. The ChatGPT desktop app for desktop threads | Machines with Codex threads | `codex` registers the MCP server. `serve` posts nudges through the pinned Codex CLI distributed with the Bus |
 | The Antigravity CLI, `agy` | Machines with Antigravity sessions | Registers the user-scope MCP server and installs projected skill plugins |
-| An SSH alias for the bus host with key authentication, and `scp` | The other machine only | The installer copies the token with `scp` and keeps the tunnel with `ssh`, both without prompts (`BatchMode`) |
+| A private forward to the enrolled authority socket | Participant station | The [station link](operate.md#connect-a-station) carries authenticated Bus calls. It needs no Fluree credentials. |
+| An SSH alias with key authentication and `scp` | [Remote writer attachment](#attach-a-remote-writer) only | The source installer copies a Fluree token and maintains the database tunnel without prompts (`BatchMode`). |
 
-Waking Codex threads has three more needs, which the installer doesn't set up:
+For a station, first check [ordinary Codex delivery](../architecture/delivery.md#dispatch-from-a-separate-station). Both installations must opt in. The station uses the local account’s default Codex home. Fixed Desktop and switch enrollments cannot select this route. Preserve existing home protections and have the operator resolve any conflict.
+
+For the resident writer, check these Codex prerequisites.
+
 - **A queue-capable Codex CLI, run by the user who owns the thread, with that user's Codex home, on the machine that owns it.** For a desktop SSH project that machine is the SSH host. `serve` runs the Bus release’s pinned Codex CLI by default (`serve --codex` replaces it), with no `PATH` fallback ([why](../architecture/delivery.md#the-codex-wake)).
 - **A Codex daemon, for borrows.** `serve` runs `codex app-server daemon start` when nothing listens on the daemon's socket, which needs a managed daemon package, or an invoking CLI that can install one. How the daemon starts, which one a desktop SSH project keeps running, and how it updates are in [platforms: Codex](../platforms/codex.md#the-daemon).
 - **A daemon whose login is the one its turns should run under.** It keeps the login it started with, so after the owner changes the Codex login, restart it ([recover](recover.md)).
@@ -209,7 +213,7 @@ Expected: the two `loaded …` lines and no `created …` line; the same checksu
 
 ## Register the MCP server
 
-Every session on a machine shares that machine's `serve`. Check the endpoint printed by the installer (port 8096 by default).
+Register the local `/mcp` endpoint of the selected writer or station on the machine running the session. Use the verified job’s port (8096 by default). Keep the private station socket and Fluree endpoint out of client settings.
 
 **Habitat-managed clients.** The [curated marketplace](#select-the-plugin-marketplace) declares the loopback MCP URL for Habitat to apply to each selected client home. Skip the manual additions below. Verify the configured URL against the running server. If the port differs, resolve it with the configuration owner before continuing. Do not add a second registration.
 
@@ -434,7 +438,22 @@ Expected: `agent-bus` listed as installed and enabled, with root `plugin.json`, 
 
 ## Add another machine
 
-Another machine runs its own `serve` and an SSH tunnel to the bus host's Fluree server, on the same local port. Attachment alone needs no local Fluree CLI. Every step here runs on that machine, which this page has not been run on.
+Keep one writer on the bus host. The second Mac runs a **participant station**. Its clients, hooks and viewer use local MCP. The station forwards calls to the authority over a private link. The authority owns the ledger connection. An unavailable authority leaves the station unable to serve mail.
+
+**Check for an existing installation first.** The [installer](../../scripts/install-launch-agents.sh) supports a packaged role change with an existing owned launcher, LaunchAgent and original `installation-id`. It has no fresh station setup command. If those are missing, stop here. Preserve any existing state and follow [identity recovery](recover.md#the-installation-identity-is-missing-or-invalid) for a damaged installation. The `--remote` procedure below prepares a writer with database access.
+
+1. [Connect a station](operate.md#connect-a-station) with the operator. Confirm the two distinct installation identities, private forward and approved ledger target. Decide whether to enable ordinary Codex delivery. Claude hooks work independently of this choice.
+2. [Qualify a packaged station](deploy.md#qualify-a-packaged-station) in isolation. Before changing roles, verify the package and expect `verify-station-binding` to exit silently with status 0. It checks the private link without starting the local listener. Use the [held binding procedure](deploy.md#bind-a-release-while-serve-is-held) with `--role station --bind-only` for an approved conversion. Keep the previous writer package and its recovery evidence for rollback.
+3. After activation, check that `status` reports `station` for both `launcherRole` and `serveRole`. Check the local MCP release ID and compare the ledger in `bus_queries` with the enrolled incarnation. Expect saved queries and no raw `bus_query`. Run the Fluree and `/health` checks on the writer. For Codex delivery, check both claim tools on the running station as described in [station qualification](deploy.md#qualify-a-packaged-station).
+4. [Register local MCP](#register-the-mcp-server), [select the plugin marketplace](#select-the-plugin-marketplace) and [check the first agent](launch-agents.md#check-the-first-agent). Verify wake and reply separately for each intended native client.
+
+*Unverified as a complete installed conversion.* The [isolated checks](operate.md#run-an-isolated-bus-for-checks) use disposable identities and simulated native peers. They do not establish signed-in delivery on either Mac.
+
+### Attach a remote writer
+
+Use these source installer commands only for an explicitly authorized additional writer. This grants direct access to the shared database. The machine runs its own `serve` and an SSH tunnel to the bus host’s Fluree server on the same local port. Attachment alone requires no local Fluree CLI. Run every step on the additional writer.
+
+A fresh writer can attach to a ledger born with the current ownership era. An existing migration that introduced the era after the first commit supports only its identified installations. Preserve its evidence and identity if attachment is refused. See [paired transition requirements](deploy-transitions.md#import-file-positions-into-the-ledger).
 
 The operator explicitly authorizes the new installation against an independently
 observed existing-ledger pin. A prepared identity or working SSH tunnel is not
@@ -499,7 +518,7 @@ binding or regenerate the identity of an established installation.
    agent-bus peers
    ```
 
-   Expected: both agents `running`, `ok`, a Fluree status through the tunnel, and the same peers as on the bus host. The token check (step 6 above) works unchanged through the tunnel. *Unverified*
+   Expected: both agents `running`, `ok`, a Fluree status through the tunnel, and the same peers as on the bus host. The token check in step 6 of [Install on the bus host](#install-on-the-bus-host) works unchanged through the tunnel. *Unverified*
 
 6. **Verify the [MCP registration](#register-the-mcp-server) and [plugin selection](#select-the-plugin-marketplace)** for the chosen installation path. Then [check the first agent](launch-agents.md#check-the-first-agent) on this machine.
 
@@ -523,5 +542,6 @@ The other machine's non-interactive SSH `PATH` may lack `bun`, so a command run 
 | A runtime-only update fails after replacing a file | Launcher and plist replacement are atomic individually, not together. Inspect both and the job; rerun the qualified installer or follow [deploy rollback](deploy.md). *Unverified* on launchd. |
 | `The Fluree server at … does not enforce the bus token` | Another server holds the Fluree port. Find it with `lsof -nP -iTCP:8095 -sTCP:LISTEN`, stop it by its pid, rerun. *Rehearsed 2026-10-28* |
 | `Nothing answers at … ; see <log>` | A server didn't come up within 20 s. Read the log it names ([operate](operate.md)) |
-| `could not copy the token from <host>` | The `scp` failed or the file isn't a token. Repeat step 2 of [Add another machine](#add-another-machine) |
+| `could not copy the token from <host>` | The `scp` failed or the file isn't a token. Repeat step 2 of [Attach a remote writer](#attach-a-remote-writer) |
+| Station binding or role check fails | Keep the original identity and launcher. Follow [station qualification and recovery](deploy.md#qualify-a-packaged-station) before resuming the job. *Unverified* on an installed station. |
 | Installed, but sessions aren't woken or a Codex thread is stuck | Start [before diagnosing a missed wake](recover.md#before-diagnosing-a-missed-wake) |

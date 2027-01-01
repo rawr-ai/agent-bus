@@ -97,7 +97,7 @@ type MailboxHistory = Pick<Ledger["Service"], "mailboxEvidenceAt">;
 
 /** The subset of ledger reads needed for a non-consuming inspection. */
 export type MailboxReader = MailboxHistory &
-  Pick<Ledger["Service"], "readAt" | "nativeCommitFor" | "remoteWakeScan" | "sourceCommitAt">;
+  Pick<Ledger["Service"], "nativeCommitFor" | "sourceCommitAt">;
 
 export interface MailboxBasis {
   readonly subscriber: Subscriber;

@@ -99,15 +99,7 @@ export const serve = (input: { readonly codex: Option.Option<string> }, port: nu
         executable: Option.getOrUndefined(input.codex),
         ownerInstance: serving.codexOwnerInstance,
       },
-      [
-        serving.binding,
-        existing,
-        verify,
-        serving.wakeEvidence && {
-          ...serving.wakeEvidence,
-          root: join(busDir, "wake-evidence"),
-        },
-      ],
+      [serving.binding, existing, verify],
       serving.writerTrace,
       "mount" in options ? options.mount : undefined,
       serving.stationPeer === undefined

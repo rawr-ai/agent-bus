@@ -3,9 +3,8 @@ import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
-import { QueryGateway, StoreOpening, type WakeDispatch } from "../../contract.ts";
+import { QueryGateway, StoreOpening } from "../../contract.ts";
 import { storeChanges, storeResource } from "../../runtime.ts";
-import { attachRequester, listenForEvidence, type WakeEvidence } from "./wake-evidence.ts";
 
 export { fluree } from "./adapter.ts";
 
@@ -28,11 +27,10 @@ export const changesProvider = defineRuntimeProvider({
 
 /** The installation owner supplies an existing-only layer and its saved binding.
  * Keep the layer alive until Habitat releases the last borrower. */
-export const flureeProvider = <E, F>([binding, existing, verify, evidence]: readonly [
+export const flureeProvider = <E, F>([binding, existing, verify]: readonly [
   binding: ServeBinding,
   existing: Layer.Layer<StoreOpening | QueryGateway, E>,
   verify: Effect.Effect<void, F, StoreOpening | QueryGateway>,
-  evidence?: WakeEvidence | undefined,
 ]) =>
   defineRuntimeProvider({
     id: "bus.store.fluree",
@@ -51,19 +49,7 @@ export const flureeProvider = <E, F>([binding, existing, verify, evidence]: read
               yield* Effect.provide(verify, context);
               const opening = Context.get(context, StoreOpening);
               const gateway = Context.get(context, QueryGateway);
-              const store = { installation: binding.installation, opening, gateway };
-              if (!evidence) return store;
-              // The requester shares one permit across calls. The server socket
-              // instead lives only as long as the local listener's scope.
-              if (evidence.role === "request") {
-                const peer = yield* attachRequester(opening, binding, evidence);
-                return { ...store, opening: { ...opening, ...peer } };
-              }
-              return {
-                ...store,
-                listen: (dispatch: WakeDispatch) =>
-                  listenForEvidence(opening, binding, evidence, dispatch),
-              };
+              return { installation: binding.installation, opening, gateway };
             })
           ),
           Effect.onError((cause) =>

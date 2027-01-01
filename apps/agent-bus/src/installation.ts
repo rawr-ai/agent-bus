@@ -38,12 +38,6 @@ const ConfigJson = Schema.fromJsonString(
         Schema.Struct({ installation: peerId, codex: Schema.Literal("ordinary") }),
       ])
     ),
-    wakeEvidence: Schema.optionalKey(
-      Schema.Struct({
-        role: Schema.Literals(["serve", "request"]),
-        peer: peerId,
-      })
-    ),
   })
 );
 
@@ -72,7 +66,6 @@ const localFluree = Effect.gen(function* () {
     codexDesktops,
     codexOwnerInstance,
     stationPeer,
-    wakeEvidence,
     batchUnfilteredMailboxHistory,
     reuseUnchangedNativeActivity,
   } = yield* loadConfig;
@@ -94,7 +87,6 @@ const localFluree = Effect.gen(function* () {
         ? codexOwnerInstance
         : "",
     stationPeer,
-    wakeEvidence,
     batchUnfilteredMailboxHistory,
     reuseUnchangedNativeActivity,
   };

@@ -9,7 +9,7 @@ Agent Bus is early and runs on macOS. A fresh source install requires an approve
 | Client | How it receives mail |
 | --- | --- |
 | Claude Code in the desktop app or terminal | The agent-bus plugin's armed hook can wake the session. Without the plugin, and in `claude -p`, read during a turn. |
-| Codex desktop or terminal threads | A queue nudge can wake an eligible thread. An unloaded thread needs to qualify for a daemon borrow. A borrowed desktop thread runs without the desktop app's features. |
+| Codex desktop or terminal threads | A queue nudge can wake an eligible thread. A station needs [ordinary Codex delivery](docs/architecture/delivery.md#dispatch-from-a-separate-station) enabled on both Macs. An unloaded thread needs to qualify for a daemon borrow. A borrowed desktop thread runs without the desktop app's features. |
 | Antigravity and other MCP clients | Connect to the local Bus and read during a turn. |
 | ChatGPT through an optional private HTTPS peer | Authorized conversations read during a turn. With an accepted Events watch, the client may receive an address-only notice. Client wake and action require separate evidence. |
 
@@ -18,8 +18,9 @@ See the [full delivery matrix](docs/architecture/delivery.md#how-each-kind-of-se
 ## Quick start
 
 - **Evaluating Agent Bus?** Check the client table above and the [system overview](docs/overview.md). Fresh provisioning is unavailable without the approved archive or GitHub CLI read access to `rawr-ai/mcp-openapi`. The source dependency and the optional private ChatGPT service serve separate purposes.
-- **Setting up your first Mac?** Start with the [install prerequisites and safety checks](docs/runbooks/install.md#before-you-start). Use the Bun pinned in `package.json` and Fluree on the bus host. The runbook covers source bootstrap, MCP registration, and choosing one marketplace for the plugins. A fresh full install with the current installer and the complete procedure for [adding another machine](docs/runbooks/install.md#add-another-machine) remain unverified.
-- **Updating an established installation?** Use [deploy](docs/runbooks/deploy.md). Packaged releases reuse the installation's identity. Provision a new Fluree server or tunnel through the source bootstrap first.
+- **Setting up your first Mac?** Start with the [install prerequisites and safety checks](docs/runbooks/install.md#before-you-start). Use the Bun pinned in `package.json` and Fluree on the bus host. The runbook covers source bootstrap, MCP registration, and choosing one marketplace for the plugins. A fresh full install with the current installer remains unverified.
+- **Connecting a second Mac?** Keep one writer as the authority. [Enroll the second Mac as a station](docs/runbooks/install.md#add-another-machine) so its clients can use local MCP without a second Fluree connection. The packaged installer can convert an existing managed installation. There is no fresh station installer command. The complete installed cutover remains unverified.
+- **Updating an established installation?** Follow [deploy](docs/runbooks/deploy.md) for the installed role. Packaged releases reuse the installation’s identity.
 
 When the Bus and client are ready, [check the first agent](docs/runbooks/launch-agents.md#check-the-first-agent) from registration through the owner's read and reply.
 

@@ -66,24 +66,18 @@ ps -o lstart= -p "$(launchctl print gui/$(id -u)/ai.rawr.agent-bus | awk '/pid =
 
 Expected: `ok`; a recent `Listening on http://127.0.0.1:8096` line, `state = running`, a pid and a recent process start time. Inspect the launcher's exact runtime and source binding and the running process separately; this check alone does not prove their identity. The revised launcher and process identity were *Rehearsed 2026-11-02* on a disposable launchd installation.
 
-## Check the paired wake path
+## Check the station wake path
 
-Use this after an update or recovery of writers configured with [`wakeEvidence`](../architecture/interfaces.md#configuration-and-environment). The [private scan](../architecture/delivery.md#reusing-a-native-mailbox-scan) authenticates the build as well as the pair. A listening socket and a short mailbox read can both pass while the builds disagree.
+Use this after a [role change](deploy.md#qualify-a-packaged-station), a compatible writer update or recovery of the [forward](operate.md#connect-a-station). *Rehearsed 2027-01-01* for disposable authority and station requests. *Observed live 2027-01-01* for the first conversion, an ordinary signed-in participant, keyed replay and handback. Verify continued use of the same connected client separately on each compatible writer update.
 
-1. Check both running processes against the selected release and confirm the original `request` and `serve` roles. Record when both became current. For source installations also compare the actual revisions because distinct checkouts can report the same `+source` version.
-2. In [writer traces](operate.md#trace-the-local-writer), filter by the requester's current `service.version` and `service.instance.id` after both writers switched. Look for `Ledger.remoteWakeScan` on an ordinary pass with a known native commit and more than 4,000 transactions left to scan.
-3. Within one `TraceId`, match each child's `ParentSpanId` to its parent's `SpanId`. Follow `Bus.deliver` → `Bus.wakeEntries` → `Ledger.remoteWakeScan`. Check both the scan and its parent for errors and deadlines. A scan can show `Unset` when the lookup timed out.
-4. Under that same `Bus.deliver`, find a direct child `Ledger.sourceCommitAt` starting at or after the end of `Bus.wakeEntries`. Reaching this check shows the lookup returned a result. The check can still fail or find a different commit. Report the delivery outcome separately. Missing spans leave the affected stage unverified.
-
-Expect a completed lookup followed by a commit check without a reported error, and no recurring scan failures. These spans cannot establish that anyone read the mail. *Checked read-only 2026-12-29* in HyperDX’s trace store after a rolling update.
-
-For `bus_attention`, the scan and subsequent commit check are children of `Bus.attentionWindow`. Check that window separately. It provides no wake delivery evidence.
-
-If no eligible scan is visible, resume verified functions and state that paired scans remain unverified. Check the next ordinary qualifying pass. Do not generate a backlog or replay work. For persistent failures, check [pairing](operate.md#pair-the-writers-for-long-wake-scans) and [partial activation](deploy-activate.md#release-rollback-and-partial-failure). Wake reconciliation can retry on a later pass. A caller whose `bus_attention` failed can request it again.
+1. Run `agent-bus verify-station-binding` on the participant machine. Expect silent exit 0. Confirm the selected local listener separately. Keep the original client connected where possible. Compare its known saved query with the writer at the same cut. For an unchanged station, confirm the same process, forward and viewer are still in use.
+2. Confirm the installation’s expected mode. A manual station needs a successful participant read. Leave intentionally manual roles alone. For ordinary delivery, check the live [join and takeover descriptors](deploy.md#qualify-a-packaged-station) and the local home. If the home did not open, calls can still work without wakes.
+3. Choose an eligible, already joined original whose owner can verify a normal exchange. Record a single directed message ID. Have its owner distinguish a native notification from an already running turn, then confirm the exact message with the original session's `bus_read`. Repeat the same keyed read and compare the returned batch and acknowledgement. Verify there was only one cursor advance.
+4. Check the matching queue entry settled, any borrow was handed back and the sibling stayed usable. [Station traces](operate.md#trace-station-delivery) can identify a proposed visit or resume. Neither proves that a thread executed or read its mail. Report a missing witness as unverified. For a lost reply, follow [recovery](recover.md#the-tunnel-is-down) without reposting.
 
 ## Check the bus end to end
 
-Use `curl` and `jq` for this check before and after deployment and after a rollback. In a [rolling deployment](deploy.md#deploy-a-packaged-release), send the linked return as soon as service is available. Then check one writer at a time. Each health request has two seconds and each MCP request has five. Each wait allows 30 seconds for attempts within a 90-second window. A call in progress and its cleanup can finish later.
+Use `curl` and `jq` for this check before and after deployment and after a rollback. In a [rolling deployment](deploy.md#deploy-a-packaged-release), send the linked return as soon as service is available. Check one installation at a time. Run the writer-only health and raw query controls on the authority. Each health request has two seconds and each MCP request has five. Each wait allows 30 seconds for attempts within a 90-second window. A call in progress and its cleanup can finish later.
 
 **Save the host, run number and port before interpreting a timeout.** A missing join reply can mean the writer is still working. The join can commit after cleanup found the address vacant.
 

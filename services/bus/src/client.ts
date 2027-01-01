@@ -5,7 +5,6 @@ import {
   type Context,
   definition,
   dispatchDefinition,
-  pairedDefinition,
   reconcileDefinition,
   type Station,
   switchDefinition,
@@ -178,12 +177,6 @@ export const dispatchService = sealService(dispatchDefinition, {
       throw new TypeError("Missing dispatch caller.");
     return { actor, installation };
   },
-});
-
-export const pairedService = sealService(pairedDefinition, {
-  view: { wake: { scan: router.wake.scan } },
-  project,
-  captureInvocation: captureLocal,
 });
 
 export const reconcileService = sealService(reconcileDefinition, {
