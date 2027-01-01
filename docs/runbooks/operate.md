@@ -9,12 +9,12 @@ The commands use the default labels, ports and state directory, and run on the m
 | Process | LaunchAgent label | Runs on | Port | Log |
 | --- | --- | --- | --- | --- |
 | Fluree server | `ai.rawr.agent-bus.fluree` | Bus host | 8095 | `~/.agent-bus/fluree.log` |
-| SSH tunnel | `ai.rawr.agent-bus.tunnel` | Other machines | 8095 | `~/.agent-bus/tunnel.log` |
+| Station forward | Operator’s SSH job | Station only | `station/bus.sock` | Operator’s SSH log |
 | `agent-bus serve` | `ai.rawr.agent-bus` | Every machine | 8096 | `~/.agent-bus/agent-bus.log` |
 | Codex daemon (not a LaunchAgent: Codex starts it) | none | Any machine with Codex | none (a Unix socket) | `~/.codex/app-server-control/app-server.log` |
 
 - **The plists** are in `~/Library/LaunchAgents/<label>.plist`. Each has `KeepAlive`, so launchd restarts a process that exits, at most every 10 s. `gui/$(id -u)` in the commands is your user's launchd domain.
-- **`serve` is the process sessions depend on.** A restart of it costs at most one extra wake per address, forgets which Claude hooks have called until they call again, and ends every held search ranking, so a search's next page is refused and the search must start again ([topology](../architecture/topology.md#where-state-lives)). Restarting Fluree leaves `serve` running ([Restart `serve`, Fluree or the tunnel](#restart-serve-fluree-or-the-tunnel)).
+- **One local endpoint, two roles.** Restarting the writer interrupts both installations and ends held search rankings. A station restart interrupts its own clients. Check for outstanding native work before stopping either role. Keep the [enrollment and delivery records](../architecture/interfaces.md#private-station-dispatch) intact.
 - **Every step's expected result ends with its mark** ([runbook shape](../../AGENTS.md#page-shapes)): *Rehearsed* on a disposable instance, *Checked read-only* on the running bus, or *Unverified*.
 - **Don't try changes out on the running bus.** Use [an isolated bus](#run-an-isolated-bus-for-checks).
 
@@ -24,11 +24,11 @@ Find the provider host in the installation record. A listener on a client machin
 
 The Fluree commands below assume the installer's LaunchAgent. If a separate manager owns the provider, follow its operator's procedure for start, stop, resource limits, indexing, capture and recovery. An absent default job is expected in that case.
 
-Before a planned restore, store replacement or administrative index rebuild, hold all writers sharing the store and dependent hosted access. Retire the old `serve` processes and prevent automatic restarts. This clears [retained mailbox scans](../architecture/delivery.md#reusing-a-native-mailbox-scan). Before reopening, have the operator verify the [recovery point](recover.md#the-serving-binding-is-refused), accepted history and receipt chain, then check the affected reads against the resulting index. Ordinary background publication alone needs no operator restart. *Unverified* for other managers' recovery procedures.
+Before a planned restore, store replacement or administrative index rebuild, stop new submissions and settle station delivery, then hold the writer and dependent hosted access. Retire the old `serve` processes and prevent automatic restarts. This clears [retained mailbox scans](../architecture/delivery.md#reusing-a-native-mailbox-scan). Before reopening, have the operator verify the [recovery point](recover.md#the-serving-binding-is-refused), accepted history and receipt chain, then check the affected reads against the resulting index. Ordinary background publication alone needs no operator restart. *Unverified* for other managers' recovery procedures.
 
 ## Check that the bus is healthy
 
-1. Ask both servers whether they answer. Fluree runs on the bus host only; on another machine its port is the tunnel to it.
+1. On the bus host, check the writer and Fluree. On the station, use `agent-bus verify-station-binding` and [check the running client endpoint](deploy.md#qualify-a-packaged-station) instead. Never restore a Fluree tunnel just because the station has no local database port.
 
    ```sh
    curl -fsS http://127.0.0.1:8096/health
@@ -37,7 +37,7 @@ Before a planned restore, store replacement or administrative index rebuild, hol
 
    Expect `ok` from `serve` and `{"status":"ok","version":"…"}` from Fluree. `serve`'s answer says only that the process is up: it stays `ok` while Fluree is down. *Checked read-only 2026-10-28.* *Rehearsed 2026-10-28* for `ok` from `serve` with its Fluree stopped.
 
-2. Read each job's state and last exit from launchd.
+2. Read each job's state and last exit from launchd. On the station, substitute the actual forward label for the Fluree label.
 
    ```sh
    launchctl print gui/$(id -u)/ai.rawr.agent-bus | grep -E '^[[:space:]](state|pid|runs|last (exit|terminating))'
@@ -96,7 +96,7 @@ How to read a log:
 | `ERROR LedgerError: Transport error (GET <fluree url>/…)` at start | Nothing answers at the Fluree URL in `config.json` | Yes: [Fluree unreachable](recover.md#fluree-is-down-or-unreachable) | Rehearsed |
 | `ERROR LedgerError: Fluree 401: {"error":"Bearer token required" …}` at start | `fluree-token` is missing or isn't accepted | Yes: [token](recover.md#fluree-wont-start-or-the-token-isnt-enforced) | Rehearsed |
 | `WARN Fluree events disconnected, reconnecting: … Decode error (200 GET …/events…)`, once | The event stream closed, as when Fluree restarts, and `serve` reconnected | No | Rehearsed, Checked read-only |
-| `WARN Fluree events disconnected, reconnecting: … Transport error (GET …/events…)`, every 5 s | Fluree, or the tunnel to it, is unreachable | Yes: [Fluree unreachable](recover.md#fluree-is-down-or-unreachable) | Rehearsed, Checked read-only |
+| `WARN Fluree events disconnected, reconnecting: … Transport error (GET …/events…)`, every 5 s | The writer cannot reach Fluree | Yes: [Fluree unreachable](recover.md#fluree-is-down-or-unreachable) | Rehearsed, Checked read-only |
 | `WARN Delivery cycle failed LedgerError: …` with a stack trace | A delivery cycle (at every ledger change and every 15 s) couldn't read the peers from Fluree: `Transport error (POST …/v1/fluree/query)` is Fluree down, `Fluree 401` is the token. It stops when Fluree answers again | Yes, if it continues: [Fluree unreachable](recover.md#fluree-is-down-or-unreachable) | Rehearsed, Checked read-only |
 | `WARN Skipping undecodable message in the Fluree ledger` | A ledger entry doesn't decode, and is skipped | Watch: after an upgrade it can mean a version mismatch | Unverified |
 | `WARN Not waking <address> this pass: The complete mailbox group at t=<t> could not be established …` | A complete pinned read could not account for the mail at the named commit | Yes: [entry damage](recover.md#an-entry-cannot-be-decoded) | Checked on disposable ledgers |
@@ -130,7 +130,7 @@ How to read a log:
 | Fluree: `error: server error: Address already in use (os error 48)` | Another process holds Fluree's port | Yes: [Fluree won't start](recover.md#fluree-wont-start-or-the-token-isnt-enforced) | Rehearsed |
 | Fluree: `ERROR … query execution failed … Query cancelled: client_disconnected` | A client dropped a query before it finished. It showed 7 times in two days on the running bus, with no symptom | No (the cause is inferred from the message) | Checked read-only |
 | Codex daemon: `ERROR … Failed to create session: thread-store conflict: thread <id> already has an active writer` | The writer lock refused a borrow; `serve` reports `daemon reported an active writer`. That does not identify a running turn | No | Checked read-only for the daemon's error; serve wording tested with fixtures |
-| Tunnel: the output of `ssh -N` | The tunnel's own errors (host key, refused key, a port already in use) | Yes, if the tunnel is down: [the tunnel](recover.md#the-tunnel-is-down) | Unverified (needs the other machine) |
+| Station forward | SSH reported a host key, authentication or socket error | Yes, [check the link](recover.md#the-tunnel-is-down) | Depends on the installed supervisor |
 
 ## Restart `serve`, Fluree or the tunnel
 
@@ -138,7 +138,7 @@ How to read a log:
 
 The local MCP listener allows 2 s for HTTP connections to drain before closing remaining sockets. This keeps an idle connection from consuming the whole launchd allowance. A write may still commit after the caller loses its response. Recover a read using its original [read ID](../architecture/interfaces.md#bus_read) and retry a publication only with its [unchanged operation and inputs](../architecture/interfaces.md#bus_publish). *Rehearsed 2026-12-29* with a delayed read acknowledgement.
 
-1. Restart `serve`, then check that it has a new `pid`, that `runs` has gone up by one, and that it answers.
+1. Restart the writer, then check that it has a new `pid`, that `runs` has gone up by one, and that it answers. For a station job, use the same launchd commands but replace the health request with the [station checks](deploy.md#qualify-a-packaged-station).
 
    ```sh
    launchctl kickstart -k gui/$(id -u)/ai.rawr.agent-bus
@@ -157,13 +157,14 @@ The local MCP listener allows 2 s for HTTP connections to drain before closing r
 
    Expect Fluree to answer again. `serve` keeps running and finds Fluree by itself; its log gets one `Fluree events disconnected … Decode error` warning, and the peers are still listed, since the ledger is on disk. *Rehearsed 2026-10-28.*
 
-3. Restart the tunnel, on another machine.
+3. For a failed station link, follow [socket recovery](recover.md#the-tunnel-is-down) before restarting the original forward. With its verified launchd label in `forward_label`, run
 
    ```sh
-   launchctl kickstart -k gui/$(id -u)/ai.rawr.agent-bus.tunnel
+   launchctl kickstart -k "gui/$(id -u)/$forward_label"
+   agent-bus verify-station-binding
    ```
 
-   *Unverified: needs the other machine.*
+   Expect a new SSH process and a successful authenticated discovery. Check the [station wake path](deploy-checks.md#check-the-station-wake-path) separately. *Unverified on an installed station.*
 
 4. Kill a process by its pid, if `launchctl` can't reach it.
 
@@ -195,7 +196,7 @@ The local MCP listener allows 2 s for HTTP connections to drain before closing r
 
    Expect `ok`. Bootstrapping straight after `bootout`, without the wait in step 1, often fails with `Bootstrap failed: 5: Input/output error` and leaves the job unloaded: wait as in step 1 and run `bootstrap` again. *Rehearsed 2026-10-28* (the error on 3 of 5 tries without the wait, none of 5 with it).
 
-3. Stop or start Fluree (bus host) or the tunnel (other machines) the same way, with their labels and plists. While Fluree is stopped, `serve` stays up and warns every 5 s; it recovers once Fluree is loaded.
+3. For a launchd-managed database on the bus host or a station forward, use the exact label and plist owned by that installation. Follow the [provider operator’s controls](#identify-the-fluree-operator) for a managed database.
 
    *Rehearsed 2026-10-28* for Fluree; *Unverified* for the tunnel: needs the other machine.
 
@@ -218,34 +219,40 @@ A job stopped with `bootout` should load again at your next login, since its pli
 
 4. If startup, authentication, delivery or history fails, restore the saved config and repeat the Fluree restart and checks. Use the current store with the restored config. See [Fluree recovery](recover.md#fluree-is-down-or-unreachable) if the provider stays unavailable.
 
-## Pair the writers for long wake scans
+## Connect a station
 
-This optional path is for two trusted installations with [unrestricted mailbox history](../architecture/interfaces.md#configuration-and-environment) on the same ledger. First verify both serving bindings, the common build and each installation id. Use a disposable pair for the first check. *Unverified* as a complete paired deployment.
+Use this for one participant installation with its own initialization record. The [role change](deploy.md#qualify-a-packaged-station) and [wake check](deploy-checks.md#check-the-station-wake-path) are separate. *Rehearsed 2027-01-01* for enrollment, authenticated discovery and a disposable packaged station. *Observed live 2027-01-01* for the first installed conversion and the managed SSH forward.
 
-1. On each machine, run the following once. Stop on an existing directory and inspect its owner before continuing.
+1. Compare both installation identities and the writer's [admitted binding](deploy.md#check-a-paired-admission-target). The identities must differ. Keep each in its original directory. Confirm the ordinary default Codex home has no switch owner, Desktop enrollment or pending handback. Use manual participation where ordinary dispatch is unsuitable.
+
+2. On each installation, use the job’s actual state directory. Inspect an existing directory before reusing it. For a first enrollment, create it without replacing any previous files.
 
    ```sh
-   dir="${AGENT_BUS_DIR:-$HOME/.agent-bus}/wake-evidence"
-   mkdir -m 700 "$dir"
-   printf %s "$dir/scan.sock" | wc -c
+   dir="${AGENT_BUS_DIR:-$HOME/.agent-bus}/station"
+   (umask 077 && mkdir -m 700 "$dir")
+   printf %s "$dir/bus.sock" | wc -c
    ```
 
-   Both paths must fit in 103 bytes. Provision the same fresh key to both directories over a protected channel. On the serving host, `(umask 077; set -C; openssl rand -hex 32 > "$dir/key")` creates the key without overwriting an existing file. Keep it mode 0600. Never reuse the Fluree token or print the key.
+   Expect an absolute socket path of at most 103 bytes at each end. Provision the [private station files](../architecture/interfaces.md#private-station-reads) over a trusted channel. Inspect ownership and modes without printing secrets. Compare the pinned leaf at both ends and record its renewal date. Only the writer holds its private key.
 
-2. Set [`wakeEvidence`](../architecture/interfaces.md#configuration-and-environment) on the serving writer and [restart it](#restart-serve-fluree-or-the-tunnel). Confirm `test -S "$dir/scan.sock"` and check the listener owner with `lsof -nP "$dir/scan.sock"`. Confirm the writer answers normally.
+   ```sh
+   openssl x509 -in "$dir/authority.pem" -noout -fingerprint -sha256 -enddate
+   ```
 
-3. On the requester, set `remote_socket` to the verified absolute socket path on the serving host and `host` to its trusted SSH alias. These are the forwarding arguments for a supervised SSH connection. Keep the existing Fluree tunnel available.
+3. Build the station’s `target.json` from that installation's ID, the authority ID and the **writer's existing binding**. Copy its ledger, incarnation, era and original anchor exactly. A later head cannot stand in for the anchor. Set the authority's `stationPeer` to the station ID for manual use. For ordinary delivery, [opt in on both ends](../architecture/interfaces.md#private-station-reads).
+
+4. For an existing second writer, [announce the interruption](deploy.md#deploy-a-packaged-release), close native submissions and let accepted work settle. Stop that writer and verify exit before allowing dispatch. Retire the former scan requester and forward before its responder. Remove obsolete `wakeEvidence` settings explicitly. Unknown configuration fields can survive a successful restart. Preserve unrelated configuration. Keep the previous database connection available only while a verified recovery path needs it.
+
+5. Start the admitted writer with the selected station enrollment. Verify the private listener as well as resident MCP. On the station, point the forward at the authority's absolute `station/bus.sock` path. Set `host` to the trusted SSH alias and `remote_socket` to that absolute path. Use these options in the existing SSH job. A foreground check uses the same command and must be the only owner of the local path.
 
    ```sh
    ssh -N -S none -o BatchMode=yes -o StrictHostKeyChecking=yes \
-     -o ExitOnForwardFailure=yes -o StreamLocalBindMask=0177 \
-     -o StreamLocalBindUnlink=no -L "$dir/scan.sock:$remote_socket" "$host"
+     -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+     -o StreamLocalBindMask=0177 -o StreamLocalBindUnlink=no \
+     -L "$dir/bus.sock:$remote_socket" "$host"
    ```
 
-   Check the local socket and its owner from another shell. A listening forward alone cannot prove the destination. Verify a signed scan against a known direct answer on the disposable pair. Interrupt an in-flight scan and verify the next request can complete.
-
-4. Set the requester's role and peer, restart its writer and [check the paired wake path](deploy-checks.md#check-the-paired-wake-path) on a qualifying long pass. Confirm progress through the previously stalled addresses. Check that ordinary reads and unrelated deliveries continue. To retire the pair, remove the requester setting and restart it first, then retire only the dedicated forward and serving setting and restart the serving writer.
-
+6. Require the SSH process to own the station-side socket and the writer to own the authority socket. A successful SSH bind alone cannot prove enrollment. Run [station qualification](deploy.md#qualify-a-packaged-station) with the installed candidate. Once the station has returned, check for remaining clients of the former database forward and remove only the unused forward and credential copy. Preserve the authority's credentials and any independent telemetry forward. Repeat an authorized read through the station.
 ## Trace the local writer
 
 Use a trusted loopback collector. It can see operation timing and failures. Keep its listener and storage private. The writer sends traces and a technical warning when a mailbox or wake read reaches its deadline. *Rehearsed 2026-12-23* with a disposable writer and HTTP collector, including an unresponsive collector at shutdown.
@@ -255,10 +262,7 @@ Use a trusted loopback collector. It can see operation timing and failures. Keep
 3. After ordinary traffic, filter stored traces by `service.name=agent-bus`, the active build in `service.version` and `habitat.process.role=writer`. Check a recent `service.operation` span with the expected `rpc.method`, duration and status. In HyperDX, group by the resource attribute `host.name` for placement and `service.instance.id` for individual processes. A restart keeps the configured label and creates a new instance ID. Leave unlabeled data unattributed. Verify Bus health separately. A trace cannot establish that a mailbox receipt committed. *Rehearsed 2026-12-27* with a disposable writer across restart and a local collector for traces and correlated deadline logs.
 4. For a mailbox or wake timeout, find the `mailbox.deadline` warning and open its trace. The `mailbox.origin` field distinguishes callers such as `bus_attention` and `codex_delivery`. Count only the span carrying `mailbox.deadline` as the timer that expired. For `wake`, inspect its children to see where the outer budget went. A sibling failure or caller cancellation can also interrupt a request. Keep unread state intact when a read fails.
 
-   When `Ledger.remoteWakeScan` takes most of the budget, check the serving writer for `service.operation` with `rpc.method=wake.scan`. Follow that span’s local children. The writers use separate trace IDs. Treat a timing match across writers as a lead. *Rehearsed 2026-12-30* with a disposable serving writer and requester.
-
-   If paired wake delivery scans repeat, check `mailbox.peer_proof` on the requesting writer’s `Bus.wakeEntries`. The `bus_attention` tool always requests fresh evidence and omits this label. With `too_large`, the proof could not fit alone. With `capacity`, other proofs occupied the space. With `exact_cut`, a new head requires a fresh scan. With `prefix`, check the next visit for `Ledger.mailboxAdvanceAt`. A later visit still needs a matching basis, commit and successful guard to reuse a prefix. *Rehearsed 2026-12-30* with disposable peer results.
-
+   When a station reports a slow or refused call, compare its [delivery signals](#trace-station-delivery) with an authority request in the same interval. Timing alone cannot identify one call across processes. Follow the history operations on the writer. A visit can reuse its validated prefix through `Ledger.mailboxAdvanceAt`. Attention always reads a fresh slice.
    For a long `Ledger.mailboxCandidatesAt` scan, compare [`mailbox.type_elapsed`](../architecture/interfaces.md#configuration-and-environment) with the span duration. For example, if types took 2–4 seconds of a ten-second scan, roughly 6–8 seconds were spent elsewhere. That includes routing, scheduling and checks at the selected commit. Treat a missing label as unknown. *Rehearsed 2026-12-30* with a disposable writer exporter and interrupted reads.
 
    On the affected branch, check `mailbox.interrupted` for the projection and `mailbox.phase` for headers or body. Compare [the transaction range and request age](../architecture/interfaces.md) with the time spent in that branch. A young final request near the deadline points to earlier work in the scan. A request nearly as old as the scan warrants checking the transport and provider together. Queueing and cancellation cleanup can contribute to the age. A missing age leaves that question open. *Rehearsed 2026-12-28* with a controlled clock and transport for the interruptions and a disposable writer and collector for a successful read.
@@ -291,11 +295,11 @@ separate read receipt. *Checked read-only 2027-01-01*.
 
 Use existing traces and host measurements. *Checked read-only 2026-12-31* on two writers sharing a virtualized provider.
 
-1. Mark when both writers reached the [same build](deploy-checks.md#check-the-paired-wake-path). Compare the first `wake.reconcile` with later passes. Check the start and end of each failed `Bus.wakeEntries` lookup. One pass can span a change in host conditions.
-2. Compare long scans with short `Ledger.mailboxAdvanceAt` calls and ordinary `mailbox.read` and `messaging.publish` operations on each writer. If only long scans slow down, follow the [scan stages](#trace-the-local-writer). If short calls slow down on both writers too, check the shared provider and its host.
+1. Mark the writer's start time and the station's first [successful forwarded call](deploy-checks.md#check-the-station-wake-path). Compare the first `wake.reconcile` with later passes. Check the start and end of each failed `Bus.wakeEntries` lookup. One pass can span a change in host conditions.
+2. Compare long scans with short `Ledger.mailboxAdvanceAt` calls and ordinary `mailbox.read` and `messaging.publish` operations on the authority. If only long scans slow down, follow the [scan stages](#trace-the-local-writer). If short calls slow down on both client paths too, check the shared provider and its host.
 3. For a virtual machine, compare guest I/O stalls and mean read time on both sides of a host scheduling change. For cumulative counters, divide the increase in time spent reading by the increase in completed reads. For interval metrics, divide total read time by total completions across the same samples. Compare read sizes. Leave gaps and periods with no completions unknown. Look for the same pattern when the host restores priority.
 
-Report any timeout that finished before the slowdown separately. Short reads can recover while long scans still time out. Check [paired scans](deploy-checks.md#check-the-paired-wake-path) before [retrying the hook](deploy.md#deploy-a-packaged-release).
+Report any timeout that finished before the slowdown separately. Short reads can recover while long scans still time out. Check an eligible [station wake](deploy-checks.md#check-the-station-wake-path) separately from read latency.
 
 ### Check missing Git fields
 
@@ -350,7 +354,7 @@ First [identify the Fluree operator](#identify-the-fluree-operator). A full reru
 
 For a source installation, use the full installer when service provisioning must change: `fluree` has moved, a port or flag has changed, or `bootstrap` keeps failing. It rewrites the plists from the current `PATH`, restarts both LaunchAgents, and keeps `config.json`, the key, the token and the ledger. Run it from the approved primary checkout. A source/runtime-only rebinding or packaged-release change instead follows [deploy](deploy.md); do not accidentally replace a release launcher with source or restart Fluree to repair a release binding. Full Fluree/tunnel reprovisioning on a release installation needs a separately reviewed plan that preserves its release binding.
 
-1. Rerun it. On another machine, add `-- --remote <ssh host of the bus host>`; [install](install.md) has the prerequisites.
+1. Rerun it on the source writer. Only an existing [legacy writer installation](install.md#add-another-machine) uses `--remote`. For a packaged station, follow [station deployment](deploy.md#qualify-a-packaged-station).
 
    ```sh
    bun run install:launch-agents
@@ -703,7 +707,7 @@ An isolated `serve` still reads your real `~/.codex`. Don't join a Codex address
 - **No current Desktop inventory confirmation.** Keep new originals unjoined. A successful join can precede the first reconciliation, and a writer can stop between saving reservations and logging them. Keep every pending pair in `held` through restart, including existing holdings moving to a fixed Desktop. If an original already joined or lost its reply, settle its holding and any accepted input with the owner. Do not repeat the join. Confirm the same inventory on the new writer before changing routes. Check the new writer’s log, active configuration, enrollment marker and unchanged route file. A conflicting control or unreadable seed can disable dispatch before the inventory check. Preserve the original journal and [investigate the affected home](recover.md#when-a-fixed-desktop-has-mail).
 - **Desktop route check refused.** Leave the active file in place. Check the private file permissions and the reported field against the original enrollment. One wrong generation can disable automatic delivery for every Codex home. Correct only the proposal and check it again. If the files agree but mail stays unread, [check the current grant and holder](recover.md#when-a-fixed-desktop-has-mail).
 
-- **Private wake scan unavailable.** The serving writer can keep answering ordinary calls when the optional listener fails. Verify the key and directory ownership, socket paths, peer ids, common build, ledger, history mode and forward. An abrupt stop can leave a socket behind. Stop its owner and verify the path is its abandoned socket before removing it. Preserve any unknown file or live listener. Restart the owner and check a signed round trip. A failed long scan leaves that delivery pending.
+- **Station unavailable.** The writer can keep serving resident MCP when a private mount fails. Check socket ownership, file modes, certificate validity, the installation pair and exact ledger target. Identify a socket’s owner and verify it has stopped before clearing its abandoned path. Preserve unknown files and running listeners. Recheck [private discovery and a real call](deploy.md#qualify-a-packaged-station).
 
 - A process won't start, or keeps restarting: [serve won't start](recover.md#serve-wont-start) and [Fluree won't start](recover.md#fluree-wont-start-or-the-token-isnt-enforced).
 - `serve` is up but Fluree isn't answering: [Fluree is down or unreachable](recover.md#fluree-is-down-or-unreachable).

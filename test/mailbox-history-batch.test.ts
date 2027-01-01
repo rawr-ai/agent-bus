@@ -5,7 +5,6 @@ import {
   type MailboxHistorySource,
   type Pin,
   StoreOpening,
-  type WakeScanInput,
 } from "@agent-bus/store/contract";
 import { DeadlineLog, withRequestOrigin } from "@agent-bus/store/observation";
 import {
@@ -507,9 +506,9 @@ test.each([false, true])(
         entries: visible.map(({ t, message }) => ({ end: t, message })),
       });
       const combined = cutAt > from && cutAt <= 503;
-      const paired = combined && unfilteredHistory;
-      expect(f.ranges("evidence")).toEqual(paired ? [[4, cutAt]] : []);
-      expect(f.ranges("candidates")).toEqual(combined && !paired ? [[4, cutAt]] : []);
+      const unified = combined && unfilteredHistory;
+      expect(f.ranges("evidence")).toEqual(unified ? [[4, cutAt]] : []);
+      expect(f.ranges("candidates")).toEqual(combined && !unified ? [[4, cutAt]] : []);
       expect(firstBin(requestSummary, "candidate_events")).toEqual(
         combined ? [1, 1, 0, 0, 0, 1, 0, 0] : undefined
       );
@@ -528,7 +527,7 @@ test.each([false, true])(
               ]
           : [];
       expect(f.ranges("types")).toEqual(split);
-      expect(f.ranges("carrier")).toEqual(combined && !paired ? [[4, cutAt]] : split);
+      expect(f.ranges("carrier")).toEqual(combined && !unified ? [[4, cutAt]] : split);
       if (cutAt <= 503) {
         expect(f.ranges("routes", true)).toEqual([]);
         expect(f.ranges("routes")).toEqual([]);
@@ -954,7 +953,29 @@ const wake = (service: Ledger["Service"], budget = 512 * 1024) => {
   };
 };
 
-test("a long wake transfers only routing and keeps the caller's short-tail and sibling guards", async () => {
+test("wake orders same-commit siblings and withholds both when a later carrier is missing", async () => {
+  const missing = mail(504, uid(3));
+  const f = fixture({
+    cutAt: missing.t,
+    entries: [mail(4, uid(2)), mail(4, uid(1)), missing],
+    visible: (entry, { kind }) => entry !== missing || kind !== "carrier",
+  });
+  await f.run((service) =>
+    Effect.gen(function* () {
+      const scan = (cut: Pin) => scanWake(service, { from, cut, subscriber });
+      expect((yield* scan({ ...f.cut, head: 4 })).routes).toEqual([
+        { end: 4, message: { id: uid(1), to: [address] } },
+        { end: 4, message: { id: uid(2), to: [address] } },
+      ]);
+      expect(yield* Effect.flip(scan(f.cut))).toMatchObject({
+        _tag: "LedgerError",
+        message: expect.stringContaining("t=504 "),
+      });
+    })
+  );
+});
+
+test("a long wake retains only matching routes and guards short advances against sibling edits", async () => {
   const sibling = mail(3950, uid(90), "other/sibling");
   const ambient = mail(20, uid(2), "#build");
   const self = mail(21, uid(3), "*");
@@ -981,47 +1002,16 @@ test("a long wake transfers only routing and keeps the caller's short-tail and s
   await f.run(
     (service) =>
       Effect.gen(function* () {
-        const calls: Array<{ input: WakeScanInput; commit: string; basis: string }> = [];
-        const callerReads: Array<number> = [];
-        const topics = ["#build", "ship"];
-        const audience = {
-          ...subscriber,
-          presence: new Presence({ ...subscriber.presence, topics }),
-        };
-        const oracle = (head: number) =>
-          readMailboxSlice(service, from, { ...f.cut, head }, audience);
-        const { check, control } = wake({
+        const scans: Array<[number, number]> = [];
+        const { check } = wake({
           ...service,
           mailboxEvidenceAt: (start, cut) => {
-            callerReads.push(start);
+            scans.push([start, cut.head]);
             return service.mailboxEvidenceAt(start, cut);
           },
-          remoteWakeScan: (input, commit, basis) =>
-            Effect.gen(function* () {
-              calls.push({ input, commit, basis });
-              const scanned = yield* scanWake(service, input);
-              expect(scanned.upper).toBe(messageIri(sibling.message.id));
-              expect(JSON.stringify(scanned)).not.toContain("fixture private body");
-              expect(scanned.routes).toEqual(
-                (yield* oracle(input.cut.head)).entries.map(
-                  ({ end, message: { id, ts, to, pierce } }) => ({
-                    end,
-                    message: { id, ts, to, ...(pierce === undefined ? {} : { pierce }) },
-                  })
-                )
-              );
-              return scanned;
-            }),
         });
-        const read = (head: number, key = "standing") => check(head, address, key, topics);
-        yield* read(4003, "exact threshold");
-        control.noCid = 4004;
-        yield* read(4004, "no native commit");
-        control.noCid = 0;
-        expect(calls).toEqual([]);
-        expect(callerReads).toEqual([from, from]);
-        callerReads.length = 0;
-
+        const topics = ["#build", "ship"];
+        const read = (head: number) => check(head, address, "standing", topics);
         const initial = yield* read(4004);
         expect(initial).toEqual([
           { end: 8, message: { id: uid(1), to: [address] } },
@@ -1029,36 +1019,31 @@ test("a long wake transfers only routing and keeps the caller's short-tail and s
           { end: 4004, message: { id: uid(100), to: ["#ship", "*", address, "#build"] } },
         ]);
         expect(yield* read(4004)).toEqual(initial);
-        expect(calls).toEqual([
-          {
-            input: { from, cut: { ...f.cut, head: 4004 }, address, topics },
-            commit: "base-4004",
-            basis: JSON.stringify([from, "standing"]),
-          },
-        ]);
-        expect(callerReads).toEqual([]);
+        expect(scans).toEqual([[from, 4004]]);
         expect(yield* read(4005)).toEqual([
           ...initial,
           { end: 4005, message: { id: uid(95), to: [address] } },
         ]);
         expect(f.ranges("advance")).toEqual([[4004, 4005]]);
-        expect(callerReads).toEqual([]);
-        expect(calls).toHaveLength(1);
+        expect(scans).toEqual([[from, 4004]]);
 
         const damage = yield* Effect.flip(read(4006));
         expect(damage.message).toContain("t=3950 ");
-        expect((yield* oracle(4006)).damage).toBe(3950);
-        expect(calls.map(({ input }) => [input.from, input.cut.head])).toEqual([
+        const audience = {
+          ...subscriber,
+          presence: new Presence({ ...subscriber.presence, topics }),
+        };
+        expect((yield* readMailboxSlice(service, from, f.cut, audience)).damage).toBe(3950);
+        expect(scans).toEqual([
           [from, 4004],
           [from, 4006],
         ]);
-        expect(callerReads).toEqual([]);
       }),
     unfiltered
   );
 });
 
-test("an interrupted remote wake and an unconfirmed cut both leave the long scan to retry", async () => {
+test("an interrupted wake and an unconfirmed cut both leave the long scan to retry", async () => {
   const head = 4004;
   const f = fixture({ cutAt: head, entries: [mail(8, uid(1))] });
   const deadlines: string[] = [];
@@ -1071,9 +1056,9 @@ test("an interrupted remote wake and an unconfirmed cut both leave the long scan
         const starts: number[] = [];
         const { check, control } = wake({
           ...service,
-          remoteWakeScan: (input) =>
+          mailboxEvidenceAt: (start, cut) =>
             Effect.gen(function* () {
-              starts.push(input.from);
+              starts.push(start);
               if (stalls) {
                 yield* Deferred.succeed(entered, undefined);
                 return yield* Effect.never.pipe(
@@ -1084,7 +1069,7 @@ test("an interrupted remote wake and an unconfirmed cut both leave the long scan
                   )
                 );
               }
-              return yield* scanWake(service, input);
+              return yield* service.mailboxEvidenceAt(start, cut);
             }),
         });
 
@@ -1168,7 +1153,7 @@ const withAttentionBus = <A, E>(
 const attentionOwner = { address, session: "attention-owner" };
 const attentionCommit = ({ head }: Pin) => "attention-commit-" + head;
 
-test("remote attention returns the same paged attention as complete history using only selected carriers", async () => {
+test("long attention pages use one complete slice each, including ties and pierced mail", async () => {
   const pierced = mail(4004, uid(8), "#build");
   const f = fixture({
     cutAt: 4006,
@@ -1210,99 +1195,74 @@ test("remote attention returns the same paged attention as complete history usin
             expect(
               yield* mailboxOperations(makeMailboxReader(bus.mailbox)).attention(attentionOwner)
             ).toEqual(first);
-            return [first, second];
           });
-        const direct = yield* withAttentionBus(service, f.cut, pages);
-        const reads: Array<[number, number]> = [];
-        const scans: WakeScanInput[] = [];
-        const remote = Ledger.of({
+        const scans: Array<[number, number]> = [];
+        const local = Ledger.of({
           ...service,
-          nativeCommitFor: attentionCommit,
-          sourceCommitAt: (cut) => Effect.succeed(attentionCommit(cut)),
-          remoteWakeScan: (input, commit) => {
-            expect(commit).toBe(attentionCommit(f.cut));
-            scans.push(input);
-            return scanWake(service, input);
+          mailboxEvidenceAt: (start, cut) => {
+            scans.push([start, cut.head]);
+            return service.mailboxEvidenceAt(start, cut);
           },
-          readAt: (start, cut) => {
-            reads.push([start, cut.head]);
-            return service.readAt(start, cut);
-          },
+          readAt: () => Effect.die("Attention already has the complete carriers."),
         });
-
-        expect(yield* withAttentionBus(remote, f.cut, pages)).toEqual(direct);
-        expect(scans).toEqual(
-          Array.from({ length: 3 }, () => ({
-            from,
-            cut: f.cut,
-            address,
-            topics: ["#build"],
-          }))
-        );
-        const firstReads: Array<[number, number]> = [
-          [4003, 4004],
-          [4001, 4002],
-          [9, 10],
-          [7, 8],
-        ];
-        expect(reads.slice(0, 4).sort()).toEqual(firstReads.slice().sort());
-        expect(reads.slice(4, 6).sort()).toEqual([
-          [3, 4],
-          [5, 6],
+        yield* withAttentionBus(local, f.cut, pages);
+        expect(scans).toEqual([
+          [from, 4006],
+          [from, 4006],
+          [from, 4006],
         ]);
-        expect(reads.slice(6).sort()).toEqual(firstReads.slice().sort());
       }),
     unfiltered
   );
 });
 
-test("remote attention retries fresh after cancellation or unconfirmed evidence", async () => {
+test("attention retries from the same position after cancellation, damage or a replacement commit", async () => {
   const selected = mail(4004, uid(1));
-  const f = fixture({ cutAt: 4004, entries: [selected] });
+  const f = fixture({ cutAt: 4004, entries: [mail(4, uid(2)), selected] });
   await f.run(
     (service) =>
       Effect.gen(function* () {
         const entered = yield* Deferred.make<void>();
         let condition: "stalled" | "missing" | "wrong" | "forked" | "intact" = "stalled";
-        const scans: WakeScanInput[] = [];
+        const starts: number[] = [];
+        let commit = attentionCommit(f.cut);
         const guarded = Ledger.of({
           ...service,
-          nativeCommitFor: attentionCommit,
-          sourceCommitAt: (cut) =>
-            Effect.sync(() => (condition === "forked" ? "replacement" : attentionCommit(cut))),
-          remoteWakeScan: (input) =>
+          nativeCommitFor: () => commit,
+          sourceCommitAt: () => Effect.succeed(commit),
+          mailboxEvidenceAt: (start, cut) =>
             Effect.gen(function* () {
-              scans.push(input);
+              starts.push(start);
               if (condition === "stalled") {
                 yield* Deferred.succeed(entered, undefined);
                 return yield* Effect.never;
               }
-              return yield* scanWake(service, input);
-            }),
-          readAt: (start, cut) =>
-            service.readAt(start, cut).pipe(
-              Effect.map((slice) => {
-                if (condition === "missing") return { ...slice, entries: [] };
-                if (condition === "wrong") {
-                  const entries = slice.entries.map((entry) => ({
+              const evidence = yield* service.mailboxEvidenceAt(start, cut);
+              if (condition === "forked") commit = "replacement";
+              if (condition !== "missing" && condition !== "wrong") return evidence;
+              // A valid earlier match cannot turn a damaged interval into a page.
+              const { raw } = evidence;
+              const entries = raw.entries.flatMap((entry) => {
+                if (entry.message.id !== selected.message.id) return [entry];
+                if (condition === "missing") return [];
+                return [
+                  {
                     ...entry,
                     message: new Message({
                       ...entry.message,
                       to: [address, "other/different-inbox"],
                     }),
-                  }));
-                  return { ...slice, entries };
-                }
-                return slice;
-              })
-            ),
+                  },
+                ];
+              });
+              return { ...evidence, raw: { ...raw, entries } };
+            }),
         });
 
         yield* withAttentionBus(guarded, f.cut, (bus) =>
           Effect.gen(function* () {
-            const focus = mailboxOperations(makeMailboxReader(bus.mailbox)).attention(
-              attentionOwner
-            );
+            const { attention } = mailboxOperations(makeMailboxReader(bus.mailbox));
+            const focus = attention(attentionOwner);
             const pending = yield* Effect.forkChild(focus);
             yield* Deferred.await(entered);
             yield* Fiber.interrupt(pending);
@@ -1315,11 +1275,18 @@ test("remote attention retries fresh after cancellation or unconfirmed evidence"
                 ),
               });
             }
+            // The terminal page is empty, but its original cut still needs confirmation.
+            commit = attentionCommit(f.cut);
+            const end = attention({ ...attentionOwner, before: uid(2) });
+            expect((yield* Effect.flip(end))._tag).toBe("LedgerError");
             condition = "intact";
-            expect(yield* focus).toMatchObject({
-              items: [{ reason: "direct", message: { id: selected.message.id } }],
-            });
-            expect(scans.map((input) => input.from)).toEqual([from, from, from, from, from]);
+            commit = attentionCommit(f.cut);
+            expect(yield* end).toEqual({ items: [] });
+            expect((yield* focus).items.map(({ message }) => message.id)).toEqual([
+              selected.message.id,
+              uid(2),
+            ]);
+            expect(starts).toEqual(Array(7).fill(from));
           })
         );
       }),
@@ -1688,33 +1655,25 @@ test("wide wake proofs drop unrelated recipients but oversized matching routes s
     (service) =>
       Effect.gen(function* () {
         let calls = 0;
-        const withPeer = {
+        const observed = {
           ...service,
-          remoteWakeScan: (input: WakeScanInput) => {
+          mailboxEvidenceAt: (start: number, cut: Pin) => {
             calls++;
-            const result = scanWake(service, input);
-            return input.address === second
-              ? result.pipe(Effect.map(({ routes }) => ({ routes })))
-              : result;
+            return service.mailboxEvidenceAt(start, cut);
           },
         };
         // Before packing, each proof drops from about 3 KiB to 1.6 KiB when scoped to its inbox.
-        const { check } = wake(withPeer, 2200);
-        const spans: Tracer.NativeSpan[] = [];
-        const observe = (read: ReturnType<typeof check>) =>
-          read.pipe(Effect.withSpan("Bus.wakeEntries"), recordSpans(spans));
+        const { check } = wake(observed, 2200);
         for (let pass = 0; pass < 2; pass++) {
           for (const [i, target] of [address, second].entries()) {
             const matching = topics(target);
             const message = { id: uid(i + 1), to: [target, ...matching], pierce: [target] };
-            expect(yield* observe(check(4004, target, "standing", matching))).toEqual([
-              { end: 8, message },
-            ]);
+            expect(yield* check(4004, target, "standing", matching)).toEqual([{ end: 8, message }]);
           }
           expect(calls).toBe(2);
         }
-        const small = wake(withPeer, 1024);
-        const read = () => observe(small.check(4004, address, "standing", topics(address)));
+        const small = wake(observed, 1024);
+        const read = () => small.check(4004, address, "standing", topics(address));
         const cold = yield* read();
         expect(cold).toEqual([
           { end: 8, message: { id: uid(1), to: [address, ...topics(address)], pierce: [address] } },
@@ -1723,26 +1682,11 @@ test("wide wake proofs drop unrelated recipients but oversized matching routes s
         expect(calls).toBe(4);
 
         // Each empty proof fits on its own. At the same cut the second cannot evict the first.
-        const shared = wake(withPeer, 165);
+        const shared = wake(observed, 165);
         for (const target of ["other/one", "other/two", "other/one", "other/two"]) {
-          expect(yield* observe(shared.check(4004, target))).toEqual([]);
+          expect(yield* shared.check(4004, target)).toEqual([]);
         }
         expect(calls).toBe(7);
-        const outcomes = spans
-          .filter((span) => span.name === "Bus.wakeEntries")
-          .map((span) => span.attributes.get("mailbox.peer_proof"));
-        expect(outcomes).toEqual([
-          "prefix",
-          "exact_cut",
-          undefined,
-          undefined,
-          "too_large",
-          "too_large",
-          "prefix",
-          "capacity",
-          undefined,
-          "capacity",
-        ]);
       }),
     unfiltered
   );

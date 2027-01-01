@@ -1,5 +1,4 @@
 import { BUILD } from "@agent-bus/protocol/version";
-import { pairedListener } from "@agent-bus/store/runtime";
 import type {
   NativeIntegrationHarness,
   ServerMountRecord,
@@ -7,7 +6,6 @@ import type {
 import type { McpMountRecord } from "@habitat-ai/sdk/runtime/harnesses/mcp";
 import { Context, Deferred, Effect, Layer, Scope } from "effect";
 import { HttpServer } from "effect/http";
-import { pairedApi } from "../../../plugins/server/api/paired/src/index.ts";
 import { stationApi } from "../../../plugins/server/api/station/src/index.ts";
 import { switchApi } from "../../../plugins/server/api/switch/src/index.ts";
 import { busMcp, residentCaller, stationMcp } from "../../../plugins/server/mcp/bus/src/index.ts";
@@ -29,9 +27,8 @@ export function localHost(
     id: "mcp",
     roles: ["server"],
     surfaces: ["server/mcp", "server/api"],
-    async mount({ processAccess, requiredResources, mountReadyPayloads, launchIdentity }) {
+    async mount({ requiredResources, mountReadyPayloads, launchIdentity }) {
       const record = mountReadyPayloads.find((r) => r.payload.kind === "server/mcp");
-      const peer = mountReadyPayloads.find((r) => r.capability === pairedApi.capability);
       const station = mountReadyPayloads.find((r) => r.capability === stationApi.capability);
       const control = mountReadyPayloads.find((r) => r.capability === switchApi.capability);
       if (
@@ -48,26 +45,19 @@ export function localHost(
       if (
         !requiredResources.ready ||
         !record ||
-        mountReadyPayloads.length !== (control ? 4 : 3) ||
+        mountReadyPayloads.length !== (control ? 3 : 2) ||
         !station ||
         station.payload.kind !== "server/api" ||
         station.harnessId !== "mcp" ||
         station.instance !== stationApi.instance ||
         station.payload.routeBase !== "/" ||
-        !peer ||
-        peer.payload.kind !== "server/api" ||
-        peer.harnessId !== "mcp" ||
-        peer.capability !== pairedApi.capability ||
-        peer.instance !== pairedApi.instance ||
-        peer.payload.routeBase !== "/" ||
         record.harnessId !== "mcp" ||
         record.payload.kind !== "server/mcp" ||
         record.capability !== busMcp.capability ||
         record.instance !== busMcp.instance
       )
-        throw new Error("Expected the local Agent Bus MCP and private peer plugins.");
+        throw new Error("Expected the local Agent Bus MCP and private station plugins.");
 
-      const api = peer.payload;
       const dispatchApi = station.payload;
       const controller = new AbortController();
       const ready = Promise.withResolvers<void>();
@@ -96,21 +86,6 @@ export function localHost(
                   registrations,
                   listeners
                 );
-              const listen = pairedListener(processAccess, async (request) => {
-                const result = await api.handle(request);
-                return result.matched ? result.response : undefined;
-              });
-              if (listen) {
-                // A stale socket after an abrupt exit must not take down the writer.
-                // Keep the path intact and let the requester refuse unverified scans.
-                yield* listen.pipe(
-                  Effect.catch(() =>
-                    Effect.logWarning(
-                      "Private wake scan unavailable. Check the paired configuration and socket before restarting the writer."
-                    )
-                  )
-                );
-              }
               if (mountSwitch && switchHandler?.kind === "server/api") {
                 yield* mountSwitch(async (request) => {
                   const result = await switchHandler.handle(request);

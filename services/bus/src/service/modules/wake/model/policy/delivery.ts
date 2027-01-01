@@ -11,9 +11,10 @@ import {
 } from "../../../../model/policy/mailbox-read.ts";
 import { NativePresenceRead } from "../../../../model/policy/native-activity.ts";
 import { latestPresences, runOf, type Subscriber } from "../../../../model/policy/subscriptions";
-import { advancingWakeReader, encodeProof, type WakeRoute, wakeRoutes } from "./proof";
+import { type WakeRoute, wakeRoutes } from "../../../../model/policy/wake-scan.ts";
+import { advancingWakeReader, encodeProof } from "./proof";
 
-/** Process-wide retained routing bytes and keys for native Codex wake. */
+/** Each installation gets one budget for retained native routing bytes and keys. */
 const MAX_NATIVE_WAKE_PROOF_BYTES = 512 * 1024;
 
 /**

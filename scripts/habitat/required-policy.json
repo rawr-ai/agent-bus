@@ -162,17 +162,6 @@
       }
     },
     {
-      "owner": "@agent-bus/plugin-paired",
-      "root": "plugins/server/api/paired",
-      "instance": {
-        "id": "server.api.paired",
-        "blueprint": "plugin",
-        "version": 1,
-        "source": "@habitat-ai/sdk",
-        "sha256": "647bf71f79c4c181e4976025e98f8b1aedbda378ae6edaa3546b5afaee9bdeca"
-      }
-    },
-    {
       "owner": "@agent-bus/plugin-participant",
       "root": "plugins/cli/topics/bus",
       "instance": {
@@ -340,7 +329,7 @@
     {
       "owner": "agent-bus",
       "root": ".",
-      "overlay": "a4a25bbfdfddfd2516d86e90e922d9548a8194d39f0fcd982c83802b747b7c9d"
+      "overlay": "f4c910daecafe2a23085aaeca54effde797634e5ac41ef95b683c4b1c79ed7cb"
     },
     {
       "owner": "provider-coordination-memory",

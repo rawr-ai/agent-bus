@@ -209,7 +209,6 @@ required = [
   "viewer-reading-unit.test.ts",
   "viewer-server.test.ts",
   "viewer-task-config.test.ts",
-  "wake-evidence.test.ts",
   "wake-marks.test.ts",
   "wake-observation.test.ts",
   "wake-prerequisites.test.ts",

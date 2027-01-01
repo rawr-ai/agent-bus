@@ -14,7 +14,7 @@ import {
   mailboxFactOf,
   mailboxServedDigest,
 } from "../services/bus/src/service/model/policy/mailbox-record.ts";
-import { runOf } from "../services/bus/src/service/model/policy/subscriptions.ts";
+import { latestPresences, runOf } from "../services/bus/src/service/model/policy/subscriptions.ts";
 import { scanWake } from "../services/bus/src/service/model/policy/wake-scan.ts";
 import { makeMailboxReader } from "../services/bus/src/service/modules/mailbox/model/policy/index.ts";
 import { servedCarrierBytes } from "../services/bus/src/service/modules/mailbox/model/policy/read-result.ts";
@@ -182,11 +182,13 @@ test(
         Effect.gen(function* () {
           const ledger = yield* Ledger;
           expect(ledger.mailboxAdvanceAt).toBeUndefined();
-          const { cut } = yield* ledger.presenceAt();
+          const { cut, entries } = yield* ledger.presenceAt();
+          const subscriber = latestPresences(entries).get(inbox);
+          if (!subscriber) throw new Error("Missing joined inbox");
           const before = witnessCount();
           const warm = yield* ledger.readAt(position, cut);
           expect(warm.borrowedPresence).toBe(true);
-          const scan = yield* scanWake(ledger, { from: position, cut, address: inbox, topics: [] });
+          const scan = yield* scanWake(ledger, { from: position, cut, subscriber });
           expect(scan.upper).toBeUndefined();
           expect(scan.routes).toHaveLength(2);
           expect(witnessCount()).toBe(before);
@@ -895,6 +897,16 @@ for (const sibling of ["type only", "type with routes", "carrier only"] as const
         };
         await insertRaw(config, { "@context": context, "@graph": [ordinary, incomplete] });
         const beforeRead = await head(a);
+        const refusal = await a.runPromise(
+          Effect.flatMap(BusFixture, (bus) =>
+            Effect.flip(
+              makeMailboxReader(bus.mailbox).attention({ address: inbox, session: owner })
+            )
+          )
+        );
+        expect(refusal._tag).toBe("LedgerError");
+        expect((await mailbox(a)).current).toEqual(before.current);
+        expect(await head(a)).toBe(beforeRead);
         for (const limit of [1, undefined]) {
           const error = await a.runPromise(
             Effect.flatMap(BusFixture, (bus) => Effect.flip(takeMail(bus, inbox, owner, limit)))

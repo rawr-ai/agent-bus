@@ -106,7 +106,7 @@ Use this procedure for an established installation with a valid delivery identit
 
    Repeat the health, query and delivery checks. Verify an owned native wake and read in a real turn, then check fresh skill discovery. For an existing viewer, repeat the [real-data check](viewer.md#verify-the-viewer) pinned to its retained URL. Record each result and any missing proof.
 
-   For writers configured with `wakeEvidence`, finish the [paired wake check](deploy-checks.md#check-the-paired-wake-path) on the common build before declaring the pair ready.
+   For an enrolled station, [verify continuity and wake delivery](deploy-checks.md#check-the-station-wake-path). An unchanged station can run a different compatible build.
 
 6. **Retire superseded builds on each installation.** After verifying the return, list the packages and their sizes. Repeat for any staging and qualification directories used for this release.
 
@@ -133,7 +133,7 @@ Use this procedure for an established installation with a valid delivery identit
 
 If the launcher selects a station or a role change was interrupted, follow [station recovery](deploy.md#qualify-a-packaged-station) before any writer or source rollback.
 
-If a [paired update](deploy.md#deploy-a-packaged-release) stops between writers, inspect both running builds. Keep users informed that long scans on the requester are unavailable while the builds differ. Finish the second installation promptly if its preflight still holds and the first passed its local checks. Otherwise return the changed writer to the verified common release only if it still meets the rollback conditions below. If neither path is safe, keep the affected path out of the all-clear and repair forward. Repeat the [paired wake check](deploy-checks.md#check-the-paired-wake-path) after convergence. Preserve mailbox positions and accepted operations.
+If an update stops between roles, inspect the actual launcher, listener, enrollment and installed build on each end. Keep unavailable functions out of the return notice. Finish forward where compatible. If a prior release is required, first check that it can interpret current writes and every unresolved native action. Do not re-enable a second writer over an active or uncertain station. Preserve mailbox positions and [check the complete link](deploy-checks.md#check-the-station-wake-path) after recovery.
 
 The guarded routine rollback is only to a previously verified target that
 understands the same serving binding and current ledger. A conditional R1

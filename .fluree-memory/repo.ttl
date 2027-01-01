@@ -237,20 +237,20 @@ mem:constraint-01m62kk2wvxhmka4gq0fk694x7 a mem:Constraint ;
     mem:updatedAt "2026-12-28T13:29:25.500716Z"^^xsd:dateTime .
 
 mem:decision-01m5x1zt1sy4dfmyp66p7ah4ep a mem:Decision ;
-    mem:content "One writer per installation owns the verified store, address permits and reconciliation. Local tools and the CLI use that writer's loopback MCP endpoint. Admitted hosted calls use the same local writer. A paired scan can delegate the bounded read to the serving installation. The requesting writer retains local delivery decisions. Keep message and mailbox writes behind the Bus service even when several processes share the same ledger." ;
+    mem:content "One authority beside the ledger owns mailbox decisions, address locks, ranked results and reconciliation for the resident installation and an enrolled participant station. Keep the installation that authenticated a call distinct from the host that opened the ledger. A station owns its client sessions and native execution. It cannot grant itself a wake or take over as writer when disconnected. Choose the installed role explicitly so a compatible mailbox change can ship on the authority alone." ;
     mem:tag "architecture" ;
     mem:tag "mcp" ;
     mem:tag "serve" ;
     mem:scope mem:repo ;
-    mem:artifactRef "apps/agent-bus/runtime/processes.ts" ;
     mem:artifactRef "apps/agent-bus/runtime/profiles/writer.ts" ;
+    mem:artifactRef "apps/agent-bus/src/station-startup.ts" ;
     mem:artifactRef "docs/architecture/topology.md" ;
-    mem:artifactRef "services/bus/src/service/model/policy/paired-scan.ts" ;
+    mem:artifactRef "docs/frames/one-authority.md" ;
     mem:branch "main" ;
     mem:createdAt "2026-10-26T21:31:13.849993Z"^^xsd:dateTime ;
-    mem:updatedAt "2026-12-28T13:29:25.083521Z"^^xsd:dateTime ;
-    mem:rationale "A single writer gives local operations one set of address locks and one owner for background delivery. Guarded ledger updates still arbitrate across installations." ;
-    mem:alternatives "a stdio MCP server per session (raced on cursors and needed the token in every session),Fluree's native MCP endpoint for agents,a separate deliver-codex process" .
+    mem:updatedAt "2027-01-01T01:37:24.910995+00:00"^^xsd:dateTime ;
+    mem:rationale "A single authority arbitrates resident and station calls under the same lock. A separate local adapter can release a native borrow even when its link fails. The ledger still fences conflicting presence and receipt writes." ;
+    mem:alternatives "a writer per installation delegating long scans (still requires paired releases and database access),a stdio MCP server per session (raced on cursors and needed the token in every session),Fluree's native MCP endpoint for agents,a separate deliver-codex process" .
 
 mem:decision-01m5x1zt9exbx6s973sqkt00kh a mem:Decision ;
     mem:content "Codex desktop Local threads stay in the desktop app's own app-server. The bus wakes them, idle or busy, with a nudge in their own queue (see the queue-wake decision)." ;

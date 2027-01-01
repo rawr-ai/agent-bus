@@ -4,40 +4,16 @@ import {
   type Ledger,
   type MailboxEvidence,
   type Pin,
-  type Route,
-  type WakeScanInput,
 } from "@agent-bus/store/contract";
 import { expired } from "@agent-bus/store/observation";
 import { Effect } from "effect";
-import { pairedScan } from "../../../../model/policy";
 import {
   closedThrough,
   MAILBOX_WINDOW,
   type MailboxReader,
 } from "../../../../model/policy/mailbox-read.ts";
-import { matchesRecipient, type Subscriber } from "../../../../model/policy/subscriptions";
-import { canonicalSubject, scanWake } from "../../../../model/policy/wake-scan.ts";
-
-export type WakeRoute = {
-  readonly end: number;
-  readonly message: Pick<Route["message"], "id" | "to" | "pierce">;
-};
-
-/** Project only after the complete scan has validated and matched the mail.
- * The proof key binds the subscription. Keep every unread ID and its original
- * end, even for muted routes. Standing and mutes are evaluated on each pass. */
-export const wakeRoutes = (
-  subscriber: Subscriber,
-  entries: ReadonlyArray<Route>
-): Array<WakeRoute> =>
-  entries.map(({ end, message: { id, to, pierce } }) => ({
-    end,
-    message: {
-      id,
-      to: to.filter((recipient) => matchesRecipient(subscriber, recipient)),
-      ...(pierce?.includes(subscriber.address) ? { pierce: [subscriber.address] } : {}),
-    },
-  }));
+import type { Subscriber } from "../../../../model/policy/subscriptions";
+import { canonicalSubject, scanWake, type WakeRoute } from "../../../../model/policy/wake-scan.ts";
 
 type Basis = {
   readonly subscriber: Subscriber;
@@ -82,10 +58,10 @@ const decode = ({ routes, packed }: Proof) =>
     new TextDecoder().decode(packed ? Bun.inflateSync(routes) : routes)
   ) as Array<WakeRoute>;
 
-/** One serving process, one explicitly unrestricted provider. The address lock serializes
- * updates for each inbox. Everything retained here is lost on restart. */
+/** Each installation shares one proof budget across Codex and Claude on the unrestricted
+ * provider. The writer's address lock serializes inbox updates. Restart clears all proofs. */
 export const advancingWakeReader = (
-  ledger: Pick<MailboxReader, "mailboxEvidenceAt" | "nativeCommitFor" | "remoteWakeScan">,
+  ledger: Pick<MailboxReader, "mailboxEvidenceAt" | "nativeCommitFor">,
   advance: NonNullable<Ledger["Service"]["mailboxAdvanceAt"]>,
   matches: (cut: Pin, expected: string) => Effect.Effect<boolean>,
   budget: number
@@ -140,13 +116,8 @@ export const advancingWakeReader = (
           prefixUpper = high;
         }
       }
-      const input: WakeScanInput = { from, cut, address, topics: subscriber.presence.topics };
-      const remote = pairedScan(ledger, cut, from, commit);
-      const scanned = yield* remote !== undefined
-        ? remote.scan(input, remote.commit, basis)
-        : scanWake(ledger, input, evidence);
-      const current = wakeRoutes(subscriber, scanned.routes);
-      const routing = prefix === undefined ? current : prefix.concat(current);
+      const scanned = yield* scanWake(ledger, { from, cut, subscriber }, evidence);
+      const routing = prefix === undefined ? scanned.routes : prefix.concat(scanned.routes);
       const upper =
         scanned.upper !== undefined && prefixUpper > scanned.upper ? prefixUpper : scanned.upper;
       if (commit !== undefined) {
@@ -159,7 +130,6 @@ export const advancingWakeReader = (
             message: "The native commit changed or could not be confirmed. Nothing was delivered.",
           });
         }
-        let retention = "too_large";
         // No yield between accounting and replacement, including concurrent inboxes.
         forget(address);
         if (raw !== undefined && raw.byteLength + overhead <= budget) {
@@ -177,13 +147,8 @@ export const advancingWakeReader = (
           if (retained + bytes <= budget) {
             proofs.set(address, { basis, head: cut.head, commit, upper, routes, packed, bytes });
             retained += bytes;
-            retention = upper === undefined ? "exact_cut" : "prefix";
-          } else {
-            retention = "capacity";
           }
         }
-        if (remote !== undefined)
-          yield* Effect.annotateCurrentSpan("mailbox.peer_proof", retention);
       } else {
         forget(address);
       }

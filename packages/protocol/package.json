@@ -15,7 +15,6 @@
     "./mcp": "./src/mcp.ts",
     "./messages": "./src/messages.ts",
     "./orientation": "./src/orientation.ts",
-    "./paired": "./src/paired.ts",
     "./participant": "./src/participant.ts",
     "./query": "./src/query.ts",
     "./switch": "./src/switch.ts",

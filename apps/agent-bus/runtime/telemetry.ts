@@ -54,7 +54,6 @@ export function writerTelemetry(destination: WriterTrace = {}) {
       "Ledger.readAt",
       "Ledger.readCommand",
       "Ledger.readEntry",
-      "Ledger.remoteWakeScan",
       "Ledger.sourceCommitAt",
       "QueryGateway.inspect",
       "QueryGateway.jsonld",
@@ -78,7 +77,6 @@ export function writerTelemetry(destination: WriterTrace = {}) {
       "mailbox.interrupted": [...tracedMailboxRequests],
       "mailbox.range": ["0", "1-500", "501-4000", "4001-32000", "32001+"],
       "mailbox.request_age": ["under_1s", "1_to_5s", "5_to_9s", "9s_or_more"],
-      "mailbox.peer_proof": ["prefix", "exact_cut", "too_large", "capacity"],
       "mailbox.type_elapsed": [
         "under_250ms",
         "250ms_to_500ms",
@@ -112,7 +110,6 @@ export function writerTelemetry(destination: WriterTrace = {}) {
         "wake.observeWake",
         "wake.checkWakeBinding",
         "wake.reconcile",
-        "wake.scan",
         "wake.dispatch",
       ],
     }

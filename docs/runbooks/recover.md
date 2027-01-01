@@ -14,10 +14,11 @@ Use this when the bus misbehaves: each symptom, how to check it, the fix and how
 
 | Symptom | Check | Fix | Verify |
 | --- | --- | --- | --- |
-| `agent-bus peers` says `MCP HTTP request failed`; `serve`'s job is `spawn scheduled`, or its log repeats an error | `launchctl print` for the job, and the end of the log | By the log line, see [serve won't start](#serve-wont-start) | `curl http://127.0.0.1:8096/health` answers `ok` |
-| `serve` answers, but calls fail with `Transport error` or `Fluree 401`, or its log warns every 5 s | `curl http://127.0.0.1:8095/health` | [Fluree is down or unreachable](#fluree-is-down-or-unreachable) | The warnings stop and `agent-bus peers` lists the peers |
+| On the writer, `agent-bus peers` says `MCP HTTP request failed`; `serve`'s job is `spawn scheduled`, or its log repeats an error | `launchctl print` for the job, and the end of the log | By the log line, see [serve won't start](#serve-wont-start) | `curl http://127.0.0.1:8096/health` answers `ok` |
+| The writer answers, but calls fail with `Transport error` or `Fluree 401`, or its log warns every 5 s | `curl http://127.0.0.1:8095/health` | [Fluree is down or unreachable](#fluree-is-down-or-unreachable) | The warnings stop and `agent-bus peers` lists the peers |
 | Fluree's job is `spawn scheduled`, or an unauthenticated request to it isn't refused | Its log, and the 401/200 test | [Fluree won't start, or the token isn't enforced](#fluree-wont-start-or-the-token-isnt-enforced) | 401 without the token, 200 with it |
-| On another machine, Fluree's port doesn't answer, but the bus host's does | The tunnel job and its log | [The tunnel is down](#the-tunnel-is-down) | The port answers; `serve`'s warnings stop |
+| The station fails to start or reports an uncertain call while the writer works | [Check its binding](deploy.md#qualify-a-packaged-station), link and [station signals](operate.md#trace-station-delivery) | [Restore the station forward](#the-tunnel-is-down). Preserve unfinished work and use the original recovery inputs. | The expected station answers a fresh authorized read. Verify native delivery separately. |
+| A legacy writer cannot reach its configured Fluree endpoint | The old tunnel job and its log | [The tunnel is down](#the-tunnel-is-down) | The port answers and the warnings stop |
 | A Claude session isn't woken for mail | Wake eligibility, plugin, and the original join result if available | [A Claude session isn't woken](#a-claude-session-isnt-woken) | A fresh direct test message starts a turn and the owner reads it |
 | A Codex wake needs diagnosis only | Existing, scoped queue and native observations for one thread | [Read-only Codex wake diagnosis](#record-a-codex-wake-diagnosis-without-acting), no recovery | A finding or explicit unknown for each observation |
 | A Codex thread doesn't act on its mail | The log lines for its address, its queue and its native turn history | [A Codex thread isn't woken](#a-codex-thread-isnt-woken) | The original owner reads the expected mail |
@@ -105,7 +106,7 @@ general procedure below; keep its exact target and all bootstrap evidence.
    { "fluree": { "url": "http://127.0.0.1:8095", "ledger": "agent-bus:main" } }
    ```
 
-   The same URL is right on another machine: the tunnel gives it the bus host's Fluree on the same port.
+   A legacy writer might have used a local SSH forward to the same port. A participant station never needs a Fluree endpoint.
 
    ```sh
    cat ~/.agent-bus/config.json
@@ -166,7 +167,7 @@ The plist holds the absolute path of the `bun` found when the installer ran. If 
    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ai.rawr.agent-bus.fluree.plist
    ```
 
-   If it is loaded but not running, or crash-looping, go to [Fluree won't start](#fluree-wont-start-or-the-token-isnt-enforced). On another machine the tunnel is the cause: [the tunnel is down](#the-tunnel-is-down). `serve` needs no restart. *Rehearsed 2026-10-28.*
+   If it is loaded but not running, or crash-looping, go to [Fluree won't start](#fluree-wont-start-or-the-token-isnt-enforced). For an SSH connection, [check the tunnel](#the-tunnel-is-down) before restarting anything. *Rehearsed 2026-10-28.*
 
 3. Verify.
 
@@ -219,7 +220,13 @@ The installer starts Fluree with data and admin authentication required, and che
 
 ## The tunnel is down
 
-On another machine, `serve` reaches the bus host's Fluree on `127.0.0.1:8095` through an SSH tunnel. The installer runs it with `ExitOnForwardFailure` and a 15 s keep-alive that drops a dead connection after about 45 s, and launchd restarts it. *Unverified, every step: it needs the other machine, and no SSH was made to it. The commands are the installer's own.*
+First identify the [installed role](deploy.md#qualify-a-packaged-station). The station uses a Unix socket. An absent local Fluree port is expected.
+
+1. Check that the authority answers locally and that its enrolled socket has a listener. Inspect the station's forward job, SSH process and local socket. If a socket is occupied, identify its owner before changing anything.
+2. Restore only the [station link](operate.md#connect-a-station). Leave the credential, installation identity, running clients and outstanding native actions in place. Run `agent-bus verify-station-binding` on the station and expect silent exit 0. Check a fresh read from the original client. Follow the [tool’s recovery contract](../architecture/interfaces.md#private-station-reads) for a missing reply.
+3. If calls work but no ordinary Codex visit arrives, [check the station wake path](deploy-checks.md#check-the-station-wake-path). Avoid a new join or duplicate submission. *Unverified as a complete installed recovery.*
+
+**Legacy writer only.** Before conversion, an existing second writer may still depend on a local forward to the bus host's Fluree port. Check the following only if that writer and its original job are still selected. *Unverified on an installed legacy writer.*
 
 1. Check the tunnel job, its log, and whether the port answers.
 
@@ -236,7 +243,7 @@ On another machine, `serve` reaches the bus host's Fluree on `127.0.0.1:8095` th
    lsof -nP -iTCP:8095 -sTCP:LISTEN
    ```
 
-3. Restart the tunnel, or rerun the installer with `--remote` if the plist is wrong, and verify: the port answers with Fluree's health and `serve`'s warnings stop.
+3. If still required, restart the existing tunnel and verify that the port answers with Fluree's health and the writer's warnings stop.
 
    ```sh
    launchctl kickstart -k gui/$(id -u)/ai.rawr.agent-bus.tunnel

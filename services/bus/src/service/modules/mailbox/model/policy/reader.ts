@@ -12,7 +12,6 @@ import type { Pin } from "@agent-bus/store/contract";
 import type { MailboxAck, MailboxFact } from "@agent-bus/store/mailbox";
 import { Duration, Effect, Option, Stream } from "effect";
 import {
-  hintBasis,
   incompleteMailbox,
   type MailboxAccess,
   type MailboxBasis,
@@ -518,7 +517,7 @@ export const makeMailboxReader = ({
       const { entries: presence, cut } = yield* ledger.presenceAt();
       const subscriber = yield* ownedIn(latestPresences(presence), address, session);
       const basis = yield* mailboxBasis(subscriber, cut);
-      return yield* readAttention(ledger, basis, hintBasis(basis), before);
+      return yield* readAttention(ledger, basis, before);
     }).pipe(permits.exclusive(address), Effect.withSpan("Bus.attention"));
 
   return { read, wait, ack, attention };
