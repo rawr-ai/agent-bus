@@ -1,13 +1,22 @@
-import { Joined } from "@agent-bus/protocol/commands";
+import { Joined, type PublishInput } from "@agent-bus/protocol/commands";
 import { type Association, canonicalAssociations } from "@agent-bus/protocol/identity";
 import { supportsWorkReferences } from "@agent-bus/protocol/messages";
+import { OperationId } from "@agent-bus/protocol/orientation";
 import { VERSION } from "@agent-bus/protocol/version";
-import { Effect, type Schema } from "effect";
-import { McpClient, McpProtocol, type McpSchema } from "effect/ai";
-import { BusCallError } from "../../contract.ts";
+import { Effect, Schema } from "effect";
+import { McpClient, McpClientError, McpProtocol, McpSchema } from "effect/ai";
+import { BusCallError, Sent } from "../../contract.ts";
 
 /** The deadline of one CLI call to `serve`. */
 export const CALL_TIMEOUT_SECONDS = 30;
+
+const connection = (url: string) =>
+  McpClient.layerHttp({
+    name: "agent-bus-cli",
+    version: VERSION,
+    url,
+    protocol: McpProtocol.v2026_07_28,
+  });
 
 /** Calls one bus tool over a fresh MCP connection, decoding its result. */
 export const call =
@@ -24,25 +33,12 @@ export const call =
       if (tool === undefined) {
         return yield* new BusCallError({ message: `The bus has no ${name} tool.` });
       }
-      if (name === "bus_publish" && !supportsWorkReferences(tool.inputSchema, args)) {
-        return yield* new BusCallError({
-          message:
-            "The server does not advertise the requested issue or pull request fields. No publish was sent. Reconnect to an upgraded server.",
-        });
-      }
       return yield* client.callTool(
         { tool, schema, arguments: args },
         { timeout: `${timeoutSeconds} seconds` }
       );
     }).pipe(
-      Effect.provide(
-        McpClient.layerHttp({
-          name: "agent-bus-cli",
-          version: VERSION,
-          url,
-          protocol: McpProtocol.v2026_07_28,
-        })
-      ),
+      Effect.provide(connection(url)),
       Effect.mapError(
         (error): BusCallError =>
           error instanceof BusCallError
@@ -53,6 +49,102 @@ export const call =
 
 const object = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isOperation = Schema.is(OperationId);
+const isToolError = Schema.is(McpSchema.ToolErrorInfo);
+const definiteRefusal = Schema.is(
+  Schema.Literals(["InvalidQuery", "NotJoined", "NotOwner", "PresenceConflict"])
+);
+
+function uncertainPublish(operation: string | undefined) {
+  const advice = operation
+    ? `Check the messages query for ${operation}. Only an authorized holder may retry the identical send with --operation ${operation} if both calls support it. A retry can send a missing message.`
+    : "Inspect history. There is no reliable operation ID. Do not resend.";
+  return new BusCallError({ message: `The publish outcome is uncertain. ${advice}` });
+}
+
+// A different ID may be the only evidence of a committed send on a server
+// that ignored operation. Never copy arbitrary reply text into diagnostics.
+function conflictingPublish(operation: string, reported: unknown) {
+  const evidence = isOperation(reported) ? `message ID ${reported}` : "an invalid message ID";
+  return new BusCallError({
+    message: `The server reported ${evidence} for operation ${operation}. Inspect history. Do not resend.`,
+  });
+}
+
+export const publish = (url: string, input: typeof PublishInput.Type) =>
+  Effect.gen(function* () {
+    const client = yield* McpClient.McpClient;
+    const tools = yield* client.listTools();
+    const tool = tools.find((candidate) => candidate.name === "bus_publish");
+    if (!tool) return yield* new BusCallError({ message: "The bus has no bus_publish tool." });
+    if (!supportsWorkReferences(tool.inputSchema, input)) {
+      return yield* new BusCallError({
+        message:
+          "The server does not advertise the requested issue or pull request fields. No publish was sent. Reconnect to an upgraded server.",
+      });
+    }
+    const field = tool.inputSchema.properties?.operation;
+    const supported = object(field) && field.type === "string";
+    if (input.operation !== undefined && !supported) {
+      return yield* new BusCallError({
+        message:
+          "The server does not advertise operation support. No publish was sent. Inspect history before retrying.",
+      });
+    }
+    const operation = supported ? (input.operation ?? Bun.randomUUIDv7()) : undefined;
+    if (
+      operation !== undefined &&
+      (!isOperation(operation) || operation !== operation.toLowerCase())
+    ) {
+      return yield* new BusCallError({
+        message:
+          "operation must be a lowercase UUIDv7, the same for every retry of this send. No publish was sent.",
+      });
+    }
+
+    // Inspect the structured ID before decoding optional fields. A malformed
+    // wake notice must not hide a conflicting ID. Keep our own key on failure.
+    const result = yield* client
+      .callTool(
+        { tool, arguments: operation === undefined ? input : { ...input, operation } },
+        { timeout: `${CALL_TIMEOUT_SECONDS} seconds` }
+      )
+      .pipe(Effect.mapError(() => uncertainPublish(operation)));
+    if (result.isError) {
+      const info = result._meta?.[McpSchema.TOOL_ERROR_META_KEY];
+      if (
+        isToolError(info) &&
+        (info.kind === "invalidInput" || (info.kind === "failure" && definiteRefusal(info.tag)))
+      ) {
+        return yield* new BusCallError({
+          message: new McpClientError.ToolError({ result }).message,
+        });
+      }
+      return yield* uncertainPublish(operation);
+    }
+
+    const { structuredContent } = result;
+    if (object(structuredContent)) {
+      const { id, status } = structuredContent;
+      if (operation !== undefined && id !== undefined && id !== operation)
+        return yield* conflictingPublish(operation, id);
+      // The CLI never requests a pierce preview, so NOT_SENT cannot confirm a send.
+      if (status === "NOT_SENT") return yield* uncertainPublish(operation);
+    }
+    return yield* Schema.decodeUnknownEffect(Sent)(structuredContent).pipe(
+      Effect.mapError(() => uncertainPublish(operation))
+    );
+  }).pipe(
+    Effect.provide(connection(url)),
+    Effect.mapError((error) =>
+      error instanceof BusCallError
+        ? error
+        : new BusCallError({
+            message: "Could not discover bus_publish. No publish was sent.",
+          })
+    )
+  );
 
 /** Refuse descriptors which do not unambiguously advertise both the input and effective echo. */
 export const supportsAssociations = (tool: McpSchema.Tool): boolean => {
@@ -172,14 +264,7 @@ export const join =
       }
       return joined;
     }).pipe(
-      Effect.provide(
-        McpClient.layerHttp({
-          name: "agent-bus-cli",
-          version: VERSION,
-          url,
-          protocol: McpProtocol.v2026_07_28,
-        })
-      ),
+      Effect.provide(connection(url)),
       Effect.mapError(
         (error): BusCallError =>
           error instanceof BusCallError

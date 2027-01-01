@@ -21,12 +21,7 @@ function isolatedCli(url: URL, executable = join(import.meta.dir, "../apps/agent
     );
     const dir = join(home, "no-store");
     const session = "cli-owner";
-    const run = (
-      args: string[],
-      warning: string | RegExp = "",
-      status = 0,
-      stdin: Blob | "ignore" = "ignore"
-    ) =>
+    const invoke = (args: string[], stdin: Blob | "ignore" = "ignore") =>
       Effect.promise(async (signal) => {
         const child = Bun.spawn([process.execPath, "--no-env-file", executable, ...args], {
           cwd: home,
@@ -51,6 +46,15 @@ function isolatedCli(url: URL, executable = join(import.meta.dir, "../apps/agent
           new Response(child.stdout).text(),
           new Response(child.stderr).text(),
         ]);
+        return { code, stdout, stderr };
+      });
+    const run = (
+      args: string[],
+      warning: string | RegExp = "",
+      status = 0,
+      stdin: Blob | "ignore" = "ignore"
+    ) =>
+      Effect.map(invoke(args, stdin), ({ code, stdout, stderr }) => {
         expect({ code, stderr }).toEqual({
           code: status,
           stderr: typeof warning === "string" ? warning : expect.stringMatching(warning),
@@ -58,8 +62,38 @@ function isolatedCli(url: URL, executable = join(import.meta.dir, "../apps/agent
         return stdout;
       });
 
-    return { run, dir, session };
+    return { invoke, run, dir, session };
   });
+}
+
+// Lose the completed reply on the CLI side of either endpoint. Count requests
+// independently of appends so even an automatic, deduplicated retry fails.
+function losePublishReply(url: URL) {
+  const args = Schema.Struct({ operation: Schema.optionalKey(Schema.String) });
+  const decode = Schema.decodeUnknownSync(
+    Schema.fromJsonString(Schema.Struct({ params: Schema.Struct({ arguments: args }) }))
+  );
+  const attempts: Array<string | undefined> = [];
+  let dropped: unknown;
+  const relay = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const body = await request.text();
+      const publish = request.headers.get("mcp-name") === "bus_publish";
+      if (publish) attempts.push(decode(body).params.arguments.operation);
+      const headers = new Headers(request.headers);
+      headers.set("host", url.host);
+      headers.delete("content-length");
+      const reply = await fetch(url, { method: request.method, headers, body });
+      if (publish && attempts.length === 1) {
+        dropped = await reply.json();
+        return new Response(null, { status: 504 });
+      }
+      return reply;
+    },
+  });
+  return { relay, attempts, dropped: () => dropped };
 }
 
 export function cliProof(
@@ -110,14 +144,14 @@ export function cliProof(
       id: "5",
       url: "https://github.com/org/repo/pull/5",
     };
-    const send = (from: string) => [
+    const send = (from: string, body = "hello") => [
       "publish",
       "--from",
       from,
       "--to",
       absent,
       "--body",
-      "hello",
+      body,
       "--issue-ref",
       JSON.stringify(issueRef),
       "--pr-ref",
@@ -147,17 +181,36 @@ export function cliProof(
         { message: { id: operation, from: address, to: [absent], body: "hello", issueRef, prRef } },
       ],
     });
-    if (station !== undefined) {
-      // A fresh CLI process can recover the station-issued operation by its printed ID.
-      const ordinary = send(address);
-      const sent = yield* run(ordinary, warning(before + 2));
-      const id = Schema.decodeUnknownSync(OperationId)(sent.trim());
-      expect(sent).toBe(`${id}\n`);
-      expect(id).not.toBe(operation);
-      const repeated = "already sent: nothing was written\n" + warning(before + 3);
-      expect(yield* run([...ordinary, "--operation", id], repeated)).toBe(sent);
-      expect(yield* ledger.end).toBe(before + 3);
-    }
+    const { relay, attempts, dropped } = yield* Effect.acquireRelease(
+      Effect.sync(() => losePublishReply(url)),
+      ({ relay }) => Effect.promise(() => relay.stop(true))
+    );
+    const caller = yield* isolatedCli(relay.url, executable);
+    const ordinary = send(address, "recover me");
+    const lost = yield* caller.invoke(ordinary);
+    expect(lost).toMatchObject({ code: 1, stdout: "" });
+    const match = /--operation\s+([0-9a-f-]+)\b/.exec(lost.stderr);
+    if (!match) throw new Error("The CLI omitted --operation after losing the publish reply");
+    const id = Schema.decodeUnknownSync(OperationId)(match[1]);
+    expect(id).not.toBe(operation);
+    expect(attempts).toEqual([id]);
+    expect(dropped()).toMatchObject({ result: { structuredContent: { id } } });
+    const committed = yield* ledger.read(before + 2);
+    expect(committed).toMatchObject({
+      next: before + 3,
+      entries: [
+        { message: { id, from: address, to: [absent], body: "recover me", issueRef, prRef } },
+      ],
+    });
+    const repeated = "already sent: nothing was written\n" + warning(before + 3);
+    expect(yield* caller.run([...ordinary, "--operation", id], repeated)).toBe(`${id}\n`);
+    expect(attempts).toEqual([id, id]);
+    expect(yield* ledger.end).toBe(before + 3);
+    const changed = [...send(address, "different"), "--operation", id];
+    expect(yield* caller.run(changed, /already names another entry/, 1)).toBe("");
+    expect(attempts).toEqual([id, id, id]);
+    expect(yield* ledger.read(before + 2)).toEqual(committed);
+    expect(existsSync(caller.dir)).toBe(false);
     expect(existsSync(dir)).toBe(false);
   }).pipe(Effect.scoped);
 }

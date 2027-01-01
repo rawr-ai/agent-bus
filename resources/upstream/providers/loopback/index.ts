@@ -4,7 +4,7 @@ import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
 import { Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { Sent, type Upstream } from "../../contract.ts";
+import type { Upstream } from "../../contract.ts";
 import { upstreamResource } from "../../runtime.ts";
 import * as Client from "./transport.ts";
 
@@ -19,7 +19,7 @@ function connect(port: number): Upstream {
         ? join("bus_join", input)
         : join("bus_takeover", { ...input, holder })
       ).pipe(http),
-    publish: (input) => call("bus_publish", Sent, input).pipe(http),
+    publish: (input) => Client.publish(url, input).pipe(http),
     peers: () => call("bus_peers", Peers, {}).pipe(http),
     orient: (input) => call("bus_orient", OrientationResult, input).pipe(http),
   };

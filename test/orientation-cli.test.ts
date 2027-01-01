@@ -135,7 +135,8 @@ const recordingServer = (
     | "orient-missing-output"
     | "orient-missing-read"
     | "orient-missing-echo",
-  publishProperties: Record<string, unknown> = {}
+  publishProperties: Record<string, unknown> = {},
+  publishedId: string | null = "committed"
 ) => {
   const calls: Array<unknown> = [];
   let requests = 0;
@@ -158,8 +159,9 @@ const recordingServer = (
         };
       } else if (mode === "publish" && message.method === "tools/call") {
         calls.push(message.params);
+        if (publishedId === null) return new Response(null, { status: 504 });
         const sent = {
-          id: "committed",
+          id: publishedId,
           wake: {
             t: 7,
             lacking: [{ address: "fixture/to", standing: "future-state" }],
@@ -362,10 +364,11 @@ test("association CLI preserves a real owner refusal without changing presence o
 
 const publishFixture = (
   properties?: Record<string, unknown>,
-  entry: "bin" | "station-bin" = "bin"
+  entry: "bin" | "station-bin" = "bin",
+  publishedId?: string | null
 ) => {
   const dir = mkdtempSync(join(tmpdir(), "bus-cli-caller-"));
-  const { server, calls, requests } = recordingServer("publish", properties);
+  const { server, calls, requests } = recordingServer("publish", properties, publishedId);
   const invoke = async (...args: string[]) => {
     const child = Bun.spawn(
       [
@@ -503,7 +506,22 @@ test("explicit callers publish once despite a new wake standing and inherited id
   }
 }, 30000);
 
-test("station CLI offers participant commands without writer or installation commands", async () => {
+test("a legacy publish without a reply offers inspection only", async () => {
+  const { invoke, publish, calls, close } = publishFixture({}, "bin", null);
+  try {
+    const lost = await invoke(...publish, "--session", "given");
+    expect(lost.code).toBe(1);
+    expect(lost.out).toBe("");
+    expect(lost.err).toMatch(/history/i);
+    expect(lost.err).not.toContain("--operation");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).not.toHaveProperty("arguments.operation");
+  } finally {
+    close();
+  }
+}, 30000);
+
+test("station CLI refuses an unsupported retry before dispatch and has no writer commands", async () => {
   const { invoke, publish, calls, requests, close } = publishFixture(undefined, "station-bin");
   try {
     const help = await invoke("--help");
@@ -518,11 +536,31 @@ test("station CLI offers participant commands without writer or installation com
     expect(requests()).toBe(0);
 
     const operation = Bun.randomUUIDv7();
-    expect(await invoke(...publish, "--session", "given", "--operation", operation)).toEqual({
-      code: 0,
-      out: "committed\n",
-      err: "fixture/to: future-state at t=7\n3 more not listed at t=7\n",
-    });
+    const refused = await invoke(...publish, "--session", "given", "--operation", operation);
+    expect(refused.code).toBe(1);
+    expect(refused.out).toBe("");
+    expect(refused.err).toContain("No publish was sent");
+    expect(calls).toEqual([]);
+  } finally {
+    close();
+  }
+}, 30000);
+
+test("a different publication ID requires inspection before another send", async () => {
+  const operation = Bun.randomUUIDv7();
+  const reported = Bun.randomUUIDv7();
+  const { invoke, publish, calls, close } = publishFixture(
+    { operation: { type: "string" } },
+    "station-bin",
+    reported
+  );
+  try {
+    const result = await invoke(...publish, "--session", "given", "--operation", operation);
+    expect(result.code).toBe(1);
+    expect(result.out).toBe("");
+    expect(result.err).toContain(operation);
+    expect(result.err).toContain(reported);
+    expect(result.err).toMatch(/do not resend/i);
     expect(calls).toEqual([
       {
         name: "bus_publish",
