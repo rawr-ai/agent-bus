@@ -18,7 +18,9 @@ If the release changes the [saved query cursor format](../architecture/interface
 
 For every deployment or rollback, enumerate every `serve` that can front the shared ledger. Each must run a commit that either refuses public queries (public-query containment) or validates them ([connections rule 6](../architecture/connections.md#rules)); a commit from before containment runs SPARQL unvalidated. No Fluree credential change, reindex, migration or rejoin is needed. Do not widen credentials or change governance to make a query succeed. Refresh cached tool and skill guidance as described in [upgrade](upgrade.md#refreshing-guidance-in-running-sessions). This check is about the endpoint: a session that connected before the restart keeps the tool list it was given, so it says nothing about what running sessions can call.
 
-From a credential-free verification worktree with its frozen dependencies and approved Bun, verify each machine's local endpoint with this bounded check. A release needs no source dependencies to run; this SDK-based check uses the verification worktree, not the retained primary or release directory. It reads the ledger head, runs one pinned query and one forbidden one, prints no result data and changes no bus state:
+On a station, [check the running listener and confirm that it omits `bus_query`](deploy.md#qualify-a-packaged-station), then [compare a saved query with the writer](#check-the-station-wake-path).
+
+Run the raw query check only on the writer, from a credential-free verification worktree with its frozen dependencies and approved Bun. A release needs no source dependencies to run; this SDK-based check uses the verification worktree, not the retained primary or release directory. It reads the ledger head, runs one pinned query and one forbidden one, prints no result data and changes no bus state:
 
 ```sh
 bun --no-env-file -e '
@@ -49,13 +51,13 @@ try {
 '
 ```
 
-Expected: `PASS: pinned query answers, forbidden query refused` on every machine, then the existing end-to-end message check passes. Record which exact reviewed commit each restarted process runs. *Rehearsed 2026-11-01 and 2026-11-02* against a disposable `serve` and authenticated throwaway Fluree; *Checked read-only 2026-11-02* against both installed endpoints. The query contract itself is checked on disposable servers by `test/query.test.ts` and `bun run qualify:fluree`.
+Expected: `PASS: pinned query answers, forbidden query refused` on the writer, then the existing end-to-end message check passes. Record which exact reviewed commit each restarted process runs. *Rehearsed 2026-11-01 and 2026-11-02* against a disposable `serve` and authenticated throwaway Fluree; *Checked read-only 2026-11-02* against both installed endpoints. The query contract itself is checked on disposable servers by `test/query.test.ts` and `bun run qualify:fluree`.
 
-If an endpoint fails the check, treat rollout as incomplete and keep that `serve` stopped until a reviewed repair is ready, or roll it back to a commit that keeps queries refused or validated. Stopping `serve` interrupts that machine's delivery and hooks, but preserves the ledger and cursors. After any rollback, rerun the end-to-end check on each affected machine; a commit with the refusal answers `bus_query` with "Public SPARQL queries are disabled while the public-data boundary is being qualified. Use bus_history or bus_peers." rather than passing this check.
+If the writer fails the check, treat rollout as incomplete and keep that `serve` stopped until a reviewed repair is ready, or roll it back to a commit that keeps queries refused or validated. Stopping the writer interrupts both installations, but preserves the ledger and cursors. After any rollback, rerun the end-to-end check on each affected machine; a commit with the refusal answers `bus_query` with "Public SPARQL queries are disabled while the public-data boundary is being qualified. Use bus_history or bus_peers." rather than passing this check.
 
 ## Check that `serve` restarted
 
-Run after every restart and rollback. It only reads.
+Run this read-only check after a writer restart or rollback. For a station restart or rollback, [verify the station’s binding and running listener](deploy.md#qualify-a-packaged-station) instead.
 
 ```sh
 for i in $(seq 1 30); do curl -fs http://127.0.0.1:8096/health && break; sleep 1; done; echo
@@ -79,7 +81,19 @@ If Codex asks for sign-in again, [check the original exchange](recover.md#attrib
 
 ## Check the bus end to end
 
-Use `curl` and `jq` for this check before and after deployment and after a rollback. In a [rolling deployment](deploy.md#deploy-a-packaged-release), send the linked return as soon as service is available. Check one installation at a time. Run the writer-only health and raw query controls on the authority. Each health request has two seconds and each MCP request has five. Each wait allows 30 seconds for attempts within a 90-second window. A call in progress and its cleanup can finish later.
+Use `curl` and `jq` for this check before and after deployment and after a rollback. In a [rolling deployment](deploy.md#deploy-a-packaged-release), send the linked return as soon as service is available. Check one installation at a time.
+
+On the writer, run the script as shown. On the station, first [verify the running listener](deploy.md#qualify-a-packaged-station) and [compare a saved query with the writer at the same cut](#check-the-station-wake-path). The binding check alone does not test the local listener.
+
+For the station, replace only `until_ok "serve does not answer on port $port" healthy || return 1` in `body()` with this line. Leave the rest of the script unchanged, including the unused `healthy` function.
+
+```sh
+  agent-bus verify-station-binding || { msg="station binding"; return 1; }
+```
+
+*Observed live 2027-01-01.* The hook check passed on the writer as shown and on the station with this substitution.
+
+Each health request has two seconds and each MCP request has five. Each wait allows 30 seconds for attempts within a 90-second window. A call in progress and its cleanup can finish later.
 
 **Save the host, run number and port before interpreting a timeout.** A missing join reply can mean the writer is still working. The join can commit after cleanup found the address vacant.
 
