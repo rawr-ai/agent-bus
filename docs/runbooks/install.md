@@ -13,7 +13,7 @@ Earlier full-install rehearsal marks refer to the previous installer. The manage
 Choose the path for this Mac.
 
 - **First bus host.** This Mac runs Fluree and the Bus writer that acts as the authority. Source bootstrap binds the managed launcher to the approved clean, detached checkout and an exact Bun executable.
-- **Second Mac.** Prefer an [enrolled station](#add-another-machine). The packaged installer supports converting an existing managed installation. A Mac without an owned launcher and job has no direct station bootstrap command.
+- **Second Mac.** [Install a station](#add-another-machine) with a verified package, or convert an existing managed writer using its original identity.
 - **Updating an existing role.** Use [packaged deployment](deploy-activate.md#deploy-a-packaged-release) for a writer or [station qualification](deploy.md#qualify-a-packaged-station) for a station. Preserve the installation’s original identity and rollback material.
 
 1. For a fresh writer, [check prerequisites](#check-the-prerequisites) and [verify job absence](#check-for-an-existing-job) before installing. A station conversion requires the existing job.
@@ -34,9 +34,9 @@ What each machine needs:
 | The Codex CLI, `codex`. The ChatGPT desktop app for desktop threads | Machines with Codex threads | `codex` registers the MCP server. `serve` posts nudges through the pinned Codex CLI distributed with the Bus |
 | The Antigravity CLI, `agy` | Machines with Antigravity sessions | Registers the user-scope MCP server and installs projected skill plugins |
 | A private forward to the enrolled authority socket | Participant station | The [station link](operate.md#connect-a-station) carries authenticated Bus calls. It needs no Fluree credentials. |
-| An SSH alias with key authentication and `scp` | [Remote writer attachment](#attach-a-remote-writer) only | The source installer copies a Fluree token and maintains the database tunnel without prompts (`BatchMode`). |
+| An SSH alias with key authentication and `scp` | [Existing remote source writer recovery](operate.md#rerun-the-installer-instead) only | Refreshes a legacy writer’s database connection. A participant station never uses this option. |
 
-For a station, first check [ordinary Codex delivery](../architecture/delivery.md#dispatch-from-a-separate-station). Both installations must opt in. The station uses the local account’s default Codex home. Fixed Desktop and switch enrollments cannot select this route. Preserve existing home protections and have the operator resolve any conflict.
+For a fresh station, arrange manual participation first. For [ordinary Codex delivery](../architecture/delivery.md#dispatch-from-a-separate-station), both installations must opt in. This uses the local account’s default Codex home. Fixed Desktop and switch enrollments cannot select this route. Preserve existing home protections.
 
 For the resident writer, check these Codex prerequisites.
 
@@ -69,10 +69,9 @@ For Antigravity, also confirm that `command -v agy` returns the client path. If 
 
 ### Check for an existing job
 
-Before treating an absent serve plist as a fresh installation, also establish
-that no job with that label remains loaded. A job can outlive the plist used to
-load it; the installer's on-disk check alone does not detect that case. On the
-machine and GUI domain being installed, inspect without printing the job:
+An absent plist can leave a live job behind. Check the GUI domain without
+printing the job. The first station installer also repeats the job and port
+checks before it publishes the launcher.
 
 ```sh
 label="${AGENT_BUS_LABEL:-ai.rawr.agent-bus}"
@@ -440,87 +439,45 @@ Expected: `agent-bus` listed as installed and enabled, with root `plugin.json`, 
 
 Keep one writer on the bus host. The second Mac runs a **participant station**. Its clients, hooks and viewer use local MCP. The station forwards calls to the authority over a private link. The authority owns the ledger connection. An unavailable authority leaves the station unable to serve mail.
 
-**Check for an existing installation first.** The [installer](../../scripts/install-launch-agents.sh) supports a packaged role change with an existing owned launcher, LaunchAgent and original `installation-id`. It has no fresh station setup command. If those are missing, stop here. Preserve any existing state and follow [identity recovery](recover.md#the-installation-identity-is-missing-or-invalid) for a damaged installation. The `--remote` procedure below prepares a writer with database access.
+### Install a first station
 
-1. [Connect a station](operate.md#connect-a-station) with the operator. Confirm the two distinct installation identities, private forward and approved ledger target. Decide whether to enable ordinary Codex delivery. Claude hooks work independently of this choice.
-2. [Qualify a packaged station](deploy.md#qualify-a-packaged-station) in isolation. Before changing roles, verify the package and expect `verify-station-binding` to exit silently with status 0. It checks the private link without starting the local listener. Use the [held binding procedure](deploy.md#bind-a-release-while-serve-is-held) with `--role station --bind-only` for an approved conversion. Keep the previous writer package and its recovery evidence for rollback.
-3. After activation, check that `status` reports `station` for both `launcherRole` and `serveRole`. Check the local MCP release ID and compare the ledger in `bus_queries` with the enrolled incarnation. Expect saved queries and no raw `bus_query`. Run the Fluree and `/health` checks on the writer. For Codex delivery, check both claim tools on the running station as described in [station qualification](deploy.md#qualify-a-packaged-station).
-4. [Register local MCP](#register-the-mcp-server), [select the plugin marketplace](#select-the-plugin-marketplace) and [check the first agent](launch-agents.md#check-the-first-agent). Verify wake and reply separately for each intended native client.
+Use this path for an empty Mac and an authority with a **vacant station slot**. One authority accepts one station. Check the operator's current `stationPeer` and private link before starting. Replacing a peer would disconnect it. A new station starts with manual participation. Its users can join, send and read mail immediately after installation. Ordinary Codex dispatch needs [separate enrollment](operate.md#connect-a-station). Keep Desktop routing and account switches separate.
 
-*Unverified as a complete installed conversion.* The [isolated checks](operate.md#run-an-isolated-bus-for-checks) use disposable identities and simulated native peers. They do not establish signed-in delivery on either Mac.
+*Rehearsed 2027-01-01* with a relocated package, authenticated disposable writer, real read, reply, restart and receipt replay. *Unverified* for a fresh station under the Mac's actual launchd. The [installed conversion](#convert-an-existing-writer) used an existing job.
 
-### Attach a remote writer
+1. **Check the Mac and package.** Use the station owner's GUI account. [Check the prerequisites](#check-the-prerequisites) and [verify job absence](#check-for-an-existing-job). Use the first [package verification step](deploy-activate.md#deploy-a-packaged-release) to verify the externally recorded digest `D`, package `R` and global Bun `approved_bun`. Add `--role station` to the verifier. Expect exit 0. The installer uses the same verified package for pairing and startup. You need no source checkout, Fluree token, ledger configuration or database tunnel on this Mac.
 
-Use these source installer commands only for an explicitly authorized additional writer. This grants direct access to the shared database. The machine runs its own `serve` and an SSH tunnel to the bus host’s Fluree server on the same local port. Attachment alone requires no local Fluree CLI. Run every step on the additional writer.
-
-A fresh writer can attach to a ledger born with the current ownership era. An existing migration that introduced the era after the first commit supports only its identified installations. Preserve its evidence and identity if attachment is refused. See [paired transition requirements](deploy-transitions.md#import-file-positions-into-the-ledger).
-
-The operator explicitly authorizes the new installation against an independently
-observed existing-ledger pin. A prepared identity or working SSH tunnel is not
-an existing-store authorization. This path does not create a remote ledger or
-grant rights over another installation's imported holdings. Never copy a
-binding or regenerate the identity of an established installation.
-
-1. **Prepare the approved canonical checkout, check [the prerequisites](#check-the-prerequisites) and install the dependencies.** See the [private archive procedure](qualify-private-peer.md#before-you-start).
+2. **Reserve one installation ID.** Use the same account, label, directories, port and verified artifacts throughout. The default state directory is `~/.agent-bus`. If it already contains anything, identify that installation before proceeding. Leave the launcher and job paths vacant. A disabled job label can outlive its plist. Keep any such hold in place and check with its owner.
 
    ```sh
-   bun --no-env-file run bootstrap:private-artifact
-   bun install --frozen-lockfile
+   station_root="${AGENT_BUS_DIR:-$HOME/.agent-bus}"
+   install_bus_station() {
+     /bin/sh "$R/app/install-launch-agents.sh" --release "$R" --expect "$D" \
+       --bun "$approved_bun" --role station "$@"
+   }
+   install_bus_station --prepare-station
    ```
 
-   Expect Bun's frozen install summary. *Unverified*.
+   Expect one UUID. Retain it for the operator. Only the private reservation exists. There is no `installation-id`, installed command or job yet. A second preparation refuses the occupied directory.
 
-2. **Check that SSH works without prompts,** with the alias you will give the installer, as the account that owns `~/.agent-bus` on the bus host:
+3. **Pair with the operator.** Follow [Connect a station](operate.md#connect-a-station) through verification of the private forward. Use the reserved UUID in the station target and as the writer's plain `stationPeer`. Omit `codex` from the target. Keep the forward running. The operator must arrange any writer interruption and return notice. Leave writer credentials on the writer.
+
+4. **Activate the station.**
 
    ```sh
-   ssh -o BatchMode=yes <ssh host of the bus host> ls .agent-bus/fluree-token
+   install_bus_station
+   cat "$station_root/installation-id"
    ```
 
-   Expected: the file name, with no password or host-key prompt. *Unverified*
+   Expect the loaded job and the original reserved UUID. The installer verifies the private binding before publishing the ID. It installs the station launcher and job at unused paths and checks the live MCP catalogue. A failed pairing leaves the reservation available for correction. A failure after the ID is claimed needs [interrupted setup recovery](recover.md#first-station-setup-was-interrupted).
 
-3. **Prepare the remote attachment without starting serve:**
+5. **Verify the participant.** Apply the [running station checks](deploy.md#qualify-a-packaged-station) to this job. Expect the installed build, the enrolled ledger, saved queries, no raw `bus_query` and manual membership on both claim tools. [Register local MCP](#register-the-mcp-server), [select the plugin](#select-the-plugin-marketplace) and [check the first agent](launch-agents.md#check-the-first-agent). Confirm a read and reply with the existing authority. For updates, use the same activation command with the verified release. It reuses the identity and owned job. Skip preparation.
 
-   ```sh
-   bun run install:launch-agents -- --remote "$ssh_host" --prepare-attachment
-   ```
+### Convert an existing writer
 
-   Expected: a local identity, mode-0600 token copied from the bus host,
-   authenticated tunnel, and config, but no serve launcher or job is started or
-   bound. Preparation refuses an existing config; do not remove it to repeat
-   provisioning. Locate the prepared root privately and have Release Operations
-   authorize its exact installation UUID and independently observed ledger pin.
-   *Unverified as an installed procedure.*
+*Observed live 2027-01-01* for a writer converted to an ordinary station.
 
-4. **Bind the independently approved installation and store, then activate:**
-
-   ```sh
-   "$approved_bun" --no-env-file --config=/dev/null apps/agent-bus/src/bin.ts bind-existing-ledger \
-     --expected-installation "$approved_installation" \
-     --expected-incarnation "$approved_incarnation" \
-     --expected-head "$approved_head" --expected-commit "$approved_cid"
-   "$approved_bun" --no-env-file --config=/dev/null apps/agent-bus/src/bin.ts verify-serve-binding
-   ./scripts/install-launch-agents.sh --runtime-only --bun "$approved_bun"
-   ```
-
-   The approved checkout is the retained source checkout. Expect `serve-binding-v1`
-   from the read-only verification and a running native job after activation.
-   On a refusal, preserve the root for [recovery](recover.md#the-serving-binding-is-refused).
-   Do not repeat an uncertain attachment under a different pin. *Unverified as
-   an installed procedure.*
-
-5. **Check it:**
-
-   ```sh
-   launchctl print gui/$(id -u)/ai.rawr.agent-bus.tunnel | grep -E 'state =|pid ='
-   launchctl print gui/$(id -u)/ai.rawr.agent-bus | grep -E 'state =|pid ='
-   curl -fsS http://127.0.0.1:8096/health
-   curl -fsS http://127.0.0.1:8095/health
-   agent-bus peers
-   ```
-
-   Expected: both agents `running`, `ok`, a Fluree status through the tunnel, and the same peers as on the bus host. The token check in step 6 of [Install on the bus host](#install-on-the-bus-host) works unchanged through the tunnel. *Unverified*
-
-6. **Verify the [MCP registration](#register-the-mcp-server) and [plugin selection](#select-the-plugin-marketplace)** for the chosen installation path. Then [check the first agent](launch-agents.md#check-the-first-agent) on this machine.
+Keep the original installation ID, owned launcher and job. For missing state use [identity recovery](recover.md#the-installation-identity-is-missing-or-invalid). Coordinate the [private connection](operate.md#connect-a-station), then follow [packaged station qualification](deploy.md#qualify-a-packaged-station), including the held role change, return and client checks. Expect `station` for both launcher and serving process. Check [native wake and handback](deploy-checks.md#check-the-station-wake-path) separately. Retire the former direct database connection once the station and recovery path are verified.
 
 ### `bun` on the other machine's remote shell
 
@@ -542,6 +499,7 @@ The other machine's non-interactive SSH `PATH` may lack `bun`, so a command run 
 | A runtime-only update fails after replacing a file | Launcher and plist replacement are atomic individually, not together. Inspect both and the job; rerun the qualified installer or follow [deploy rollback](deploy.md). *Unverified* on launchd. |
 | `The Fluree server at … does not enforce the bus token` | Another server holds the Fluree port. Find it with `lsof -nP -iTCP:8095 -sTCP:LISTEN`, stop it by its pid, rerun. *Rehearsed 2026-10-28* |
 | `Nothing answers at … ; see <log>` | A server didn't come up within 20 s. Read the log it names ([operate](operate.md)) |
-| `could not copy the token from <host>` | The `scp` failed or the file isn't a token. Repeat step 2 of [Attach a remote writer](#attach-a-remote-writer) |
+| `could not copy the token from <host>` | On an existing source writer check SSH access and the enrolled database endpoint. For a new Mac use [station setup](#install-a-first-station). |
+| First station setup stops after pairing | Follow [interrupted setup recovery](recover.md#first-station-setup-was-interrupted) using the same identity. |
 | Station binding or role check fails | Keep the original identity and launcher. Follow [station qualification and recovery](deploy.md#qualify-a-packaged-station) before resuming the job. *Unverified* on an installed station. |
 | Installed, but sessions aren't woken or a Codex thread is stuck | Start [before diagnosing a missed wake](recover.md#before-diagnosing-a-missed-wake) |

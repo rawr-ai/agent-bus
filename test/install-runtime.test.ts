@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import {
+  link,
   lstat,
   mkdir,
   readdir,
@@ -25,7 +26,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { releaseLauncher, removeOwned, sourceEntry } from "../scripts/release.ts";
 import { fakeRelease, mutate, replaceSealed, reseal } from "./release-fixture.ts";
 
@@ -1016,66 +1017,46 @@ test.skipIf(process.platform !== "darwin")(
       );
       await rm(f.bus, { recursive: true });
       const before = await snapshot(other);
-      for (const args of [
-        ["--bun", f.bunA],
-        ["--remote", "fixture-host", "--prepare-attachment", "--bun", f.bunA],
-      ]) {
-        const result = await f.install(args);
-        expect(result.exitCode).toBe(42);
-        expect(result.stdout).toContain("initializer reached");
-        expect(await snapshot(other)).toEqual(before);
-        expect(await readFile(f.toolLog, "utf8")).toBe("");
-      }
+      const result = await f.install(["--bun", f.bunA]);
+      expect(result.exitCode).toBe(42);
+      expect(result.stdout).toContain("initializer reached");
+      expect(await snapshot(other)).toEqual(before);
+      expect(await readFile(f.toolLog, "utf8")).toBe("");
     } finally {
       await f.dispose();
     }
   }
 );
 
-test("remote setup needs explicit preparation and never starts or binds serve", async () => {
+test("remote writer recovery requires the existing configuration and binding", async () => {
   const f = await fixture();
-  try {
-    const config = join(f.bus, "config.json");
-    const identity = join(f.bus, "installation-id");
-    await rm(config);
-    await rm(identity);
-    const args = ["--remote", "fixture-host", "--bun", f.bunA];
-    const before = await snapshot(f.root);
-    expect((await f.install(args)).stderr).toContain("requires --prepare-attachment");
-    expect(await snapshot(f.root)).toEqual(before);
-    await writeFile(
-      f.entry,
-      `import { writeFile } from "node:fs/promises";
-if (process.argv[2] === "initialize-installation" && process.argv.length === 3) {
-  await writeFile(process.env.AGENT_BUS_DIR + "/installation-id", crypto.randomUUID(), { flag: "wx" });
-} else if (process.argv[2] === "verify-serve-binding") process.exit(1);
-`
-    );
-    await executable(
-      join(f.tools, "scp"),
-      `printf 'scp %s\\n' "$*" >> ${quote(f.toolLog)}\nfor last; do :; done\nprintf 'fixture.token.signature\\n' > "$last"`
-    );
-    const prepared = await f.install([...args, "--prepare-attachment"]);
-    expect(prepared.exitCode).toBe(0);
-    expect(await readFile(f.toolLog, "utf8")).toContain("anonymous\nauthenticated\n");
-    expect(prepared.stdout).toContain("serve was not bound or started");
-    expect(JSON.parse(await readFile(config, "utf8"))).toEqual({
-      fluree: { url: "http://127.0.0.1:47890", ledger: "agent-bus:main" },
-    });
-    expect(await Bun.file(identity).exists()).toBe(true);
-    expect(await Bun.file(f.plist).exists()).toBe(false);
-    expect(await Bun.file(f.launcher).exists()).toBe(false);
-    expect(await Bun.file(join(f.bus, ".mailbox-bootstrap-grant-v1")).exists()).toBe(false);
-    const retained = await snapshot(f.root);
-    expect((await f.install([...args, "--prepare-attachment"])).stderr).toContain(
-      "already has a configuration"
-    );
-    expect((await f.install(args)).stderr).toContain("could not verify");
-    expect((await f.install()).stderr).toContain("could not verify");
-    expect(await snapshot(f.root)).toEqual(retained);
-  } finally {
-    await f.dispose();
-  }
+  const args = ["--remote", "fixture-host", "--bun", f.bunA];
+  const original = await readFile(f.entry);
+  const config = join(f.bus, "config.json");
+  const saved = await readFile(config);
+  await writeFile(f.entry, 'if (process.argv[2] === "verify-serve-binding") process.exit(1);');
+  const before = await snapshot(f.root);
+  expect((await f.install(args)).stderr).toContain("could not verify");
+  expect(await snapshot(f.root)).toEqual(before);
+  await writeFile(f.entry, original);
+  await rm(config);
+  const missing = await snapshot(f.root);
+  expect((await f.install(args)).exitCode).toBe(1);
+  expect(await snapshot(f.root)).toEqual(missing);
+
+  await writeFile(config, saved);
+  await executable(
+    join(f.tools, "scp"),
+    'for last; do :; done\nprintf "fixture.token.signature\\n" > "$last"'
+  );
+  expect(await f.install(args)).toMatchObject({ exitCode: 0, stderr: "" });
+  expect(await readFile(config)).toEqual(saved);
+  expect(await readFile(join(f.bus, "installation-id"), "utf8")).toBe(`${IDENTITY}\n`);
+  const calls = await readFile(f.toolLog, "utf8");
+  expect(calls).toContain(`${f.label}.tunnel.plist`);
+  expect(calls).toContain(
+    `anonymous\nauthenticated\nlaunchctl bootout gui/${process.getuid?.()}/${f.label}\n`
+  );
 });
 
 for (const scenario of ["retry", "open", "transport"]) {
@@ -1113,27 +1094,6 @@ for (const scenario of ["retry", "open", "transport"]) {
     }
   });
 }
-
-test("remote preparation refuses a retained first-create grant without touching jobs or credentials", async () => {
-  const f = await fixture();
-  try {
-    await rm(join(f.bus, "config.json"));
-    await writeFile(join(f.bus, ".mailbox-bootstrap-grant-v1"), "{}");
-    const before = await snapshot(f.root);
-    const result = await f.install([
-      "--remote",
-      "fixture-host",
-      "--prepare-attachment",
-      "--bun",
-      f.bunA,
-    ]);
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain("refuses a retained creation");
-    expect(await snapshot(f.root)).toEqual(before);
-  } finally {
-    await f.dispose();
-  }
-});
 
 test(
   "full install adopts a managed launcher and uses the same binding, with optional PATH selection",
@@ -1404,6 +1364,24 @@ held_port_state`;
   }
 });
 
+async function inspectionFixture(f: Awaited<ReturnType<typeof fixture>>) {
+  // Only redirect the absolute inspection commands in this temporary copy.
+  // The release rehearsal uses the unmodified installer and real Darwin sockets.
+  const source = await readFile(installer, "utf8");
+  expect(source.match(/\/bin\/launchctl /g)).toHaveLength(3);
+  expect(source.match(/\/usr\/sbin\/netstat /g)).toHaveLength(1);
+  expect(source.match(/\/usr\/bin\/cmp /g)).toHaveLength(1);
+  const copy = join(f.root, "inspection.sh");
+  await writeFile(
+    copy,
+    source
+      .replaceAll("/bin/launchctl ", "./inspect-job ")
+      .replace("/usr/sbin/netstat ", "./tcp ")
+      .replace("/usr/bin/cmp ", "./compare ")
+  );
+  return copy;
+}
+
 async function prepareHeldBinding(f: Awaited<ReturnType<typeof fixture>>) {
   expect(await f.install()).toMatchObject({ exitCode: 0, stderr: "" });
   const a = await f.release("1.0.0-aaaaaaaaaaaa");
@@ -1412,26 +1390,13 @@ async function prepareHeldBinding(f: Awaited<ReturnType<typeof fixture>>) {
   const state = await snapshot(f.bus);
   const bindings = join(f.home, ".local/share/agent-bus/bindings");
   const probe = await tcpProbe(f);
-  // Only redirect the absolute inspection commands in this temporary copy.
-  // The release rehearsal uses the unmodified installer and real Darwin sockets.
-  const source = await readFile(installer, "utf8");
-  expect(source.match(/\/bin\/launchctl /g)).toHaveLength(2);
-  expect(source.match(/\/usr\/sbin\/netstat /g)).toHaveLength(1);
-  expect(source.match(/\/usr\/bin\/cmp /g)).toHaveLength(1);
-  const copy = join(f.root, "held.sh");
-  await writeFile(
-    copy,
-    source
-      .replaceAll("/bin/launchctl ", "./held-job ")
-      .replace("/usr/sbin/netstat ", "./tcp ")
-      .replace("/usr/bin/cmp ", "./compare ")
-  );
+  const copy = await inspectionFixture(f);
   await executable(
     join(f.root, "compare"),
     '[ ! -f fail-compare ] || exit 2\nexec /usr/bin/cmp "$@"'
   );
   await executable(
-    join(f.root, "held-job"),
+    join(f.root, "inspect-job"),
     `case "$1" in
   print-disabled)
     if [ -f enable-late ] && [ "$(wc -l < inspections)" -eq 2 ]; then
@@ -1672,13 +1637,65 @@ test(
   RELEASE_TEST_TIMEOUT_MS
 );
 
+const manualTool = (name: string) => ({
+  name,
+  inputSchema: {
+    type: "object",
+    properties: { runtime: { type: "string", enum: ["other", "human", "claude"] } },
+    required: ["runtime"],
+  },
+});
+const manualTools = [manualTool("bus_join"), manualTool("bus_takeover")] as const;
+
+function stationServer(version: string, catalogue: object = { tools: manualTools }) {
+  const reply = { ledger: "bfixture", version, listVersion: version, catalogue };
+  const calls: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (request.method !== "POST" || new URL(request.url).pathname !== "/mcp")
+        return new Response(null, { status: 404 });
+      const { id, method, params } = (await request.json()) as {
+        id: number;
+        method: string;
+        params: { name?: string };
+      };
+      const list = method === "tools/list";
+      if (
+        (!list && method !== "tools/call") ||
+        request.headers.get("mcp-method") !== method ||
+        request.headers.get("mcp-name") !== (list ? null : "bus_queries") ||
+        (!list && params.name !== "bus_queries")
+      )
+        return new Response(null, { status: 400 });
+      calls.push(method);
+      return Response.json({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          resultType: "complete",
+          _meta: {
+            "io.modelcontextprotocol/serverInfo": {
+              name: "agent-bus",
+              version: list ? reply.listVersion : reply.version,
+            },
+          },
+          ...(list ? reply.catalogue : { structuredContent: { ledger: reply.ledger } }),
+        },
+      });
+    },
+  });
+  currentTest().onTestFinished(() => server.stop(true));
+  return { reply, calls, port: String(server.port) };
+}
+
 test(
-  "ordinary readiness requires both optional Codex claims on the running station",
+  "station readiness verifies both membership tools in ordinary and manual mode",
   async () => {
     const f = await fixture();
     const version = "1.0.0-cccccccccccc";
     const station = fakeRelease(f.releases, version, f.bunA, { station: true });
-    const ledger = "bfixture";
     const claim = (name: string, fields = {}) => ({
       name,
       inputSchema: {
@@ -1694,53 +1711,22 @@ test(
     const member = claim("bus_join");
     const takeover = claim("bus_takeover");
     const complete = { tools: [member, takeover] };
-    let catalogue: object = complete;
-    let listVersion = version;
-    const calls: string[] = [];
-    const server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch(request) {
-        const { id, method, params } = (await request.json()) as {
-          id: number;
-          method: string;
-          params: { name?: string };
-        };
-        const list = method === "tools/list";
-        if (
-          request.headers.get("mcp-method") !== method ||
-          request.headers.get("mcp-name") !== (list ? null : "bus_queries") ||
-          (!list && params.name !== "bus_queries")
-        )
-          return new Response(null, { status: 400 });
-        calls.push(method);
-        return Response.json({
-          jsonrpc: "2.0",
-          id,
-          result: {
-            resultType: "complete",
-            _meta: {
-              "io.modelcontextprotocol/serverInfo": {
-                name: "agent-bus",
-                version: list ? listVersion : version,
-              },
-            },
-            ...(list ? catalogue : { structuredContent: { ledger } }),
-          },
-        });
-      },
-    });
-    currentTest().onTestFinished(() => server.stop(true));
-    await mkdir(join(f.bus, "station"));
+    const { reply, calls, port } = stationServer(version, complete);
+    await mkdir(join(f.bus, "station"), { mode: 0o700 });
     await writeFile(
       join(f.bus, "station/target.json"),
-      JSON.stringify({ incarnation: ledger, codex: "ordinary" }),
+      JSON.stringify({ incarnation: reply.ledger, codex: "ordinary" }),
       { mode: 0o600 }
     );
     await writeFile(f.launcher, releaseLauncher(station.dir, station.bun, "station"), {
       mode: 0o755,
     });
-    f.env.AGENT_BUS_PORT = String(server.port);
+    f.env.AGENT_BUS_PORT = port;
+    await writeJob(f.plist, {
+      Label: f.label,
+      ProgramArguments: [f.launcher, "serve"],
+      EnvironmentVariables: { AGENT_BUS_DIR: f.bus, AGENT_BUS_PORT: port },
+    });
     expect(await f.install(releaseArgs(station, "station"))).toMatchObject({
       exitCode: 0,
       stderr: "",
@@ -1752,7 +1738,7 @@ test(
     const source = await readFile(installer, "utf8");
     const probe = source.match(/^wait_for_station\(\) \{\n[\s\S]*?^' .*?\n    fail .*\n\}$/gm);
     expect(probe).toHaveLength(1);
-    const check = async () => {
+    const check = async (expected = ["tools/call", "tools/list"]) => {
       calls.length = 0;
       const response = await command(
         ["/bin/sh", "-ec", `fail() { exit 1; }\n${probe![0]}\nwait_for_station`],
@@ -1760,19 +1746,19 @@ test(
           ...f.env,
           bun_bin: station.bun,
           release: station.dir,
-          bus_port: String(server.port),
+          bus_port: port,
           bus_dir: f.bus,
         },
         f.root
       );
-      expect(calls).toEqual(["tools/call", "tools/list"]);
+      expect(calls).toEqual(expected);
       return response.exitCode;
     };
     expect(await check()).toBe(0);
-    listVersion = "old";
+    reply.listVersion = "old";
     expect(await check()).toBe(1);
-    listVersion = version;
-    for (catalogue of [
+    reply.listVersion = version;
+    for (reply.catalogue of [
       { tools: [member] },
       { tools: [member, takeover, takeover] },
       { tools: [member, takeover, { name: "bus_query" }] },
@@ -1800,73 +1786,275 @@ test(
       },
     ])
       expect(await check()).toBe(1);
+
+    await writeFile(
+      join(f.bus, "station/target.json"),
+      JSON.stringify({ incarnation: reply.ledger })
+    );
+    const [joinTool, takeoverTool] = manualTools;
+    reply.catalogue = { tools: manualTools };
+    reply.ledger = "another";
+    expect(await check(["tools/call"])).toBe(1);
+    reply.ledger = "bfixture";
+    reply.version = "old";
+    expect(await check(["tools/call"])).toBe(1);
+    reply.version = version;
+    expect(await check()).toBe(0);
+    for (reply.catalogue of [
+      { tools: [joinTool] },
+      { tools: [...manualTools, { name: "bus_query" }] },
+      { tools: [member, takeoverTool] },
+      { tools: [joinTool, takeover] },
+      {
+        tools: [
+          claim("bus_join", { properties: { runtime: member.inputSchema.properties.runtime } }),
+          takeoverTool,
+        ],
+      },
+      {
+        tools: [
+          joinTool,
+          claim("bus_takeover", {
+            properties: {
+              ...takeoverTool.inputSchema.properties,
+              codexThreadId: { type: "string" },
+            },
+          }),
+        ],
+      },
+    ])
+      expect(await check()).toBe(1);
   },
   RELEASE_TEST_TIMEOUT_MS
 );
 
+async function freshStationFixture({ failAfterSpend = false } = {}) {
+  const f = await fixture();
+  await rm(f.bus, { recursive: true });
+  await mkdir(f.bus, { mode: 0o700 });
+  const id = "1.0.0-cccccccccccc";
+  const station = fakeRelease(f.releases, id, f.bunA, { station: true });
+  const { reply, calls, port } = stationServer(id);
+  f.env.AGENT_BUS_PORT = port;
+  const copy = await inspectionFixture(f);
+  const probe = await tcpProbe(f);
+  const domain = `gui/${process.getuid?.()}`;
+  const loaded = join(f.root, "loaded");
+  await executable(
+    join(f.root, "inspect-job"),
+    `if [ "$*" = "print-disabled ${domain}" ]; then
+  [ ! -f truncated ] || exit 0
+  echo 'disabled services = {'
+  echo '  "${f.label}.other" => disabled'
+  [ ! -f disabled ] || echo '  "${f.label}" => disabled'
+  echo '}'
+  exit 0
+fi
+[ "$*" = "print ${domain}/${f.label}" ] || exit 93
+[ ! -f loaded ] || exit 0
+printf 'Bad request.\\nCould not find service "%s" in domain for user gui: %s\\n' '${f.label}' "$(id -u)" >&2
+exit 113`
+  );
+  // This stand-in records calls at the package boundary. It deliberately
+  // knows nothing about launchd, role selection or socket ownership.
+  const cli = await readFile(join(station.dir, "app/cli.js"), "utf8");
+  const digest = replaceSealed(
+    station.dir,
+    "app/cli.js",
+    `
+import { appendFileSync, writeFileSync } from "node:fs";
+const action = process.argv[2];
+if (action === "prepare-station" || action === "claim-station") {
+  appendFileSync(${JSON.stringify(f.toolLog)}, action + "\\n");
+  if (action === "prepare-station") console.log("${IDENTITY}");
+  else if (${failAfterSpend}) {
+    writeFileSync(process.env.AGENT_BUS_DIR + "/.mailbox-bootstrap-spent-v1",
+      JSON.stringify({version: 1, installation: "${IDENTITY}", kind: "station-spent"}), { mode: 0o600, flag: "wx" });
+    process.exit(1);
+  } else writeFileSync(process.env.AGENT_BUS_DIR + "/installation-id", "${IDENTITY}\\n", { mode: 0o600, flag: "wx" });
+  process.exit(0);
+}
+${cli}`
+  );
+  const install = ["/bin/sh", copy, ...releaseArgs({ ...station, digest }, "station")];
+  const prepare = [...install, "--prepare-station"];
+  // Staging and cleaning up temporary files can change directory mtimes.
+  const state = async () => [
+    await snapshot(f.bus),
+    (await snapshot(f.agents)).slice(1),
+    (await snapshot(join(f.home, ".local/bin"))).slice(1),
+    await readFile(f.toolLog, "utf8"),
+  ];
+  const refused = async (args: string[], step = 0, table = clear) => {
+    const before = await state();
+    const result = await probe(args, step, table);
+    expect(result.exitCode, result.stderr).toBe(1);
+    expect(await state()).toEqual(before);
+  };
+  const busy = clear + `tcp46 0 0 *.${port} *.* LISTEN\n`;
+  const pair = async () => {
+    expect(await probe(prepare)).toEqual({ exitCode: 0, stdout: `${IDENTITY}\n`, stderr: "" });
+    expect(await readFile(f.toolLog, "utf8")).toBe("prepare-station\n");
+    expect(existsSync(f.launcher)).toBe(false);
+    expect(existsSync(f.plist)).toBe(false);
+    expect(existsSync(join(f.bus, "installation-id"))).toBe(false);
+
+    await mkdir(join(f.bus, "station"), { mode: 0o700 });
+    await writeFile(
+      join(f.bus, "station/target.json"),
+      JSON.stringify({ incarnation: reply.ledger }),
+      { mode: 0o600 }
+    );
+  };
+  const unverified = ["/bin/sh", copy, ...releaseArgs(station, "station"), "--prepare-station"];
+  return {
+    f,
+    station,
+    reply,
+    calls,
+    domain,
+    loaded,
+    busy,
+    refused,
+    unverified,
+    prepare,
+    pair,
+    install,
+    probe,
+  };
+}
+
 test(
-  "an interrupted station update retries on the same role and checks its own MCP release and ledger",
+  "a fresh manual station refuses a conflicting job, uncertain port or foreign files before claim",
   async () => {
-    const f = await fixture();
-    const id = "1.0.0-dddddddddddd";
-    let version = id;
-    let ledger = "bfixture";
-    const calls: unknown[] = [];
-    const server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch(request) {
-        if (request.method !== "POST" || new URL(request.url).pathname !== "/mcp")
-          return new Response(null, { status: 404 });
-        calls.push(await request.json());
-        return Response.json({
-          jsonrpc: "2.0",
-          id: 1,
-          result: {
-            resultType: "complete",
-            _meta: { "io.modelcontextprotocol/serverInfo": { name: "agent-bus", version } },
-            structuredContent: { ledger },
-          },
-        });
-      },
-    });
-    currentTest().onTestFinished(() => server.stop(true));
-    try {
-      f.env.AGENT_BUS_PORT = String(server.port);
-      expect(await f.install()).toMatchObject({ exitCode: 0, stderr: "" });
-      await mkdir(join(f.bus, "station"));
-      await writeFile(join(f.bus, "station/target.json"), JSON.stringify({ incarnation: ledger }), {
-        mode: 0o600,
-      });
-      const { held, expectRefusalCleanup, expectUnchangedState } = await prepareHeldBinding(f);
-      const old = fakeRelease(f.releases, "1.0.0-cccccccccccc", f.bunA, { station: true });
-      const next = fakeRelease(f.releases, id, f.bunB, { station: true });
-      await writeFile(f.toolLog, "");
-      expect((await f.install(releaseArgs(old, "station"))).exitCode).toBe(1);
-      await expectRefusalCleanup();
-      expect(await held(old, "station")).toMatchObject({ exitCode: 0, stderr: "" });
-      expect(await readFile(f.toolLog, "utf8")).toBe("");
-      const args = releaseArgs(next, "station");
-      expect((await f.install(args, { FAIL_BOOTSTRAP: "1" })).exitCode).toBe(1);
-      expect(await readFile(f.launcher, "utf8")).toBe(
-        releaseLauncher(next.dir, next.bun, "station")
-      );
-      expect(calls).toHaveLength(0);
-      ledger = "another";
-      expect((await f.install(args)).exitCode).toBe(1);
-      ledger = "bfixture";
-      version = "1.0.0-cccccccccccc";
-      expect((await f.install(args)).exitCode).toBe(1);
-      version = id;
-      expect(await f.install(args)).toMatchObject({ exitCode: 0, stderr: "" });
-      expect(calls).toHaveLength(3);
-      for (const call of calls)
-        expect(call).toMatchObject({ method: "tools/call", params: { name: "bus_queries" } });
-      expect(await readFile(f.toolLog, "utf8")).not.toContain("/health");
-      await expectUnchangedState();
-    } finally {
-      await f.dispose();
-    }
+    const { f, calls, loaded, busy, refused, unverified, prepare, pair, install } =
+      await freshStationFixture();
+    // The original manifest digest predates the change to app/cli.js.
+    await refused(unverified);
+    await writeFile(loaded, "");
+    await refused(prepare);
+    await rm(loaded);
+    await refused(prepare, 1, busy);
+    await pair();
+    await writeFile(f.launcher, "foreign");
+    await refused(install);
+    await rm(f.launcher);
+    await writeFile(f.plist, "foreign");
+    await refused(install);
+    await rm(f.plist);
+    await writeFile(loaded, "");
+    await refused(install);
+    await rm(loaded);
+    const disabled = join(f.root, "disabled");
+    await writeFile(disabled, "");
+    await refused(install);
+    await rm(disabled);
+    const truncated = join(f.root, "truncated");
+    await writeFile(truncated, "");
+    await refused(install);
+    await rm(truncated);
+    await refused(install, 1, header);
+    await refused(install, 2, busy);
+    expect(calls).toEqual([]);
+  },
+  RELEASE_TEST_TIMEOUT_MS
+);
+
+for (const stage of ["spend", "identity publication"]) {
+  test(
+    `a first station interruption after ${stage} preserves both generated files`,
+    async () => {
+      const failAfterSpend = stage === "spend";
+      const { f, station, calls, busy, refused, prepare, pair, install, probe } =
+        await freshStationFixture({ failAfterSpend });
+      await pair();
+      const stopped = failAfterSpend ? await probe(install) : await probe(install, 3, busy);
+      expect(stopped.exitCode).toBe(1);
+      expect(stopped.stderr).toContain("station setup was interrupted");
+      expect(await readFile(f.toolLog, "utf8")).toBe("prepare-station\nclaim-station\n");
+      expect(calls).toEqual([]);
+      const identity = join(f.bus, "installation-id");
+      if (failAfterSpend) {
+        expect(existsSync(identity)).toBe(false);
+        expect(existsSync(join(f.bus, ".mailbox-bootstrap-spent-v1"))).toBe(true);
+      } else {
+        expect(await readFile(identity, "utf8")).toBe(`${IDENTITY}\n`);
+        await refused(prepare);
+      }
+
+      // Without a published identity, leave the staged pair for operator recovery.
+      for (const target of [f.launcher, f.plist]) {
+        const dir = dirname(target);
+        const saved = (await readdir(dir))
+          .map((name) => join(dir, name))
+          .filter((path) => path.startsWith(`${target}.tmp.`));
+        expect(saved).toHaveLength(1);
+        expect(stopped.stderr).toContain(saved[0]!);
+        expect(existsSync(target)).toBe(false);
+        if (target === f.launcher)
+          expect(await readFile(saved[0]!, "utf8")).toBe(
+            releaseLauncher(station.dir, station.bun, "station")
+          );
+        else {
+          const result = await command(
+            ["/usr/bin/plutil", "-convert", "json", "-o", "-", saved[0]!],
+            f.env,
+            f.root
+          );
+          expect(JSON.parse(result.stdout)).toMatchObject({
+            Label: f.label,
+            ProgramArguments: [f.launcher, "serve"],
+            EnvironmentVariables: { AGENT_BUS_DIR: f.bus, AGENT_BUS_PORT: f.env.AGENT_BUS_PORT },
+          });
+        }
+        if (!failAfterSpend) {
+          await link(saved[0]!, target);
+          await rm(saved[0]!);
+        }
+      }
+    },
+    RELEASE_TEST_TIMEOUT_MS
+  );
+}
+
+test(
+  "a fresh manual station starts without bootout and recovers an interrupted update on the same role",
+  async () => {
+    const { f, station, reply, calls, domain, refused, prepare, pair, install, probe } =
+      await freshStationFixture();
+    await pair();
+    expect(await probe(install)).toMatchObject({ exitCode: 0, stderr: "" });
+    expect(await readFile(f.toolLog, "utf8")).toBe(
+      `prepare-station\nclaim-station\nlaunchctl bootstrap ${domain} ${f.plist}\n`
+    );
+    expect(await readFile(join(f.bus, "installation-id"), "utf8")).toBe(`${IDENTITY}\n`);
+    expect(await readFile(f.launcher, "utf8")).toBe(
+      releaseLauncher(station.dir, station.bun, "station")
+    );
+    expect(calls).toEqual(["tools/call", "tools/list"]);
+    const saved = await snapshot(f.bus);
+    const job = await readFile(f.plist);
+    const nextId = "1.0.0-dddddddddddd";
+    const next = fakeRelease(f.releases, nextId, f.bunB, { station: true });
+    const args = releaseArgs(next, "station");
+    calls.length = 0;
+    expect((await f.install(args, { FAIL_BOOTSTRAP: "1" })).exitCode).toBe(1);
+    expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(next.dir, next.bun, "station"));
+    expect(calls).toHaveLength(0);
+    reply.version = nextId;
+    reply.listVersion = nextId;
+    expect(await f.install(args)).toMatchObject({ exitCode: 0, stderr: "" });
+    expect(calls).toEqual(["tools/call", "tools/list"]);
+    expect(await readFile(f.toolLog, "utf8")).not.toContain("/health");
+    expect(await snapshot(f.bus)).toEqual(saved);
+    expect(await readFile(f.plist)).toEqual(job);
+
+    // Losing the job, then both files, cannot authorize first use.
+    await rm(f.plist);
+    await refused(install);
+    await rm(f.launcher);
+    await refused(install);
+    await refused(prepare);
   },
   RELEASE_TEST_TIMEOUT_MS
 );
@@ -2027,6 +2215,11 @@ test(
         [[...releaseArgs(good), "--bun", f.bunA], "more than once"],
         [[...releaseArgs(good), "--role", "remote"], "--role"],
         [[...releaseArgs(good, "writer"), "--role", "station"], "more than once"],
+        [[...releaseArgs(good), "--prepare-station"], "requires --role station"],
+        [
+          [...releaseArgs(good, "station"), "--prepare-station", "--bind-only"],
+          "cannot be combined",
+        ],
         [["--runtime-only", "--bun", f.bunA, "--role", "writer"], "--role requires --release"],
         [
           ["--expect", good.digest, "--runtime-only", "--bun", f.bunA],

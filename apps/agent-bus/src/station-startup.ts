@@ -27,7 +27,7 @@ const decodeTarget = Schema.decodeUnknownEffect(
   { onExcessProperty: "error" }
 );
 
-const enrollment = Effect.gen(function* () {
+const readTarget = Effect.gen(function* () {
   const root = join(process.env.AGENT_BUS_DIR ?? join(homedir(), ".agent-bus"), "station");
   if (Buffer.byteLength(join(root, "bus.sock")) > 103)
     return yield* Effect.fail(new Error("Station socket path is too long."));
@@ -35,6 +35,22 @@ const enrollment = Effect.gen(function* () {
     Effect.flatMap(decodeTarget),
     Effect.mapError(() => new Error("Cannot read the private station target."))
   );
+  return { root, target };
+});
+
+// A first installation has no published ID. Only the operator can verify
+// this reservation, and the check never starts a station or a native driver.
+export const verifyPendingStation = Effect.fnUntraced(function* (installation: string) {
+  const link = yield* readTarget;
+  if (link.target.station !== installation || link.target.codex !== undefined)
+    return yield* Effect.fail(new Error("Expected the reserved manual station."));
+  yield* checkStation(link).pipe(
+    Effect.mapError(() => new Error("Cannot verify station enrollment with the authority."))
+  );
+});
+
+const enrollment = Effect.gen(function* () {
+  const { root, target } = yield* readTarget;
   // A copied station directory cannot replace this installation's identity.
   const identity = yield* Effect.tryPromise(() =>
     readPrivateInstallationRecord(join(root, "..", "installation-id"))

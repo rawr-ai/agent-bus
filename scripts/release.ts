@@ -353,6 +353,8 @@ export function verify(
       [
         "verify-serve-binding",
         "initialize-installation",
+        "prepare-station",
+        "claim-station",
         "bind-existing-ledger",
         "codex-path",
         "check-desktop-routes",

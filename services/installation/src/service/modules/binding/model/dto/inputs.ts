@@ -21,5 +21,10 @@ export const inputs = {
     },
     closed
   ),
+  station: Type.Union([
+    Type.Object({ step: Type.Literal("prepare") }, closed),
+    Type.Object({ step: Type.Literal("pending") }, closed),
+    Type.Object({ step: Type.Literal("claim"), installation: Type.String() }, closed),
+  ]),
   admit: Type.Object({}, closed),
 };

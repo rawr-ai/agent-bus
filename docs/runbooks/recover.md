@@ -55,6 +55,59 @@ tail -n 20 ~/.agent-bus/agent-bus.log
 
 While the cause stands, the job stays in `state = spawn scheduled` and launchd tries again every 10 s. The five failures other than installation identity were produced under launchd on a disposable instance: *Rehearsed 2026-10-28.*
 
+### First station setup was interrupted
+
+For a [new manual station](install.md#install-a-first-station), keep the same reservation, target, user, job label, port and package. Leave manual roles unchanged. *Rehearsed 2027-01-01* with a port conflict after claim, real files and a simulated job. *Unverified* for actual launchd recovery.
+
+1. **Locate the boundary.** Check the station state directory and both installation paths, including dangling links. Inspect the job and port before changing either file.
+
+   ```sh
+   state="${AGENT_BUS_DIR:-$HOME/.agent-bus}"
+   label="${AGENT_BUS_LABEL:-ai.rawr.agent-bus}"
+   launcher="${AGENT_BUS_LAUNCHER:-$HOME/.local/bin/agent-bus}"
+   job="$HOME/Library/LaunchAgents/$label.plist"
+   ls -ld "$state"/.mailbox-bootstrap-* "$state/installation-id" "$launcher" "$job"
+   ```
+
+   Compare the reserved UUID with the approved pairing. With a valid reservation and neither spend nor identity, retry **activation** after correcting the link or pairing. Do not repeat preparation. Leave any disabled job held until its owner releases it.
+
+   **Spend succeeded but the first ID never appeared.** This exception applies only to an interrupted first claim, with no installed job or previous service. For any previously running installation use [identity recovery](#the-installation-identity-is-missing-or-invalid). Confirm an [unloaded job](install.md#check-for-an-existing-job), free port and an absent identity path, including symlinks. Check the owner, private permissions, regular files and exact records. The two version-1 records `.mailbox-bootstrap-init-v1` and `.mailbox-bootstrap-spent-v1` must have kinds `station-reserved` and `station-spent` respectively. Their `installation` fields must match the station target, the original preparation result and the **independently confirmed** plain `stationPeer` at the authority. Stop on any gap. Resolve the interrupted write's cause first.
+
+   Set `station_uuid` to that exact approved UUIDv4. Restore its single line without overwriting any destination.
+
+   ```sh
+   (
+     set -eu
+     umask 077
+     test -n "$station_uuid"
+     temp=$(mktemp "$state/.installation-XXXXXXXX")
+     trap '/bin/unlink "$temp"' EXIT
+     printf '%s\n' "$station_uuid" > "$temp"
+     /bin/link "$temp" "$state/installation-id"
+   )
+   ```
+
+   Expect the original UUID and a newline in a mode-0600 file. Verify the [private binding](deploy.md#qualify-a-packaged-station) before publishing any launch files. A failed link or verification is a recovery failure. Leave the service down with both records intact.
+
+2. **Recover only missing files after claim.** If both files are present, skip to step 3. Otherwise require the original `installation-id`, matching spent record, [absent job](install.md#check-for-an-existing-job) and free port. Resolve any unrelated conflict with its owner first. The installer reports the two adjacent staged names if it detects an interruption. Check each regular file, owner, mode and content against the verified installer, release and intended job. The launcher must select the exact global Bun, sealed config and `app/station.js`. The plist must run that launcher with `serve`, the original port, directory and label. Confirm the private binding with the [packaged verifier](deploy.md#qualify-a-packaged-station). Stop if you cannot identify both files. Never select a candidate by timestamp.
+
+   For each missing file, set `staged` to its checked temporary path and `destination` to the corresponding launcher or job path. Use an exclusive link.
+
+   ```sh
+   /bin/link "$staged" "$destination"
+   ls -li "$staged" "$destination"
+   ```
+
+   Expect the same inode. An occupied destination causes refusal. Preserve it and inspect ownership. Leave any already verified destination intact.
+
+3. **Check the running owner before starting anything.** Verify the two final files and the private binding. Reuse a healthy station if the recorded job, PID and listener already match. Keep any foreign job, occupied port or disabled override intact. Only when the exact job is unloaded, enabled for use and its port is free, run the following as the station owner.
+
+   ```sh
+   launchctl bootstrap "gui/$(id -u)" "$job"
+   ```
+
+   Expect the job to own the intended port. Check the [running build and catalogue](deploy.md#qualify-a-packaged-station), incarnation and original UUID. Remove only the two identified temporary names after verification. If both files appeared before the interruption, no temporary files may remain.
+
 ### The installation identity is missing or invalid
 
 If this installation previously had an identity, check access to
@@ -208,7 +261,7 @@ The installer starts Fluree with data and admin authentication required, and che
 3. Fix by cause, then rerun the installer.
    - **The port is held:** find the process (`lsof -nP -iTCP:8095 -sTCP:LISTEN`) and stop it by pid.
    - **The token is missing or invalid:** the installer creates a new one with the existing key.
-   - **The key is gone:** the installer creates a new key and token and starts Fluree trusting the new key. Old tokens stop working, including the copy on another machine: rerun the installer there with `--remote <ssh host of the bus host>`. The ledger isn't affected.
+   - **The key is gone.** The installer creates a new key and token and starts Fluree trusting the new key. Old tokens stop working. The ledger is unchanged. A participant station holds no database token. If a legacy remote source writer still exists, restore its previously authorized connection and new token privately before [rerunning its installer](operate.md#rerun-the-installer-instead). It verifies the current binding first.
 
    ```sh
    bun run install:launch-agents

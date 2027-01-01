@@ -106,6 +106,8 @@ For an unfinished R1 handoff, [preserve both installations](deploy-transitions.m
 
 ### Qualify a packaged station
 
+For a [first manual installation](install.md#install-a-first-station), use the initial setup procedure. The held conversion below requires existing managed files. The running listener checks in step 3 apply to either path.
+
 For rehearsal, use an [isolated installation](operate.md#run-an-isolated-bus-for-checks). Follow the [release rehearsal](../../scripts/rehearse-release.ts) to isolate labels, paths, homes and ports, including for `viewer` and `status`. For an installed change, verify the [station profile](../architecture/interfaces.md#private-station-reads) on both ends. Only an ordinary default Codex home can use [station dispatch](../architecture/interfaces.md#private-station-dispatch). Keep enrolled Desktop homes and switch control on the resident writer. Complete any outstanding native action and stop the previous local executor before enabling its successor.
 
 1. Follow [packaged activation](deploy-activate.md#deploy-a-packaged-release) steps 1 and 2. Add `--role station` to the target’s `verify` command. Keep a verified writer recovery package and its [admission evidence](#check-a-paired-admission-target). Check the private enrollment and forward to the authority. Use the verified station package as `verified_target` and the job’s state directory as `state_dir`.
