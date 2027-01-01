@@ -10,6 +10,7 @@
     "@agent-bus/bus": "workspace:*",
     "@agent-bus/station": "workspace:*",
     "@habitat-ai/sdk": "0.43.2",
+    "@effect/opentelemetry": "4.1.7",
     "@effect/platform-bun": "4.2.2",
     "@orpc/client": "2.0.0-beta.54",
     "effect": "4.2.2",

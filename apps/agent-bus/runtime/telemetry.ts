@@ -1,53 +1,67 @@
-import { BUILD } from "@agent-bus/protocol/version";
 import { deadlineStages, tracedMailboxRequests } from "@agent-bus/store/observation";
-import type { OpenTelemetryNodeConfig } from "@habitat-ai/sdk/telemetry";
+import { type TraceDestination, telemetry } from "./otlp";
 
-export interface WriterTrace {
-  readonly port?: unknown;
-  readonly host?: unknown;
-}
+export type WriterTrace = TraceDestination;
 
-// Only the local writer selects an OTLP port and placement. Never infer a
-// label from the OS hostname or accept one from a caller.
-export function writerTelemetry({ port, host }: WriterTrace = {}): OpenTelemetryNodeConfig {
-  const processIdentity = {
-    serviceName: "agent-bus",
-    serviceVersion: BUILD,
-    processRole: "writer",
-    processInstanceId: crypto.randomUUID(),
-  };
-  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
-    if (port !== undefined) console.warn("Invalid writerTracePort. Writer tracing is disabled.");
-    return { enabled: false, processIdentity };
-  }
-  const placed = host === "mini" || host === "pro";
-  return {
-    enabled: true,
-    processIdentity,
-    traces: { url: `http://127.0.0.1:${port}/v1/traces`, headers: {}, timeoutMilliseconds: 500 },
-    logs: { url: `http://127.0.0.1:${port}/v1/logs`, headers: {}, timeoutMilliseconds: 500 },
-    constructionCleanupTimeoutMilliseconds: 500,
-    defaultAttributes: placed ? { "host.name": host } : {},
-    exportedAttributePaths: [
-      ...(placed ? ["host.name"] : []),
-      "rpc.method",
-      "codex.queue.refusal",
-      "codex.resume.refusal",
-      "origin.git",
-      "query.stage",
-      "query.scope",
+export function writerTelemetry(destination: WriterTrace = {}) {
+  return telemetry(
+    "writer",
+    destination,
+    [
       "mailbox.deadline",
-      "mailbox.origin",
-      "mailbox.interrupted",
-      "mailbox.phase",
-      "mailbox.range",
-      "mailbox.request_age",
-      "mailbox.type_elapsed",
-      "mailbox.peer_proof",
+      "Bus.ack",
+      "Bus.activity",
+      "Bus.attention",
+      "Bus.attentionWindow",
+      "Bus.checkWakeBinding",
+      "Bus.deliver",
+      "Bus.join",
+      "Bus.leave",
+      "Bus.observeWake",
+      "Bus.observeWake.snapshot",
+      "Bus.originFor",
+      "Bus.owned",
+      "Bus.peers",
+      "Bus.pending",
+      "Bus.publish",
+      "Bus.publish.store",
+      "Bus.read",
+      "Bus.stationDispatch",
+      "Bus.stationVisit",
+      "Bus.wait",
+      "Bus.wake",
+      "Bus.wakeEntries",
+      "Bus.withOwner",
+      "Codex.deliverOnce",
+      "Ledger.ack.inspect",
+      "Ledger.ack.update",
+      "Ledger.ack.settle",
+      "Ledger.admit",
+      "Ledger.append",
+      "Ledger.appendCommand",
+      "Ledger.designate",
+      "Ledger.direct",
+      "Ledger.end",
+      "Ledger.log",
+      "Ledger.mailboxAt",
+      "Ledger.mailboxAdvanceAt",
+      "Ledger.mailboxCandidatesAt",
+      "Ledger.mailboxEvidenceAt",
+      "Ledger.mailboxRouteSubjectsAt",
+      "Ledger.ownershipEraAt",
+      "Ledger.presenceAt",
+      "Ledger.read",
+      "Ledger.readAt",
+      "Ledger.readCommand",
+      "Ledger.readEntry",
+      "Ledger.remoteWakeScan",
+      "Ledger.sourceCommitAt",
+      "QueryGateway.inspect",
+      "QueryGateway.jsonld",
+      "QueryGateway.pin",
+      "QueryGateway.sparql",
     ],
-    exportedAttributeValues: {
-      "codex.queue.refusal": ["archived", "no_rollout"],
-      "codex.resume.refusal": ["active_writer"],
+    {
       "origin.git": ["deadline", "cooldown", "busy"],
       "query.stage": ["history", "rank", "encodings"],
       "query.scope": ["unfiltered", "participant"],
@@ -99,62 +113,8 @@ export function writerTelemetry({ port, host }: WriterTrace = {}): OpenTelemetry
         "wake.checkWakeBinding",
         "wake.reconcile",
         "wake.scan",
+        "wake.dispatch",
       ],
-    },
-    exportedNames: [
-      "mailbox.deadline",
-      "Bus.ack",
-      "Bus.activity",
-      "Bus.attention",
-      "Bus.attentionWindow",
-      "Bus.checkWakeBinding",
-      "Bus.deliver",
-      "Bus.join",
-      "Bus.leave",
-      "Bus.observeWake",
-      "Bus.observeWake.snapshot",
-      "Bus.originFor",
-      "Bus.owned",
-      "Bus.peers",
-      "Bus.pending",
-      "Bus.publish",
-      "Bus.publish.store",
-      "Bus.read",
-      "Bus.wait",
-      "Bus.wake",
-      "Bus.wakeEntries",
-      "Bus.withOwner",
-      "Codex.deliverOnce",
-      "Codex.listPages",
-      "Codex.resident",
-      "Codex.resume",
-      "Ledger.ack.inspect",
-      "Ledger.ack.update",
-      "Ledger.ack.settle",
-      "Ledger.admit",
-      "Ledger.append",
-      "Ledger.appendCommand",
-      "Ledger.designate",
-      "Ledger.direct",
-      "Ledger.end",
-      "Ledger.log",
-      "Ledger.mailboxAt",
-      "Ledger.mailboxAdvanceAt",
-      "Ledger.mailboxCandidatesAt",
-      "Ledger.mailboxEvidenceAt",
-      "Ledger.mailboxRouteSubjectsAt",
-      "Ledger.ownershipEraAt",
-      "Ledger.presenceAt",
-      "Ledger.read",
-      "Ledger.readAt",
-      "Ledger.readCommand",
-      "Ledger.readEntry",
-      "Ledger.remoteWakeScan",
-      "Ledger.sourceCommitAt",
-      "QueryGateway.inspect",
-      "QueryGateway.jsonld",
-      "QueryGateway.pin",
-      "QueryGateway.sparql",
-    ],
-  };
+    }
+  );
 }

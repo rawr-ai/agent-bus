@@ -2,10 +2,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { readPrivateInstallationRecord } from "@agent-bus/installation-files/private-record";
 import { openOrdinaryNative } from "@agent-bus/native/providers/codex";
+import type { TelemetryResource } from "@habitat-ai/sdk/telemetry";
 import { Console, Effect, Schema } from "effect";
 import { checkStation, startStation } from "./participant-station";
 import { dispatchAuthority } from "./station-dispatch";
-import { runStationDriver } from "./station-driver";
+import { deliveryState, runStationDriver } from "./station-driver";
 import { dispatchExchange, stationTargetRecord } from "./station-transport";
 
 // Only the routing precondition belongs here. The authority checks the exact
@@ -45,27 +46,34 @@ const enrollment = Effect.gen(function* () {
 
 // A retained writer selection can restrict this home. Never silently drop
 // an owner check or switch policy when changing the installed entrypoint.
-const checkOrdinary = (dir: string) =>
+const settings = (dir: string) =>
   Effect.tryPromise(async () => {
     const record = await readPrivateInstallationRecord(join(dir, "config.json"));
-    if (record === undefined) return;
-    const value: unknown = JSON.parse(record);
-    if (
-      !value ||
-      typeof value !== "object" ||
-      Array.isArray(value) ||
-      "codexOwnerInstance" in value ||
-      "codexSwitch" in value ||
-      "codexDesktops" in value
-    )
-      throw new Error("Conflicting native selection.");
+    const value: unknown = record === undefined ? {} : JSON.parse(record);
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      throw new Error("Invalid station configuration.");
+    return {
+      ordinary: !(
+        "codexOwnerInstance" in value ||
+        "codexSwitch" in value ||
+        "codexDesktops" in value
+      ),
+      trace: {
+        port: "writerTracePort" in value ? value.writerTracePort : undefined,
+        host: "writerTraceHost" in value ? value.writerTraceHost : undefined,
+      },
+    };
   });
 
 export const verifyStationBinding = Effect.gen(function* () {
   const link = yield* enrollment;
   const ordinary = link.target.codex === "ordinary";
   if (ordinary)
-    yield* checkOrdinary(join(link.root, "..")).pipe(
+    yield* settings(join(link.root, "..")).pipe(
+      Effect.filterOrFail(
+        ({ ordinary }) => ordinary,
+        () => new Error("Conflicting native selection.")
+      ),
       Effect.mapError(() => new Error("Cannot verify the ordinary Codex selection."))
     );
   yield* checkStation(link, ordinary).pipe(
@@ -78,18 +86,35 @@ export const serveStation = (port: number) =>
     const link = yield* enrollment;
     const ready = Promise.withResolvers<URL>();
     const dir = join(link.root, "..");
+    // Discovery can take time. Check the local selection when opening the
+    // home, then use that same private record to select loopback telemetry.
+    const config = yield* Effect.cached(settings(dir).pipe(Effect.orElseSucceed(() => undefined)));
     const open =
       link.target.codex === "ordinary"
-        ? checkOrdinary(dir).pipe(Effect.andThen(openOrdinaryNative(dir, link.target.station)))
+        ? Effect.flatMap(config, (selection) =>
+            selection?.ordinary
+              ? openOrdinaryNative(dir, link.target.station)
+              : Effect.fail(new Error("Cannot verify the ordinary Codex selection."))
+          )
         : undefined;
-    const home = yield* startStation(port, link, ready.resolve, open).pipe(
+    let telemetry: TelemetryResource | undefined;
+    const home = yield* startStation(port, link, ready.resolve, open, {
+      destination: Effect.map(config, (selection) => selection?.trace),
+      observe: (resource) => {
+        telemetry = resource;
+      },
+    }).pipe(
       Effect.mapError(
         () => new Error("Cannot start the station. Check its binding and local port.")
       )
     );
     const endpoint = yield* Effect.promise(() => ready.promise);
     yield* Console.log(endpoint.href);
-    if (home) return yield* runStationDriver(home, dispatchAuthority(dispatchExchange(link)));
-    if (open) yield* Effect.logWarning("Ordinary Codex unavailable. Station remains manual.");
+    if (home)
+      return yield* runStationDriver(home, dispatchAuthority(dispatchExchange(link)), telemetry);
+    if (open) {
+      yield* Effect.logWarning("Ordinary Codex unavailable. Station remains manual.");
+      yield* deliveryState(telemetry, "manual");
+    }
     return yield* Effect.never;
   }).pipe(Effect.scoped);

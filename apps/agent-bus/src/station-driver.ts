@@ -1,6 +1,8 @@
 import type { openOrdinaryNative } from "@agent-bus/native/providers/codex";
 import type { VisitReport } from "@agent-bus/protocol/wake";
 import { createClient } from "@agent-bus/station/client";
+import * as OtelTracer from "@effect/opentelemetry/OtelTracer";
+import type { TelemetryResource } from "@habitat-ai/sdk/telemetry";
 import { Effect } from "effect";
 import type { dispatchAuthority } from "./station-dispatch";
 
@@ -18,11 +20,23 @@ const call = <A>(invoke: (signal: AbortSignal) => Promise<A>) =>
     return Effect.promise(() => done);
   });
 
+export const deliveryState = (
+  telemetry: TelemetryResource | undefined,
+  state: "unavailable" | "restored" | "manual"
+) =>
+  telemetry?.emitTechnicalLog({
+    severity: state === "restored" ? "info" : "warn",
+    eventName: "station.delivery",
+    message: "Station wake delivery changed",
+    attributes: { "station.delivery": state },
+  }) ?? Effect.void;
+
 /** A single consumer for this installation. The authority owns the roster,
  * scheduling and change feed. The station keeps only its native receipts. */
 export const runStationDriver = Effect.fn("Station.driver")(function* (
   home: Home,
-  authority: Authority
+  authority: Authority,
+  telemetry?: TelemetryResource
 ) {
   const { store } = home;
   const recovery = createClient({ store, authority: { retire: authority.retire } }).dispatch;
@@ -30,6 +44,11 @@ export const runStationDriver = Effect.fn("Station.driver")(function* (
     ...home,
     authority,
     generation: Bun.randomUUIDv7(),
+    // The router starts a new Effect context. Only bridge to the global
+    // provider when Habitat owns it for this station's lifetime.
+    ...(telemetry?.availability === "available" && {
+      tracer: yield* Effect.provide(OtelTracer.make, OtelTracer.layerGlobalTracer),
+    }),
   });
 
   // An open grant can make the address invisible to the sweep, including
@@ -54,13 +73,18 @@ export const runStationDriver = Effect.fn("Station.driver")(function* (
     // without repeating the visit or carrying a stale report to a new writer.
     report = undefined;
     if (next.status === "UNKNOWN") {
-      if (!unavailable)
+      if (!unavailable) {
         yield* Effect.logWarning("Station wake delivery unavailable. Reconnecting.");
+        yield* deliveryState(telemetry, "unavailable");
+      }
       unavailable = true;
       yield* Effect.sleep("5 seconds");
       continue;
     }
-    if (unavailable) yield* Effect.logInfo("Station wake delivery reconnected.");
+    if (unavailable) {
+      yield* Effect.logInfo("Station wake delivery reconnected.");
+      yield* deliveryState(telemetry, "restored");
+    }
     unavailable = false;
     if (next.status === "VISIT") report = yield* call((signal) => dispatch.visit(next, { signal }));
   }

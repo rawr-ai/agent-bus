@@ -53,6 +53,7 @@ import { helperDescriptor } from "./codex-home-writer.ts";
 import { daemonFixture } from "./delivery.ts";
 import { boundary } from "./fluree-boundary.ts";
 import { flureeFetch, freshLedger, insertRaw } from "./fluree-server.ts";
+import { nativeCollector, orderedSpans, packet } from "./habitat-telemetry.ts";
 import { verifyServeHistory } from "./installation-fixture.ts";
 import { alive, childrenOf, exitsWithin, killOwned, ownership } from "./processes.ts";
 import { createFixtureLedger, fixtureAttach } from "./serve-binding-fixture.ts";
@@ -193,48 +194,6 @@ async function start(
   throw new Error(`Writer startup failed (${reason}, ${last}).`);
 }
 
-const labels = Schema.Array(
-  Schema.Struct({
-    key: Schema.String,
-    value: Schema.Struct({ stringValue: Schema.String }),
-  })
-);
-const packet = Schema.decodeUnknownSync(
-  Schema.fromJsonString(
-    Schema.Struct({
-      resourceSpans: Schema.Array(
-        Schema.Struct({
-          resource: Schema.Struct({ attributes: labels }),
-          scopeSpans: Schema.Array(
-            Schema.Struct({
-              spans: Schema.Array(
-                Schema.Struct({
-                  name: Schema.String,
-                  traceId: Schema.String,
-                  spanId: Schema.String,
-                  parentSpanId: Schema.optionalKey(Schema.String),
-                  kind: Schema.Number,
-                  attributes: labels,
-                  startTimeUnixNano: Schema.String,
-                  endTimeUnixNano: Schema.String,
-                  status: Schema.Struct({ code: Schema.Number }),
-                })
-              ),
-            })
-          ),
-        })
-      ),
-    })
-  )
-);
-
-function orderedSpans(batches: string[]) {
-  const spans = batches.flatMap((batch) =>
-    packet(batch).resourceSpans.flatMap((r) => r.scopeSpans.flatMap((scope) => scope.spans))
-  );
-  return spans.sort((a, b) => Number(BigInt(a.startTimeUnixNano) - BigInt(b.startTimeUnixNano)));
-}
-
 function checkHistoryTraces(batches: string[]) {
   // A search can cross export batches. Associate the provider spans with their own request.
   const spans = orderedSpans(batches);
@@ -357,22 +316,6 @@ async function traceNative(port: number, run: Effect.Effect<void, CodexError>) {
   } finally {
     await started.stop();
   }
-}
-
-function nativeCollector() {
-  const wire: string[] = [];
-  const batches: string[] = [];
-  const collector = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request) {
-      const body = await request.text();
-      wire.push(JSON.stringify(request.headers.toJSON()), body);
-      if (new URL(request.url).pathname === "/v1/traces") batches.push(body);
-      return Response.json({});
-    },
-  });
-  return { collector, wire, batches };
 }
 
 test("the writer exports only an observed active-writer refusal on Codex.resume", async () => {

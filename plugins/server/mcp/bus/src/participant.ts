@@ -10,6 +10,8 @@ import {
 import type { BulletinUpdate, DirectoryUpdate } from "@agent-bus/protocol/orientation";
 import { MAX_ENVELOPE_BYTES } from "@agent-bus/protocol/query";
 import { defineServerMcpPlugin } from "@habitat-ai/sdk/plugins/server/mcp";
+import { requireResource } from "@habitat-ai/sdk/runtime/resources";
+import { type TelemetryResource, TelemetryRuntimeResource } from "@habitat-ai/sdk/telemetry";
 import { Cause, Effect, Option, Schema } from "effect";
 import { type McpClient, type McpClientError, McpSchema, McpServer } from "effect/ai";
 
@@ -460,7 +462,8 @@ export function participantMcp(
   client: McpClient.McpClient,
   authorityTools: ReadonlyArray<McpSchema.Tool>,
   stopping: Effect.Effect<void>,
-  ordinaryCodex = false
+  ordinaryCodex = false,
+  observe?: (resource: TelemetryResource) => void
 ) {
   // Filter before indexing so extra descriptors cannot be listed or called.
   const tools = authorityTools.filter((tool) => stationNames.has(tool.name));
@@ -492,11 +495,25 @@ export function participantMcp(
     );
   // Discovery can narrow the local invitation. The authority still checks every claim.
   const codex = ordinaryCodex && offersCodex(member) && offersCodex(takeoverTool);
+  const trace = requireResource({
+    resource: TelemetryRuntimeResource,
+    reason: "Observe station failures",
+  });
   const plugin = defineServerMcpPlugin({
     capability: "bus",
     services: {},
-    register: () =>
-      McpServer.toolSource({
+    resourceRequirements: [trace],
+    register({ resources }) {
+      const telemetry = resources.has(trace) ? resources.get(trace) : undefined;
+      if (telemetry?.availability === "available") observe?.(telemetry);
+      const warn = (kind: "exchange" | "response" | "tool") =>
+        telemetry?.emitTechnicalLog({
+          severity: "warn",
+          eventName: "station.forward",
+          message: "Station request did not return a successful tool result",
+          attributes: { "station.failure": kind },
+        }) ?? Effect.void;
+      return McpServer.toolSource({
         owns: (name) => catalogue.has(name),
         list: Effect.succeed(tools.map((tool) => participantTool(tool, codex))),
         call: (name, args) => {
@@ -508,40 +525,47 @@ export function participantMcp(
           const timeout =
             name === "bus_wait" || name === "bus_wake" ? (MAX_WAIT_SECONDS + 5) * 1000 : 30_000;
           return client.callTool({ tool, arguments: request.effective ?? args }, { timeout }).pipe(
-            Effect.match({
-              onFailure: (error) => failure(error, request),
-              onSuccess: (result) => {
-                if (result.isError) {
-                  // A handler can fail internally after committing the operation.
-                  const info = result._meta?.[McpSchema.TOOL_ERROR_META_KEY];
-                  if (!isToolError(info) || info.kind === "internal")
-                    return uncertain("The authority reported an internal tool error.", request);
-                  // A declared ledger failure may also follow an attempted commit.
-                  // Preserve the authority's explanation and the exact retry inputs.
-                  const effective = request.effective;
-                  const details =
-                    info.kind === "failure" && info.tag === "LedgerError" && effective
-                      ? effective.operation !== undefined
-                        ? `Station operation ${effective.operation}.`
-                        : `Station readId ${effective.readId} and maxResultBytes ${effective.maxResultBytes}.`
-                      : undefined;
-                  return new McpSchema.CallToolResult({
-                    isError: true,
-                    content: details
-                      ? [...result.content, { type: "text", text: details }]
-                      : result.content,
-                    _meta: result._meta,
-                  });
-                }
-                return matchesSuccess(result, request)
-                  ? result
-                  : uncertain("The authority returned an invalid tool result.", request);
+            Effect.matchEffect({
+              onFailure: (error) => {
+                const tag = error.reason._tag;
+                const replied = tag === "HttpError" || tag === "ProtocolError";
+                return Effect.as(warn(replied ? "response" : "exchange"), failure(error, request));
               },
+              onSuccess: (result) =>
+                Effect.gen(function* () {
+                  if (result.isError) {
+                    yield* warn("tool");
+                    // A handler can fail internally after committing the operation.
+                    const info = result._meta?.[McpSchema.TOOL_ERROR_META_KEY];
+                    if (!isToolError(info) || info.kind === "internal")
+                      return uncertain("The authority reported an internal tool error.", request);
+                    // A declared ledger failure may also follow an attempted commit.
+                    // Preserve the authority's explanation and the exact retry inputs.
+                    const effective = request.effective;
+                    const details =
+                      info.kind === "failure" && info.tag === "LedgerError" && effective
+                        ? effective.operation !== undefined
+                          ? `Station operation ${effective.operation}.`
+                          : `Station readId ${effective.readId} and maxResultBytes ${effective.maxResultBytes}.`
+                        : undefined;
+                    return new McpSchema.CallToolResult({
+                      isError: true,
+                      content: details
+                        ? [...result.content, { type: "text", text: details }]
+                        : result.content,
+                      _meta: result._meta,
+                    });
+                  }
+                  if (matchesSuccess(result, request)) return result;
+                  yield* warn("response");
+                  return uncertain("The authority returned an invalid tool result.", request);
+                }),
             }),
             Effect.raceFirst(Effect.andThen(stopping, Effect.interrupt))
           );
         },
-      }),
+      });
+    },
   });
   return { plugin, instructions: stationInstructions(codex), codex };
 }

@@ -2,7 +2,7 @@ import type { DaemonIssue } from "@agent-bus/native/contract";
 import { formatNudge, nudgeHead } from "@agent-bus/protocol/wake";
 import type { RouterContractClient } from "@orpc/contract";
 import { createRouterClient } from "@orpc/server";
-import { Context as NativeContext } from "effect";
+import { Context as NativeContext, Tracer } from "effect";
 import type { Context, HomeContext, RecoveryContext } from "./service/base.js";
 import type { Contract } from "./service/contract.js";
 import {
@@ -16,7 +16,7 @@ import { router } from "./service/router.js";
 
 export type Deps = Context["deps"];
 export type Client = RouterContractClient<Contract>;
-type Visits = Deps & VisitHome;
+type Visits = Deps & VisitHome & { readonly tracer?: Tracer.Tracer };
 type Recovery = RecoveryContext["deps"] & RecoveryContext["scope"];
 type Home = HomeContext["deps"] & HomeContext["scope"];
 type Live = Deps & {
@@ -68,7 +68,10 @@ export function createClient(options: Visits | Recovery | Live | Home): Client {
       config: {},
       invocation: {},
       provided: {},
-      "effect/context": NativeContext.empty(),
+      "effect/context":
+        "tracer" in options && options.tracer
+          ? NativeContext.make(Tracer.Tracer, options.tracer)
+          : NativeContext.empty(),
     },
   });
 }

@@ -272,6 +272,14 @@ Use a trusted loopback collector. It can see operation timing and failures. Keep
 
    Group failed listings by [`codex.queue.refusal`](../architecture/interfaces.md#configuration-and-environment). For `archived` or `no_rollout`, [check the thread and host](recover.md#record-a-codex-wake-diagnosis-without-acting). A missing rollout can be temporary. Leave unmarked errors unclassified and check `mailbox.deadline` separately for a lookup timeout. *Rehearsed 2026-12-29* for listing spans and refusal labels by calling `queue.list` against a disposable app-server stand-in through the writer’s trace exporter. *Checked read-only 2026-12-29* by matching failed visits to queue refusals in existing HyperDX traces from both writers.
 
+### Trace station delivery
+
+Use the same [collector settings](../architecture/interfaces.md#configuration-and-environment) for each role. *Rehearsed 2027-01-01* with a packaged station, disposable authority, local OTLP receiver and simulated native peer.
+
+1. Filter the station's build by `habitat.process.role=station` and group by `service.instance.id`. A restart should produce a new instance. Check the authority's own build under `writer`. The builds can differ.
+2. If the client reports a failure, inspect `station.forward`. For `exchange`, check connectivity. For `response`, check the binding, protocol and returned status. For `tool`, follow the tool's explanation. A category alone cannot determine whether a write committed. Preserve the original operation or read ID. For wake interruptions, check the most recent `station.delivery` event and verify the current route independently.
+3. Find `Station.visit` and inspect its action and outcome. Follow the actual Codex children, including `Codex.resume` when present. To check the authority, look for `Bus.stationVisit` and `Bus.stationDispatch` there. The two processes have separate traces. Use [independent evidence](recover.md#record-a-codex-wake-diagnosis-without-acting) for execution, handback and receipt.
+
 ### Compare slow reads after a restart
 
 Use existing traces and host measurements. *Checked read-only 2026-12-31* on two writers sharing a virtualized provider.

@@ -1,5 +1,5 @@
 import { expect, spyOn } from "bun:test";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AckResult, MIN_READ_RESULT_BYTES, ReadResult } from "@agent-bus/protocol/mailbox";
 import { Message, Origin, Presence } from "@agent-bus/protocol/messages";
@@ -39,6 +39,7 @@ import { type ModernHttp, modernHttp } from "../scripts/private-modern-http.ts";
 import { mailboxServedDigest } from "../services/bus/src/service/model/policy/mailbox-record.ts";
 import { cliProof, stationWakeProof } from "./habitat-cli-support.ts";
 import { stationHistoryProof } from "./habitat-query-support.ts";
+import { logValues, nativeCollector, orderedSpans, packet } from "./habitat-telemetry.ts";
 import { bundledStation, ordinaryStation } from "./station-bundle.ts";
 
 type BoundBus = ServerLocalPluginContext<typeof busMcp.services>["clients"]["bus"];
@@ -694,6 +695,60 @@ const savedAck = (from: number, through: number, id: string) => ({
   },
 });
 
+// Inspect only the batches received by the time this station has exited.
+// The authority runs with tracing disabled. Its spans cannot satisfy this check.
+function stationTraces(batches: string[], expected: { covered: number; resumes: number }) {
+  const instances = new Set<string>();
+  for (const body of batches) {
+    for (const { resource } of packet(body).resourceSpans) {
+      const labels = Object.fromEntries(
+        resource.attributes.map(({ key, value }) => [key, value.stringValue])
+      );
+      expect(labels).toEqual({
+        "service.name": "agent-bus",
+        "service.version": BUILD,
+        "service.instance.id": expect.any(String),
+        "habitat.process.role": "station",
+        "host.name": "pro",
+      });
+      instances.add(labels["service.instance.id"]!);
+    }
+  }
+  expect(instances.size).toBe(1);
+  const spans = orderedSpans(batches);
+  // Habitat retains the oRPC boundary and maps unlisted span names to "operation".
+  const names = new Set([
+    "operation",
+    "call_procedure",
+    "handler",
+    "Station.visit",
+    "Codex.listPages",
+    "Codex.listQueue",
+    "Codex.resident",
+    "Codex.resume",
+  ]);
+  expect(spans.every(({ name }) => names.has(name))).toBe(true);
+  const completed = spans.filter(
+    (span) =>
+      span.status.code === 0 && BigInt(span.endTimeUnixNano) > BigInt(span.startTimeUnixNano)
+  );
+  const visits = completed.filter((span) => {
+    if (span.name !== "Station.visit") return false;
+    const labels = Object.fromEntries(
+      span.attributes.map(({ key, value }) => [key, value.stringValue])
+    );
+    return labels["station.action"] === "add" && labels["station.outcome"] === "covered";
+  });
+  expect(visits.length).toBeGreaterThanOrEqual(expected.covered);
+  const attempts = spans.filter(({ name }) => name === "Codex.resume");
+  expect(attempts.length).toBe(expected.resumes);
+  for (const attempt of attempts) {
+    expect(completed.includes(attempt)).toBe(true);
+    expect(visits.some(({ traceId }) => traceId === attempt.traceId)).toBe(true);
+  }
+  return [...instances][0]!;
+}
+
 // Exercise the shipped command against two separate queue records. The peers
 // record native frames. They never imply that a signed-in agent executed a turn.
 export function stationDriverProof(remote: StationFixture, open: OpenStationWriter) {
@@ -704,10 +759,23 @@ export function stationDriverProof(remote: StationFixture, open: OpenStationWrit
     const holder = (address: string) => ({ address, session: Bun.randomUUIDv7() });
     const first = holder("codex/station-active");
     const stopped = holder("codex/station-stopped");
-    const { start, peer, check } = yield* ordinaryStation(
+    const { dir, start, peer, check } = yield* ordinaryStation(
       remote.stationRoot,
       { ...binding, station: remote.peer, authority: binding.installation },
       stopped.session
+    );
+    const { collector, wire, batches, logs } = yield* Effect.acquireRelease(
+      Effect.sync(nativeCollector),
+      ({ collector }) => Effect.promise(() => collector.stop(true))
+    );
+    if (!collector.port) throw new Error("The trace collector did not bind a TCP port");
+    writeFileSync(
+      join(dir, "config.json"),
+      JSON.stringify({
+        writerTracePort: collector.port,
+        writerTraceHost: "pro",
+      }),
+      { mode: 0o600, flag: "wx" }
     );
     const connect = start.pipe(
       Effect.map((url) => modernHttp(url, "participant", {}, { name: "agent-bus", version: BUILD }))
@@ -746,15 +814,19 @@ export function stationDriverProof(remote: StationFixture, open: OpenStationWrit
     const before = yield* position(first.address);
     const sibling = yield* position(stopped.address);
     expect(peer.queue()).toEqual([]);
-    const send = (owner: typeof first) =>
+    const send = (owner: typeof first, source = client) =>
       Effect.gen(function* () {
-        const result = yield* call("bus_publish", {
-          from: publisher.address,
-          session: publisher.session,
-          to: [owner.address],
-          operation: Bun.randomUUIDv7(),
-          body: owner.address,
-        });
+        const result = yield* call(
+          "bus_publish",
+          {
+            from: publisher.address,
+            session: publisher.session,
+            to: [owner.address],
+            operation: Bun.randomUUIDv7(),
+            body: "private-station-mail " + owner.address,
+          },
+          source
+        );
         const id = result.structuredContent?.id;
         if (typeof id !== "string") throw new Error("Missing publication");
         return id;
@@ -769,13 +841,11 @@ export function stationDriverProof(remote: StationFixture, open: OpenStationWrit
       peer.daemon.frames
         .filter((frame) => frame.method === method)
         .map((frame) => frame.params?.threadId);
-    yield* until(
-      () =>
-        events("thread/unsubscribe").includes(first.session) &&
-        peer
-          .queue()
-          .some((q) => q.method === "thread/read" && q.params.threadId === stopped.session)
-    );
+    const inspected = () =>
+      peer
+        .queue()
+        .filter((q) => q.method === "thread/read" && q.params.threadId === stopped.session).length;
+    yield* until(() => events("thread/unsubscribe").includes(first.session) && inspected() > 0);
     for (const owner of [first, stopped])
       expect(peer.items(owner.session)).toMatchObject([
         { input: [{ text: formatNudge(owner.address) }] },
@@ -802,18 +872,28 @@ export function stationDriverProof(remote: StationFixture, open: OpenStationWrit
     expect(peer.items(stopped.session)).toEqual(stillWaiting);
 
     yield* Scope.close(station, Exit.void);
-    const next = yield* connect;
+    const instance = stationTraces(batches.splice(0), { covered: 2, resumes: 1 });
+    const replacement = yield* Scope.fork(scope);
+    const next = yield* connect.pipe(Scope.provide(replacement));
     const replay = yield* read(request, next);
     expect(replay.receipt).toEqual({ ...batch.receipt, replayed: true });
     expect(replay.messages).toEqual(batch.messages);
     expect(yield* position(first.address)).toBe(batch.receipt.through);
     expect(yield* position(stopped.address)).toBe(sibling);
-    expect((yield* read(stopped, next)).messages.map((row) => row.id)).toEqual([second]);
+    // New mail forces the replacement to inspect the stopped original again.
+    // Its existing queue item must remain in place without a second resume.
+    const previous = inspected();
+    const later = yield* send(stopped, next);
+    yield* until(() => inspected() > previous);
+    expect(peer.items(stopped.session)).toEqual(stillWaiting);
+    expect((yield* read(stopped, next)).messages.map((row) => row.id)).toEqual([second, later]);
     expect(peer.queue().filter((p) => p.method === "thread/queue/add")).toHaveLength(2);
     expect(events("thread/resume")).toEqual([first.session]);
 
-    // Reuse the original local station after a downgrade at the same binding.
+    // A lost route and a tool refusal are different failures. Reuse the
+    // original receipt and listener on either side of the replacement.
     yield* Scope.close(authority, Exit.void);
+    expect((yield* call("bus_read", request, next)).isError).toBe(true);
     const manual = yield* open();
     expect(manual.binding).toEqual(binding);
     expect((yield* check).code).toBe(1);
@@ -825,6 +905,40 @@ export function stationDriverProof(remote: StationFixture, open: OpenStationWrit
     ).toBe(true);
     expect(yield* manual.ledger.end).toBe(head);
     expect((yield* read(request, next)).receipt).toEqual(replay.receipt);
+    // An explicit denial by the listening authority is a third observation.
+    const key = join(remote.stationRoot, remote.peer + ".key");
+    const credential = readFileSync(key, "utf8");
+    rmSync(key);
+    expect((yield* call("bus_read", request, next)).isError).toBe(true);
+    yield* Scope.close(replacement, Exit.void);
+    expect(stationTraces(batches, { covered: 1, resumes: 0 })).not.toBe(instance);
+
+    // Scan headers, spans, events and logs. Never print the wire on failure.
+    const raw = wire.join("\n");
+    const failures = logValues(logs, "station.forward", "station.failure");
+    expect(failures).toEqual(["exchange", "tool", "tool", "response"]);
+    for (const value of [
+      first.address,
+      first.session,
+      stopped.address,
+      stopped.session,
+      publisher.address,
+      id,
+      second,
+      later,
+      request.readId,
+      item.id,
+      item.clientUserMessageId,
+      "private-station-mail",
+      "/tmp/bus-client-",
+      remote.stationRoot,
+      remote.peer,
+      binding.installation,
+      binding.incarnation,
+      credential,
+      "authorization",
+    ])
+      expect(raw.includes(value)).toBe(false);
   });
 }
 
