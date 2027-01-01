@@ -1,9 +1,9 @@
 import { expect } from "bun:test";
 import { AckInput } from "@agent-bus/protocol/mailbox";
-import type { DispatchKey, WakeBinding } from "@agent-bus/protocol/wake";
+import type { DispatchKey, StationVisit, WakeBinding } from "@agent-bus/protocol/wake";
 import type { Ledger } from "@agent-bus/store/contract";
 import type { ServerLocalPluginContext } from "@habitat-ai/sdk/plugins/server/local";
-import { Deferred, Effect, Schema } from "effect";
+import { Deferred, Effect, Fiber, Schema } from "effect";
 import { dispatchAuthority, openDispatch } from "../apps/agent-bus/src/station-dispatch.ts";
 import { dispatchExchange, type StationLink } from "../apps/agent-bus/src/station-transport.ts";
 import type { busMcp } from "../plugins/server/mcp/bus/src/index.ts";
@@ -499,4 +499,149 @@ function borrowGrants<E>(
       previous = key;
     }
   });
+}
+
+export interface SweepProbe {
+  last?: string;
+  readonly ready: Deferred.Deferred<void>;
+}
+
+/** The station asks for useful work, never for an authority roster or a grant. */
+export function sweepProof(remote: StationFixture, probe: SweepProbe) {
+  return (bus: Bus, ledger: Ledger["Service"], binding: ServeBinding) =>
+    Effect.gen(function* () {
+      const station = bus.withInvocation({
+        invocation: { actor: "interactive", installation: remote.peer },
+      });
+      const resident = bus.withInvocation({ invocation: { actor: "interactive" } });
+      const publisher = { from: "fixture/source", session: "source" };
+      yield* resident.membership.join({
+        address: publisher.from,
+        session: publisher.session,
+        runtime: "other",
+        cwd: "/test",
+      });
+      const send = (to: string[], body: string) =>
+        resident.messaging.publish({ ...publisher, to, body });
+      const join = (address: string, topics: string[] = []) =>
+        Effect.gen(function* () {
+          const session = Bun.randomUUIDv7();
+          yield* station.membership.join({
+            address,
+            session,
+            topics,
+            runtime: "codex",
+            codexThreadId: session,
+            cwd: "/test",
+          });
+          return { address, session };
+        });
+      const early = yield* join("codex/early");
+      const sibling = yield* join("codex/sibling");
+      const quiet = yield* join("codex/quiet", ["quiet"]);
+      const hinted = yield* join("codex/hinted");
+      yield* station.messaging.activity({
+        ...quiet,
+        activity: "inactive",
+        operation: Bun.randomUUIDv7(),
+      });
+      yield* send(["#quiet"], "suppressed");
+
+      const exchange = dispatchExchange({
+        root: remote.stationRoot,
+        target: { ...binding, station: remote.peer, authority: binding.installation },
+      });
+      let calls = 0;
+      let lose = false;
+      let dropped: unknown;
+      const authority = dispatchAuthority(async (request) => {
+        calls++;
+        const response = await exchange(request);
+        if (!lose) return response;
+        dropped = await response.json();
+        throw new Error("Lost advisory reply");
+      });
+      const next = (completed?: StationVisit) =>
+        authority.next({
+          method: "next",
+          wait: false,
+          ...(completed && {
+            report: { visit: completed.visit, outcome: "covered", posted: false },
+          }),
+        });
+      const visit = (address: string, completed?: StationVisit) =>
+        Effect.gen(function* () {
+          const result = yield* next(completed);
+          expect(result).toMatchObject({
+            status: "VISIT",
+            binding: { address, installation: remote.peer },
+            action: "add",
+          });
+          if (result.status !== "VISIT") return yield* Effect.die("Missing advisory visit");
+          return result;
+        });
+
+      expect(yield* next()).toEqual({ status: "IDLE" });
+      expect(calls).toBe(1);
+      const first = yield* send([early.address, sibling.address], "shared");
+      if (!first.id) return yield* Effect.die("Missing sweep mail");
+      const before = yield* ledger.end;
+      lose = true;
+      expect(yield* next()).toEqual({ status: "UNKNOWN" });
+      lose = false;
+      expect(calls).toBe(2);
+      expect(dropped).toMatchObject({ status: "VISIT", binding: early, action: "add" });
+      // No completion report has been sent. The owner can already use its address.
+      const peek = yield* station.mailbox.read({ ...early, peek: true });
+      expect(peek.messages.map((m) => m.id)).toEqual([first.id]);
+      expect(yield* ledger.end).toBe(before);
+
+      // A direct promotion must not consume the next ordinary slot or erase the
+      // promoted peer's later slot. No owner read is needed to unblock the sweep.
+      yield* send([hinted.address], "early promotion");
+      const promoted = yield* visit(hinted.address);
+      expect(promoted.marks).toHaveLength(1);
+      yield* send([hinted.address], "after the visit");
+      const ordinary = yield* visit(sibling.address, promoted);
+      // A delayed duplicate cannot spend the sibling's offer or take the next slot.
+      expect(yield* next(promoted)).toEqual({ status: "UNKNOWN" });
+      const later = yield* visit(hinted.address, ordinary);
+      expect(later.visit).not.toBe(promoted.visit);
+      expect(later.marks).toHaveLength(2);
+      expect(yield* ledger.end).toBe(before + 2);
+      const batch = yield* station.mailbox.read(early);
+      expect(batch.messages).toEqual(peek.messages);
+      expect(batch.receipt?.replayed).toBe(false);
+      // The owner advanced while the two-message report was in flight.
+      const partial = yield* station.mailbox.read({ ...hinted, limit: 1 });
+      expect(partial.messages.map((m) => m.body)).toEqual(["early promotion"]);
+      expect(yield* next(later)).toEqual({ status: "IDLE" });
+      const rest = yield* visit(hinted.address);
+      expect(rest.marks).toHaveLength(1);
+      expect(yield* next(rest)).toEqual({ status: "IDLE" });
+      // A complete fresh pass skips covered and suppressed inboxes in one round trip.
+      const end = calls;
+      expect(yield* next()).toEqual({ status: "IDLE" });
+      expect(calls).toBe(end + 1);
+      const unread = yield* station.mailbox.read({ ...quiet, peek: true });
+      expect(unread.messages.map((m) => m.body)).toEqual(["suppressed"]);
+      expect(yield* ledger.end).toBe(before + 4);
+
+      // The first inbox has already been inspected. Neither a direct hint nor
+      // the 15-second poll can satisfy this waiting request.
+      probe.last = hinted.address;
+      const pending = yield* authority.next({ method: "next", wait: true }).pipe(Effect.forkChild);
+      yield* Deferred.await(probe.ready);
+      const during = yield* station.mailbox.read({ ...hinted, peek: true });
+      expect(during.messages.map((m) => m.body)).toEqual(["after the visit"]);
+      expect(pending.pollUnsafe()).toBeUndefined();
+      yield* send([early.address, publisher.from], "after discovery");
+      expect(yield* Fiber.join(pending).pipe(Effect.timeout("4 seconds"))).toMatchObject({
+        status: "VISIT",
+        binding: early,
+        action: "add",
+      });
+      expect(calls).toBe(end + 2);
+      expect(yield* ledger.end).toBe(before + 5);
+    });
 }

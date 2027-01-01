@@ -16,6 +16,7 @@ import { Deferred, Effect, Layer, ManagedRuntime } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { messageCarrierBytes } from "../services/bus/src/service/model/policy/message-projection.ts";
+import { makeRecipientHints } from "../services/bus/src/service/model/policy/recipient-hints.ts";
 import type {
   NotSent,
   Posted,
@@ -49,7 +50,7 @@ type Outcome<A> =
 /** What a test changes about the next Ledger calls of one serve. */
 interface Seams {
   readonly installation?: string;
-  readonly noteDirect?: (address: string, t: number) => void;
+  readonly noteDirect?: (address: string, t: number, installation: string) => void;
   /** Replaces the next readEntry result. */
   readEntry?: (() => Promise<EntryRead | undefined>) | undefined;
   /** Runs instead of the next admit; `write` performs the real one. */
@@ -303,29 +304,45 @@ describe("direct Codex scheduling hints", () => {
   );
 
   test(
-    "only a single local joined Codex thread qualifies",
+    "only a single other joined Codex thread qualifies",
     async () => {
-      const { bus, file, notes } = await setup();
-      const remote = serve(file, { installation: "other-installation" });
-      const away = "codex/away";
-      const joined = await remote.join(away, { runtime: "codex", codexThreadId: sid(away) });
-      expect(joined.ok).toBe(true);
+      const { bus, notes } = await setup();
       expect((await bus.join(other, { runtime: "codex" })).ok).toBe(true);
       sent(await bus.publish({ ...direct, from: target, session: sid(target) }));
-      const audiences = [
-        [receiver],
-        [other],
-        [away],
-        [target, receiver],
-        [target, "#watch"],
-        ["*"],
-      ];
+      const audiences = [[receiver], [other], [target, receiver], [target, "#watch"], ["*"]];
       for (const to of audiences) {
         sent(await bus.publish({ ...direct, to }));
       }
       expect((await bus.leave(target)).ok).toBe(true);
       sent(await bus.publish(direct));
       expect(notes).toEqual([]);
+    },
+    TIMEOUT
+  );
+
+  test(
+    "confirmed sends follow the recipient's active sweep regardless of sender installation",
+    async () => {
+      const hints = makeRecipientHints("test-installation");
+      const { bus, file } = await world({ noteDirect: hints.note });
+      const installation = "other-installation";
+      const remote = serve(file, { installation, noteDirect: hints.note });
+      const away = "codex/away";
+      expect((await remote.join(away, { runtime: "codex", codexThreadId: sid(away) })).ok).toBe(
+        true
+      );
+      expect((await bus.join(target, { runtime: "codex", codexThreadId: sid(target) })).ok).toBe(
+        true
+      );
+
+      sent(await bus.publish({ ...direct, to: [away] }));
+      const sweep = hints.forStation(installation, undefined);
+      expect(sweep.take()).toEqual([]);
+      expect(hints.take()).toEqual([]);
+      sent(await bus.publish({ ...direct, to: [away] }));
+      sent(await remote.publish({ ...direct, from: away, session: sid(away) }));
+      expect(hints.take()).toEqual([target]);
+      expect(sweep.take()).toEqual([away]);
     },
     TIMEOUT
   );

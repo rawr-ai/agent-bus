@@ -807,6 +807,79 @@ test("a late settlement cannot displace a newer hint from the sampled range", ()
   expect(Array.from(hints.take())).toHaveLength(63);
 });
 
+test("two sweeps share a concurrent sample and drain their own hints in order", async () => {
+  const hints = makeRecipientHints("resident");
+  let calls = 0;
+  const sample = Effect.gen(function* () {
+    calls++;
+    yield* Effect.yieldNow;
+    return hints.sampled(42, [
+      ["codex/b", 42],
+      ["codex/a", 41],
+      ["codex/c", 40],
+    ]);
+  });
+  const a = hints.forStation("resident", sample);
+  const b = hints.forStation("remote", sample);
+  hints.note("codex/a", 41, "resident");
+  hints.note("codex/b", 42, "remote");
+  expect(b.take()).toEqual(["codex/b"]);
+  expect(a.take()).toEqual(["codex/a"]);
+  if (!a.recentRecipients || !b.recentRecipients) throw new Error("missing reader");
+  expect(
+    await Effect.runPromise(
+      Effect.all([a.recentRecipients, b.recentRecipients], { concurrency: 2 })
+    )
+  ).toEqual([
+    ["codex/b", "codex/c"],
+    ["codex/a", "codex/c"],
+  ]);
+  expect(calls).toBe(1);
+  hints.note("codex/b", 42, "remote");
+  expect(b.take()).toEqual([]);
+});
+
+test("a slower sweep retains earlier samples once, including newer mail to a direct recipient", async () => {
+  const hints = makeRecipientHints("resident");
+  const samples = [["codex/b", "codex/c"], ["codex/b", "codex/d"], [], []];
+  const sample = Effect.sync(() => {
+    const head = hints.through + 2;
+    return hints.sampled(
+      head,
+      (samples.shift() ?? []).map((to, i) => [to, head - i] as const)
+    );
+  });
+  const a = hints.forStation("resident", sample);
+  const b = hints.forStation("remote", sample);
+  if (!a.recentRecipients || !b.recentRecipients) throw new Error("missing reader");
+  hints.note("codex/b", 2, "remote");
+  expect(await Effect.runPromise(a.recentRecipients)).toEqual(["codex/b", "codex/c"]);
+  expect(await Effect.runPromise(a.recentRecipients)).toEqual(["codex/b", "codex/d"]);
+  expect(b.take()).toEqual(["codex/b"]);
+  expect(await Effect.runPromise(b.recentRecipients)).toEqual(["codex/c", "codex/b", "codex/d"]);
+  expect(await Effect.runPromise(b.recentRecipients)).toEqual([]);
+});
+
+test("a lagging sweep bounds its backlog and forgets hints across a head regression", async () => {
+  const hints = makeRecipientHints("resident");
+  const sample = Effect.sync(() => hints.sampled(hints.through, []));
+  const remote = hints.forStation("remote", sample);
+  if (!remote.recentRecipients) throw new Error("missing reader");
+  hints.sampled(1, [["old", 1]]);
+  const latest = Array.from({ length: 512 }, (_, i) => `peer/${i}`);
+  hints.sampled(
+    2,
+    latest.map((peer) => [peer, 2] as const)
+  );
+  expect(await Effect.runPromise(remote.recentRecipients)).toEqual(latest);
+
+  hints.sampled(3, [["before", 3]]);
+  hints.note("before", 4, "remote");
+  hints.sampled(1, [["after", 1]]);
+  expect(remote.take()).toEqual([]);
+  expect(await Effect.runPromise(remote.recentRecipients)).toEqual(["after"]);
+});
+
 describe("mailbox Fluree boundaries", () => {
   const observedStore = async (
     name: string,

@@ -6,6 +6,7 @@ import { run as runWriter } from "@agent-bus/app/server";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { AckInput, AckResult, ReadResult } from "@agent-bus/protocol/mailbox";
 import { BUILD } from "@agent-bus/protocol/version";
+import type { VisitReport } from "@agent-bus/protocol/wake";
 import { Ledger, StoreOpening } from "@agent-bus/store/contract";
 import { RequestOrigin } from "@agent-bus/store/observation";
 import { BunFileSystem, BunPath } from "@effect/platform-bun";
@@ -30,6 +31,7 @@ import {
 } from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
+import { TestClock } from "effect/testing";
 import { writerTelemetry } from "../apps/agent-bus/runtime/telemetry.ts";
 import { localHost } from "../apps/agent-bus/src/local-host.ts";
 import { pairedApi } from "../plugins/server/api/paired/src/index.ts";
@@ -51,7 +53,9 @@ import { modernHttp } from "../scripts/private-modern-http.ts";
 import { contract } from "../services/bus/src/service/contract.ts";
 import * as stores from "../services/bus/src/service/middleware/stores.ts";
 import { mailboxRunRef } from "../services/bus/src/service/model/policy/mailbox-record.ts";
+import { wakeBinding } from "../services/bus/src/service/modules/wake/model/policy/delivery.ts";
 import { formatNudge } from "../services/bus/src/service/modules/wake/model/policy/index.ts";
+import { makeVisitPull } from "../services/bus/src/service/modules/wake/model/policy/visits.ts";
 import { fakeCodex } from "./activity-support.ts";
 import { freshLedger, insertRaw } from "./fluree-server.ts";
 import { cliProof } from "./habitat-cli-support.ts";
@@ -70,7 +74,7 @@ import {
 } from "./habitat-station-support.ts";
 import { verifyServeHistory } from "./installation-fixture.ts";
 import { createFixtureLedger } from "./serve-binding-fixture.ts";
-import { dispatchProof } from "./station-dispatch.ts";
+import { dispatchProof, type SweepProbe, sweepProof } from "./station-dispatch.ts";
 import { installStationIdentity } from "./station-identity.ts";
 
 test("Bus callers see only refusals available to their procedure", () => {
@@ -190,7 +194,10 @@ function enrolledNative(
 }
 
 type Scenario =
-  | (StationFixture & { readonly dispatch?: ReturnType<typeof dispatchProof> })
+  | (StationFixture & {
+      readonly dispatch?: ReturnType<typeof dispatchProof>;
+      readonly probe?: SweepProbe;
+    })
   | { readonly listenerRoot: string }
   | Activation
   | ReturnType<typeof queryProof>
@@ -342,6 +349,8 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
           mailboxAt: (address, cut, requireClosed) =>
             Effect.gen(function* () {
               const state = yield* ledger.mailboxAt(address, cut, requireClosed);
+              if (remote?.probe?.last === address)
+                yield* Deferred.succeed(remote.probe.ready, undefined);
               if (activation?.mode === "desktop" && (yield* RequestOrigin) === "codex_delivery")
                 desktopVisits.push(address);
               if (scenario === "observation" && (yield* RequestOrigin) === "bus_observe_wake")
@@ -383,6 +392,7 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
         changes: Stream.unwrap(
           Effect.gen(function* () {
             const origin = yield* RequestOrigin;
+            if (remote?.probe?.last) return opening.changes;
             if (origin === "bus_wake") {
               if (scenario !== "claude") return opening.changes;
               // A finite feed lets an unchanged wake finish without a wall-clock timeout.
@@ -1398,7 +1408,7 @@ async function exercise(scenario?: Scenario, seed?: WriterSeed) {
   return { events, codex };
 }
 
-test("an open station action survives authority restart and a lost retirement reply", async () => {
+async function withDispatch(run: (remote: StationFixture) => Promise<void>) {
   const stationRoot = mkdtempSync("/tmp/bus-dispatch-");
   try {
     const peer = crypto.randomUUID();
@@ -1406,16 +1416,161 @@ test("an open station action survives authority restart and a lost retirement re
     writeFileSync(join(stationRoot, peer + ".key"), randomBytes(32).toString("hex"), {
       mode: 0o600,
     });
-    const remote = { stationRoot, peer };
-    const scenario = { ...remote, dispatch: dispatchProof(remote, localStore(peer, [])) };
-    const seed = await newWriter();
-    await exercise(scenario, seed);
-    expect(existsSync(join(stationRoot, "bus.sock"))).toBe(false);
-    await exercise(scenario, seed);
+    await run({ stationRoot, peer });
   } finally {
     rmSync(stationRoot, { recursive: true, force: true });
   }
-}, 45_000);
+}
+
+test(
+  "an open station action survives authority restart and a lost retirement reply",
+  () =>
+    withDispatch(async (remote) => {
+      const scenario = { ...remote, dispatch: dispatchProof(remote, localStore(remote.peer, [])) };
+      const seed = await newWriter();
+      await exercise(scenario, seed);
+      expect(existsSync(join(remote.stationRoot, "bus.sock"))).toBe(false);
+      await exercise(scenario, seed);
+    }),
+  45_000
+);
+
+const stationPeer = (session: string) => ({
+  address: `codex/${session}`,
+  joinId: session,
+  presence: {
+    runtime: "codex" as const,
+    status: "joined" as const,
+    topics: [],
+    installation: "station",
+    session,
+    codexThreadId: session,
+  },
+});
+
+test("a station sweep resumes the final inspection interrupted by the pull deadline", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const peers = ["a", "b", "c", "d"].map(stationPeer);
+      const started: string[] = [];
+      let completed = 0;
+      const pull = makeVisitPull(
+        { localPeers: Effect.succeed(peers) },
+        (address) =>
+          Effect.gen(function* () {
+            started.push(address);
+            // Three six-second timeouts leave just two seconds for the last peer.
+            if (address !== "codex/d") return yield* Effect.never;
+            yield* Effect.sleep("3 seconds");
+            completed++;
+            return undefined;
+          }),
+        Stream.never,
+        { take: () => [], recentRecipients: undefined }
+      );
+      const advance = (seconds: number) =>
+        Effect.gen(function* () {
+          const next = yield* Effect.forkChild(pull({ method: "next", wait: false }));
+          yield* TestClock.adjust(seconds * 1000);
+          expect(next.pollUnsafe()).toBeDefined();
+          return yield* Fiber.join(next);
+        });
+      expect(yield* advance(20)).toEqual({ status: "UNKNOWN" });
+      expect(started).toEqual(["codex/a", "codex/b", "codex/c", "codex/d"]);
+      expect(completed).toBe(0);
+      expect(yield* advance(3)).toEqual({ status: "IDLE" });
+      expect(completed).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer()))
+  ));
+
+test.each(["borrow-failed", "resident"] as const)(
+  "a station sweep after %s preserves the original reminder across an early recheck",
+  (outcome) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const subscriber = stationPeer("a");
+        const binding = wakeBinding(subscriber, { head: 2, incarnation: "ledger" });
+        const pending = {
+          subscriber,
+          messages: [{ id: "mail", to: [subscriber.address] }],
+          unread: ["mail"],
+          cursor: 1,
+        };
+        let drained = false;
+        const pull = makeVisitPull(
+          { localPeers: Effect.succeed([subscriber]) },
+          (_, select, options) => {
+            if (options?.accepts?.(subscriber, binding) === false) return Effect.succeed(undefined);
+            if (drained)
+              return Effect.as(
+                options?.idle?.(subscriber, binding, () => true, null) ?? Effect.void,
+                undefined
+              );
+            return select(
+              pending,
+              (prior) => ({ news: !prior, coverage: { cursor: 1, rung: ["mail"] } }),
+              binding,
+              () => true,
+              null
+            );
+          },
+          Stream.never,
+          { take: () => [], recentRecipients: undefined }
+        );
+        const next = pull({ method: "next", wait: false });
+        const answer = (
+          action: "add" | "recheck" | "remove",
+          result: VisitReport["outcome"],
+          posted: boolean
+        ) =>
+          Effect.gen(function* () {
+            const visit = yield* next;
+            expect(visit).toMatchObject({ status: "VISIT", action });
+            if (visit.status !== "VISIT") return yield* Effect.die("Missing advisory visit");
+            const report = { visit: visit.visit, outcome: result, posted };
+            expect(yield* pull({ method: "next", wait: false, report })).toEqual({
+              status: "IDLE",
+            });
+          });
+
+        const failed = outcome === "borrow-failed";
+        const retry = failed ? 30 : 6;
+        // The failed borrow followed our own post. The resident's item was only observed.
+        yield* answer("add", outcome, failed);
+        yield* TestClock.adjust((retry - 1) * 1000);
+        expect(yield* next).toEqual({ status: "IDLE" });
+        yield* TestClock.adjust("1 second");
+        yield* answer("recheck", failed ? "absent" : "resident", false);
+        yield* TestClock.adjust((299 - retry) * 1000);
+        expect(yield* next).toEqual({ status: "IDLE" });
+        yield* TestClock.adjust("1 second");
+        // Identical coverage. Only an exact local post can need cleanup.
+        yield* answer("add", "covered", failed);
+        drained = true;
+        if (!failed) {
+          expect(yield* next).toEqual({ status: "IDLE" });
+          return;
+        }
+        // A busy helper preserved our receipt. The next pull cannot spin
+        // offering the same cleanup, and admission spends the receipt once.
+        yield* answer("remove", "deferred", true);
+        expect(yield* next).toEqual({ status: "IDLE" });
+        yield* TestClock.adjust("15 seconds");
+        yield* answer("remove", "idle", false);
+        expect(yield* next).toEqual({ status: "IDLE" });
+      }).pipe(Effect.provide(TestClock.layer()))
+    )
+);
+
+test(
+  "a station sweep continues past a lost visit and a late report covers only observed mail",
+  () =>
+    withDispatch(async (remote) => {
+      const probe = { ready: Deferred.makeUnsafe<void>() };
+      await exercise({ ...remote, probe, dispatch: sweepProof(remote, probe) });
+    }),
+  30_000
+);
 
 for (const [name, proof] of [
   [

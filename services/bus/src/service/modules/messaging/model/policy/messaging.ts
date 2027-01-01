@@ -12,7 +12,7 @@ export function makeMessaging(
   permits: Pick<AddressPermits, "claiming">,
   standing: StandingPolicy,
   originFor: EntryOrigin,
-  noteDirect: ((address: string, t: number) => void) | undefined,
+  noteDirect: ((address: string, t: number, installation: string) => void) | undefined,
   storedEntryBytes = MAX_STORED_ENTRY_BYTES
 ) {
   return {

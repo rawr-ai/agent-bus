@@ -543,9 +543,14 @@ Fluree ledger. No signed-in Desktop is involved.
 
 ```sh
 command -v fluree && fluree --version
-bun --no-env-file test test/habitat-mailbox.test.ts -t 'an open station action'
+bun --no-env-file test test/habitat-mailbox.test.ts -t 'an open station action|a station sweep'
 bun --no-env-file test test/codex-home-recovery.test.ts test/mailbox-ledger.test.ts
 ```
+
+The sweep should finish an idle pass in a single private request. Drop one
+visit response. The next address still receives a visit, and reporting an
+earlier visit cannot cover newer mail. A waiting station sees a fresh send
+before the polling interval. These observations leave mail unread.
 
 For both an enrolled Desktop and the ordinary home, expect a refused read
 replay while a queue action is open and progress for a sibling. After route withdrawal, a busy helper and a wrong operation must

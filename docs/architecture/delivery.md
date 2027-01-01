@@ -303,6 +303,27 @@ directory identity. It checks the configured listener before changing the
 queue. A helper inherits a shared lock so that a replacement process can
 tell when the old helper has actually exited.
 
+A station asks for one useful visit. The authority checks the station’s
+joined Codex originals with the same sweep order as the resident. Each
+installation consumes its own direct suggestions and its own copy of a
+shared recipient sample. A suggestion can move a visit earlier. An ordinary
+pass still reaches peers with no suggestion.
+
+The authority keeps the pass between requests, including an inspection
+interrupted by the request deadline. A peer that exhausts its own allowance
+yields its place. After finishing an old pass, a waiting caller checks a
+fresh roster before sleeping on the shared change feed. Neither the wait
+nor a station round trip holds the address permit.
+
+Only a report for the outstanding visit can change its reminder schedule.
+The report covers the eligible IDs and read position observed at that visit.
+New mail or a partial read can make another visit due. The station checks
+a resident thread once more after six seconds in case it was handing back.
+After a failed borrow, an early retry can only check an existing item and
+try to wake its thread. If the item has gone, the original reminder time
+still applies. Only a confirmed post can prompt a removal proposal, and only
+an empty mailbox qualifies. Suppression leaves the item alone.
+
 ```mermaid
 sequenceDiagram
   participant S as Station
@@ -370,8 +391,8 @@ The [local listener](../../apps/agent-bus/src/listener.ts) owns the HTTP idle ti
 | Constant | Value | Used in | What it bounds |
 | --- | --- | --- | --- |
 | `HEALTH_INTERVAL` | 15 s | `apps/agent-bus/server.ts` | The writer supervisor’s pause before each liveness check of the listener and local driver |
-| `POLL_INTERVAL` | 15 s | `resources/store/providers/fluree/adapter.ts`, `services/bus/src/service/modules/wake/model/policy/codex.ts` | The tick merged into the ledger's change stream also sets the minimum interval between recipient samples. Ticks wake idle readers and can coalesce during a long pass. A peer check already running can delay the next visit. |
-| `RECIPIENT_HINT_TIMEOUT` | 2 s | `services/bus/src/service/modules/wake/model/policy/codex.ts` | Maximum wait for one optional recipient lookup during a slow Codex sweep |
+| `POLL_INTERVAL` | 15 s | `resources/store/providers/fluree/adapter.ts`, `services/bus/src/service/modules/wake/model/policy/sweep.ts`, `services/bus/src/service/modules/wake/model/policy/reminders.ts`, `services/bus/src/service/modules/wake/model/policy/visits.ts` | The tick merged into the ledger's change stream also sets the minimum interval between recipient samples. Ticks wake idle readers and can coalesce during a long pass. A peer check already running can delay the next visit. |
+| `RECIPIENT_HINT_TIMEOUT` | 2 s | `services/bus/src/service/modules/wake/model/policy/sweep.ts` | Maximum wait for one optional recipient lookup during a slow Codex sweep |
 | `RECONNECT_INTERVAL` | 5 s | `resources/store/providers/fluree/adapter.ts` | The pause before reconnecting Fluree's event stream; each reconnection wakes readers once |
 | `MAX_WAIT_SECONDS` | 50 s | `services/bus/src/service/modules/wake/model/policy/operations.ts`, `services/bus/src/service/modules/mailbox/model/policy/operations.ts` | How long one `bus_wake` call waits, and how long `bus_wait` can wait for arrivals after its first read |
 | `IDLE_TIMEOUT_SECONDS` | 65 s | `apps/agent-bus/src/listener.ts` | The HTTP server's explicit `idleTimeout`, `MAX_WAIT_SECONDS` + 15, so a long `bus_wake` or `bus_wait` isn't closed while idle connections remain bounded |
@@ -383,7 +404,7 @@ The [local listener](../../apps/agent-bus/src/listener.ts) owns the HTTP idle ti
 | `WAKE_RETRY` | 5 s | `apps/agent-bus/src/claude.ts` | The pause between the hook's failing calls |
 | `WAKE_FAILING_FOR` | 10 min | `apps/agent-bus/src/claude.ts` | How long the hook keeps retrying failing calls before it gives up until the next arming point |
 | `QUEUE_TIMEOUT` | 2 s | `resources/native/providers/codex/connections.ts` | Each request to `serve`'s own app-server (`initialize`, each list page, `add`, `delete` and `thread/read`) |
-| `NUDGE_TIMEOUT` | 6 s | `services/bus/src/service/modules/wake/model/policy/codex.ts` | A whole post including a resident recheck within that visit. The helper checks the deadline before sending an add. Removal has a separate budget. |
+| `NUDGE_TIMEOUT` | 6 s | `services/bus/src/service/modules/wake/model/policy/codex.ts`, `services/bus/src/service/modules/wake/model/policy/visits.ts`, `services/bus/src/service/modules/wake/model/policy/sender.ts` | A whole post including a resident recheck within that visit. The helper checks the deadline before sending an add. Removal has a separate budget. |
 | `APP_SERVER_EXIT_GRACE` | 500 ms | `resources/native/providers/codex/connections.ts` | How long `serve`'s app-server has to exit after its input ends, before it is killed |
 | `MAX_PAGES` | 20 | `resources/native/providers/codex/connections.ts` | Maximum pages per queue or loaded-thread listing. An incomplete listing or repeated cursor fails the check |
 | `QUEUE_PAGE_SIZE` | 100 | `resources/native/providers/codex/connections.ts` | Items requested per queue or loaded-thread page |
@@ -396,10 +417,10 @@ The [local listener](../../apps/agent-bus/src/listener.ts) owns the HTTP idle ti
 | `CLOSING_RETRY` | 1 s | `resources/native/providers/codex/connections.ts` | The pause before asking again, once, for a thread that "is closing" |
 | `UNSUBSCRIBE_TIMEOUT` | 2 s | `resources/native/providers/codex/connections.ts` | `thread/unsubscribe` after the resume. Its failure doesn't fail the borrow |
 | `RELEASE_SECONDS` | 5 s | `resources/native/providers/codex/connections.ts`, `services/bus/src/service/modules/wake/model/policy/timing.ts` | The daemon keeps an idle, unsubscribed thread for this long after a borrow (`thread_unload_delay_secs`). The wake policy adds one second for `RESIDENT_RECHECK` |
-| `RESIDENT_RECHECK` | 6 s | `services/bus/src/service/modules/wake/model/policy/codex.ts` | Minimum wait before checking a resident thread again for the same nudge |
+| `RESIDENT_RECHECK` | 6 s | `services/bus/src/service/modules/wake/model/policy/reminders.ts`, `services/bus/src/service/modules/wake/model/policy/visits.ts` | Minimum wait before checking a resident thread again for the same nudge |
 | `MAX_BORROWS` | 4 | `resources/native/providers/codex/connections.ts` | Active loads plus cutoffs that still occupy slots on one deliverer |
-| `FIRST_RETRY`, `LAST_RETRY` | 30 s, 5 min | `services/bus/src/service/modules/wake/model/policy/codex.ts` | The initial retry delay is 30 s for an ordinary failure or one poll for a listener or home status deferral. It doubles on consecutive failures up to 5 min, counted from the failure |
-| `RECONCILE` | 5, 15, 60 min | `services/bus/src/service/modules/wake/model/policy/codex.ts` | The pause after each attempt at the same covered mail. The last value repeats, so it is hourly after the third |
+| `FIRST_RETRY`, `LAST_RETRY` | 30 s, 5 min | `services/bus/src/service/modules/wake/model/policy/reminders.ts` | The initial retry delay is 30 s for an ordinary failure or one poll for a listener or home status deferral. It doubles on consecutive failures up to 5 min, counted from the failure |
+| `RECONCILE` | 5, 15, 60 min | `services/bus/src/service/modules/wake/model/policy/reminders.ts` | The pause after each attempt at the same covered mail. The last value repeats, so it is hourly after the third |
 | `UNREAD_WARNING_AGE` | 80 min | `services/bus/src/service/modules/wake/model/policy/codex.ts` | Minimum elapsed time between observations of the same eligible unread message at an unchanged read position before warning |
 
 Values also live in the native manifests: Claude's asynchronous wake has `timeout` 2592000 s (30 days); both native synchronous compact commands have `timeout` 5 s around `COMPACT_DEADLINE`'s 4 s observation. The host's outer deadline covers launcher/Bun startup and final output as well, with about a one-second margin. These host timeouts kill the command; they do not extend the helper's deadline.

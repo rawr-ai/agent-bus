@@ -48,7 +48,7 @@ export const layerBus = (
   installation: string,
   hostOf = hostname,
   storedEntryBytes = MAX_STORED_ENTRY_BYTES,
-  noteDirect?: (address: string, t: number) => void
+  noteDirect?: (address: string, t: number, installation: string) => void
 ) =>
   Layer.effect(
     BusFixture,

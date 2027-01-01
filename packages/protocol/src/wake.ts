@@ -203,7 +203,56 @@ export const DispatchSettlement = Schema.Struct({
 });
 export type DispatchSettlement = typeof DispatchSettlement.Type;
 
+/** One advisory visit. Only a fresh decide can authorize a queue change or daemon command. */
+const visitId = DispatchKey.fields.operation;
+export const StationVisit = Schema.Struct({
+  status: Schema.Literal("VISIT"),
+  visit: visitId,
+  binding: WakeBinding,
+  joinId: Identity,
+  // On an early recheck, absence cannot authorize a second post.
+  action: Schema.Literals(["add", "recheck", "remove"]),
+  prior: DispatchKey.fields.prior,
+  marks: Schema.Array(dispatchDigest),
+});
+export type StationVisit = typeof StationVisit.Type;
+
+/** An observation of the immediately preceding visit, never a read receipt. */
+export const VisitReport = Schema.Struct({
+  visit: visitId,
+  outcome: Schema.Literals([
+    "covered",
+    "resident",
+    "pending",
+    "full",
+    "deferred",
+    "borrow-failed",
+    "borrow-deferred",
+    "absent",
+    "refused",
+    "failed",
+    "unknown",
+    "idle",
+  ]),
+  // Only the station retains the exact removal receipt.
+  posted: Schema.Boolean,
+});
+export type VisitReport = typeof VisitReport.Type;
+export const NextVisit = Schema.Struct({
+  method: Schema.Literal("next"),
+  wait: Schema.Boolean,
+  report: Schema.optionalKey(VisitReport),
+});
+export type NextVisit = typeof NextVisit.Type;
+export const VisitResult = Schema.Union([
+  StationVisit,
+  Schema.Struct({ status: Schema.Literal("IDLE") }),
+  Schema.Struct({ status: Schema.Literal("UNKNOWN") }),
+]);
+export type VisitResult = typeof VisitResult.Type;
+
 export const DispatchRequest = Schema.Union([
+  NextVisit,
   Schema.Struct({ method: Schema.Literal("observe"), binding: WakeBinding, joinId: Identity }),
   Schema.Struct({ method: Schema.Literal("decide"), key: DispatchKey }),
   Schema.Struct({ method: Schema.Literal("retire"), terminal: DispatchReturn }),
@@ -220,6 +269,7 @@ export const fitsDispatchReturn = (key: DispatchKey) =>
   ) <= MAX_DISPATCH_BYTES;
 
 export const DispatchResult = Schema.Union([
+  StationVisit,
   DispatchObservation,
   DispatchDecision,
   DispatchSettlement,

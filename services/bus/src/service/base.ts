@@ -78,7 +78,7 @@ export type Context = {
     readonly orientation: OrientationStore;
     readonly station: (installation?: string) => Station;
     readonly standing: StandingPolicy;
-    readonly noteDirect: (address: string, t: number) => void;
+    readonly noteDirect: (address: string, t: number, installation: string) => void;
     readonly wake: ReturnType<typeof makeWriterWake>;
     readonly timedOrient: ReturnType<typeof orientationReader>;
     readonly queries: ReturnType<typeof makeQueryExecution>;
