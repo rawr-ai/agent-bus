@@ -274,7 +274,8 @@ export function makePublish(
         // the point read that settles its retries, with or without an operation: one sent
         // without is retried under the id an unconfirmed error names.
         yield* readableEntry(message, storedEntryBytes);
-        const admission = yield* ledger.admit(message, read.cut);
+        const mode = operation === undefined ? undefined : "keyed";
+        const admission = yield* ledger.admit(message, read.cut, mode);
         if (admission.status === "REFUSED") {
           // The write is definitively refused even if the reason cannot be read back.
           const state = yield* Effect.option(ledger.presenceAt(admission.cut.head));
@@ -290,7 +291,7 @@ export function makePublish(
         }
         // The entry stored under the operation decides every outcome: an earlier or racing
         // attempt's entry refuses this insert, or answers it as a no-op at its own commit.
-        const settled = yield* ledger.readEntry(message.id);
+        const settled = admission.settled ?? (yield* ledger.readEntry(message.id));
         if (settled.status === "FOUND") {
           if (!isThisSend(settled.message)) return yield* mismatch(message.id);
           // `replayed` is reported only where it is certain this call wrote nothing: the insert

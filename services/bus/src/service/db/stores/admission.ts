@@ -11,12 +11,15 @@ import { Effect, Option, Schema } from "effect";
 import { messageIri, validEntryId } from "../../model/policy/entry-identity.ts";
 import type { makeActivityStore } from "./activity";
 import { dispatchWhere, makeDispatch } from "./dispatch";
+import type { makeEntryStore } from "./entry";
 import { makeMailboxReceipts } from "./mailbox-receipts";
 import { encodeStorable, toGuardedNode, toNode } from "./message-entry";
 import { makeOwnership, predecessor, successor, vacantSuccessor } from "./ownership";
 
 type AdmissionFactory = (
-  source: GuardedSource & Pick<ReturnType<typeof makeActivityStore>, "presenceAt" | "transition">
+  source: GuardedSource &
+    Pick<ReturnType<typeof makeActivityStore>, "presenceAt" | "transition"> &
+    Pick<ReturnType<typeof makeEntryStore>, "readEntryIfCurrent">
 ) => AdmissionMethods;
 
 const Commits = Schema.Array(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)));
@@ -75,7 +78,7 @@ export const makeAdmission: AdmissionFactory = (source) => {
   const append = Effect.fn("Ledger.append")(function* (message: Message) {
     if (message.kind === "presence") {
       const read = yield* presenceAt();
-      const admission = yield* admitEntry(message, read.cut, true);
+      const admission = yield* admitEntry(message, read.cut, "legacy");
       if (admission.status !== "ADMITTED")
         return yield* new LedgerError({
           message: "The presence append could not be confirmed.",
@@ -105,9 +108,9 @@ export const makeAdmission: AdmissionFactory = (source) => {
    * The predecessor slot remains empty through sends; a presence consumes it atomically.
    * Read the result from the attempted entry, not the HTTP response. Fails only before sending.
    */
-  const admitEntry = (entry: Message, basis: Pin, appendLegacy: boolean) =>
+  const admitEntry = (entry: Message, basis: Pin, mode?: "legacy" | "keyed") =>
     Effect.gen(function* () {
-      if (!appendLegacy && !validEntryId(entry.id)) {
+      if (mode !== "legacy" && !validEntryId(entry.id)) {
         return yield* new LedgerError({ message: "Invalid guarded entry id." });
       }
       const json = yield* encodeStorable(entry);
@@ -139,14 +142,35 @@ export const makeAdmission: AdmissionFactory = (source) => {
       };
       // A failed or undecodable response says nothing about whether Fluree committed.
       const response = ready ? yield* Effect.option(update(transaction)) : Option.none();
+      const acknowledged =
+        Option.isSome(response) && response.value >= before && response.value > 0
+          ? response.value
+          : undefined;
+      if (
+        mode === "keyed" &&
+        entry.kind === "message" &&
+        acknowledged !== undefined &&
+        acknowledged > basis.head
+      ) {
+        // A no-op can answer at a rival's commit. Earlier winners still require
+        // the refusal ownership check. Never retry a failed observation here.
+        const settled = yield* source.readEntryIfCurrent(entry.id, {
+          head: acknowledged,
+          incarnation: basis.incarnation,
+        });
+        if (settled !== undefined) {
+          if (settled.status === "UNAVAILABLE" || settled.status === "MALFORMED")
+            return { status: "UNKNOWN", settled } as const;
+          const admitted = settled.status === "FOUND" && settled.t === acknowledged;
+          return { status: admitted ? "ADMITTED" : "REFUSED", cut: settled.cut, settled } as const;
+        }
+      }
       return yield* bounded(
         Effect.gen(function* () {
           const id = yield* guardedIncarnation;
           if (id !== basis.incarnation) return { status: "UNKNOWN" } satisfies Admission;
-          const acknowledged =
-            Option.isSome(response) && response.value >= before && response.value > 0;
-          const answered = acknowledged || !ready;
-          const head = !ready ? before : acknowledged ? response.value : yield* guardedHead;
+          const answered = acknowledged !== undefined || !ready;
+          const head = !ready ? before : (acknowledged ?? (yield* guardedHead));
           let commits: ReadonlyArray<number>;
           if (entry.kind === "presence") {
             const stored = yield* knownEntry(
@@ -186,6 +210,6 @@ export const makeAdmission: AdmissionFactory = (source) => {
     ...makeDispatch(source, dispatchConditions),
     append,
     appendGuarded,
-    admit: (entry, basis) => admitEntry(entry, basis, false),
+    admit: (entry, basis, mode) => admitEntry(entry, basis, mode),
   };
 };

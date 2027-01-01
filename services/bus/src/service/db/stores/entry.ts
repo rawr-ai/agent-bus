@@ -91,17 +91,25 @@ export const makeEntryStore = ({
       Effect.withSpan("Ledger.readCommand")
     );
 
+  const readEntryAt = Effect.fnUntraced(function* (id: string, cut: Pin) {
+    const value = yield* encodingAt(cut, entryQuery, messageIri(id), "bus:json");
+    if (value.status !== "FOUND") return value;
+    const message = Schema.decodeUnknownOption(MessageJson)(value.json);
+    if (Option.isNone(message) || message.value.id !== id)
+      return { status: "MALFORMED", cut } satisfies EntryRead;
+    return { status: "FOUND", message: message.value, t: value.t, cut } satisfies EntryRead;
+  });
+
   const readEntry = (id: string): Effect.Effect<EntryRead> =>
-    latestPoint((cut) =>
-      Effect.gen(function* () {
-        const value = yield* encodingAt(cut, entryQuery, messageIri(id), "bus:json");
-        if (value.status !== "FOUND") return value;
-        const message = Schema.decodeUnknownOption(MessageJson)(value.json);
-        if (Option.isNone(message) || message.value.id !== id)
-          return { status: "MALFORMED", cut } satisfies EntryRead;
-        return { status: "FOUND", message: message.value, t: value.t, cut } satisfies EntryRead;
-      })
-    ).pipe(Effect.withSpan("Ledger.readEntry"));
+    latestPoint((cut) => readEntryAt(id, cut)).pipe(Effect.withSpan("Ledger.readEntry"));
+
+  // Only a verified change of head can skip the lookup. Timeouts and failed
+  // incarnation checks are terminal UNAVAILABLE observations from latestPoint.
+  const readEntryIfCurrent = (id: string, expected: Pin) =>
+    latestPoint<EntryRead | undefined>((cut) => {
+      if (cut.incarnation !== expected.incarnation) return Effect.fail(unavailable());
+      return cut.head === expected.head ? readEntryAt(id, cut) : Effect.succeed(undefined);
+    });
 
   /** One update that inserts the command only while its node holds none. */
   const appendCommand = (operation: string, json: string) =>
@@ -117,5 +125,5 @@ export const makeEntryStore = ({
       },
     }).pipe(Effect.withSpan("Ledger.appendCommand"));
 
-  return { guardedPoint, readEntry, readCommand, appendCommand };
+  return { guardedPoint, readEntryIfCurrent, readEntry, readCommand, appendCommand };
 };
