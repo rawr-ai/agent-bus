@@ -45,13 +45,15 @@ const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 // Release and activation cases run several bounded commands plus fixture setup and cleanup.
 const RELEASE_TEST_TIMEOUT_MS = 30_000;
 
-const releaseArgs = ({ dir, digest, bun }: ReturnType<typeof fakeRelease>) => [
+type Role = "station" | "writer";
+const releaseArgs = ({ dir, digest, bun }: ReturnType<typeof fakeRelease>, role?: Role) => [
   "--release",
   dir,
   "--expect",
   digest,
   "--bun",
   bun,
+  ...(role ? ["--role", role] : []),
 ];
 
 // A timed-out test can resume an await during the next test. Keep its original signal.
@@ -1441,8 +1443,14 @@ async function prepareHeldBinding(f: Awaited<ReturnType<typeof fixture>>) {
   *) exit 92 ;;
 esac`
   );
-  const held = (target: typeof a, step = 0, table = clear, diagnostic = "") =>
-    probe(["/bin/sh", copy, ...releaseArgs(target), "--bind-only"], step, table, 0, diagnostic);
+  const held = (target: typeof a, role?: Role, step = 0, table = clear, diagnostic = "") =>
+    probe(
+      ["/bin/sh", copy, ...releaseArgs(target, role), "--bind-only"],
+      step,
+      table,
+      0,
+      diagnostic
+    );
   expect(await held(a)).toMatchObject({ exitCode: 0, stderr: "" });
   // Creating and removing a pending witness can change the directory mtime.
   const witnesses = async () => (await snapshot(bindings)).slice(1);
@@ -1489,7 +1497,7 @@ test(
       ] as const;
       for (const [step, table, reason, diagnostic] of cases) {
         const stage = ["preflight", "staging", "replacement"][step - 1];
-        expect(await held(b, step, table, diagnostic)).toMatchObject({
+        expect(await held(b, undefined, step, table, diagnostic)).toMatchObject({
           exitCode: 1,
           stderr: `${reason} during held binding (${stage})\n`,
         });
@@ -1560,6 +1568,301 @@ if (process.argv[2] === "verify-serve-binding") {
       expect(await held(a)).toMatchObject({ exitCode: 0, stderr: "" });
       expect(await witnesses()).toHaveLength(bound.length + 1);
       expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(a.dir, a.bun));
+      await expectUnchangedState();
+    } finally {
+      await f.dispose();
+    }
+  },
+  RELEASE_TEST_TIMEOUT_MS
+);
+
+test(
+  "a held station bind refuses absent, damaged or unadmitted entries even with a valid writer",
+  async () => {
+    const f = await fixture();
+    try {
+      const { b, held, expectRefusalCleanup } = await prepareHeldBinding(f);
+      const station = fakeRelease(f.releases, "1.0.0-cccccccccccc", f.bunA, { station: true });
+      const wrong = fakeRelease(f.releases, "1.0.0-dddddddddddd", f.bunA, { station: true });
+      const file = "app/station.js";
+      wrong.digest = replaceSealed(
+        wrong.dir,
+        file,
+        `if (process.argv[2] === "verify-station-binding") { console.log("serve-binding-v1"); process.exit(0); }\n` +
+          (await readFile(join(wrong.dir, file), "utf8"))
+      );
+      const damaged = fakeRelease(f.releases, "1.0.0-eeeeeeeeeeee", f.bunA, { station: true });
+      mutate(join(damaged.dir, file), 0o444, () =>
+        appendFileSync(join(damaged.dir, file), "// changed")
+      );
+      await writeFile(f.toolLog, "");
+      for (const target of [b, damaged, wrong]) {
+        expect((await held(target, "station")).exitCode).toBe(1);
+        await expectRefusalCleanup();
+      }
+      // The same station must pass admission in the owned job's state directory.
+      const refuse = join(f.bus, "refuse-station");
+      await writeFile(refuse, "");
+      const before = await snapshot(f.home);
+      expect((await held(station, "station")).exitCode).toBe(1);
+      expect(await snapshot(f.home)).toEqual(before);
+      unlinkSync(refuse);
+      expect(await held(station, "station")).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(await readFile(f.toolLog, "utf8")).toBe("");
+    } finally {
+      await f.dispose();
+    }
+  },
+  RELEASE_TEST_TIMEOUT_MS
+);
+
+test(
+  "crossing roles requires an explicit held bind and preserves the owned serve job",
+  async () => {
+    const f = await fixture();
+    try {
+      const { a, b, held, expectRefusalCleanup, expectUnchangedState } =
+        await prepareHeldBinding(f);
+      const station = fakeRelease(f.releases, "1.0.0-cccccccccccc", f.bunB, { station: true });
+      await writeFile(f.toolLog, "");
+      await writeFile(join(f.root, "enable-late"), "");
+      expect((await held(station, "station")).stderr).toContain("not positively disabled");
+      await expectRefusalCleanup();
+      unlinkSync(join(f.root, "enable-late"));
+      expect(await held(station, "station")).toMatchObject({ exitCode: 0, stderr: "" });
+      const ran = await command([f.launcher, "serve"], f.env, f.bus);
+      expect(JSON.parse(ran.stdout)).toMatchObject({
+        role: "station",
+        args: ["serve"],
+        runtime: "B",
+        release: "1.0.0-cccccccccccc",
+      });
+      const bound = await snapshot(f.home);
+      // Both entries report the same version. The role still has to be explicit.
+      expect((await held(station)).exitCode).toBe(1);
+      for (const args of [
+        releaseArgs(a),
+        releaseArgs(station, "writer"),
+        ["--runtime-only", "--bun", f.bunA],
+        ["--bun", f.bunA],
+      ]) {
+        expect((await f.install(args)).exitCode).toBe(1);
+      }
+      expect(await snapshot(f.home)).toEqual(bound);
+      expect(await held(station, "writer")).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(station.dir, station.bun));
+      expect(await readFile(f.toolLog, "utf8")).toBe("");
+      expect(await f.install(releaseArgs(b, "writer"))).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(await readFile(f.launcher, "utf8")).toBe(releaseLauncher(b.dir, b.bun));
+      await expectUnchangedState();
+      unlinkSync(f.launcher);
+      for (const evidence of ["job", "station"]) {
+        if (evidence === "station") {
+          unlinkSync(f.plist);
+          await mkdir(join(f.bus, "station"));
+        }
+        const before = await snapshot(f.root);
+        expect((await f.install(releaseArgs(a))).stderr).toContain("missing managed launcher");
+        expect(await snapshot(f.root)).toEqual(before);
+      }
+    } finally {
+      await f.dispose();
+    }
+  },
+  RELEASE_TEST_TIMEOUT_MS
+);
+
+test(
+  "ordinary readiness requires both optional Codex claims on the running station",
+  async () => {
+    const f = await fixture();
+    const version = "1.0.0-cccccccccccc";
+    const station = fakeRelease(f.releases, version, f.bunA, { station: true });
+    const ledger = "bfixture";
+    const claim = (name: string, fields = {}) => ({
+      name,
+      inputSchema: {
+        type: "object",
+        properties: {
+          runtime: { type: "string", enum: ["other", "codex"] },
+          codexThreadId: { type: "string" },
+        },
+        required: ["runtime"],
+        ...fields,
+      },
+    });
+    const member = claim("bus_join");
+    const takeover = claim("bus_takeover");
+    const complete = { tools: [member, takeover] };
+    let catalogue: object = complete;
+    let listVersion = version;
+    const calls: string[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const { id, method, params } = (await request.json()) as {
+          id: number;
+          method: string;
+          params: { name?: string };
+        };
+        const list = method === "tools/list";
+        if (
+          request.headers.get("mcp-method") !== method ||
+          request.headers.get("mcp-name") !== (list ? null : "bus_queries") ||
+          (!list && params.name !== "bus_queries")
+        )
+          return new Response(null, { status: 400 });
+        calls.push(method);
+        return Response.json({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            resultType: "complete",
+            _meta: {
+              "io.modelcontextprotocol/serverInfo": {
+                name: "agent-bus",
+                version: list ? listVersion : version,
+              },
+            },
+            ...(list ? catalogue : { structuredContent: { ledger } }),
+          },
+        });
+      },
+    });
+    currentTest().onTestFinished(() => server.stop(true));
+    await mkdir(join(f.bus, "station"));
+    await writeFile(
+      join(f.bus, "station/target.json"),
+      JSON.stringify({ incarnation: ledger, codex: "ordinary" }),
+      { mode: 0o600 }
+    );
+    await writeFile(f.launcher, releaseLauncher(station.dir, station.bun, "station"), {
+      mode: 0o755,
+    });
+    f.env.AGENT_BUS_PORT = String(server.port);
+    expect(await f.install(releaseArgs(station, "station"))).toMatchObject({
+      exitCode: 0,
+      stderr: "",
+    });
+    expect(calls).toEqual(["tools/call", "tools/list"]);
+
+    // Exercise only the restart check for the negative cases. The same
+    // successful ledger reply must never hide a narrowed local catalogue.
+    const source = await readFile(installer, "utf8");
+    const probe = source.match(/^wait_for_station\(\) \{\n[\s\S]*?^' .*?\n    fail .*\n\}$/gm);
+    expect(probe).toHaveLength(1);
+    const check = async () => {
+      calls.length = 0;
+      const response = await command(
+        ["/bin/sh", "-ec", `fail() { exit 1; }\n${probe![0]}\nwait_for_station`],
+        {
+          ...f.env,
+          bun_bin: station.bun,
+          release: station.dir,
+          bus_port: String(server.port),
+          bus_dir: f.bus,
+        },
+        f.root
+      );
+      expect(calls).toEqual(["tools/call", "tools/list"]);
+      return response.exitCode;
+    };
+    expect(await check()).toBe(0);
+    listVersion = "old";
+    expect(await check()).toBe(1);
+    listVersion = version;
+    for (catalogue of [
+      { tools: [member] },
+      { tools: [member, takeover, takeover] },
+      { tools: [member, takeover, { name: "bus_query" }] },
+      { ...complete, nextCursor: "more" },
+      { tools: [{ name: "bus_join" }, takeover] },
+      { tools: [member, claim("bus_takeover", { required: ["runtime", "codexThreadId"] })] },
+      {
+        tools: [
+          claim("bus_join", {
+            properties: {
+              ...member.inputSchema.properties,
+              runtime: { type: "string", enum: ["other"] },
+            },
+          }),
+          takeover,
+        ],
+      },
+      {
+        tools: [
+          member,
+          claim("bus_takeover", {
+            properties: { ...takeover.inputSchema.properties, codexThreadId: { type: "number" } },
+          }),
+        ],
+      },
+    ])
+      expect(await check()).toBe(1);
+  },
+  RELEASE_TEST_TIMEOUT_MS
+);
+
+test(
+  "an interrupted station update retries on the same role and checks its own MCP release and ledger",
+  async () => {
+    const f = await fixture();
+    const id = "1.0.0-dddddddddddd";
+    let version = id;
+    let ledger = "bfixture";
+    const calls: unknown[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        if (request.method !== "POST" || new URL(request.url).pathname !== "/mcp")
+          return new Response(null, { status: 404 });
+        calls.push(await request.json());
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            resultType: "complete",
+            _meta: { "io.modelcontextprotocol/serverInfo": { name: "agent-bus", version } },
+            structuredContent: { ledger },
+          },
+        });
+      },
+    });
+    currentTest().onTestFinished(() => server.stop(true));
+    try {
+      f.env.AGENT_BUS_PORT = String(server.port);
+      expect(await f.install()).toMatchObject({ exitCode: 0, stderr: "" });
+      await mkdir(join(f.bus, "station"));
+      await writeFile(join(f.bus, "station/target.json"), JSON.stringify({ incarnation: ledger }), {
+        mode: 0o600,
+      });
+      const { held, expectRefusalCleanup, expectUnchangedState } = await prepareHeldBinding(f);
+      const old = fakeRelease(f.releases, "1.0.0-cccccccccccc", f.bunA, { station: true });
+      const next = fakeRelease(f.releases, id, f.bunB, { station: true });
+      await writeFile(f.toolLog, "");
+      expect((await f.install(releaseArgs(old, "station"))).exitCode).toBe(1);
+      await expectRefusalCleanup();
+      expect(await held(old, "station")).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(await readFile(f.toolLog, "utf8")).toBe("");
+      const args = releaseArgs(next, "station");
+      expect((await f.install(args, { FAIL_BOOTSTRAP: "1" })).exitCode).toBe(1);
+      expect(await readFile(f.launcher, "utf8")).toBe(
+        releaseLauncher(next.dir, next.bun, "station")
+      );
+      expect(calls).toHaveLength(0);
+      ledger = "another";
+      expect((await f.install(args)).exitCode).toBe(1);
+      ledger = "bfixture";
+      version = "1.0.0-cccccccccccc";
+      expect((await f.install(args)).exitCode).toBe(1);
+      version = id;
+      expect(await f.install(args)).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(calls).toHaveLength(3);
+      for (const call of calls)
+        expect(call).toMatchObject({ method: "tools/call", params: { name: "bus_queries" } });
+      expect(await readFile(f.toolLog, "utf8")).not.toContain("/health");
       await expectUnchangedState();
     } finally {
       await f.dispose();
@@ -1722,6 +2025,9 @@ test(
         [["--release", "relative", "--expect", good.digest], "absolute directory"],
         [["--release", good.dir], "requires --expect"],
         [[...releaseArgs(good), "--bun", f.bunA], "more than once"],
+        [[...releaseArgs(good), "--role", "remote"], "--role"],
+        [[...releaseArgs(good, "writer"), "--role", "station"], "more than once"],
+        [["--runtime-only", "--bun", f.bunA, "--role", "writer"], "--role requires --release"],
         [
           ["--expect", good.digest, "--runtime-only", "--bun", f.bunA],
           "--expect requires --release",

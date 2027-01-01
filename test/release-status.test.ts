@@ -41,7 +41,15 @@ const ID = "1.0.0-aaaaaaaaaaaa";
 let root: string;
 let R: string;
 let bun: string;
-const manifest = JSON.stringify({ bun: { sha256: sha256("approved") } });
+const writer = { path: "app/cli.js", sha256: sha256("writer") };
+function writeRuntime(release: string, files = [writer]) {
+  mkdirSync(join(release, "app"), { recursive: true });
+  writeFileSync(join(release, writer.path), "writer");
+  writeFileSync(
+    join(release, "manifest.json"),
+    JSON.stringify({ bun: { sha256: sha256("approved") }, files })
+  );
+}
 let world: World;
 
 type World = {
@@ -102,11 +110,10 @@ function writeViewerJob(release: string) {
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "agent-bus-release-status-")));
   R = join(root, "data/releases", ID);
-  mkdirSync(R, { recursive: true });
+  writeRuntime(R);
   mkdirSync(join(root, "bin"));
   bun = join(root, "bin/bun");
   writeFileSync(bun, "approved", { mode: 0o755 });
-  writeFileSync(join(R, "manifest.json"), manifest);
   mkdirSync(paths().marketplace, { recursive: true });
   writeFileSync(paths().launcher, releaseLauncher(R, bun));
   symlinkSync(join(R, "plugin"), join(paths().marketplace, "plugin"));
@@ -161,8 +168,47 @@ test("every surface exactly on the launcher's release agrees", () => {
   });
 });
 
+test("a station agrees only with the same sealed entry and running role", () => {
+  const path = "app/station.js";
+  const station = { path, sha256: sha256("station") };
+  writeRuntime(R, [writer, station]);
+  writeFileSync(join(R, path), "station");
+  const launcher = releaseLauncher(R, bun, "station");
+  writeFileSync(paths().launcher, launcher);
+  expect(report()).toMatchObject({
+    launcherRole: "station",
+    serveRole: "writer",
+    serveRelease: ID,
+    agree: false,
+  });
+  const running = world.serveCommand.replace("app/cli.js", path);
+  world.serveCommand = running;
+  expect(report()).toMatchObject({
+    launcherRole: "station",
+    serveRole: "station",
+    serveRelease: ID,
+    agree: true,
+  });
+  world.serveCommand += " --extra";
+  expect(report()).toMatchObject({ serveRole: null, agree: false });
+  world.serveCommand = running;
+  writeFileSync(paths().launcher, releaseLauncher(R, bun));
+  expect(report()).toMatchObject({ launcherRole: "writer", serveRole: "station", agree: false });
+  writeFileSync(paths().launcher, launcher + releaseLauncher(R, bun));
+  expect(report()).toMatchObject({ launcher: "foreign", launcherRole: null, agree: false });
+  writeFileSync(paths().launcher, launcher);
+  writeRuntime(R, [writer, station, station]);
+  expect(report().agree).toBe(false);
+  writeRuntime(R, [writer, station]);
+  writeFileSync(join(R, path), "wrong bytes");
+  expect(report().agree).toBe(false);
+  rmSync(join(R, path));
+  expect(report().agree).toBe(false);
+});
+
 const other = (path: string) => path.replace(`${root}/data/`, `${root}/other/`);
 const disagreements: Array<[string, () => void]> = [
+  ["writer entry is missing", () => rmSync(join(R, writer.path))],
   ["host Bun changed after installation", () => writeFileSync(bun, "replacement")],
   ["serve loaded but not running", () => (world.serve = "stopped")],
   ["serve not loaded", () => (world.serve = "absent")],
@@ -886,8 +932,7 @@ for (const [name, change] of rawrDisagreements)
 
 test("standalone agreement works under a custom AGENT_BUS_RELEASES directory", () => {
   const customR = join(root, "custom-store", ID);
-  mkdirSync(customR, { recursive: true });
-  writeFileSync(join(customR, "manifest.json"), manifest);
+  writeRuntime(customR);
   writeFileSync(paths().launcher, releaseLauncher(customR, bun));
   rmSync(join(paths().marketplace, "plugin"));
   symlinkSync(join(customR, "plugin"), join(paths().marketplace, "plugin"));

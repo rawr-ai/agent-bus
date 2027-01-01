@@ -59,16 +59,24 @@ export function bunWrapper(path: string, identity?: string) {
 }
 
 /** The stand-in CLI: reports the release as `--version`, otherwise echoes how it was run. */
-const cli = (id: string) => `const args = process.argv.slice(2);
+const cli = (id: string, station = false) => `const args = process.argv.slice(2);
 if (args[0] === "--version") console.log(${JSON.stringify(`agent-bus v${id}`)});
-else if (args[0] === "verify-serve-binding") console.log("serve-binding-v1");
-else console.log(JSON.stringify({ runtime: process.env.BINDING_RUNTIME ?? null, runtimePath: process.env.BINDING_RUNTIME_PATH, args, dotenv: process.env.BINDING_DOTENV ?? null, release: ${JSON.stringify(id)} }));
+else if (${station} && args[0] === "--help") console.log("serve verify-station-binding claude-wake compact-context");
+else if (${station} && args[0] === "verify-station-binding") process.exit(await Bun.file(process.env.AGENT_BUS_DIR + "/refuse-station").exists() ? 1 : 0);
+else if (!${station} && args[0] === "verify-serve-binding") console.log("serve-binding-v1");
+else console.log(JSON.stringify({ ${station ? "role:'station'," : ""} runtime: process.env.BINDING_RUNTIME ?? null, runtimePath: process.env.BINDING_RUNTIME_PATH, args, dotenv: process.env.BINDING_DOTENV ?? null, release: ${JSON.stringify(id)} }));
 `;
 
-export function fakeRelease(releases: string, id: string, bun: string) {
+export function fakeRelease(
+  releases: string,
+  id: string,
+  bun: string,
+  options: { station?: boolean } = {}
+) {
   const stage = join(releases, `.tmp-${id}`);
   mkdirSync(join(stage, "app/dist/viewer/public"), { recursive: true });
   writeFileSync(join(stage, "app/cli.js"), cli(id));
+  if (options.station) writeFileSync(join(stage, "app/station.js"), cli(id, true));
   writeFileSync(join(stage, "app/release.js"), releaseTool());
   writeFileSync(
     join(stage, "app/install-launch-agents.sh"),

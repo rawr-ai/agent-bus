@@ -62,6 +62,7 @@ Before introducing [work references](../architecture/messaging.md#links-to-exter
 | --- | --- | --- |
 | Baseline | Before changing a binding, when the selected lane calls for a baseline on an affected machine | [Deploy checks](deploy-checks.md) |
 | Packaged activation | An established installation runs or is moving to a packaged release | [Deploy a packaged release](deploy-activate.md#deploy-a-packaged-release) |
+| Participant station | Qualify a release or recover an interrupted role change on a disposable installation | [Qualify a packaged station](#qualify-a-packaged-station) |
 | Source activation | The installation is bound to the primary checkout | [Deploy a new version](deploy-activate.md#deploy-a-new-version) |
 | Verify | After activation, restart or rollback, as directed by the lane | [Query tools](deploy-checks.md#query-tools), [Check that `serve` restarted](deploy-checks.md#check-that-serve-restarted) and [Check the bus end to end](deploy-checks.md#check-the-bus-end-to-end) |
 | Hosted peer | An approved hosted peer is connected. Record its binding before activation | [When a hosted peer is connected](deploy-hosted-peer.md#when-a-hosted-peer-is-connected) |
@@ -101,10 +102,34 @@ a missing or inconclusive binding refuses before activation. Do not substitute
 a health response, a version string or the provider's self-reported current head.
 For an unfinished R1 handoff, [preserve both installations](deploy-transitions.md#diagnose-an-unfinished-paired-r1-handoff). For missing evidence, follow [serving-binding recovery](recover.md#the-serving-binding-is-refused). *Unverified as a complete installed sequence.*
 
+### Qualify a packaged station
+
+For rehearsal, use an [isolated installation](operate.md#run-an-isolated-bus-for-checks). Follow the [release rehearsal](../../scripts/rehearse-release.ts) to isolate labels, paths, homes and ports, including for `viewer` and `status`. For an installed change, verify the [station profile](../architecture/interfaces.md#private-station-reads) on both ends. Only an ordinary default Codex home can use [station dispatch](../architecture/interfaces.md#private-station-dispatch). Keep enrolled Desktop homes and switch control on the resident writer. Complete any outstanding native action and stop the previous local executor before enabling its successor.
+
+1. Follow [packaged activation](deploy-activate.md#deploy-a-packaged-release) steps 1 and 2. Add `--role station` to the target’s `verify` command. Keep a verified writer recovery package and its [admission evidence](#check-a-paired-admission-target). Check the private enrollment and forward to the authority. Use the verified station package as `verified_target` and the job’s state directory as `state_dir`.
+
+   ```sh
+   AGENT_BUS_DIR="$state_dir" "$approved_bun" --no-env-file \
+     --config="$verified_target/app/bunfig.toml" "$verified_target/app/station.js" \
+     verify-station-binding
+   ```
+
+   Expect silent exit 0. This checks the private link without starting or testing the local listener.
+2. Use a reviewed installer that supports both roles. Select `--role station` during [held binding](#bind-a-release-while-serve-is-held). Confirm the exact launcher selects `app/station.js` before enabling and starting the owned job. For a later station-to-station update, add `--role station` to the ordinary package installer in step 3 of [activation](deploy-activate.md#deploy-a-packaged-release).
+3. Confirm the job’s PID owns the retained loopback port. Connect to that port’s `/mcp` and check `serverInfo.version` against the release ID. Check that the tool list omits raw `bus_query`. For an ordinary Codex target, confirm that both `bus_join` and `bus_takeover` accept the `codex` runtime with an optional string `codexThreadId`. The installer checks these capabilities after restart. Repeat this check after starting a held job. A station can still serve manual reads if the local Codex home fails to open. Verify delivery and handback separately. Call `bus_queries` with `{}` and compare `structuredContent.ledger` with the admitted `target.json` field `incarnation`. Run the health and raw query checks only on the writer.
+4. Rebind the existing viewer once and inspect `status` as in activation steps 4 and 5. Require `agree: true`, both `launcherRole` and `serveRole` equal to `station`, and the configured and running viewer on the selected release with no pending start. Agreement alone allows an absent viewer. Run a saved query through the viewer. After a compatible authority update, repeat the query through the continuing station without rebinding it.
+
+If interrupted, inspect the launcher, rollback record, job and listener before retrying. A saved launcher alone does not prove replacement. If the launcher is missing while the job or station directory remains, restore the last verified launcher for that role before retrying. Keep the job held while the binding is uncertain. Repair a failed private link and repeat the same selection. Preserve the original identity, credentials, journals and mailbox positions. Resolve [uncertain calls](../architecture/interfaces.md#private-station-reads) before retrying them.
+
+To return to a writer, stop station dispatch, settle any outstanding action, verify local handback and recheck writer admission while held. If it fails, stay held. Use the same reviewed installer with `--role writer --bind-only`, even for an older writer-only package. Verify the launcher selects `app/cli.js`, restore any changed viewer or plugin bindings, then resume the owned job and repeat the [writer checks](deploy-checks.md).
+
+*Unverified as a complete installed sequence.*
+
 ### Bind a release while serve is held
 
 Use this only within a coordinated hold. First verify the target and recovery
-packages separately as [above](#check-a-paired-admission-target). Pin the
+packages separately using the [writer](#check-a-paired-admission-target) or
+[station](#qualify-a-packaged-station) check for each target. Pin the
 reviewed installer itself by absolute path and SHA-256 outside both packages.
 Qualify that same installer against both targets. Before scheduling a hold,
 check that `LC_ALL=C /usr/sbin/netstat -anl -p tcp` shows a known listener
@@ -117,12 +142,13 @@ check and replacement.
    exited and the exact job is disabled and unloaded on each host. Where the
    launcher is a regular executable file, is not a symlink, matches a
    verified release byte for byte and that target still passes admission,
-   invoke the installer for that same target before either replacement.
+   invoke the installer for that same target and current role before either replacement.
    Expect unchanged launcher inode, mode, bytes and rollback records. Skipping
    the invocation leaves that host's installer checks untested.
 2. **Select the target.** For each bind, including recovery, supply the approved
    target directory and its manifest digest. Check the installer separately
-   before executing it.
+   before executing it. For a role change or a station, append the selected
+   `--role station` or `--role writer` to the installer command.
 
    ```sh
    (

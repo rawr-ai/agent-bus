@@ -48,6 +48,8 @@ remote=""
 prepare_attachment=false
 allow_first_create=false
 release=""
+role=""
+release_entry=cli.js
 expect=""
 runtime_only=false
 bind_only=false
@@ -57,8 +59,8 @@ usage() {
   echo "usage: $0 [--remote SSH_HOST] [--bun /absolute/path/to/bun]"
   echo "       $0 --remote SSH_HOST --prepare-attachment [--bun /absolute/path/to/bun]"
   echo "       $0 --runtime-only --bun /absolute/path/to/bun"
-  echo "       $0 --release /absolute/releases/<id> --expect <manifest sha256> [--bun /absolute/path/to/bun]"
-  echo "       $0 --release /absolute/releases/<id> --expect <manifest sha256> [--bun /absolute/path/to/bun] --bind-only"
+  echo "       $0 --release /absolute/releases/<id> --expect <manifest sha256> [--bun /absolute/path/to/bun] [--role writer|station] [--bind-only]"
+  echo "Station updates require --role station. Role changes require --role and --bind-only."
   echo "AGENT_BUS_REPO may select an absolute source root, including for explicit rollback."
 }
 fail() { echo "$*" >&2; exit 1; }
@@ -74,6 +76,12 @@ while [ "$#" -gt 0 ]; do
         [ -z "$bun_bin" ] || fail "--bun was supplied more than once"
         case "$2" in /*) bun_bin=$2 ;; *) fail "--bun must name an absolute executable path" ;; esac
       fi
+      shift 2
+      ;;
+    --role)
+      [ -z "$role" ] || fail "--role was supplied more than once"
+      case "${2:-}" in station) release_entry=station.js ;; writer) ;; *) fail "--role requires station or writer" ;; esac
+      role=$2
       shift 2
       ;;
     --release|--expect)
@@ -108,6 +116,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [ "$show_help" = false ] || { usage; exit 0; }
+[ -z "$role" ] || [ -n "$release" ] || fail "--role requires --release"
 [ "$prepare_attachment" = false ] || [ -n "$remote" ] ||
   fail "--prepare-attachment requires --remote"
 if [ "$runtime_only" = true ]; then
@@ -196,7 +205,7 @@ if [ -n "$release" ]; then
   i=0
   while listed=$(/usr/bin/plutil -extract "files.$i.path" raw -o - "$release/manifest.json" 2>/dev/null); do
     case "$listed" in
-      app/release.js|app/bunfig.toml)
+      app/release.js|app/bunfig.toml|app/station.js)
         file="$release/$listed"
         [ -f "$file" ] && [ ! -L "$file" ] || fail "Release did not verify: $listed is not a regular file: $release"
         want=$(/usr/bin/plutil -extract "files.$i.sha256" raw -o - "$release/manifest.json" 2>/dev/null) || want=""
@@ -210,9 +219,13 @@ if [ -n "$release" ]; then
   for listed in app/release.js app/bunfig.toml; do
     case "$checked " in *" $listed "*) ;; *) fail "Release did not verify: its manifest does not list $listed: $release" ;; esac
   done
+  # A predecessor verifier can ignore new flags. Require the anchored station entry here too.
+  if [ "$role" = station ]; then
+    case "$checked " in *" app/station.js "*) ;; *) fail "Release does not contain app/station.js" ;; esac
+  fi
   # The release's own verifier checks every file; it writes nothing, not even Bun's cache.
   (cd / && env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
-    "$bun_bin" --no-env-file --config="$release/app/bunfig.toml" "$release/app/release.js" verify "$release" --expect "$expect" --bun "$bun_bin" >/dev/null) \
+    "$bun_bin" --no-env-file --config="$release/app/bunfig.toml" "$release/app/release.js" verify "$release" --expect "$expect" --bun "$bun_bin" --role "${role:-writer}" >/dev/null) \
     || fail "Release did not verify against the expected manifest digest: $release"
 fi
 
@@ -226,9 +239,15 @@ else mode=source pins="$repo_dir/package.json"; fi
 validation_js=$(cat <<'JS'
 import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, normalize, resolve } from "node:path";
-const [mode, manifestPath, launcher, entry, runtimePath, releases, requireExisting] = process.argv.slice(1);
+const [mode, manifestPath, launcher, entry, runtimePath, releases, requireExisting, role] = process.argv.slice(1);
 const fail = (message) => { console.error(message); process.exit(1); };
-const accept = () => { process.stdout.write(`agent-bus-runtime-binding-v1:${realpathSync(runtimePath)}`); process.exit(0); };
+const accept = (previous = "writer") => {
+  if (previous === "station" && !role) fail("An installed station requires explicit --role");
+  if ((role || "writer") !== previous && requireExisting !== "true")
+    fail("Changing the serving role requires --role and --bind-only");
+  process.stdout.write(`agent-bus-runtime-binding-v1:${realpathSync(runtimePath)}`);
+  process.exit(0);
+};
 const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
 if (mode === "release") {
   if (Bun.version !== manifest.bun?.version)
@@ -277,25 +296,25 @@ if (info.isFile()) {
       accept();
   }
   // Accept the old bundled runtime only in the exact v2 form we installed.
-  const match = /^#!\/bin\/sh\n# agent-bus managed release launcher v([23])\nexec '((?:[^']|'\\'')*)' --no-env-file --config='((?:[^']|'\\'')*)\/app\/bunfig\.toml' '((?:[^']|'\\'')*)\/app\/cli\.js' "\$@"\n$/.exec(content);
+  const match = /^#!\/bin\/sh\n# agent-bus managed release launcher v([23])\nexec '((?:[^']|'\\'')*)' --no-env-file --config='((?:[^']|'\\'')*)\/app\/bunfig\.toml' '((?:[^']|'\\'')*)\/app\/(cli|station)\.js' "\$@"\n$/.exec(content);
   if (match) {
     const runtime = match[2].replaceAll("'\\''", "'");
     const release = match[3].replaceAll("'\\''", "'");
     if (
       match[3] === match[4] && runtime.startsWith("/") && normalize(runtime) === runtime &&
-      !runtime.includes("\n") && (match[1] === "3" || runtime === release + "/runtime/bun") &&
+      !runtime.includes("\n") && (match[1] === "3" || (match[5] === "cli" && runtime === release + "/runtime/bun")) &&
       release.startsWith("/") && !release.includes("\n") && normalize(release) === release &&
       dirname(release) === releases && !release.split("/").at(-1).startsWith(".")
     )
-      accept();
+      accept(match[5] === "station" ? "station" : "writer");
   }
 }
 fail(`Refusing foreign launcher at ${launcher}; move it aside explicitly before installing`);
 JS
 )
 validate_launcher() {
-  validation=$("$bun_bin" --no-env-file --config=/dev/null -e "$validation_js" \
-    "$mode" "$pins" "$launcher" "$entry" "$bun_bin" "$releases" "$bind_only") \
+  validation=$(BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 "$bun_bin" --no-env-file --config=/dev/null -e "$validation_js" \
+    "$mode" "$pins" "$launcher" "$entry" "$bun_bin" "$releases" "$bind_only" "$role") \
     || fail "Selected Bun could not validate the source and launcher"
   case "$validation" in
     # Resolve a selected symlink once, rather than borrowing a mutable global Bun shim.
@@ -389,16 +408,26 @@ if [ "$runtime_only" = false ] && [ -z "$release" ] &&
   fi
 fi
 
+# If the launcher was lost, an existing job cannot tell us which role it ran.
+if [ ! -e "$launcher" ] && [ ! -L "$launcher" ] &&
+  { [ -e "$serve_plist" ] || [ -L "$serve_plist" ] || [ -e "$bus_dir/station" ] || [ -L "$bus_dir/station" ]; }; then
+  fail "Restore the missing managed launcher before changing the serving role."
+fi
+
 # The exact target must prove the binding itself. A help/capability probe alone is not
 # authority to open an existing store. Older targets do not emit either exact result.
 check_serve_binding() {
   case "$mode" in
-    release) set -- "$bun_bin" --no-env-file --config="$release/app/bunfig.toml" "$release/app/cli.js" "$@" ;;
+    release) set -- "$bun_bin" --no-env-file --config="$release/app/bunfig.toml" "$release/app/$release_entry" "$@" ;;
     source) set -- "$bun_bin" --no-env-file --config=/dev/null "$entry" "$@" ;;
   esac
   result=$(cd / && env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C CLICOLOR=0 \
     AGENT_BUS_DIR="$bus_dir" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 "$@" 2>/dev/null && printf '.') ||
     fail "The selected target could not verify this installation's serving binding. Preserve the state and restore or establish the binding before activating."
+  if [ "$role" = station ]; then
+    [ "$result" = "." ] || fail "The station did not prove its private binding."
+    return
+  fi
   case "$result" in
     'serve-binding-v1
 .' ) ;;
@@ -411,7 +440,9 @@ check_serve_binding() {
   esac
 }
 check_target_admission() {
-  if [ "$allow_first_create" = true ]; then
+  if [ "$role" = station ]; then
+    check_serve_binding verify-station-binding
+  elif [ "$allow_first_create" = true ]; then
     check_serve_binding verify-serve-binding --allow-first-create
   else
     check_serve_binding verify-serve-binding
@@ -510,7 +541,7 @@ install_runtime() {
       printf ' --no-env-file --config='
       shell_quote "$release/app/bunfig.toml"
       printf ' '
-      shell_quote "$release/app/cli.js"
+      shell_quote "$release/app/$release_entry"
       printf ' "$@"\n'
     } > "$launcher_tmp"
   else
@@ -621,6 +652,67 @@ wait_for() {
   done
 }
 
+# Stations expose MCP on loopback. Only accept a completed read of the enrolled
+# incarnation from the selected build. Status checks the actual process separately.
+wait_for_station() {
+  (cd / && env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
+    "$bun_bin" --no-env-file --config="$release/app/bunfig.toml" -e '
+const [port, root, version] = process.argv.slice(1);
+const { incarnation, codex } = await Bun.file(root + "/station/target.json").json();
+if (!incarnation || (codex !== undefined && codex !== "ordinary")) process.exit(1);
+const protocol = "2026-07-28";
+const signal = AbortSignal.timeout(20_000);
+async function request(id, method, params) {
+  while (!signal.aborted) {
+    const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: "POST", redirect: "manual", signal,
+      headers: {
+        "content-type": "application/json", accept: "application/json, text/event-stream",
+        "mcp-protocol-version": protocol, "mcp-method": method,
+        ...(params.name ? { "mcp-name": params.name } : {})
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id, method, params: { ...params, _meta: {
+        "io.modelcontextprotocol/protocolVersion": protocol,
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {name: "agent-bus-installer", version: "1.0.0"}
+      } } })
+    }).catch(() => null);
+    if (!response) { await Bun.sleep(200); continue; }
+    if (!response.ok) break;
+    const reply = await response.json();
+    const result = reply.result;
+    const info = result?._meta?.["io.modelcontextprotocol/serverInfo"];
+    if (reply.jsonrpc === "2.0" && reply.id === id && !reply.error && !result?.isError &&
+        result?.resultType === "complete" && info?.name === "agent-bus" &&
+        info.version === version) return result;
+    break;
+  }
+  process.exit(1);
+}
+
+const queries = await request(1, "tools/call", { name: "bus_queries", arguments: {} });
+if (queries.structuredContent?.ledger !== incarnation) process.exit(1);
+// A private preflight can pass even when opening the local home fails.
+// Check the invitation actually offered to clients without joining an address.
+if (codex === "ordinary") {
+  const { tools, nextCursor } = await request(2, "tools/list", {});
+  if (!Array.isArray(tools) || nextCursor !== undefined ||
+      tools.some(tool => tool.name === "bus_query")) process.exit(1);
+  for (const name of ["bus_join", "bus_takeover"]) {
+    const matches = tools.filter(tool => tool.name === name);
+    if (matches.length !== 1) process.exit(1);
+    const schema = matches[0].inputSchema;
+    const runtime = schema?.properties?.runtime;
+    if (runtime?.type !== "string" || !Array.isArray(runtime.enum) || !runtime.enum.includes("codex") ||
+        schema.properties.codexThreadId?.type !== "string" ||
+        (schema.required !== undefined && (!Array.isArray(schema.required) ||
+          schema.required.includes("codexThreadId")))) process.exit(1);
+  }
+}
+' "$bus_port" "$bus_dir" "$(basename "$release")" 2>/dev/null) ||
+    fail "Station did not confirm its release, enrolled ledger and requested capabilities through MCP."
+}
+
 # A release's serve routes native delivery by this installation's identity and never creates
 # one. Activation does not create it either: a first upgrade initializes it deliberately, and
 # an established identity that is missing is restored, never replaced (docs/runbooks/deploy.md).
@@ -705,10 +797,12 @@ held_recheck() {
     *) fail "Cannot verify the TCP listener table during held binding ($1)" ;;
   esac
 }
+if [ "$bind_only" = true ] || [ "$role" = station ]; then
+  case "$bus_port" in ""|0*|*[!0-9]*) fail "--bind-only or station requires a canonical TCP port" ;; esac
+  [ "${#bus_port}" -le 5 ] && [ "$bus_port" -le 65535 ] || fail "--bind-only or station requires a canonical TCP port"
+fi
 if [ "$bind_only" = true ]; then
   case "$prefix" in *[!A-Za-z0-9._-]*) fail "--bind-only requires a label containing only letters, digits, dot, underscore or hyphen" ;; esac
-  case "$bus_port" in ""|0*|*[!0-9]*) fail "--bind-only requires a canonical TCP port" ;; esac
-  [ "${#bus_port}" -le 5 ] && [ "$bus_port" -le 65535 ] || fail "--bind-only requires a canonical TCP port"
   held_launcher=$(launcher_mark) || fail "--bind-only requires an existing owned launcher"
   held_plist=$(/usr/bin/shasum -a 256 "$serve_plist") || fail "Cannot inspect the serve LaunchAgent"
   held_identity=$(/usr/bin/shasum -a 256 "$bus_dir/installation-id") || fail "Cannot inspect the installation identity"
@@ -718,7 +812,11 @@ fi
 if [ "$runtime_only" = true ] || [ -n "$release" ]; then
   install_runtime
   if [ "$bind_only" = false ]; then
-    wait_for "http://127.0.0.1:$bus_port" "$bus_dir/agent-bus.log"
+    if [ "$role" = station ]; then
+      wait_for_station
+    else
+      wait_for "http://127.0.0.1:$bus_port" "$bus_dir/agent-bus.log"
+    fi
   fi
   exit 0
 fi
