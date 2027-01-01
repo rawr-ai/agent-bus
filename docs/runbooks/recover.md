@@ -588,6 +588,10 @@ For repeated reminders, match the existing nudge records to distinct turn IDs. C
 
 Count distinct message IDs in the complete `messages` list. Use the receipt’s `from` and `through` to check the cursor range. If `replayed` is true, use `readId` to match the original batch and count it only once. A peek alone leaves the mail unread. If the output is clipped and no complete copy is available, mark the count unknown. Leave pending inputs intact. *Checked read-only 2026-12-19.*
 
+**Codex asks for sign-in again.** Record the time and original thread privately. A healthy station, empty queue and released lock tell you neither [which nudge ran](#record-a-codex-wake-diagnosis-without-acting) nor whether the owner read the mail. Honor any user Stop or policy refusal. Ask the account owner privately to check the affected client. If prompted, the owner can sign back in to the same account and workspace. Leave a different or uncertain login untouched.
+
+Keep the original exchange. Do not resend the request, submit another input or start a replacement session. For an authorized check, use the original owner's receipt or [recover the read](#before-diagnosing-a-missed-wake) before any fresh read. Only that owner reads pending mail. Verify the exact message ID. Repeating the same `readId` in the same run of joins should return the same batch and cursor range with just one advance. If a reply was requested, check for a single reply linked by `replyTo` to the original ID. Mark missing evidence unverified. *Unverified as a live procedure.*
+
 Attribute the cause separately from confirming execution. Use the owning runtime's turn error and authoritative account/workspace evidence for the route that served that turn. Compare it with the owner-confirmed intended route. The desktop login, thread name, process age and the wording of a credits error are not that comparison. Keep credentials, raw responses and transcripts out of logs and reports.
 
 | Evidence | What to conclude and do |
