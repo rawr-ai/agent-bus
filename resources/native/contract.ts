@@ -57,9 +57,18 @@ export const timedOut = (error: CodexError) => error.message.startsWith("no answ
  */
 export type Borrowed = "loaded" | "held" | "resident" | "pending" | "full";
 
+/** One ordinary station action. The scope ends on send, spawn or disarm.
+ * The synchronous check can be spent once, on this store and thread only. */
+export type DaemonIssue = (
+  action: "resume" | "start",
+  deadlineNanos: bigint,
+  store: OrdinaryStore,
+  threadId: string
+) => Effect.Effect<() => boolean, CodexError, Scope.Scope>;
+
 /** The machine's Codex daemon, asked to load threads so their queued nudges run. */
 export interface Daemon {
-  readonly borrow: (threadId: string) => Effect.Effect<Borrowed, CodexError>;
+  readonly borrow: (threadId: string, issue?: DaemonIssue) => Effect.Effect<Borrowed, CodexError>;
   /** A hint only. The borrow itself must still check the reservation. */
   readonly blocked?: (threadId: string) => "pending" | "full" | undefined;
 }

@@ -903,6 +903,12 @@ identity to the [API plugin](../../plugins/server/api/station/src/index.ts).
 Each direction permits a complete 128 KiB message. Never truncate the evidence,
 forward a command from the ledger or include native input text.
 
+For an ordinary original, `openOrdinaryDispatch(link, route)` supplies
+`dispatch` for the queue and `issue` for `daemon.borrow(threadId, issue)`.
+Both use the same local route and journal. The native provider asks for
+permission separately at each resume or start. It can finish handing back
+the connection after that permission ends.
+
 For recovery, `openFixedRecovery(link, root)` opens the existing enrollment,
 journal and lifetime witness without the route file. For the original
 default home, `openOrdinaryRecovery(link, root)` opens only its existing

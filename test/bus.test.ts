@@ -45,8 +45,10 @@ import {
   CodexError,
   CodexRouteCurrent,
   type Daemon,
+  type DaemonIssue,
   type HomeActivity,
   helperDeferred,
+  type OrdinaryStore,
   type Queue,
   type Queued,
   type SwitchStore,
@@ -5967,7 +5969,8 @@ process.on("SIGTERM", () => {
     answer: Parameters<typeof standIn>[0],
     check: (server: ReturnType<typeof standIn>, daemon: Daemon) => Effect.Effect<void, CodexError>,
     timeout = 150,
-    grace = 100
+    grace = 100,
+    gate = makeAdmission()
   ) => {
     const server = standIn(answer);
     try {
@@ -5978,6 +5981,7 @@ process.on("SIGTERM", () => {
               home,
               socket: server.socket,
               start: notStarted,
+              gate,
               scope: yield* Effect.scope,
               timeout: Duration.millis(timeout),
               grace: Duration.millis(grace),
@@ -6336,6 +6340,144 @@ process.on("SIGTERM", () => {
     }
   });
 
+  const station = (allow = () => true, retire: Effect.Effect<void> = Effect.void) => {
+    const store: OrdinaryStore = {
+      kind: "ordinary",
+      installation: "fixture",
+      identity: "test",
+      defaultHome: home,
+      current: (path) => path === home,
+      verifyHelper: () => true,
+      shared: () => {
+        throw new Error("unexpected helper");
+      },
+      exclusive: Effect.die("unexpected exclusive open"),
+    };
+    const events: string[] = [];
+    const deadlines: bigint[] = [];
+    const issue: DaemonIssue = (action, deadline, original, thread) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          expect(original).toBe(store);
+          expect(thread).toBe("t-1");
+          const key = action + "-" + deadlines.push(deadline);
+          events.push("open " + key);
+          return key;
+        }),
+        (key) =>
+          Effect.andThen(
+            Effect.sync(() => {
+              events.push("close " + key);
+            }),
+            retire
+          )
+      ).pipe(
+        Effect.map((key) => () => {
+          events.push("admit " + key);
+          return allow();
+        })
+      );
+    return { gate: makeAdmission(undefined, undefined, store), issue, events, deadlines };
+  };
+
+  test("station issue retires at send and a slow retirement cannot delay late handback", () => {
+    const sent = Deferred.makeUnsafe<void>();
+    const released = Deferred.makeUnsafe<void>();
+    const settle = Deferred.makeUnsafe<void>();
+    const unsubscribe = Deferred.makeUnsafe<void>();
+    const { gate, issue, events } = station(
+      () => true,
+      Effect.andThen(
+        Deferred.succeed(released, undefined),
+        Deferred.await(settle).pipe(Effect.timeout("3 seconds"), Effect.orDie)
+      )
+    );
+    let current = true;
+    return withBorrower(
+      (method) => {
+        queueMicrotask(() =>
+          Deferred.doneUnsafe(method === "thread/resume" ? sent : unsubscribe, Effect.void)
+        );
+        return "silent";
+      },
+      (server, daemon) =>
+        Effect.gen(function* () {
+          const caller = yield* daemon.borrow("t-1", issue).pipe(
+            Effect.provideService(CodexRouteCurrent, () => current),
+            Effect.forkChild
+          );
+          yield* Deferred.await(sent);
+          yield* Deferred.await(released);
+          expect(events).toEqual(["open resume-1", "admit resume-1", "close resume-1"]);
+          current = false;
+          yield* Fiber.interrupt(caller);
+          expect(yield* daemon.borrow("t-1", issue)).toBe("pending");
+          server.late[0]!();
+          yield* Deferred.await(unsubscribe);
+          expect(daemon.blocked?.("t-1")).toBe("pending");
+          server.late[1]!();
+          yield* Deferred.succeed(settle, undefined);
+          yield* server.disconnected;
+          expect(
+            server.requests.filter((r) => r.method.startsWith("thread/")).map((r) => r.method)
+          ).toEqual(["thread/loaded/list", "thread/resume", "thread/unsubscribe"]);
+          expect(daemon.blocked?.("t-1")).toBeUndefined();
+          expect(events).toHaveLength(3);
+        }).pipe(Effect.timeout("2 seconds"), Effect.orDie),
+      3000,
+      3000,
+      gate
+    );
+  });
+
+  test.each(["missing", "revoked", "expired", "interrupted"] as const)(
+    "station issue prevents a resume after disarm (%s)",
+    (mode) => {
+      const { gate, issue, events } = station();
+      let current = true;
+      let now = 0n;
+      const opened = Deferred.makeUnsafe<void>();
+      const grant: DaemonIssue = (...args) =>
+        issue(...args).pipe(
+          Effect.tap(() => {
+            if (mode === "revoked") current = false;
+            if (mode === "expired") now = args[1];
+            if (mode === "interrupted")
+              return Effect.andThen(Deferred.succeed(opened, undefined), Effect.never);
+            return Effect.void;
+          })
+        );
+      return withBorrower(
+        ok,
+        (server, daemon) =>
+          Effect.gen(function* () {
+            const caller = yield* daemon.borrow("t-1", mode === "missing" ? undefined : grant).pipe(
+              Effect.provideService(CodexRouteCurrent, () => current),
+              Effect.provideService(
+                Clock.Clock,
+                manualClock(yield* Clock.Clock, () => now)
+              ),
+              Effect.forkChild
+            );
+            if (mode === "interrupted") {
+              yield* Deferred.await(opened);
+              yield* Fiber.interrupt(caller);
+            }
+            expect(Exit.isFailure(yield* Fiber.await(caller))).toBe(true);
+            yield* server.disconnected;
+            expect(events).toEqual(mode === "missing" ? [] : ["open resume-1", "close resume-1"]);
+            expect(
+              server.requests.filter((r) => r.method.startsWith("thread/")).map((r) => r.method)
+            ).toEqual(["thread/loaded/list"]);
+            expect(daemon.blocked?.("t-1")).toBeUndefined();
+          }).pipe(Effect.timeout("2 seconds"), Effect.orDie),
+        3000,
+        3000,
+        gate
+      );
+    }
+  );
+
   test("interrupting the caller after resume leaves the borrower to hand back a late load", () => {
     const sent = Promise.withResolvers<void>();
     return withBorrower(
@@ -6364,6 +6506,57 @@ process.on("SIGTERM", () => {
       3000
     );
   });
+
+  test.each(["socket is closing", "thread t-1 already has an active writer"])(
+    "a partial resume write cannot establish a daemon refusal (%s)",
+    async (message) => {
+      const { gate, issue, events } = station();
+      // Exercise a genuine closing refusal first in the second case. Its
+      // answer must not authorize classifying a failed write on the retry.
+      const retry = message.includes("active writer");
+      const send = WebSocket.prototype.send;
+      let writes = 0;
+      const spy = spyOn(WebSocket.prototype, "send").mockImplementation(function (
+        this: WebSocket,
+        data
+      ) {
+        const result = send.call(this, data);
+        if (
+          typeof data === "string" &&
+          JSON.parse(data).method === "thread/resume" &&
+          ++writes === (retry ? 2 : 1)
+        )
+          throw new Error(message);
+        return result;
+      });
+      try {
+        await withBorrower(
+          (_, count) => (retry && count === 1 ? refuse("thread t-1 is closing") : "silent"),
+          (server, daemon) =>
+            Effect.gen(function* () {
+              const result = yield* Effect.result(daemon.borrow("t-1", issue));
+              expect(result._tag === "Failure" && result.failure.method).toBe("thread/resume");
+              expect(result._tag === "Failure" && result.failure.message).toContain(message);
+              yield* server.disconnected;
+              const keys = retry ? ["resume-1", "resume-2"] : ["resume-1"];
+              expect(events).toEqual(
+                keys.flatMap((key) => ["open " + key, "admit " + key, "close " + key])
+              );
+              expect(
+                server.requests.filter((r) => r.method.startsWith("thread/")).map((r) => r.method)
+              ).toEqual(keys.flatMap(() => ["thread/loaded/list", "thread/resume"]));
+              yield* gate.admission.close;
+              expect((yield* gate.admission.drained).resumes).toBe(1);
+            }),
+          3000,
+          3000,
+          gate
+        );
+      } finally {
+        spy.mockRestore();
+      }
+    }
+  );
 
   test("a late refusal releases the reservation without a second resume", () =>
     withBorrower(
@@ -6524,6 +6717,122 @@ if (${JSON.stringify(mode)} === "hangs") await Bun.sleep(60_000);
     chmodSync(bin, 0o755);
     return { bin, args: () => JSON.parse(readFileSync(log, "utf8")) as Array<string> };
   };
+
+  test.each(["before", "after"] as const)(
+    "station issue closes when interrupted %s daemon spawn",
+    (when) =>
+      Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const cli = fakeCli("hangs");
+            const edge = yield* Deferred.make<void>();
+            const signal = Deferred.succeed(edge, undefined).pipe(Effect.asVoid);
+            const { gate, issue, events } = station(
+              () => true,
+              when === "after" ? signal : Effect.void
+            );
+            const daemon = daemonBorrower({
+              home,
+              socket: socketPath(),
+              gate,
+              scope: yield* Effect.scope,
+              start: (permit) =>
+                startDaemon(
+                  cli.bin,
+                  home,
+                  undefined,
+                  gate,
+                  when === "before"
+                    ? permit.pipe(Effect.tap(() => Effect.andThen(signal, Effect.never)))
+                    : permit
+                ),
+            });
+            const caller = yield* Effect.forkChild(daemon.borrow("t-1", issue));
+            yield* Deferred.await(edge).pipe(Effect.timeout("2 seconds"), Effect.orDie);
+            yield* Fiber.interrupt(caller);
+            expect(Exit.hasInterrupts(yield* Fiber.await(caller))).toBe(true);
+            expect(events).toEqual(
+              when === "before"
+                ? ["open start-1", "close start-1"]
+                : ["open start-1", "admit start-1", "close start-1"]
+            );
+            if (when === "before") expect(existsSync(join(dirname(cli.bin), "args"))).toBe(false);
+          })
+        )
+      )
+  );
+
+  test.each(["missing", "denied", "closing"] as const)(
+    "station issue separates start, resume and closing retry (%s)",
+    async (mode) => {
+      const cli = fakeCli("starts");
+      let attempts = 0;
+      let now = 0n;
+      const { gate, issue, events, deadlines } = station(
+        () => mode === "closing" && ++attempts < 3
+      );
+      const socket = socketPath();
+      let server: ReturnType<typeof standIn> | undefined;
+      try {
+        await Effect.runPromise(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const daemon = daemonBorrower({
+                home,
+                socket,
+                gate,
+                scope: yield* Effect.scope,
+                timeout: Duration.seconds(3),
+                startTimeout: Duration.seconds(2),
+                start: (permission) =>
+                  startDaemon(cli.bin, home, undefined, gate, permission).pipe(
+                    Effect.tap(() =>
+                      Effect.sync(() => {
+                        now += 100_000_000n;
+                        server = standIn(() => {
+                          now += 100_000_000n;
+                          return refuse("thread is closing");
+                        }, socket);
+                      })
+                    )
+                  ),
+              });
+              const result = yield* daemon
+                .borrow("t-1", mode === "missing" ? undefined : issue)
+                .pipe(
+                  Effect.provideService(
+                    Clock.Clock,
+                    manualClock(yield* Clock.Clock, () => now)
+                  ),
+                  Effect.result
+                );
+              expect(result._tag === "Failure" && result.failure.method).toBe("admission");
+            })
+          )
+        );
+        const keys =
+          mode === "missing"
+            ? []
+            : mode === "denied"
+              ? ["start-1"]
+              : ["start-1", "resume-2", "resume-3"];
+        expect(events).toEqual(
+          keys.flatMap((key) => ["open " + key, "admit " + key, "close " + key])
+        );
+        if (mode !== "closing") {
+          expect(existsSync(join(dirname(cli.bin), "args"))).toBe(false);
+          return;
+        }
+        expect(cli.args()).toEqual(["app-server", "daemon", "start"]);
+        expect(deadlines).toEqual([5_000_000_000n, 3_100_000_000n, 3_100_000_000n]);
+        expect(
+          server?.requests.filter((r) => r.method.startsWith("thread/")).map((r) => r.method)
+        ).toEqual(["thread/loaded/list", "thread/resume", "thread/loaded/list"]);
+      } finally {
+        await server?.stop();
+      }
+    }
+  );
 
   test("home close after admission prevents the missing daemon from starting", async () => {
     const cli = fakeCli("starts");

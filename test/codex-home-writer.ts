@@ -14,7 +14,7 @@ import type { DispatchReturn } from "@agent-bus/protocol/wake";
 import { BunFileSystem } from "@effect/platform-bun";
 import { Effect, FileSystem } from "effect";
 import { recordsAt } from "../resources/installation/providers/files/index.ts";
-import { CodexError } from "../resources/native/contract.ts";
+import { CodexError, type DaemonIssue } from "../resources/native/contract.ts";
 import { makeAdmission } from "../resources/native/providers/codex/admission.ts";
 import {
   codexConnections,
@@ -198,6 +198,7 @@ function dispatchWriter(root: string, mode: string) {
       const retire = (terminal: DispatchReturn) =>
         Effect.sync(() => {
           retired.push(terminal);
+          if (mode === "lost-retirement") return { status: "UNKNOWN" as const };
           return { status: "CLOSED" as const };
         });
       if (mode === "recover") {
@@ -229,18 +230,24 @@ function dispatchWriter(root: string, mode: string) {
       );
       if (!native.admission || native.enrolled) throw new Error("expected ordinary provider");
       let action: "add" | "remove" = "add";
+      let decisions = 0;
       const marks = () => (action === "add" ? ["a".repeat(64)] : []);
       const authority: Deps["authority"] = {
         observe: () => Effect.succeed({ status: "ACTION", action, marks: marks(), prior: null }),
         decide: (key) =>
           Effect.sync(() => {
+            decisions++;
             writeFileSync(join(root, "grant"), JSON.stringify(key));
             return { status: "GRANTED", key, marks: marks() };
           }),
         retire,
       };
+      let issue: DaemonIssue | undefined;
       const { dispatch } = createClient({
         authority,
+        attachIssue: (callback) => {
+          issue = callback;
+        },
         route: {
           kind: "ordinary",
           store,
@@ -259,6 +266,15 @@ function dispatchWriter(root: string, mode: string) {
           generation: "boot",
         },
       });
+      if (mode === "lost-retirement") {
+        if (!issue) throw new Error("Missing ordinary daemon issue");
+        const result = yield* Effect.result(native.daemon.borrow(ordinaryThread, issue));
+        return {
+          result: result._tag === "Failure" ? result.failure.method : result.success,
+          decisions,
+          retired,
+        };
+      }
       const add = yield* Effect.promise(() => dispatch.dispatch());
       action = "remove";
       const remove =

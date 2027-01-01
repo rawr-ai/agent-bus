@@ -571,6 +571,20 @@ delays an acknowledgement over the transition from resume to queue add.
 It must find no receipt for that request and the queue guard must remain
 intact. *Rehearsed 2026-12-31.*
 
+**Check the ordinary daemon.** In the same checkout run
+
+```sh
+command -v fluree && fluree --version
+bun --no-env-file test test/bus.test.ts -t 'station issue|partial resume write'
+bun --no-env-file test test/codex-home-recovery.test.ts -t 'ordinary station dispatch'
+```
+
+Expect a separate grant for a start, resume and closing retry. A slow
+retirement must allow handback on the original connection. Losing the
+retirement reply must prevent a second send until the original operation
+is settled. *Rehearsed 2026-12-31* with disposable originals and simulated
+daemon replies.
+
 **Check the fixed home after retirement.** Run the home recovery test
 above. An outstanding dispatch or stale revision must prevent settlement.
 A confirmed submission must retain its bytes without a queue lookup. For

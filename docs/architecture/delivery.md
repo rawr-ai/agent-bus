@@ -343,6 +343,19 @@ sequenceDiagram
   A-->>S: Confirm closure
 ```
 
+An ordinary borrow needs separate permission for each daemon start and
+each resume frame. The station checks the original thread and deadline at
+the point of issue. It disarms the permission as soon as the call returns
+or is abandoned. Even a partial write counts as spent. The journal records
+an unused permission or an unknown outcome. A later daemon reply cannot
+restore that permission.
+
+The connection can still receive a late reply and unsubscribe while the
+station retires the grant. Only a reply to that resume request can establish
+a closing refusal or an active writer. A closing retry needs a fresh
+decision against the latest closed revision. A failed retirement leaves
+the journal occupied and prevents another send.
+
 A station with an outstanding intent starts at retirement. It cannot resume
 at the grant. A missing reply can leave execution uncertain even after
 retirement. The home journal retains that uncertainty separately.

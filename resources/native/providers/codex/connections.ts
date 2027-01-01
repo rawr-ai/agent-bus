@@ -2,7 +2,7 @@ import { closeSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { VERSION } from "@agent-bus/protocol/version";
-import { Clock, Deferred, Duration, Effect, Exit, Fiber, Option, Schema, type Scope } from "effect";
+import { Clock, Deferred, Duration, Effect, Exit, Fiber, Option, Schema, Scope } from "effect";
 import {
   type Borrowed,
   type CodexConnections,
@@ -10,6 +10,7 @@ import {
   CodexRouteCurrent,
   type CodexTurn,
   type Daemon,
+  type DaemonIssue,
   type FixedInspection,
   type HomeActivity,
   helperDeferred,
@@ -133,7 +134,7 @@ interface RequestProgress {
   readonly onRefusal?: () => boolean;
   readonly reserve?: () => boolean;
   readonly reservation?: ReservedAdd;
-  readonly admit?: () => boolean;
+  admit?: () => boolean;
   /** Last synchronous check on the owner observation or connection before writing. */
   ownerCurrent?: () => boolean;
   /** A list may finish after the deadline, before the timeout fiber runs. */
@@ -492,6 +493,21 @@ const connectDaemon = (
 
 const activeWriter = (error: CodexError) => error.message.includes("already has an active writer");
 const closing = (error: CodexError) => error.message.includes("is closing");
+type Permission = ReturnType<DaemonIssue>;
+
+/** The native operation owns its reply and cleanup. Start retiring its permission
+ * at issue, and join retirement at scope exit so a retry sees the new predecessor. */
+const issueOnce = <A>(operation: Effect.Effect<A, CodexError, Scope.Scope>) =>
+  Effect.gen(function* () {
+    const issued = yield* Deferred.make<A, CodexError>();
+    yield* operation.pipe(
+      Deferred.into(issued),
+      Effect.scoped,
+      Effect.forkScoped({ startImmediately: true })
+    );
+    return yield* Deferred.await(issued);
+  });
+
 /**
  * Starts this machine's Codex daemon, as the TUI does when it finds none:
  * `codex app-server daemon start` runs the managed package, and returns once
@@ -501,30 +517,45 @@ export const startDaemon = (
   codex: string | undefined,
   home: string,
   timeout: Duration.Duration = START_TIMEOUT,
-  gate = makeAdmission()
+  gate = makeAdmission(),
+  permission?: Permission
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
       // A daemon outlives the command. Only the enrollment owner may start one.
-      if (gate.enrolled) return yield* gate.refused;
+      if (gate.enrolled || Boolean(gate.ordinary) !== Boolean(permission))
+        return yield* gate.refused;
       const method = "app-server daemon start";
       const current = yield* CodexRouteCurrent;
-      const child = yield* Effect.acquireRelease(
-        whileAdmitted(method, gate, current, () =>
-          Bun.spawn([codex ?? defaultCodex(), "app-server", "daemon", "start"], {
-            env: { ...process.env, CODEX_HOME: home },
-            stdin: "ignore",
-            stdout: "ignore",
-            stderr: "pipe",
-          })
-        ),
-        // The daemon runs in a session of its own, so ending this command leaves it running.
-        (child) =>
-          Effect.promise(async () => {
-            if (child.exitCode === null) child.kill("SIGKILL");
-            await child.exited;
-          })
-      );
+      const spawn = (admit?: () => boolean) =>
+        Effect.acquireRelease(
+          whileAdmitted(method, gate, current, () => {
+            const executable = codex ?? defaultCodex();
+            if (
+              admit &&
+              (!gate.verifyHelper(codex) || !current() || gate.admission.isClosed() || !admit())
+            )
+              throw gate.refused;
+            return Bun.spawn([executable, "app-server", "daemon", "start"], {
+              env: { ...process.env, CODEX_HOME: home },
+              stdin: "ignore",
+              stdout: "ignore",
+              stderr: "pipe",
+            });
+          }),
+          // The daemon runs in a session of its own, so ending this command leaves it running.
+          (child) =>
+            Effect.promise(async () => {
+              if (child.exitCode === null) child.kill("SIGKILL");
+              await child.exited;
+            })
+        );
+      const lifetime = yield* Effect.scope;
+      const child = permission
+        ? yield* issueOnce(
+            Effect.flatMap(permission, (admit) => Scope.provide(spawn(admit), lifetime))
+          )
+        : yield* spawn();
       const code = yield* Effect.promise(() => child.exited).pipe(timeLimit(method, timeout));
       if (code === 0) return;
       const stderr = yield* Effect.promise(() => new Response(child.stderr).text());
@@ -683,7 +714,9 @@ const checkDispatch = Effect.fnUntraced(function* (
 export const daemonBorrower = (options: {
   readonly home: string;
   readonly socket: string;
-  readonly start: Effect.Effect<void, CodexError>;
+  readonly start:
+    | Effect.Effect<void, CodexError>
+    | ((permission: Permission) => Effect.Effect<void, CodexError>);
   readonly timeout?: Duration.Duration;
   readonly grace?: Duration.Duration;
   readonly startTimeout?: Duration.Duration;
@@ -706,9 +739,34 @@ export const daemonBorrower = (options: {
     if (pending.size - restored >= MAX_BORROWS) return "full";
     return undefined;
   };
+  const permission = (
+    action: "start" | "resume",
+    issue: DaemonIssue | undefined,
+    threadId: string,
+    deadlineNanos: bigint | undefined
+  ): Permission =>
+    Effect.clockWith((clock) => {
+      const store = gate.ordinary;
+      const valid = () =>
+        deadlineNanos !== undefined && clock.monotonicTimeNanosUnsafe() < deadlineNanos;
+      if (
+        !store ||
+        options.home !== store.defaultHome ||
+        !issue ||
+        deadlineNanos === undefined ||
+        !valid()
+      )
+        return Effect.fail(gate.refused);
+      return Effect.map(
+        issue(action, deadlineNanos, store, threadId),
+        (admit) => () => valid() && admit()
+      );
+    });
+  type Attempt = { sent: boolean; loaded: boolean; refusal?: CodexError };
   const resume = Effect.fn("Codex.resume")(function* (
     threadId: string,
-    attempt: { sent: boolean; loaded: boolean },
+    attempt: Attempt,
+    issue: DaemonIssue | undefined,
     deadlineNanos?: bigint
   ) {
     attempt.sent = false;
@@ -717,12 +775,14 @@ export const daemonBorrower = (options: {
     let subscribed = false;
     let cutoffsAtSend = 0;
     let handedBack = false;
+    const issued = Deferred.makeUnsafe<void>();
     const progress: RequestProgress = {
       sent: false,
       answered: false,
       onIssued: () => {
         attempt.sent = true;
         cutoffsAtSend = cutoffs;
+        Deferred.doneUnsafe(issued, Effect.void);
       },
       reserve: () => gate.record((activity) => activity.hazard?.("resume")),
       accepts: (result) => field(field(result, "thread"), "id") === threadId,
@@ -754,18 +814,32 @@ export const daemonBorrower = (options: {
         if (options.status)
           progress.ownerCurrent = yield* checkDispatch(options.status, gate, deadlineNanos);
         // A reply can still arrive during unsubscribe. Observe it until the socket closes.
-        const reply = yield* daemon
-          .request(
-            "thread/resume",
-            {
-              threadId,
-              excludeTurns: true,
-              config: { thread_unload_delay_secs: RELEASE_SECONDS },
-            },
-            Duration.infinity,
-            progress
-          )
-          .pipe(Effect.forkScoped({ startImmediately: true }));
+        const request = daemon.request(
+          "thread/resume",
+          {
+            threadId,
+            excludeTurns: true,
+            config: { thread_unload_delay_secs: RELEASE_SECONDS },
+          },
+          Duration.infinity,
+          progress
+        );
+        const lifetime = yield* Effect.scope;
+        const reply = gate.ordinary
+          ? yield* issueOnce(
+              Effect.gen(function* () {
+                progress.admit = yield* permission("resume", issue, threadId, deadlineNanos);
+                // A refusal before write also ends permission. Keep listening for a
+                // late reply on the connection's lifetime after the send returns.
+                const fiber = yield* request.pipe(
+                  Effect.ensuring(Deferred.succeed(issued, undefined)),
+                  Effect.forkIn(lifetime, { startImmediately: true })
+                );
+                yield* Deferred.await(issued);
+                return fiber;
+              })
+            )
+          : yield* request.pipe(Effect.forkScoped({ startImmediately: true }));
         const confirmed = yield* Effect.raceFirst(
           Fiber.join(reply).pipe(Effect.as(true)),
           Deferred.await(abandoned).pipe(Effect.andThen(Effect.sleep(grace)), Effect.as(false))
@@ -828,12 +902,15 @@ export const daemonBorrower = (options: {
       Effect.forkIn(options.scope, { startImmediately: true })
     );
     return yield* Fiber.join(fiber).pipe(
-      // The load can outlive the caller. Mark only a refusal this attempt observed.
-      Effect.tapError((error) =>
-        progress.answered && error.method === "thread/resume" && activeWriter(error)
+      // Only the exact failure observed here can justify a retry or a held
+      // result. A socket write can throw the same text after a partial send.
+      Effect.tapError((error) => {
+        if (!progress.answered || error.method !== "thread/resume") return Effect.void;
+        attempt.refusal = error;
+        return activeWriter(error)
           ? Effect.annotateCurrentSpan("codex.resume.refusal", "active_writer")
-          : Effect.void
-      ),
+          : Effect.void;
+      }),
       Effect.onInterrupt(() =>
         progress.sent ? Deferred.succeed(abandoned, undefined) : Fiber.interrupt(fiber)
       )
@@ -841,9 +918,10 @@ export const daemonBorrower = (options: {
   });
   return {
     blocked,
-    borrow: (threadId) =>
+    borrow: (threadId, issue) =>
       Effect.clockWith((clock) => {
-        const state = { sent: false, loaded: false };
+        if (issue && !gate.ordinary) return Effect.fail(gate.refused);
+        const state: Attempt = { sent: false, loaded: false };
         const expires = (duration: Duration.Duration) =>
           Duration.isFinite(duration)
             ? clock.monotonicTimeNanosUnsafe() + Duration.toNanosUnsafe(duration)
@@ -856,19 +934,29 @@ export const daemonBorrower = (options: {
           const load = resume(
             threadId,
             state,
+            issue,
             outer !== undefined && (end === undefined || outer < end) ? outer : end
           );
           return load.pipe(
-            Effect.catchIf(closing, () => Effect.andThen(Effect.sleep(CLOSING_RETRY), load)),
+            Effect.catchIf(
+              (error) => error === state.refusal && closing(error),
+              () => Effect.andThen(Effect.sleep(CLOSING_RETRY), load)
+            ),
             timeLimit("thread/resume", timeout)
           );
         });
         const start = Effect.gen(function* () {
           const current = yield* CodexRouteCurrent;
           if (!current()) return yield* gate.refused;
-          if (!options.status) return yield* options.start;
-          const valid = yield* checkDispatch(options.status, gate, outer);
-          return yield* Effect.provideService(options.start, CodexRouteCurrent, valid);
+          const valid = options.status
+            ? yield* checkDispatch(options.status, gate, outer)
+            : current;
+          if (gate.ordinary && typeof options.start !== "function") return yield* gate.refused;
+          const command =
+            typeof options.start === "function"
+              ? options.start(permission("start", issue, threadId, outer))
+              : options.start;
+          return yield* Effect.provideService(command, CodexRouteCurrent, valid);
         });
         return attempt.pipe(
           Effect.catchIf(
@@ -885,7 +973,10 @@ export const daemonBorrower = (options: {
             (error) => state.loaded && timedOut(error),
             () => Effect.succeed("loaded" as const)
           ),
-          Effect.catchIf(activeWriter, () => Effect.succeed("held" as const)),
+          Effect.catchIf(
+            (error) => error === state.refusal && activeWriter(error),
+            () => Effect.succeed("held" as const)
+          ),
           gate.use
         );
       }),
@@ -1391,7 +1482,9 @@ export const codexConnections = (
     daemon: daemonBorrower({
       home,
       socket,
-      start: startDaemon(codex, home, START_TIMEOUT, gate),
+      start: ordinary
+        ? (permit) => startDaemon(codex, home, START_TIMEOUT, gate, permit)
+        : startDaemon(codex, home, START_TIMEOUT, gate),
       scope,
       gate,
       ...(owner && { owner }),
