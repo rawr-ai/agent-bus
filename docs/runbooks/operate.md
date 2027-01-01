@@ -221,7 +221,7 @@ A job stopped with `bootout` should load again at your next login, since its pli
 
 ## Connect a station
 
-Use this for one participant installation with its own initialization record. The [role change](deploy.md#qualify-a-packaged-station) and [wake check](deploy-checks.md#check-the-station-wake-path) are separate. *Rehearsed 2027-01-01* for enrollment, authenticated discovery and a disposable packaged station. *Observed live 2027-01-01* for the first installed conversion and the managed SSH forward.
+Use this for one participant installation. For [first setup](install.md#install-a-first-station), use the reserved station UUID until activation publishes its ID. Keep any existing pairing intact. The writer supports a single enrolled station. The [role change](deploy.md#qualify-a-packaged-station) and [wake check](deploy-checks.md#check-the-station-wake-path) are separate. *Rehearsed 2027-01-01* for enrollment, authenticated discovery and a disposable packaged station. *Observed live 2027-01-01* for the first installed conversion and the managed SSH forward.
 
 1. Compare both installation identities and the writer's [admitted binding](deploy.md#check-a-paired-admission-target). The identities must differ. Keep each in its original directory. Confirm the ordinary default Codex home has no switch owner, Desktop enrollment or pending handback. Use manual participation where ordinary dispatch is unsuitable.
 
@@ -252,7 +252,7 @@ Use this for one participant installation with its own initialization record. Th
      -L "$dir/bus.sock:$remote_socket" "$host"
    ```
 
-6. Require the SSH process to own the station-side socket and the writer to own the authority socket. A successful SSH bind alone cannot prove enrollment. Run [station qualification](deploy.md#qualify-a-packaged-station) with the installed candidate. Once the station has returned, check for remaining clients of the former database forward and remove only the unused forward and credential copy. Preserve the authority's credentials and any independent telemetry forward. Repeat an authorized read through the station.
+6. Require the SSH process to own the station-side socket and the writer to own the authority socket. A successful SSH bind alone cannot prove enrollment. For a first station, return to [activation](install.md#install-a-first-station) here. For a conversion, run [station qualification](deploy.md#qualify-a-packaged-station) with the installed candidate. Once the station has returned, check for remaining clients of the former database forward and remove only the unused forward and credential copy. Preserve the authority's credentials and any independent telemetry forward. Repeat an authorized read through the station.
 ## Trace the local writer
 
 Use a trusted loopback collector. It can see operation timing and failures. Keep its listener and storage private. The writer sends traces and a technical warning when a mailbox or wake read reaches its deadline. *Rehearsed 2026-12-23* with a disposable writer and HTTP collector, including an unresponsive collector at shutdown.
@@ -362,13 +362,15 @@ First [identify the Fluree operator](#identify-the-fluree-operator). A full reru
 
 For a source installation, use the full installer when service provisioning must change: `fluree` has moved, a port or flag has changed, or `bootstrap` keeps failing. It rewrites the plists from the current `PATH`, restarts both LaunchAgents, and keeps `config.json`, the key, the token and the ledger. Run it from the approved primary checkout. A source/runtime-only rebinding or packaged-release change instead follows [deploy](deploy.md); do not accidentally replace a release launcher with source or restart Fluree to repair a release binding. Full Fluree/tunnel reprovisioning on a release installation needs a separately reviewed plan that preserves its release binding.
 
-1. Rerun it on the source writer. Only an existing [legacy writer installation](install.md#add-another-machine) uses `--remote`. For a packaged station, follow [station deployment](deploy.md#qualify-a-packaged-station).
+1. Rerun it on the source writer. For a packaged station, use [station deployment](deploy.md#qualify-a-packaged-station).
 
    ```sh
    bun run install:launch-agents
    ```
 
-   Expect both jobs loaded, whatever state `serve` was in (it was in `spawn scheduled` with a missing `bun`). *Rehearsed 2026-10-28.* The `--remote` form is *Unverified*: needs the other machine.
+   Expect both jobs loaded. *Rehearsed 2026-10-28.*
+
+   Only an existing remote **source writer** uses `bun run install:launch-agents -- --remote "$ssh_host"`. It must still authenticate and pass `verify-serve-binding` through its existing tunnel before this procedure can refresh the token and tunnel job. Expect both the tunnel and writer to reload. For an invalidated token or lost connection, restore the existing authenticated route with the database operator first. *Unverified* on a current remote source writer.
 
 2. Check that both jobs have new pids, `serve` answers, and the peers are still there.
 

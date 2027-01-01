@@ -342,7 +342,7 @@ try {
       stationVersion.stdout.trim() === `agent-bus v${a.id}` &&
       stationHelp.status === 0 &&
       /^\s+verify-station-binding\b/m.test(stationHelp.stdout) &&
-      !/^\s+(initialize-installation|bind-existing-ledger|verify-serve-binding)\b/m.test(
+      !/^\s+(initialize-installation|prepare-station|claim-station|bind-existing-ledger|verify-serve-binding)\b/m.test(
         stationHelp.stdout
       ) &&
       !existsSync(preloadMark)

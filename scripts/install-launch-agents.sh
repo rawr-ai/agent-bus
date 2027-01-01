@@ -8,12 +8,10 @@
 # On first install it creates the signing key and token and points the bus at the Fluree ledger
 # (config.json).
 #
-# On a new machine, `--remote SSH_HOST --prepare-attachment`:
-#   ai.rawr.agent-bus.tunnel  an SSH tunnel to the bus host's server, on the same local port
-# and copies the token from the bus host. Preparing does not select an existing ledger
-# or start serve. Bind to an independently anchored cut before running --runtime-only.
-#
-# Rerunning is safe: existing config, credentials and messages are kept.
+# On a new machine use a verified release with --role station --prepare-station.
+# Pair the returned UUID with the authority, then repeat without --prepare-station.
+# Only a remote writer that can verify its current binding can use
+# --remote SSH_HOST to refresh its Fluree token and tunnel.
 #
 # --runtime-only --bun /absolute/path/to/bun updates just the managed command and serve
 # LaunchAgent, verifying the existing binding without reprovisioning Fluree, SSH or credentials.
@@ -26,8 +24,8 @@
 # verified release instead of a source checkout (docs/frames/release-packaging.md). It needs
 # no checkout. A release pins the host Bun by hash and carries its installer and
 # verifier. Pass --bun with the real executable when PATH uses a shim. The release must sit directly in AGENT_BUS_RELEASES (default
-# ~/.local/share/agent-bus/releases) and match the anchored manifest digest. Like
-# --runtime-only it touches only the launcher and the serve LaunchAgent, and it records the
+# ~/.local/share/agent-bus/releases) and match the anchored manifest digest. An update
+# touches only the launcher and the serve LaunchAgent, and it records the
 # previous launcher in the releases directory's sibling bindings/. Either mode adopts a
 # launcher the other wrote, and keeps an existing owned serve LaunchAgent unchanged (its port
 # and state directory included; a disagreeing AGENT_BUS_PORT or AGENT_BUS_DIR is refused).
@@ -45,7 +43,7 @@
 set -eu
 
 remote=""
-prepare_attachment=false
+prepare_station=false
 allow_first_create=false
 release=""
 role=""
@@ -57,10 +55,11 @@ show_help=false
 bun_bin=""
 usage() {
   echo "usage: $0 [--remote SSH_HOST] [--bun /absolute/path/to/bun]"
-  echo "       $0 --remote SSH_HOST --prepare-attachment [--bun /absolute/path/to/bun]"
   echo "       $0 --runtime-only --bun /absolute/path/to/bun"
   echo "       $0 --release /absolute/releases/<id> --expect <manifest sha256> [--bun /absolute/path/to/bun] [--role writer|station] [--bind-only]"
-  echo "Station updates require --role station. Role changes require --role and --bind-only."
+  echo "       $0 --release /absolute/releases/<id> --expect <manifest sha256> [--bun /absolute/path/to/bun] --role station --prepare-station"
+  echo "After pairing, repeat without --prepare-station. Role changes require --role and --bind-only."
+  echo "Use --remote only to recover an existing remote writer."
   echo "AGENT_BUS_REPO may select an absolute source root, including for explicit rollback."
 }
 fail() { echo "$*" >&2; exit 1; }
@@ -101,9 +100,9 @@ while [ "$#" -gt 0 ]; do
       runtime_only=true
       shift
       ;;
-    --prepare-attachment)
-      [ "$prepare_attachment" = false ] || fail "--prepare-attachment was supplied more than once"
-      prepare_attachment=true
+    --prepare-station)
+      [ "$prepare_station" = false ] || fail "--prepare-station was supplied more than once"
+      prepare_station=true
       shift
       ;;
     --bind-only)
@@ -117,8 +116,10 @@ while [ "$#" -gt 0 ]; do
 done
 [ "$show_help" = false ] || { usage; exit 0; }
 [ -z "$role" ] || [ -n "$release" ] || fail "--role requires --release"
-[ "$prepare_attachment" = false ] || [ -n "$remote" ] ||
-  fail "--prepare-attachment requires --remote"
+if [ "$prepare_station" = true ]; then
+  [ "$role" = station ] || fail "--prepare-station requires --role station"
+  [ "$bind_only" = false ] || fail "--prepare-station cannot be combined with --bind-only"
+fi
 if [ "$runtime_only" = true ]; then
   [ -z "$remote" ] || fail "--runtime-only cannot be combined with --remote"
   [ -n "$bun_bin" ] || fail "--runtime-only requires an explicit --bun path"
@@ -205,7 +206,7 @@ if [ -n "$release" ]; then
   i=0
   while listed=$(/usr/bin/plutil -extract "files.$i.path" raw -o - "$release/manifest.json" 2>/dev/null); do
     case "$listed" in
-      app/release.js|app/bunfig.toml|app/station.js)
+      app/release.js|app/bunfig.toml|app/cli.js|app/station.js)
         file="$release/$listed"
         [ -f "$file" ] && [ ! -L "$file" ] || fail "Release did not verify: $listed is not a regular file: $release"
         want=$(/usr/bin/plutil -extract "files.$i.sha256" raw -o - "$release/manifest.json" 2>/dev/null) || want=""
@@ -216,7 +217,7 @@ if [ -n "$release" ]; then
     esac
     i=$((i + 1))
   done
-  for listed in app/release.js app/bunfig.toml; do
+  for listed in app/release.js app/bunfig.toml app/cli.js; do
     case "$checked " in *" $listed "*) ;; *) fail "Release did not verify: its manifest does not list $listed: $release" ;; esac
   done
   # A predecessor verifier can ignore new flags. Require the anchored station entry here too.
@@ -272,7 +273,9 @@ try { info = lstatSync(launcher); }
 catch (error) {
   if (error.code === "ENOENT") {
     if (requireExisting === "true") fail(`--bind-only requires an existing owned launcher at ${launcher}`);
-    accept();
+    // A missing launcher has no previous role. First station use must
+    // separately prove a fresh reservation and an unoccupied job.
+    accept(role || "writer");
   }
   throw error;
 }
@@ -408,8 +411,18 @@ if [ "$runtime_only" = false ] && [ -z "$release" ] &&
   fi
 fi
 
-# If the launcher was lost, an existing job cannot tell us which role it ran.
-if [ ! -e "$launcher" ] && [ ! -L "$launcher" ] &&
+# A first station needs both paths vacant. Updates require both owned files.
+first_station=false
+if [ "$role" = station ] && [ "$keep_plist" = false ]; then
+  [ ! -e "$launcher" ] && [ ! -L "$launcher" ] ||
+    fail "Restore the missing serve LaunchAgent before updating this station."
+  case "$bus_dir" in /*) ;; *) fail "A new station requires an absolute AGENT_BUS_DIR" ;; esac
+  [ ! -e "$bus_dir/installation-id" ] && [ ! -L "$bus_dir/installation-id" ] ||
+    fail "This installation already has an identity. Restore its launcher and serve LaunchAgent."
+  first_station=true
+elif [ "$prepare_station" = true ]; then
+  fail "Station preparation requires an unused launcher and serve LaunchAgent."
+elif [ ! -e "$launcher" ] && [ ! -L "$launcher" ] &&
   { [ -e "$serve_plist" ] || [ -L "$serve_plist" ] || [ -e "$bus_dir/station" ] || [ -L "$bus_dir/station" ]; }; then
   fail "Restore the missing managed launcher before changing the serving role."
 fi
@@ -449,11 +462,40 @@ check_target_admission() {
   fi
 }
 
+# Preparation returns the public pairing ID. Claim authenticates the manual
+# authority before it spends the reservation and publishes installation-id.
+station_setup() {
+  result=$(cd / && umask 077 && env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C CLICOLOR=0 \
+    AGENT_BUS_DIR="$bus_dir" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
+    "$bun_bin" --no-env-file --config="$release/app/bunfig.toml" "$release/app/cli.js" "$1" 2>/dev/null && printf '.') ||
+    fail "Could not complete $1. Check the station state and private pairing before retrying."
+  if [ "$1" = prepare-station ]; then
+    # Remove the expected newline and sentinel, then verify both along with the UUID.
+    id=${result%??}
+    [ "${#id}" = 36 ] && [ "$result" = "$(printf '%s\n.' "$id")" ] &&
+      printf '%s\n' "$id" | LC_ALL=C /usr/bin/grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' ||
+      fail "The release did not return one station UUID."
+    printf '%s\n' "$id"
+  else
+    [ "$result" = "." ] && valid_identity "$bus_dir/installation-id" ||
+      fail "The release did not confirm a new station identity."
+  fi
+}
+
 launcher_tmp=""
 agent_tmp=""
 backup_pending=""
 bindings_created=""
+claiming_station=false
 cleanup() {
+  # First launch has no previous files to restore. Spend can succeed
+  # before the identity link, or before both launch files are published.
+  if [ "$claiming_station" = true ] &&
+    { [ -f "$bus_dir/.mailbox-bootstrap-spent-v1" ] || [ -f "$bus_dir/installation-id" ]; }; then
+    printf 'First station setup was interrupted. Preserve the identity and verify the staged pair before recovery:\n%s\n%s\n' \
+      "$launcher_tmp" "$agent_tmp" >&2
+    return
+  fi
   [ -z "$launcher_tmp" ] || rm -f "$launcher_tmp"
   [ -z "$agent_tmp" ] || rm -f "$agent_tmp"
   [ -z "$backup_pending" ] || rm -f "$backup_pending"
@@ -531,8 +573,11 @@ write_agent() {
 
 # Stage both files before replacing either; mv replaces an old symlink, never its target.
 install_runtime() {
-  check_target_admission
-  mkdir -p "$bus_dir" "$agents" "$(dirname "$launcher")"
+  if [ "$first_station" = false ]; then
+    check_target_admission
+    mkdir -p "$bus_dir"
+  fi
+  mkdir -p "$agents" "$(dirname "$launcher")"
   launcher_tmp=$(mktemp "$launcher.tmp.XXXXXX")
   if [ -n "$release" ]; then
     {
@@ -560,6 +605,20 @@ install_runtime() {
     agent_tmp=$(mktemp "$agents/$prefix.plist.tmp.XXXXXX")
     render_agent "$prefix" "$bus_dir/agent-bus.log" "$launcher" serve > "$agent_tmp"
     chmod 644 "$agent_tmp"
+  fi
+  if [ "$first_station" = true ]; then
+    first_station_recheck staging
+    claiming_station=true
+    station_setup claim-station
+    first_station_recheck publication
+    # link(2) refuses every existing destination, even a directory or
+    # dangling link. Now a retry can use the owned launcher and job.
+    /bin/link "$launcher_tmp" "$launcher"
+    /bin/link "$agent_tmp" "$serve_plist"
+    claiming_station=false
+    launchctl bootstrap "$domain" "$serve_plist"
+    echo "loaded $prefix; log: $bus_dir/agent-bus.log"
+    return
   fi
   if [ "$bind_only" = true ]; then
     held_recheck staging
@@ -694,29 +753,28 @@ const queries = await request(1, "tools/call", { name: "bus_queries", arguments:
 if (queries.structuredContent?.ledger !== incarnation) process.exit(1);
 // A private preflight can pass even when opening the local home fails.
 // Check the invitation actually offered to clients without joining an address.
-if (codex === "ordinary") {
-  const { tools, nextCursor } = await request(2, "tools/list", {});
-  if (!Array.isArray(tools) || nextCursor !== undefined ||
-      tools.some(tool => tool.name === "bus_query")) process.exit(1);
-  for (const name of ["bus_join", "bus_takeover"]) {
-    const matches = tools.filter(tool => tool.name === name);
-    if (matches.length !== 1) process.exit(1);
-    const schema = matches[0].inputSchema;
-    const runtime = schema?.properties?.runtime;
-    if (runtime?.type !== "string" || !Array.isArray(runtime.enum) || !runtime.enum.includes("codex") ||
-        schema.properties.codexThreadId?.type !== "string" ||
-        (schema.required !== undefined && (!Array.isArray(schema.required) ||
-          schema.required.includes("codexThreadId")))) process.exit(1);
-  }
+const { tools, nextCursor } = await request(2, "tools/list", {});
+if (!Array.isArray(tools) || nextCursor !== undefined ||
+    tools.some(tool => tool.name === "bus_query")) process.exit(1);
+const ordinary = codex === "ordinary";
+for (const name of ["bus_join", "bus_takeover"]) {
+  const matches = tools.filter(tool => tool.name === name);
+  if (matches.length !== 1) process.exit(1);
+  const schema = matches[0].inputSchema;
+  const runtime = schema?.properties?.runtime;
+  const thread = schema?.properties?.codexThreadId;
+  if (runtime?.type !== "string" || !Array.isArray(runtime.enum) || !runtime.enum.includes("other") ||
+      runtime.enum.includes("codex") !== ordinary ||
+      (ordinary ? thread?.type !== "string" : thread !== undefined) ||
+      (schema.required !== undefined && (!Array.isArray(schema.required) ||
+        schema.required.includes("codexThreadId")))) process.exit(1);
 }
 ' "$bus_port" "$bus_dir" "$(basename "$release")" 2>/dev/null) ||
     fail "Station did not confirm its release, enrolled ledger and requested capabilities through MCP."
 }
 
-# A release's serve routes native delivery by this installation's identity and never creates
-# one. Activation does not create it either: a first upgrade initializes it deliberately, and
-# an established identity that is missing is restored, never replaced (docs/runbooks/deploy.md).
-if [ "$runtime_only" = true ] || [ -n "$release" ]; then
+# Only first station setup may claim an identity. Restore a lost one before updating.
+if [ "$first_station" = false ] && { [ "$runtime_only" = true ] || [ -n "$release" ]; }; then
   valid_identity "$bus_dir/installation-id" ||
     fail "No valid installation-id in $bus_dir. Initialize it before a first activation, or restore this installation's own; activation creates none."
   check_target_admission
@@ -781,7 +839,9 @@ held_recheck() {
     $1 == label { count++; if (NF != 3 || $2 != "=>" || $3 != "disabled") bad = 1 }
     END { exit !(count == 1 && !bad) }
   ' || fail "The exact serve job is not positively disabled"
-
+  check_unloaded "held binding ($1)"
+}
+check_unloaded() {
   if printed=$(LC_ALL=C /bin/launchctl print "$domain/$prefix" 2>&1); then
     print_status=0
   else
@@ -793,16 +853,38 @@ held_recheck() {
   listener_status=$(held_port_state) || listener_status=unknown
   case "$listener_status" in
     clear) ;;
-    busy) fail "The serve port has a listener during held binding ($1)" ;;
-    *) fail "Cannot verify the TCP listener table during held binding ($1)" ;;
+    busy) fail "The serve port has a listener during $1" ;;
+    *) fail "Cannot verify the TCP listener table during $1" ;;
   esac
+}
+first_station_recheck() {
+  check_unloaded "station setup ($1)"
+  # A disabled override can survive an unloaded job and a missing plist.
+  disabled=$(LC_ALL=C /bin/launchctl print-disabled "$domain" 2>/dev/null) || fail "Cannot inspect launchd's disabled state"
+  printf '%s\n' "$disabled" | /usr/bin/awk -v label="\"$prefix\"" '
+    $1 == "disabled" && $2 == "services" && $3 == "=" && $4 == "{" { header = NR }
+    $1 == "}" { finish = NR }
+    $1 == label { count++; if (NF != 3 || $2 != "=>" || $3 != "enabled") bad = 1 }
+    END { exit !(header && header < finish && count <= 1 && !bad) }
+  ' || fail "The station label is disabled or its override is unclear. Preserve the existing hold."
+  for path in "$launcher" "$serve_plist"; do
+    [ ! -e "$path" ] && [ ! -L "$path" ] || fail "Station setup requires an unused path at $path"
+  done
 }
 if [ "$bind_only" = true ] || [ "$role" = station ]; then
   case "$bus_port" in ""|0*|*[!0-9]*) fail "--bind-only or station requires a canonical TCP port" ;; esac
   [ "${#bus_port}" -le 5 ] && [ "$bus_port" -le 65535 ] || fail "--bind-only or station requires a canonical TCP port"
 fi
-if [ "$bind_only" = true ]; then
-  case "$prefix" in *[!A-Za-z0-9._-]*) fail "--bind-only requires a label containing only letters, digits, dot, underscore or hyphen" ;; esac
+if [ "$bind_only" = true ] || [ "$first_station" = true ]; then
+  case "$prefix" in *[!A-Za-z0-9._-]*) fail "Use a label containing only letters, digits, dot, underscore or hyphen" ;; esac
+fi
+if [ "$first_station" = true ]; then
+  first_station_recheck preflight
+  if [ "$prepare_station" = true ]; then
+    station_setup prepare-station
+    exit 0
+  fi
+elif [ "$bind_only" = true ]; then
   held_launcher=$(launcher_mark) || fail "--bind-only requires an existing owned launcher"
   held_plist=$(/usr/bin/shasum -a 256 "$serve_plist") || fail "Cannot inspect the serve LaunchAgent"
   held_identity=$(/usr/bin/shasum -a 256 "$bus_dir/installation-id") || fail "Cannot inspect the installation identity"
@@ -824,8 +906,6 @@ fi
 # Only full local installation may start the explicitly reserved first create.
 [ -n "$remote" ] || allow_first_create=true
 if [ -e "$bus_dir/config.json" ] || [ -L "$bus_dir/config.json" ]; then
-  [ "$prepare_attachment" = false ] ||
-    fail "Attachment preparation already has a configuration. Do not reprovision it; verify its target before binding."
   [ -f "$bus_dir/config.json" ] && [ ! -L "$bus_dir/config.json" ] ||
     fail "The existing config is not a real file; restore this installation before reinstalling."
   valid_identity "$bus_dir/installation-id" ||
@@ -836,19 +916,9 @@ else
     [ ! -e "$retained" ] && [ ! -L "$retained" ] ||
       fail "An established installation is missing its configuration. Restore it before reinstalling."
   done
-  if [ -n "$remote" ]; then
-    [ "$prepare_attachment" = true ] ||
-      fail "A new remote installation requires --prepare-attachment and a separately authorized existing-store binding."
-    for retained in "$bus_dir/.mailbox-bootstrap-grant-v1" "$bus_dir/.mailbox-bootstrap-spent-v1" \
-        "$bus_dir/.mailbox-bootstrap-complete-v1"; do
-      [ ! -e "$retained" ] && [ ! -L "$retained" ] ||
-        fail "Attachment preparation refuses a retained creation or completed bootstrap record."
-    done
-    AGENT_BUS_DIR="$bus_dir" "$bun_bin" --no-env-file "$entry" initialize-installation
-  else
-    AGENT_BUS_DIR="$bus_dir" "$bun_bin" --no-env-file "$entry" initialize-installation \
-      --fluree-url "$url" --fluree-ledger "$ledger"
-  fi
+  [ -z "$remote" ] || fail "--remote requires an existing remote writer. For a new station use --role station --prepare-station with a verified release."
+  AGENT_BUS_DIR="$bus_dir" "$bun_bin" --no-env-file "$entry" initialize-installation \
+    --fluree-url "$url" --fluree-ledger "$ledger"
 fi
 
 mkdir -p "$bus_dir" "$agents"
@@ -914,11 +984,6 @@ if [ ! -f "$bus_dir/config.json" ]; then
   (umask 077; set -C; printf '{ "fluree": { "url": "%s", "ledger": "%s" } }\n' "$url" "$ledger" > "$bus_dir/config.json")
   echo "bus store: $ledger at $url"
 fi
-
-[ "$prepare_attachment" = false ] || {
-  echo "Attachment prepared; serve was not bound or started. Verify the independently authorized ledger pin and bind it explicitly."
-  exit 0
-}
 
 install_runtime
 wait_for "http://127.0.0.1:$bus_port" "$bus_dir/agent-bus.log"

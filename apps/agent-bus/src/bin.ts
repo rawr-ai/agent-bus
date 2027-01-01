@@ -181,6 +181,22 @@ const initialize = Command.make(
   )
 );
 
+const prepareStation = Command.make("prepare-station", {}, () =>
+  Effect.gen(function* () {
+    const app = yield* Effect.promise(() => import("../cli"));
+    yield* Console.log(yield* app.stationInstallation("prepare"));
+  })
+).pipe(Command.withDescription("Reserve a new manual station identity for operator pairing"));
+
+const claimStation = Command.make("claim-station", {}, () =>
+  Effect.flatMap(
+    Effect.promise(() => import("../cli")),
+    (app) => app.stationInstallation("claim").pipe(Effect.asVoid)
+  )
+).pipe(
+  Command.withDescription("Verify the paired authority and claim the reserved manual station")
+);
+
 const cli = Command.make("agent-bus").pipe(
   Command.withDescription("Pub/sub message bus between Claude and Codex sessions"),
   Command.withSubcommands([
@@ -191,6 +207,8 @@ const cli = Command.make("agent-bus").pipe(
     verifyServeBinding,
     bindExistingLedger,
     initialize,
+    prepareStation,
+    claimStation,
     ...participantCommands,
   ])
 );

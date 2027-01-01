@@ -66,7 +66,25 @@ function launch(
   });
 }
 
-export type OperatorCommands = Omit<InstallationCommands, "admit">;
+// The installer can request preparation or activation. It cannot choose the ID
+// or skip the private check by calling the claim step through the CLI.
+export const stationInstallation = Effect.fnUntraced(function* (action: "prepare" | "claim") {
+  const id = yield* launch("station", { step: action === "prepare" ? "prepare" : "pending" });
+  if (typeof id !== "string" || id.length === 0)
+    return yield* new InstallationError({ message: "Missing station reservation." });
+  if (action === "claim") {
+    const { verifyPendingStation } = yield* Effect.promise(() => import("./src/station-startup"));
+    yield* verifyPendingStation(id).pipe(
+      Effect.mapError(
+        () => new InstallationError({ message: "Cannot admit the reserved manual station." })
+      )
+    );
+    yield* launch("station", { step: "claim", installation: id });
+  }
+  return id;
+});
+
+export type OperatorCommands = Omit<InstallationCommands, "admit" | "station">;
 export const runInstallation = <K extends keyof OperatorCommands>(
   command: K,
   input: OperatorCommands[K]

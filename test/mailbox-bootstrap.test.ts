@@ -13,7 +13,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BunFileSystem } from "@effect/platform-bun";
-import { Effect, type FileSystem } from "effect";
+import { Effect, FileSystem } from "effect";
+import { InstallationError } from "../resources/installation/contract.ts";
 import {
   completeMailboxBootstrap,
   inspectMailboxBootstrap,
@@ -26,6 +27,7 @@ import {
   spendExistingAttachment,
   spendMailboxBootstrap,
 } from "../resources/installation/providers/files/bootstrap.ts";
+import { recordsAt } from "../resources/installation/providers/files/index.ts";
 import { initializeInstallation, loadInstallation } from "./installation-fixture.ts";
 import { ownership } from "./processes.ts";
 import { spawnSupervised } from "./supervised.ts";
@@ -37,6 +39,96 @@ const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
 
 const fixture = () => mkdtemp(join(tmpdir(), "agent-bus-bootstrap-"));
 const cleanup = (dir: string) => rm(dir, { recursive: true, force: true });
+
+test("station preparation requires a fresh private root and never repairs its permissions", async () => {
+  const parent = await fixture();
+  const dir = join(parent, "root");
+  try {
+    const files = recordsAt(dir, await run(FileSystem.FileSystem));
+    await run(files.ensureDirectory);
+    expect((await lstat(dir)).mode & 0o777).toBe(0o700);
+    await chmod(dir, 0o755);
+    await run(files.ensureDirectory);
+    await expect(run(files.prepareStation)).rejects.toThrow(InstallationError);
+    expect((await lstat(dir)).mode & 0o777).toBe(0o755);
+    await chmod(dir, 0o700);
+    await mkdir(join(dir, "station"), { mode: 0o700 });
+    await expect(run(files.prepareStation)).rejects.toThrow(InstallationError);
+    expect(await readdir(dir)).toEqual(["station"]);
+  } finally {
+    await cleanup(parent);
+  }
+});
+
+test("station preparation grants no writer rights and only one claimant publishes the reserved ID", async () => {
+  const dir = await fixture();
+  try {
+    const files = recordsAt(dir, await run(FileSystem.FileSystem));
+    const id = await run(files.prepareStation);
+    expect(await readdir(dir)).toEqual([MAILBOX_BOOTSTRAP_INIT_FILE]);
+    expect(await run(files.identity)).toBeUndefined();
+    await expect(run(files.prepareStation)).rejects.toThrow(InstallationError);
+    await expect(run(initializeInstallation(dir))).rejects.toThrow();
+    await expect(run(initializeInstallation(dir, target))).rejects.toThrow();
+    await mkdir(join(dir, "station"), { mode: 0o700 });
+    await expect(run(files.claimStation(identity))).rejects.toThrow(InstallationError);
+    expect(await run(files.pendingStation)).toBe(id);
+    const results = await Promise.allSettled([
+      run(files.claimStation(id)),
+      run(files.claimStation(id)),
+    ]);
+    expect(results.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(await readFile(join(dir, "installation-id"), "utf8")).toBe(`${id}\n`);
+    for (const name of [
+      MAILBOX_BOOTSTRAP_INIT_FILE,
+      MAILBOX_BOOTSTRAP_SPENT_FILE,
+      "installation-id",
+    ])
+      expect((await lstat(join(dir, name))).mode & 0o777).toBe(0o600);
+    await expect(run(files.pendingStation)).rejects.toThrow(InstallationError);
+    await expect(run(files.spendAttachment(id, target))).rejects.toThrow();
+    await expect(run(files.spendGrant(id, target, false))).rejects.toThrow();
+    await rm(join(dir, "installation-id"));
+    await expect(run(files.pendingStation)).rejects.toThrow(InstallationError);
+    await expect(run(files.claimStation(id))).rejects.toThrow(InstallationError);
+    await expect(run(files.prepareStation)).rejects.toThrow(InstallationError);
+    expect(await run(files.identity)).toBeUndefined();
+  } finally {
+    await cleanup(dir);
+  }
+});
+
+test("a station cannot spend a writer reservation, torn evidence or a root with conflicting state", async () => {
+  const fs = await run(FileSystem.FileSystem);
+  for (const conflict of ["writer", "init", "spend", "config", "link", "public"]) {
+    const dir = await fixture();
+    try {
+      const files = recordsAt(dir, fs);
+      let id: string;
+      if (conflict === "writer") {
+        await run(reserveMailboxBootstrap(dir, identity, target));
+        id = identity;
+      } else {
+        id = await run(files.prepareStation);
+        if (conflict === "init") await writeFile(join(dir, MAILBOX_BOOTSTRAP_INIT_FILE), "{");
+        if (conflict === "spend")
+          await writeFile(join(dir, MAILBOX_BOOTSTRAP_SPENT_FILE), "{", { mode: 0o600 });
+        if (conflict === "config") await writeFile(join(dir, "config.json"), "{}");
+        if (conflict === "link") await symlink(dir, join(dir, "station"));
+        if (conflict === "public") {
+          await mkdir(join(dir, "station"));
+          await chmod(join(dir, "station"), 0o755);
+        }
+      }
+      const before = (await readdir(dir)).sort();
+      await expect(run(files.pendingStation)).rejects.toThrow(InstallationError);
+      await expect(run(files.claimStation(id))).rejects.toThrow(InstallationError);
+      expect((await readdir(dir)).sort()).toEqual(before);
+    } finally {
+      await cleanup(dir);
+    }
+  }
+});
 
 test("CLI requires both target flags for a grant while preserving targetless initialization", async () => {
   const dirs = await Promise.all([

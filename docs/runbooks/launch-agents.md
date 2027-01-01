@@ -4,7 +4,7 @@ Use this to start Claude and Codex sessions the bus can wake, start interactive 
 
 ## Before you start
 
-The dated client checks below used a writer. An end-to-end session on an installed station remains *Unverified*.
+The dated client checks below used a writer unless marked otherwise. [Installed station delivery](deploy-checks.md#check-the-station-wake-path) was observed live for an ordinary signed-in Codex participant on 2027-01-01, including read, replay and handback. Check each additional client separately.
 
 - **Identify the local role.** On the authority, [check writer health](operate.md#check-that-the-bus-is-healthy). On a second Mac, use the [enrolled station](operate.md#connect-a-station). Confirm the running role, MCP release and ledger incarnation with [station qualification](deploy.md#qualify-a-packaged-station). The station has no writer `/health` endpoint or raw `bus_query`. *Unverified on an installed station.*
 - **Check [local MCP registration](install.md#register-the-mcp-server)** for each runtime you intend to use.

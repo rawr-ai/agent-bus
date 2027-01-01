@@ -111,6 +111,9 @@ export interface InstallationFiles {
     target?: MailboxBootstrapTarget
   ) => Operation<void>;
   readonly ensureDirectory: Operation<void>;
+  readonly prepareStation: Operation<string>;
+  readonly pendingStation: Operation<string>;
+  readonly claimStation: (installation: string) => Operation<void>;
   readonly reserveIdentity: (target: MailboxBootstrapTarget) => Operation<void>;
   readonly linkIdentity: Operation<void>;
   readonly inspect: (

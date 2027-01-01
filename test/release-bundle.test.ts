@@ -6,7 +6,9 @@
  * staging directory gone.
  */
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import {
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -20,6 +22,8 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { Published } from "@agent-bus/protocol/commands";
+import { ReadResult } from "@agent-bus/protocol/mailbox";
 import { VERSION } from "@agent-bus/protocol/version";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -38,8 +42,10 @@ import {
 } from "../scripts/release.ts";
 import { authoredSkill, verifySkillWire } from "../scripts/skill-wire.ts";
 import { flureeServer, ledgerOn } from "./fluree-server.ts";
+import { firstLine } from "./processes.ts";
 import { copyReleaseSource } from "./release-fixture.ts";
 import { sourceIsolated, sourceIsolationRefusesRead } from "./source-isolation.ts";
+import { installStationIdentity } from "./station-identity.ts";
 import { type Supervised, spawnSupervised } from "./supervised.ts";
 
 const repo = resolve(import.meta.dir, "..");
@@ -62,7 +68,7 @@ const freePort = () => {
 };
 
 /** The clean environment the managed launcher gives every run: nothing inherited. */
-const cleanEnv = (server: Server) => ({
+const cleanEnv = (server: Pick<Server, "port" | "dir">) => ({
   HOME: join(root, "home"),
   PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
   AGENT_BUS_DIR: server.dir,
@@ -94,6 +100,32 @@ async function run(
   return { code, stdout: stdout.trim(), stderr: stderr.trim() };
 }
 
+const participant = () => join(root, "participant");
+
+function stationCommand(command: "prepare-station" | "claim-station") {
+  return Bun.spawnSync(sourceIsolated([process.execPath, "--no-env-file", cliJs, command], repo), {
+    cwd: decoy,
+    env: cleanEnv({ dir: participant(), port: 0 }),
+    timeout: 8000,
+  });
+}
+
+// Only the authority gets database credentials. The station is paired to this
+// specific writer using the ID printed by the relocated operator command.
+function preparePair(dir: string) {
+  const prepared = stationCommand("prepare-station");
+  expect(prepared.exitCode).toBe(0);
+  const station = prepared.stdout.toString().trim();
+  expect(station).toMatch(/^[0-9a-f-]{36}$/);
+  const keys = join(dir, "station");
+  mkdirSync(keys, { mode: 0o700 });
+  installStationIdentity(keys);
+  writeFileSync(join(keys, station + ".key"), randomBytes(32).toString("hex"), { mode: 0o600 });
+  return station;
+}
+
+let peer: string;
+
 async function start(kind: "source" | "bundle", ledger: ReturnType<typeof ledgerOn>) {
   const dir = join(root, `bus-${kind}`);
   mkdirSync(dir, { recursive: true });
@@ -113,9 +145,13 @@ async function start(kind: "source" | "bundle", ledger: ReturnType<typeof ledger
   );
   if (init.exitCode !== 0) throw new Error(`${kind} could not initialize its installation`);
   initialized[kind] = `${init.stdout}${init.stderr}`;
+  if (kind === "source") peer = preparePair(dir);
   writeFileSync(
     join(dir, "config.json"),
-    JSON.stringify({ fluree: { url: ledger.url, ledger: ledger.ledger } })
+    JSON.stringify({
+      fluree: { url: ledger.url, ledger: ledger.ledger },
+      ...(kind === "source" ? { stationPeer: peer } : {}),
+    })
   );
   writeFileSync(join(dir, "fluree-token"), `${ledger.token}\n`, { mode: 0o600 });
   if (kind === "source") {
@@ -355,6 +391,8 @@ test("a relocated station refuses another installation's target even with a work
   const env = { ...cleanEnv(server), AGENT_BUS_PORT: String(freePort()) };
   for (const command of [
     "initialize-installation",
+    "prepare-station",
+    "claim-station",
     "bind-existing-ledger",
     "verify-serve-binding",
   ]) {
@@ -650,6 +688,120 @@ test("the bundled CLI joins and publishes, its hooks wake and recover, and sourc
       (message) => message.id
     )
   ).toEqual([id]);
+}, 30_000);
+
+test("a new manual station pairs once and replays the same receipt after restart", async () => {
+  const writer = servers.source!;
+  const authority = join(writer.dir, "station");
+  const dir = participant();
+  const identity = join(dir, "installation-id");
+  const keys = join(dir, "station");
+  const { installation, ledger, incarnation, era, anchor } = JSON.parse(
+    readFileSync(join(writer.dir, ".serve-binding-v1"), "utf8")
+  );
+  mkdirSync(keys, { mode: 0o700 });
+  writeFileSync(
+    join(keys, "target.json"),
+    JSON.stringify({
+      station: peer,
+      authority: installation,
+      ledger,
+      incarnation,
+      era,
+      anchor,
+    }),
+    { mode: 0o600 }
+  );
+  copyFileSync(join(authority, "authority.pem"), join(keys, "authority.pem"));
+  symlinkSync(join(authority, "bus.sock"), join(keys, "bus.sock"));
+  const secret = peer + ".key";
+  writeFileSync(join(keys, secret), randomBytes(32).toString("hex"), { mode: 0o600 });
+  expect(stationCommand("claim-station").exitCode).toBe(1);
+  expect(existsSync(identity)).toBe(false);
+  copyFileSync(join(authority, secret), join(keys, secret));
+  const launcher = join(root, "manual");
+  writeFileSync(launcher, releaseLauncher(join(root, "relocated"), process.execPath, "station"), {
+    mode: 0o755,
+  });
+  const command = sourceIsolated([launcher, "serve"], repo, [
+    join(writer.dir, "fluree-token"),
+    join(authority, "authority.key"),
+  ]);
+  const env = cleanEnv({ dir, port: 0 });
+  // Even a correctly paired direct launch cannot use an unclaimed identity.
+  expect(await refused(command, env)).toContain("installation");
+  expect(stationCommand("claim-station").exitCode).toBe(0);
+  expect(stationCommand("claim-station").exitCode).toBe(1);
+  expect(stationCommand("prepare-station").exitCode).toBe(1);
+  expect(readFileSync(identity, "utf8")).toBe(peer + "\n");
+  for (const file of ["config.json", "fluree-token", ".serve-binding-v1"])
+    expect(existsSync(join(dir, file))).toBe(false);
+
+  const serve = async <A>(use: (client: Client) => Promise<A>) => {
+    const child = spawnSupervised(command, { cwd: decoy, env, stderr: "ignore" });
+    const client = new Client({ name: "manual-participant", version: "1" });
+    try {
+      const address = await Effect.runPromise(
+        Effect.promise(() => firstLine(child.stdout)).pipe(Effect.timeout("5 seconds"))
+      );
+      await client.connect(new StreamableHTTPClientTransport(new URL(address)));
+      return await use(client);
+    } finally {
+      await client.close().catch(() => undefined);
+      if (child.exitCode === null) child.kill();
+      await child.exited;
+    }
+  };
+  const ok = async (client: Client, name: string, args: Record<string, unknown>) => {
+    const result = await client.callTool({ name, arguments: args });
+    expect(result.isError).not.toBe(true);
+    return result.structuredContent;
+  };
+  const published = Schema.decodeUnknownSync(Published);
+  const batch = Schema.decodeUnknownSync(ReadResult);
+  const sender = { address: "fixture/sender", session: "sender" };
+  const reader = { address: "fixture/participant", session: "reader" };
+  const read = { ...reader, readId: Bun.randomUUIDv7() };
+  const send = (body: string) =>
+    ok(writer.client, "bus_publish", {
+      from: sender.address,
+      session: sender.session,
+      to: [reader.address],
+      body,
+    });
+  await ok(writer.client, "bus_join", { ...sender, runtime: "other", cwd: decoy });
+  const first = await serve(async (client) => {
+    await ok(client, "bus_join", { ...reader, runtime: "other", cwd: decoy });
+    const { id } = published(await send("first"));
+    const received = batch(await ok(client, "bus_read", read));
+    expect(received).toMatchObject({
+      messages: [{ id }],
+      receipt: { readId: read.readId, replayed: false },
+    });
+    const reply = published(
+      await ok(client, "bus_publish", {
+        from: reader.address,
+        session: reader.session,
+        to: [sender.address],
+        body: "heard",
+        replyTo: id,
+      })
+    );
+    expect(await ok(writer.client, "bus_read", sender)).toMatchObject({
+      messages: [{ id: reply.id, replyTo: id, body: "heard" }],
+    });
+    return received;
+  });
+  const next = published(await send("next"));
+  await serve(async (client) => {
+    const replay = batch(await ok(client, "bus_read", read));
+    expect(replay.messages).toEqual(first.messages);
+    expect(replay.receipt).toEqual({ ...first.receipt!, replayed: true });
+    expect(await ok(client, "bus_read", { ...reader, readId: replay.nextReadId })).toMatchObject({
+      messages: [{ id: next.id, body: "next" }],
+      receipt: { replayed: false },
+    });
+  });
 }, 30_000);
 
 test("neither run loaded the decoy directory's modules or dotenv", () => {

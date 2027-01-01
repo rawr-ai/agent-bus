@@ -6,10 +6,13 @@ import { filesResource } from "../../runtime.ts";
 import { persistServeBinding, readServeBinding } from "./binding.ts";
 import {
   checkExistingMailboxBootstrap,
+  claimStation,
   completeMailboxBootstrap,
   initializeIdentityOnly,
   initializeTargetedMailboxIdentity,
   inspectMailboxBootstrap,
+  pendingStation,
+  prepareStation,
   spendExistingAttachment,
   spendMailboxBootstrap,
 } from "./bootstrap.ts";
@@ -27,12 +30,15 @@ export function recordsAt(root: string, fs: FileSystem.FileSystem): Installation
     publishHome: (slot, bytes) => publishHome(root, slot, bytes),
     checkIdentity: (id, target) => checkExistingMailboxBootstrap(root, id, target),
     ensureDirectory: fs
-      .makeDirectory(root, { recursive: true })
+      .makeDirectory(root, { recursive: true, mode: 0o700 })
       .pipe(
         Effect.mapError(
           () => new InstallationError({ message: "Could not initialize installation-id." })
         )
       ),
+    prepareStation: prepareStation(root),
+    pendingStation: pendingStation(root),
+    claimStation: (id) => claimStation(root, id).pipe(local),
     reserveIdentity: (target) => initializeTargetedMailboxIdentity(root, target).pipe(local),
     linkIdentity: initializeIdentityOnly(root).pipe(local),
     inspect: (id, target) => inspectMailboxBootstrap(root, id, target),

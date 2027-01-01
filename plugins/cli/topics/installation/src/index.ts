@@ -10,9 +10,10 @@ import { enroll } from "./commands/rex-enroll";
 import { inspect } from "./commands/rex-inspect";
 import { link } from "./commands/rex-link";
 import { retire } from "./commands/rex-retire";
+import { station } from "./commands/station";
 import { verify } from "./commands/verify";
 export const installationTopic = defineCliTopicPlugin({
   capability: "installation",
   services,
-  commands: [initialize, verify, attach, admit, enroll, link, inspect, retire],
+  commands: [initialize, station, verify, attach, admit, enroll, link, inspect, retire],
 });

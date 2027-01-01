@@ -3,7 +3,11 @@ import { lstat, open, readdir } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { LedgerError } from "@agent-bus/protocol/errors";
 import { Effect, FileSystem, Schema } from "effect";
-import { type MailboxBootstrapTarget, validBootstrapTarget } from "../../contract.ts";
+import {
+  InstallationError,
+  type MailboxBootstrapTarget,
+  validBootstrapTarget,
+} from "../../contract.ts";
 import { limit, readPrivateInstallationRecord } from "../../private-record.ts";
 
 export const MAILBOX_BOOTSTRAP_GRANT_FILE = ".mailbox-bootstrap-grant-v1";
@@ -28,6 +32,12 @@ const IdentityOnlyInitializing = Schema.Struct({
   kind: Schema.Literal("identity-only-initializing"),
 });
 const Initializing = Schema.Union([TargetedInitializing, IdentityOnlyInitializing]);
+// Keep station reservations outside the writer's accepted initialization formats.
+const StationReservation = Schema.Struct({
+  version: Base.version,
+  installation: Base.installation,
+  kind: Schema.Literal("station-reserved"),
+});
 const IdentityComplete = Schema.Struct({
   version: Schema.Literal(1),
   installation: Schema.String.check(Schema.isPattern(uuidV4)),
@@ -295,22 +305,106 @@ const publishMailboxBootstrapGrant = (
     if (saved.kind !== "unspent") return yield* refused();
   });
 
+const linkIdentity = Effect.fnUntraced(function* (root: string, identity: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const temporary = yield* fs
+    .makeTempFileScoped({ directory: root, prefix: ".installation-" })
+    .pipe(Effect.mapError(refused));
+  yield* prepareMailboxIdentity(temporary, identity);
+  yield* fs.link(temporary, join(root, "installation-id")).pipe(Effect.mapError(refused));
+  yield* syncInstallationDirectory(root);
+  return temporary;
+});
+
+const stationRefused = () =>
+  new InstallationError({
+    message:
+      "Invalid or already used station reservation. Preserve this installation for recovery.",
+  });
+
+const privateDirectory = async (path: string) => {
+  const stat = await lstat(path);
+  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700)
+    throw new Error();
+};
+
+const stationSpend = (installation: string) =>
+  JSON.stringify({ version: 1, installation, kind: "station-spent" });
+
+const stationReservation = Effect.fnUntraced(function* (root: string, claimed?: string) {
+  const bytes = yield* Effect.tryPromise({
+    try: async () => {
+      await privateDirectory(root);
+      for (const name of await readdir(root)) {
+        if (name === MAILBOX_BOOTSTRAP_INIT_FILE) continue;
+        if (
+          claimed !== undefined &&
+          (name === MAILBOX_BOOTSTRAP_SPENT_FILE || name === "installation-id")
+        )
+          continue;
+        if (name !== "station") throw new Error();
+        await privateDirectory(join(root, name));
+      }
+      const init = join(root, MAILBOX_BOOTSTRAP_INIT_FILE);
+      if ((await lstat(init)).uid !== process.getuid?.()) throw new Error();
+      if (claimed !== undefined) {
+        if ((await read(join(root, MAILBOX_BOOTSTRAP_SPENT_FILE))) !== stationSpend(claimed))
+          throw new Error();
+        if ((await read(join(root, "installation-id"))) !== `${claimed}\n`) throw new Error();
+      }
+      return read(init);
+    },
+    catch: stationRefused,
+  });
+  if (bytes === undefined) return yield* stationRefused();
+  const { installation } = yield* decode(StationReservation, bytes).pipe(
+    Effect.mapError(stationRefused)
+  );
+  if (claimed !== undefined && claimed !== installation) return yield* stationRefused();
+  return installation;
+});
+
+export const pendingStation = (root: string) => stationReservation(root);
+
+export const prepareStation = Effect.fnUntraced(function* (root: string) {
+  const installation = crypto.randomUUID();
+  yield* Effect.tryPromise({
+    try: async () => {
+      await privateDirectory(root);
+      if ((await readdir(root)).length !== 0) throw new Error();
+      await publish(
+        root,
+        MAILBOX_BOOTSTRAP_INIT_FILE,
+        JSON.stringify({ version: 1, installation, kind: "station-reserved" })
+      );
+    },
+    catch: stationRefused,
+  });
+  if ((yield* pendingStation(root)) !== installation) return yield* stationRefused();
+  return installation;
+});
+
+/** Spend before linking. An interruption or later identity loss must never reopen first use. */
+export const claimStation = Effect.fnUntraced(function* (root: string, installation: string) {
+  if ((yield* pendingStation(root)) !== installation) return yield* stationRefused();
+  yield* Effect.tryPromise({
+    try: () => publish(root, MAILBOX_BOOTSTRAP_SPENT_FILE, stationSpend(installation)),
+    catch: stationRefused,
+  });
+  yield* linkIdentity(root, installation).pipe(Effect.scoped, Effect.mapError(stationRefused));
+  yield* stationReservation(root, installation);
+});
+
 /** The reservation and identity link belong to one invocation; a crash is never a grant retry. */
 export const initializeTargetedMailboxIdentity = (root: string, target: MailboxBootstrapTarget) =>
   Effect.gen(function* () {
     const identity = crypto.randomUUID();
     yield* reserveMailboxBootstrap(root, identity, target);
-    const fs = yield* FileSystem.FileSystem;
-    const temporary = yield* fs
-      .makeTempFileScoped({ directory: root, prefix: ".installation-" })
-      .pipe(Effect.mapError(refused));
-    yield* prepareMailboxIdentity(temporary, identity);
-    yield* fs.link(temporary, join(root, "installation-id")).pipe(Effect.mapError(refused));
-    yield* syncInstallationDirectory(root);
+    const temporary = yield* linkIdentity(root, identity);
     yield* publishMailboxBootstrapGrant(root, identity, target, temporary);
   }).pipe(Effect.scoped);
 
-/** Both initialization modes contend for the same permanent exclusive slot. */
+/** All initialization modes contend for the same permanent exclusive slot. */
 export const initializeIdentityOnly = (root: string) =>
   Effect.gen(function* () {
     const identity = crypto.randomUUID();
@@ -330,13 +424,7 @@ export const initializeIdentityOnly = (root: string) =>
       },
       catch: refused,
     });
-    const fs = yield* FileSystem.FileSystem;
-    const temporary = yield* fs
-      .makeTempFileScoped({ directory: root, prefix: ".installation-" })
-      .pipe(Effect.mapError(refused));
-    yield* prepareMailboxIdentity(temporary, identity);
-    yield* fs.link(temporary, join(root, "installation-id")).pipe(Effect.mapError(refused));
-    yield* syncInstallationDirectory(root);
+    yield* linkIdentity(root, identity);
     yield* Effect.tryPromise({
       try: async () => {
         if ((await read(join(root, "installation-id"))) !== `${identity}\n`) throw new Error();
