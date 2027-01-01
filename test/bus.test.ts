@@ -2431,6 +2431,7 @@ describe("codex delivery", () => {
   const desktopFixture = Effect.gen(function* () {
     const { bus, join, holds } = yield* setup;
     const fixed = fakeQueue();
+    const holder = { confirmed: true, checks: Array<string>() };
     fixed.queueState.rollout = () => {
       throw new Error("Desktop must stop before rollout");
     };
@@ -2444,6 +2445,12 @@ describe("codex delivery", () => {
         admission: makeAdmission().admission,
         openQueue: Effect.map(fixed.openQueue, (queue) => ({
           ...queue,
+          add: (...args: Parameters<Queue["add"]>) => {
+            holder.checks.push(args[0]);
+            return holder.confirmed
+              ? queue.add(...args)
+              : Effect.fail(new CodexError({ method: "desktop-holder", message: "unconfirmed" }));
+          },
           list: (threadId: string) =>
             queue.list(threadId).pipe(
               Effect.tap(() =>
@@ -2478,6 +2485,7 @@ describe("codex delivery", () => {
       holds,
       destinations,
       fixed,
+      holder,
       ordinary,
       join,
       held,
@@ -2512,6 +2520,35 @@ describe("codex delivery", () => {
       sweep: sweepHomes(bus, destinations, holds),
     };
   });
+
+  test("fixed Desktop rechecks the holder after one poll and backs off repeated failures", () =>
+    run(
+      Effect.gen(function* () {
+        const { fixed, holder, holds, ordinary, sweep } = yield* desktopFixture;
+        holder.confirmed = false;
+        yield* expectScans(sweep, "codex/a");
+        yield* TestClock.adjust("14 seconds");
+        yield* expectScans(sweep);
+        expect(holder.checks).toEqual(["t-1"]);
+        yield* TestClock.adjust("1 second");
+        yield* expectScans(sweep, "codex/a");
+        holder.confirmed = true;
+        yield* TestClock.adjust("29 seconds");
+        yield* expectScans(sweep);
+        expect(holder.checks).toEqual(["t-1", "t-1"]);
+        expect(fixed.waiting("t-1")).toEqual([]);
+        expect(holds.get("codex/a")?.posted).toBeUndefined();
+        expect(holds.get("codex/a")?.queued).toBeUndefined();
+        expect(holds.get("codex/a")?.covered).toBeUndefined();
+        yield* TestClock.adjust("1 second");
+        yield* expectScans(sweep, "codex/a");
+        yield* sweep;
+        expect(holder.checks).toEqual(["t-1", "t-1", "t-1"]);
+        expect(fixed.waiting("t-1")).toEqual([formatNudge("codex/a")]);
+        expect(ordinary.queueState.opened).toBe(0);
+        expect(ordinary.daemonState.borrows).toEqual([]);
+      })
+    ));
 
   test("fixed Desktop and ordinary fallback skip mailbox reads until the queue retry is due", () =>
     run(
