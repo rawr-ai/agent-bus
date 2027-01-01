@@ -30,6 +30,17 @@ import {
 import { runSparql } from "./sparql.ts";
 
 const PRESET_PAGE = 200;
+
+const firstHistoryWindow = ({ name, args, ledger, t, cursor }: typeof SavedQueryInput.Type) =>
+  name === "history" &&
+  ledger === undefined &&
+  t === undefined &&
+  cursor === undefined &&
+  args?.direction === "backward" &&
+  (args.kinds === undefined ||
+    (Array.isArray(args.kinds) && args.kinds.length === 1 && args.kinds[0] === "message")) &&
+  Object.keys(args).every((key) => key === "direction" || key === "kinds" || key === "limit");
+
 // Leave 64 KiB of the station's 8 MiB response for JSON-RPC framing and metadata.
 const STATION_RESULT_BYTES = 8 * 1024 * 1024 - 64 * 1024;
 
@@ -173,18 +184,22 @@ export const makeQueryExecution = (
     stationHistory: history(true),
     sparql: ({ query, t }: typeof SparqlInput.Type) =>
       queries(runSparql(query, t)).pipe(withRequestOrigin("bus_sparql")),
-    run: ({ name, args, ledger, t, cursor, maxPageBytes }: typeof SavedQueryInput.Type) => {
+    run: (input: typeof SavedQueryInput.Type) => {
+      const { name, args, ledger, t, cursor, maxPageBytes = MAX_ENVELOPE_BYTES } = input;
       const query = queries(
         Effect.suspend(() => {
           const operation = byName(name);
           if (operation === undefined) {
             return Effect.fail(new InvalidQuery({ message: `No saved query is named ${name}.` }));
           }
-          return operation.invoke(
-            args ?? {},
-            { ledger, t, cursor },
-            maxPageBytes ?? MAX_ENVELOPE_BYTES
-          );
+          if (maxPageBytes > MAX_ENVELOPE_BYTES && !firstHistoryWindow(input)) {
+            return Effect.fail(
+              new InvalidQuery({
+                message: `maxPageBytes above ${MAX_ENVELOPE_BYTES} requires unfiltered backward message history without ledger, t or cursor.`,
+              })
+            );
+          }
+          return operation.invoke(args ?? {}, { ledger, t, cursor }, maxPageBytes);
         })
       );
       return query.pipe(

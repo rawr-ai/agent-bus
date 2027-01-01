@@ -10,5 +10,7 @@ export interface Pages {
     readonly args: Record<string, unknown>;
     readonly t?: number;
     readonly cursor?: string;
+    /** An optional first-window ceiling, forwarded only when the tool advertises it. */
+    readonly maxPageBytes?: number;
   }) => Effect.Effect<unknown, PageReadError, Scope.Scope>;
 }

@@ -8,6 +8,8 @@ const result = {
   passed: false,
   historyObserved: false,
   historyUnavailable: false,
+  historyTimedOut: false,
+  historyWaitMillis: 0,
   historyEmpty: false,
   historySettled: false,
   contextSelected: false,
@@ -21,6 +23,7 @@ const result = {
   themeChanged: false,
   peersObserved: false,
   peersUnavailable: false,
+  peersTimedOut: false,
   peerRows: 0,
   elapsedMillis: 0,
 };
@@ -44,6 +47,7 @@ async function main() {
       throw new Error();
 
     await withNativePage(1440, 900, async (page) => {
+      const navigation = performance.now();
       await page.goto(url.href, { timeout: 5_000 });
       await page.waitForFunction(
         () => {
@@ -54,6 +58,7 @@ async function main() {
         undefined,
         { timeout: 12_000 }
       );
+      result.historyWaitMillis = Math.round(performance.now() - navigation);
       const history = await page.evaluate(() => {
         const node = document.querySelector(".context-rail .observation");
         const observed =
@@ -62,12 +67,14 @@ async function main() {
         return {
           observed,
           unavailable: node?.classList.contains("observation-error") ?? false,
+          timedOut: /^(Observation|Refresh) timed out\b/.test(node?.textContent ?? ""),
           empty: observed && document.querySelectorAll(".conversation-row").length === 0,
         };
       });
       result.historySettled = true;
       result.historyObserved = history.observed;
       result.historyUnavailable = history.unavailable;
+      result.historyTimedOut = history.timedOut;
       result.historyEmpty = history.empty;
       if (!history.observed) throw new Error();
 
@@ -184,11 +191,13 @@ async function main() {
             (node?.textContent ?? "").startsWith("Observed ") &&
             !node?.classList.contains("observation-error"),
           unavailable: node?.classList.contains("observation-error") ?? false,
+          timedOut: /^(Observation|Refresh) timed out\b/.test(node?.textContent ?? ""),
           rows: document.querySelectorAll(".peer-row").length,
         };
       });
       result.peersObserved = peers.observed;
       result.peersUnavailable = peers.unavailable;
+      result.peersTimedOut = peers.timedOut;
       result.peerRows = peers.rows;
       if (!peers.observed && !peers.unavailable) throw new Error();
     });

@@ -252,6 +252,10 @@ describe("catalogue", () => {
     expect((tool?.inputSchema.properties?.name as Json | undefined)?.enum).toEqual([
       ...operationNames,
     ]);
+    expect(tool?.inputSchema.properties?.maxPageBytes).toMatchObject({
+      type: "integer",
+      maximum: 524_288,
+    });
     for (const operation of listing.operations as Array<Json>) {
       expect(operation.args.type).toBe("object");
       expect(operation.row.type).toBe("object");
@@ -2368,8 +2372,137 @@ describe("transport bounds", () => {
       await bus.adjust("10 seconds");
       for (const call of calls) expect(await failure(call)).toBe(DEADLINE);
     };
-    return { bus, edge, history, raw, failure, poolHolds };
+    return { bus, config, edge, history, raw, failure, poolHolds };
   };
+
+  test("a larger ceiling spends one fetch on the latest 200 messages or serves the ordinary page", async () => {
+    const { bus, config, edge } = await throughBoundary("history-window");
+    const entries = Array.from({ length: 200 }, (_, i) =>
+      message({
+        id: `window-${String(i).padStart(3, "0")}`,
+        from: "claude/a",
+        to: ["*"],
+        body: "€".repeat(341),
+      })
+    );
+    await insertRaw(
+      config,
+      entries.map((entry) => toNode(entry, encodeJson(entry)))
+    );
+    const args = { direction: "backward", limit: 200 };
+    const ordinary = await bus.all("history", args);
+    const first = ordinary[0];
+    if (first === undefined) throw new Error("Expected an ordinary history page.");
+    expect(ordinary.length).toBeGreaterThan(2);
+    const read = async (maxPageBytes: number) => {
+      const before = edge.passed();
+      const page = await bus.run("history", args, { maxPageBytes });
+      expect(edge.passed() - before).toBe(1);
+      return page;
+    };
+    const window = await read(524_288);
+    expect(window.rows).toEqual(rowsOf(ordinary).slice(0, 200));
+    expect(ids(window.rows)).toEqual(entries.map((entry) => entry.id).reverse());
+    expect(window).toMatchObject({
+      t: first.t,
+      exhausted: false,
+      complete: false,
+      damagedTotal: 0,
+    });
+    const size = Buffer.byteLength(JSON.stringify(window));
+    expect(size).toBeGreaterThan(2 * 65_536);
+    expect(size).toBeLessThanOrEqual(524_288);
+    expect(await read(size)).toEqual(window);
+    expect(await read(size - 1)).toEqual(first);
+    expect(await read(65_536)).toEqual(first);
+    expect(
+      await bus.refused("bus_run_query", {
+        name: "history",
+        args,
+        cursor: window.next,
+        maxPageBytes: 524_288,
+      })
+    ).toContain("maxPageBytes");
+    const older = await bus.run("history", args, { cursor: window.next });
+    expect(older).toMatchObject({
+      t: window.t,
+      exhausted: true,
+      complete: true,
+      rows: [{ body: "seed" }],
+    });
+  });
+
+  test("only an unpinned first backward message history accepts more than 64 KiB", async () => {
+    const { bus, edge } = await throughBoundary("history-scope");
+    const args = { direction: "backward", kinds: ["message"] };
+    const query = { name: "history", args, maxPageBytes: 65_537 };
+    const { ledger, t } = await bus.ok("bus_run_query", query);
+    const before = edge.passed();
+    for (const change of [
+      { name: "peers", args: {} },
+      { name: "search", args: { text: "seed" } },
+      { ledger },
+      { t },
+      { maxPageBytes: 524_289 },
+      { args: {} },
+      ...[
+        { direction: "forward" },
+        { kinds: ["message", "presence"] },
+        { participants: ["claude/a"] },
+        { fromTs: "2026-01-01T00:00:00Z" },
+        { toTs: "2027-01-01T00:00:00Z" },
+        { issueRef: { namespace: "linear/workspace", id: "one" } },
+        { prRef: { namespace: "github/team/project", id: "two" } },
+      ].map((filter) => ({ args: { ...args, ...filter } })),
+    ]) {
+      expect(await bus.refused("bus_run_query", { ...query, ...change })).toContain("maxPageBytes");
+    }
+    expect(edge.passed()).toBe(before);
+  });
+
+  test("a wide history needs exhaustion or enough readable rows and a usable continuation", async () => {
+    const { bus, edge } = await throughBoundary("history-fallback");
+    const args = { direction: "backward", limit: 4 };
+    const row = (id: string, body = "x".repeat(29_000)) => [
+      1,
+      id,
+      encodeJson(message({ id, body, from: "claude/a", to: ["*"] })),
+    ];
+    const prefix = [row("e"), row("d"), row("c")];
+    const damaged = [1, "b", null];
+    const read = async (rows: unknown[], maxPageBytes = 65_536) => {
+      const before = edge.passed();
+      const held = edge.next(() => Response.json(rows));
+      const page = await bus.run("history", args, { maxPageBytes });
+      await held;
+      expect(edge.passed()).toBe(before);
+      return page;
+    };
+    // The damaged sentinel is outside the consumed window.
+    const latest = await read([...prefix, row("bb"), damaged], 524_288);
+    expect(latest).toMatchObject({ exhausted: false, complete: false, damagedTotal: 0 });
+    expect(latest.rows).toHaveLength(4);
+    const exhausted = await read([...prefix, damaged], 524_288);
+    expect(ids(exhausted.rows)).toEqual(["e", "d", "c"]);
+    expect(exhausted).toMatchObject({ exhausted: true, complete: false, damagedTotal: 1 });
+    for (const last of [damaged, row("b".repeat(800))]) {
+      const rows = [...prefix, last, row("a")];
+      const ordinary = await read(rows);
+      expect(ids(ordinary.rows)).toEqual(["e", "d"]);
+      expect(ordinary).toMatchObject({ exhausted: false, damagedTotal: 0 });
+      expect(await read(rows, 524_288)).toEqual(ordinary);
+    }
+    // A single large entry can fit a whole window, but cannot start a larger partial page.
+    const huge = row("huge", '"'.repeat(32_768));
+    expect(ids((await read([huge], 524_288)).rows)).toEqual(["huge"]);
+    for (const maxPageBytes of [65_536, 80_000]) {
+      const held = edge.next(() => Response.json([huge, ...prefix]));
+      expect(await bus.refused("bus_run_query", { name: "history", args, maxPageBytes })).toContain(
+        "The entry huge (t=1) alone exceeds the 65536-byte result limit"
+      );
+      await held;
+    }
+  });
 
   test("an exact lookup propagates a sanitized provider rejection instead of absence", async () => {
     const { bus, edge, failure } = await throughBoundary("exact-rejection");

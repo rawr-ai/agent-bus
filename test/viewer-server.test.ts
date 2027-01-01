@@ -69,7 +69,8 @@ const CallSchema = Schema.Struct({
   arguments: Schema.Record(Schema.String, Schema.Unknown),
 });
 
-const setup = async (timeoutMillis = 1_000) => {
+const setup = async (timeoutMillis = 1_000, maxPageBytes?: number) => {
+  let firstHistoryPage: unknown;
   const methods: string[] = [];
   const calls: Array<{ name: string; arguments: Record<string, unknown> }> = [];
   const capturedHeaders: Array<Headers> = [];
@@ -125,7 +126,13 @@ const setup = async (timeoutMillis = 1_000) => {
               ]
           ).map((name) => ({
             name,
-            inputSchema: { type: "object", properties: {} },
+            inputSchema: {
+              type: "object",
+              properties:
+                name === "bus_run_query" && maxPageBytes !== undefined
+                  ? { maxPageBytes: { type: "integer", maximum: maxPageBytes } }
+                  : {},
+            },
           })),
         });
       }
@@ -150,6 +157,8 @@ const setup = async (timeoutMillis = 1_000) => {
         });
       }
       const query = Schema.decodeUnknownSync(QueryCallSchema)(call.arguments);
+      if (query.name === "history" && query.cursor === undefined && firstHistoryPage !== undefined)
+        return respond({ content: [], structuredContent: firstHistoryPage });
       if (mode === "gated") {
         // Two pages, each held until the test releases it: the first leads on to the second.
         const first = query.cursor === undefined;
@@ -265,6 +274,9 @@ const setup = async (timeoutMillis = 1_000) => {
     mode: (value: typeof mode) => {
       mode = value;
     },
+    firstHistoryPage: (page: unknown) => {
+      firstHistoryPage = page;
+    },
     failPeers: () => {
       peersFail = true;
     },
@@ -293,7 +305,7 @@ const post = (input: unknown): RequestInit => ({
 });
 
 test("viewer calls only fixed modern public tools and explicitly projects nested fields", async () => {
-  const fixture = await setup();
+  const fixture = await setup(1_000, 65_536);
   try {
     const history = await fixture.client.history({ limit: 50 });
     const peers = await fixture.client.peers({});
@@ -333,8 +345,79 @@ test("viewer calls only fixed modern public tools and explicitly projects nested
   }
 });
 
+test("a capable tool keeps peer and pinned reads on ordinary pages", async () => {
+  const fixture = await setup(1_000, 524_288);
+  try {
+    await fixture.client.peers({});
+    const criteria = { kinds: ["message"], direction: "forward" } as const;
+    const reference = {
+      name: "history",
+      catalogueVersion: 1,
+      ledger: LEDGER,
+      t: AT,
+      criteria,
+    } as const;
+    const args = { ...criteria, limit: 200 };
+    fixture.firstHistoryPage(envelope("history", [message], { args }));
+    await fixture.client.investigationPage({ reference });
+    expect(fixture.calls.map((call) => call.arguments)).toEqual([
+      { name: "peers", args: { limit: 500 } },
+      { name: "history", args, t: AT },
+    ]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+// Pad the logical page, independent of JSON-RPC framing and HTTP whitespace.
+// A multibyte note makes character counting accept the over-budget cases.
+function historyBytes(bytes: number, rows: unknown[], extra: Record<string, unknown>) {
+  const page = envelope("history", rows, { ...extra, note: "€" });
+  return { ...page, note: "€" + "x".repeat(bytes - Buffer.byteLength(JSON.stringify(page))) };
+}
+
+test("one large page can finish the window without claiming coverage past the cut", async () => {
+  const fixture = await setup(2_000, 524_288);
+  const older = { ...message, id: "older", t: 4 };
+  const more = { complete: false, exhausted: false, next: "more", currentHeadT: AT + 1 };
+  try {
+    fixture.firstHistoryPage(historyBytes(524_288, [message, older], more));
+    const latest = await fixture.client.history({ limit: 2 });
+    expect(latest.messages.map((item) => item.id)).toEqual(["older", message.id]);
+    expect(latest).toMatchObject({
+      snapshot: { ledger: LEDGER, t: AT, currentHeadT: AT + 1 },
+      window: "latest",
+      complete: false,
+      damaged: 0,
+      omitted: 0,
+    });
+    expect(fixture.calls).toEqual([
+      {
+        name: "bus_run_query",
+        arguments: {
+          name: "history",
+          args: { direction: "backward", limit: 2 },
+          maxPageBytes: 524_288,
+        },
+      },
+    ]);
+
+    fixture.firstHistoryPage(historyBytes(524_288, [message, older, older], {}));
+    const all = await fixture.client.history({ limit: 200 });
+    expect(all).toMatchObject({ window: "all", complete: true, omitted: 2 });
+    expect(all.messages.map((item) => item.id)).toEqual([message.id]);
+    fixture.firstHistoryPage(historyBytes(524_289, [message], {}));
+    await expect(fixture.client.history({ limit: 200 })).rejects.toMatchObject({
+      code: "UPSTREAM_UNAVAILABLE",
+    });
+    expect(fixture.calls).toHaveLength(3);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("exact submitted criteria are forwarded without inbox/topic expansion", async () => {
-  const fixture = await setup();
+  const fixture = await setup(1_000, 524_288);
   try {
     await fixture.client.history({ limit: 200, query: "adapter", participant: "#Exact" });
     await fixture.client.history({ limit: 7, participant: "#Exact" });
@@ -359,34 +442,46 @@ test("exact submitted criteria are forwarded without inbox/topic expansion", asy
   }
 });
 
-test("a window follows next with the same args at one commit, and stops at the page bound", async () => {
-  const fixture = await setup();
+test("a window follows ordinary continuations at one commit and stops at its call and byte bounds", async () => {
+  const fixture = await setup(2_000, 524_288);
+  const more = { complete: false, exhausted: false, next: "c1", damaged: 1, damagedTotal: 1 };
   try {
     fixture.mode("paged");
+    fixture.firstHistoryPage(historyBytes(65_536, [], more));
     const paged = await fixture.client.history({ limit: 50 });
     expect(paged.messages.map((item) => item.id)).toEqual([message.id]);
-    expect(paged.damaged).toBe(1);
-    expect(paged.omitted).toBe(0);
-    expect(paged.window).toBe("readable");
-    expect(paged.complete).toBe(false);
+    expect(paged).toMatchObject({
+      snapshot: { ledger: LEDGER, t: AT },
+      window: "readable",
+      complete: false,
+      damaged: 1,
+      omitted: 0,
+    });
     const args = { direction: "backward", limit: 50 };
     expect(fixture.calls).toEqual([
-      { name: "bus_run_query", arguments: { name: "history", args } },
+      { name: "bus_run_query", arguments: { name: "history", args, maxPageBytes: 524_288 } },
       { name: "bus_run_query", arguments: { name: "history", args, cursor: "c1" } },
     ]);
     // A bus that never finishes is read for at most eight pages, and never called all.
+    fixture.firstHistoryPage(undefined);
     fixture.mode("endless");
     const endless = await fixture.client.history({ limit: 50 });
     expect(fixture.calls).toHaveLength(2 + 8);
     expect(endless.window).toBe("latest");
     expect(endless.messages).toEqual([]);
+    // An oversized short page may not spend the allowance and then keep paging.
+    fixture.firstHistoryPage(historyBytes(65_537, [message], more));
+    const response = await fixture.direct("/rpc/history", post({ limit: 50 }));
+    expect(response.status).toBe(503);
+    expect(await response.text()).not.toContain(marker);
+    expect(fixture.calls).toHaveLength(2 + 8 + 1);
   } finally {
     await fixture.close();
   }
 });
 
 test("a thread is read at the requested commit and refused from another ledger", async () => {
-  const fixture = await setup();
+  const fixture = await setup(1_000, 524_288);
   try {
     const tree = await fixture.client.thread({ id: message.id, ledger: LEDGER, t: 7 });
     expect(tree.snapshot).toEqual({ ledger: LEDGER, t: 7 });

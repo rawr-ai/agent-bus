@@ -10,6 +10,10 @@ The viewer and the Bus use the same [history contract](../../packages/history-co
 
 The viewer serves built React assets and four fixed oRPC procedures for history, peers, a conversation's reply tree, and one page of a pinned investigation. Their Effect MCP reader uses only [`bus_run_query`](interfaces.md#bus_run_query). It shares a reference-counted client and its discovered tool list. Each page takes one call. An observation follows pages at the first page's commit under a single permit and deadline for the traversal.
 
+On the first unfiltered live history read, a compatible tool can return the requested window in one page using the existing eight-page allowance. The viewer accepts that larger page only if the requested count is met or the Bus reports exhaustion. Otherwise it expects ordinary pages. Older tool descriptions, participant filters, search, continuations and pinned investigations keep the ordinary allowance.
+
+The damage note counts unreadable entries encountered on the pages this observation consumed. A final page can pass the visible window. For example, when the latest 200 entries are readable, a single page can stop before a damaged 201st entry that a longer traversal would have counted. A latest window makes no claim that older entries are readable.
+
 Cancellation aborts the in-flight page and stops traversal. After failed discovery or a missing tool, the next read discovers the server again. A superseded client closes when its last read finishes. The viewer imports no core Bus, ledger, cursor or wake implementation.
 
 ```mermaid
@@ -93,3 +97,4 @@ The [reachable inactivity frame](../frames/reachable-inactivity.md) records the 
 The [Habitat viewer frame](../frames/habitat-viewer.md) records the observation service, connection sharing and the original HTTP adoption constraint. The [viewer host frame](../frames/habitat-viewer-host.md) records its resolution and the browser checks.
 
 The [station query frame](../frames/station-queries.md) records all four procedures over the private link and loss of the authority.
+The [history window comparison](../frames/viewer-history-window.md) measures repeated fetching and the first-page allowance.

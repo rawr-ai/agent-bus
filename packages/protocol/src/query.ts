@@ -7,8 +7,10 @@ import { Activity } from "./participant.ts";
 /** `bus_history`'s default number of messages. */
 export const DEFAULT_HISTORY_LIMIT = 50;
 
-/** The UTF-8 JSON cap on query and orientation results, including a join that requests it. */
+/** The ordinary UTF-8 JSON cap on query and orientation results, including a join that requests it. */
 export const MAX_ENVELOPE_BYTES = 65_536;
+/** A caller may spend up to eight ordinary pages on the entire latest history window. */
+export const MAX_HISTORY_PAGE_BYTES = 524_288;
 export const MAX_QUERY_LENGTH = 32_768;
 /** The most rows a raw query returns; one more is fetched to tell whether more exist. */
 export const MAX_SPARQL_ROWS = 500;
@@ -278,9 +280,9 @@ export const SavedQueryInput = Schema.Struct({
   ),
   maxPageBytes: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
-      .check(Schema.isLessThanOrEqualTo(MAX_ENVELOPE_BYTES))
+      .check(Schema.isLessThanOrEqualTo(MAX_HISTORY_PAGE_BYTES))
       .annotate({
-        description: "Optional smaller logical JSON page ceiling, not a transport byte limit.",
+        description: `Logical UTF-8 JSON ceiling. Values above ${MAX_ENVELOPE_BYTES} require a first unpinned, unfiltered backward message history page.`,
       })
   ),
 });
