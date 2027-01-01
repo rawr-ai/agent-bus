@@ -736,7 +736,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       const deferred = error.helperDeferred || managerDeferred(error);
       const previous = missingListener ? joined()?.listener?.failures : joined()?.failures;
       const failures = (previous ?? 0) + 1;
-      const delay = retryDelay(deferred, failures);
+      const delay = retryDelay(deferred || error.method === "desktop-holder", failures);
       const until = (yield* Clock.currentTimeMillis) + Duration.toMillis(delay);
       const queued = queueObservation === undefined ? "" : `${queueObservation}; `;
       const pending = current()?.queued;
