@@ -675,11 +675,18 @@ function checkedPeer(
   });
 }
 
+function statusOutcome(exit: Exit.Exit<void, CodexError>) {
+  if (Exit.isSuccess(exit)) return "ok";
+  if (Exit.hasInterrupts(exit)) return "interrupted";
+  return Option.exists(Exit.findErrorOption(exit), timedOut) ? "timeout" : "error";
+}
+
 /** The manager check and cleanup share the original dispatch deadline. Keep the
  * synchronous guard for late replies that beat the timeout callback. */
 const checkDispatch = Effect.fnUntraced(function* (
   owner: StatusCheck,
   gate: Admission,
+  action: "add" | "start" | "resume",
   deadlineNanos?: bigint,
   desktop?: { readonly thread: string; readonly home: string }
 ) {
@@ -697,10 +704,32 @@ const checkDispatch = Effect.fnUntraced(function* (
   const budget = remaining() - OWNER_CLEANUP_MS;
   const refused = desktop ? gate.refused : statusUnavailable();
   if (budget <= 0) return yield* refused;
-  const check: Effect.Effect<unknown, CodexError> = desktop
-    ? desktopHolder(owner, desktop.thread, desktop.home, remaining, mayStart)
-    : checkStatus(owner, remaining, mayStart);
-  yield* check.pipe(timeLimit(desktop ? "desktop-holder" : "status", Duration.millis(budget)));
+  if (desktop) {
+    yield* desktopHolder(owner, desktop.thread, desktop.home, remaining, mayStart).pipe(
+      timeLimit("desktop-holder", Duration.millis(budget))
+    );
+  } else {
+    yield* Effect.useSpan(
+      "Codex.status",
+      { attributes: { "codex.status.action": action } },
+      (span) => {
+        const events = new Map<string, bigint>();
+        return checkStatus(owner, remaining, mayStart, (event) => {
+          // TERM and reader cancellation can themselves cause exit and EOF.
+          if (!events.has("release") || event === "released")
+            events.set(event, clock.currentTimeNanosUnsafe());
+        }).pipe(
+          timeLimit("status", Duration.millis(budget)),
+          Effect.onExit((exit) =>
+            Effect.sync(() => {
+              for (const [event, time] of events) span.event(`Codex.status.${event}`, time);
+              span.attribute("codex.status.outcome", statusOutcome(exit));
+            })
+          )
+        );
+      }
+    );
+  }
   if (!valid()) return yield* refused;
   return valid;
 });
@@ -812,7 +841,12 @@ export const daemonBorrower = (options: {
           return "resident" as const;
         if (checked) progress.ownerCurrent = checked.current;
         if (options.status)
-          progress.ownerCurrent = yield* checkDispatch(options.status, gate, deadlineNanos);
+          progress.ownerCurrent = yield* checkDispatch(
+            options.status,
+            gate,
+            "resume",
+            deadlineNanos
+          );
         // A reply can still arrive during unsubscribe. Observe it until the socket closes.
         const request = daemon.request(
           "thread/resume",
@@ -949,7 +983,7 @@ export const daemonBorrower = (options: {
           const current = yield* CodexRouteCurrent;
           if (!current()) return yield* gate.refused;
           const valid = options.status
-            ? yield* checkDispatch(options.status, gate, outer)
+            ? yield* checkDispatch(options.status, gate, "start", outer)
             : current;
           if (gate.ordinary && typeof options.start !== "function") return yield* gate.refused;
           const command =
@@ -1272,6 +1306,7 @@ export const appServerQueue = (
             progress.ownerCurrent = yield* checkDispatch(
               owner,
               gate,
+              "add",
               deadlineNanos,
               "desktop" in owner ? { thread: threadId, home } : undefined
             );

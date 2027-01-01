@@ -35,6 +35,7 @@ import {
   Scope,
 } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { TestClock } from "effect/testing";
 import { writerTelemetry } from "../apps/agent-bus/runtime/telemetry.ts";
 import { serveInputs } from "../apps/agent-bus/src/installation.ts";
 import { dispatchPath } from "../apps/agent-bus/src/station-transport.ts";
@@ -411,6 +412,132 @@ test("the writer exports only an observed active-writer refusal on Codex.resume"
     }
   } finally {
     await collector.stop(true);
+  }
+}, 20_000);
+
+test("the writer distinguishes status output before a deadline from output on TERM", async () => {
+  const home = await realpath(testDirectory("status-"));
+  const thread = randomUUID();
+  const instance = "private-status-fixture";
+  const { standIn, ok } = daemonFixture(() => home);
+  const owned = ownership();
+  const { collector, wire, batches } = nativeCollector();
+  try {
+    if (!collector.port) throw new Error("The trace collector did not bind a TCP port");
+    const run = Effect.gen(function* () {
+      const server = yield* Effect.acquireRelease(
+        Effect.sync(() => standIn(ok)),
+        (peer) => Effect.promise(() => peer.stop())
+      );
+      const scope = yield* Effect.scope;
+      for (const mode of ["late", "early", "cancel", "paused"]) {
+        const executable = join(home, mode);
+        const ready = executable + ".ready";
+        const reply = JSON.stringify({
+          instance,
+          pid: null,
+          paused: mode === "paused",
+          quit: true,
+        });
+        yield* Effect.promise(() =>
+          writeFile(
+            executable,
+            `#!${process.execPath}
+import { renameSync, writeFileSync, writeSync } from "node:fs";
+import { exitWithParent } from ${JSON.stringify(join(import.meta.dir, "processes.ts"))};
+exitWithParent();
+if (process.argv[2] !== "status" || process.argv[3] !== "${instance}") process.exit(2);
+const reply = () => writeSync(1, ${JSON.stringify(reply + "\n")});
+if (${mode === "paused"}) { reply(); process.exit(0); }
+const ready = ${JSON.stringify(ready)};
+process.on("SIGTERM", () => {
+  if (${mode === "late"}) reply();
+  writeFileSync(ready + ".term", "");
+  process.exit(0);
+});
+if (${mode === "early"}) reply();
+writeFileSync(ready + ".tmp", String(process.pid));
+renameSync(ready + ".tmp", ready);
+`,
+            { mode: 0o700 }
+          )
+        );
+        const daemon = daemonBorrower({
+          home,
+          socket: server.socket,
+          scope,
+          status: { instance, executable },
+          start: Effect.die("unexpected daemon start"),
+        });
+        const attempt = Effect.result(daemon.borrow(thread));
+        if (mode === "paused") {
+          expect(yield* attempt).toMatchObject({
+            failure: { method: "status", message: "Codex instance paused" },
+          });
+          continue;
+        }
+        const caller = yield* Effect.forkChild(attempt);
+        const pid = yield* Effect.promise(async () => {
+          const deadline = Date.now() + 3000;
+          while (!existsSync(ready) && Date.now() < deadline) await Bun.sleep(10);
+          return Number(await readFile(ready, "utf8"));
+        });
+        const child = childrenOf(process.pid).find((c) => c.pid === pid);
+        if (!child) throw new Error("Missing held status helper");
+        owned.process(child);
+        if (mode === "cancel") {
+          yield* Fiber.interrupt(caller);
+          expect(Exit.hasInterrupts(yield* Fiber.await(caller))).toBe(true);
+        } else {
+          yield* TestClock.adjust("1700 millis");
+          expect(yield* Fiber.join(caller)).toMatchObject({
+            failure: { method: "status", message: expect.stringMatching(/^no answer within /) },
+          });
+        }
+        expect(existsSync(ready + ".term")).toBe(true);
+        expect(alive(child)).toBe(false);
+      }
+      expect(server.requests.some((r) => r.method === "thread/resume")).toBe(false);
+      yield* Effect.annotateCurrentSpan("codex.status.outcome", instance).pipe(
+        Effect.withSpan("Bus.originFor")
+      );
+    });
+    await traceNative(collector.port, Effect.scoped(run).pipe(Effect.provide(TestClock.layer())));
+    const raw = wire.join("\n");
+    for (const value of [home, thread, instance, "Codex instance paused", "no answer within"])
+      expect(raw.includes(value)).toBe(false);
+    const spans = orderedSpans(batches).filter((span) => span.name === "Codex.status");
+    const progress = spans.map(({ attributes, events = [] }) => {
+      const labels = Object.fromEntries(
+        attributes.map(({ key, value }) => [key, value.stringValue])
+      );
+      expect(labels["codex.status.action"]).toBe("resume");
+      const steps = events.map((event) => event.name);
+      if (labels["codex.status.outcome"] === "timeout") {
+        // Under the frozen clock the two-second window has its full 300 ms release reserve.
+        const at = (name: string) =>
+          BigInt(events.find((event) => event.name === name)!.timeUnixNano);
+        expect(at("Codex.status.release") - at("Codex.status.spawn")).toBe(1_700_000_000n);
+      }
+      return { outcome: labels["codex.status.outcome"], steps };
+    });
+    expect(progress.map((p) => p.outcome)).toEqual(["timeout", "timeout", "interrupted", "error"]);
+    // The paused helper completed normally. Its distinct exit and EOF events can arrive in any order.
+    for (const event of ["stdout", "stdoutEnd", "stderrEnd", "exit"])
+      expect(progress[3]?.steps).toContain(`Codex.status.${event}`);
+    // Both held helpers wrote the same line by the time the caller returned.
+    // Only the second produced any output before cleanup began.
+    for (const [i, { steps }] of progress.slice(0, 2).entries()) {
+      expect(steps.filter((step) => step.startsWith("Codex.status."))).toEqual([
+        "Codex.status.spawn",
+        "Codex.status.spawned",
+        ...(i === 1 ? ["Codex.status.stdout"] : []),
+        "Codex.status.release",
+        "Codex.status.released",
+      ]);
+    }
+  } finally {
+    await Promise.all([owned.stop(), collector.stop(true)]);
   }
 }, 20_000);
 

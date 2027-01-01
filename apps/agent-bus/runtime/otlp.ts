@@ -40,6 +40,8 @@ export function telemetry(
   const allowed = {
     "codex.queue.refusal": ["archived", "no_rollout"],
     "codex.resume.refusal": ["active_writer"],
+    "codex.status.action": ["add", "start", "resume"],
+    "codex.status.outcome": ["ok", "timeout", "interrupted", "error"],
     ...values,
   };
   return {
@@ -51,6 +53,20 @@ export function telemetry(
     defaultAttributes: placed ? { "host.name": host } : {},
     exportedAttributePaths: [...(placed ? ["host.name"] : []), ...Object.keys(allowed)],
     exportedAttributeValues: allowed,
-    exportedNames: ["Codex.listPages", "Codex.resident", "Codex.resume", ...names],
+    exportedNames: [
+      "Codex.listPages",
+      "Codex.resident",
+      "Codex.resume",
+      "Codex.status",
+      "Codex.status.spawn",
+      "Codex.status.spawned",
+      "Codex.status.stdout",
+      "Codex.status.stdoutEnd",
+      "Codex.status.stderrEnd",
+      "Codex.status.exit",
+      "Codex.status.release",
+      "Codex.status.released",
+      ...names,
+    ],
   };
 }

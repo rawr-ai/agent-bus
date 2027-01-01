@@ -770,6 +770,10 @@ One `Codex.listPages` span covers a pass through the native queue, including con
 
 On a failed `Codex.resume` span, `codex.resume.refusal=active_writer` means the caller received a `thread/resume` error matching the daemon’s active-writer wording. The attempt keeps its error status even when the borrower returns `held`. A refusal during the preceding residency check or a reply after caller interruption leaves the label absent. The label says nothing about current ownership or liveness.
 
+A `Codex.status` span covers an ordinary home check when the writer calls the manager before adding an input, starting the daemon or resuming a thread. `codex.status.action` identifies that proposed action (`add`, `start` or `resume`). `codex.status.outcome` records the result of the check (`ok`, `timeout`, `interrupted` or `error`). Only the check’s own deadline gives `timeout`. A successful check cannot establish that the later action ran. A fixed Desktop uses a separate holder check.
+
+Events under `Codex.status.` mark the spawn call (`spawn`), its return (`spawned`), the first observed output (`stdout`), each stream ending (`stdoutEnd`, `stderrEnd`) and observation of process exit (`exit`). `release` closes these observations before cleanup. `released` marks the end of cleanup. The caller observes each stage locally. The events carry no output or process identity. See [how to interpret a deferral](../runbooks/operate.md#locate-a-slow-home-check).
+
 An acknowledgement can emit three spans under its caller. `Ledger.ack.inspect` checks the selected snapshot, receipt and mailbox. `Ledger.ack.update` covers the conditional update. `Ledger.ack.settle` checks the result against the stored receipt, including a fresh lookup if the update response was inconclusive. A prior receipt can settle the operation during inspection. An update error alone cannot establish whether the transaction committed. A peek emits none of these spans.
 
 These labels describe a mailbox scan without exporting its positions or adding a span per request.
