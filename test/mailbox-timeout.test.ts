@@ -79,6 +79,34 @@ const typeHistoryCall = (
 const markerRow = ["bus:mailboxMarker", "v1", recordT, true, "xsd:string"];
 const pointerRow = ["bus:mailboxHead", receipt, recordT, true, "xsd:string"];
 
+// Project by name so the fixture can return valid companion evidence in any column order.
+const positionRows = (
+  select: unknown,
+  heads: ReadonlyArray<ReadonlyArray<unknown>>,
+  typeT: number | null,
+  subject = receipt
+) => {
+  if (!Array.isArray(select)) throw new Error("Expected a mailbox projection");
+  const row = (names: string[], values: readonly unknown[]) =>
+    select.map((name: string) => values[names.indexOf(name)] ?? null);
+  const head = ["?headField", "?value", "?assertionT", "?literal", "?datatype"];
+  const fact = ["?ref", "?receipt", "?field", "?obj", "?t", "?isLit", "?dt", "?isIri"];
+  return [
+    row(fact, [
+      receipt,
+      subject,
+      "bus:mailboxRecord",
+      recordJson,
+      recordT,
+      true,
+      "xsd:string",
+      false,
+    ]),
+    ...heads.map((values) => row(head, values)),
+    row(fact, [receipt, subject, "rdf:type", receiptType, typeT, false, "@id", true]),
+  ];
+};
+
 test.each([
   { name: "missing pointer", rows: [markerRow] },
   { name: "two pointers", rows: [pointerRow, pointerRow] },
@@ -92,7 +120,12 @@ test.each([
     rows: [["bus:mailboxMarker", "v1", 0, true, "xsd:string"], pointerRow],
   },
   { name: "IRI pointer", rows: [markerRow, ["bus:mailboxHead", receipt, recordT, false, "@id"]] },
-])("a $name cannot establish a mailbox, even with a plausible receipt", async ({ rows }) => {
+  {
+    name: "different bound subject",
+    rows: [markerRow, pointerRow],
+    subject: mailboxReceiptIri(Bun.randomUUIDv7()),
+  },
+])("position refused despite a plausible receipt ($name)", async ({ rows, subject }) => {
   let requests = 0;
   const store = makeMailboxReceipts({
     ...transport(),
@@ -100,15 +133,29 @@ test.each([
     at: (t, body) => {
       requests++;
       expect(t).toBe(receiptCut.head);
-      expect(body.where).toBeArray();
-      if (Array.isArray(body.where)) expect(body.where[0]).toMatchObject({ "@id": record.mailbox });
-      return Effect.succeed(rows);
+      return Effect.succeed(positionRows(body.select, rows, recordT, subject));
     },
   });
   await expect(Effect.runPromise(store.mailboxAt(address, receiptCut))).rejects.toThrow(
     "Invalid or incomplete mailbox data"
   );
   expect(requests).toBe(1);
+});
+
+test("a valid position cannot outlive the ledger that supplied the projection", async () => {
+  let incarnation = receiptCut.incarnation;
+  const store = makeMailboxReceipts({
+    ...transport(),
+    head: Effect.succeed(receiptCut.head),
+    incarnation: Effect.sync(() => incarnation),
+    at: (_head, body) => {
+      incarnation = "replacement";
+      return Effect.succeed(positionRows(body.select, [markerRow, pointerRow], recordT));
+    },
+  });
+  await expect(Effect.runPromise(store.mailboxAt(address, receiptCut, true))).rejects.toThrow(
+    "ledger was replaced"
+  );
 });
 
 test.each([
@@ -141,7 +188,8 @@ test.each([
     head: Effect.succeed(receiptCut.head),
     at: (head, body) => {
       if (head === receiptCut.head && Array.isArray(body.select)) {
-        if (body.select.includes("?headField")) return Effect.succeed([pointerRow, markerRow]);
+        if (body.select.includes("?headField"))
+          return Effect.succeed(positionRows(body.select, [pointerRow, markerRow], typeT));
         if (body.select.includes("?typeT")) {
           const projected = [receiptType, recordJson, recordT, true, "xsd:string", typeT, true];
           return Effect.succeed([
@@ -175,11 +223,13 @@ test.each([
     typeT === null || typeT === 0 ? [typeHistoryCall(receipt, "receipt_type")] : []
   );
   if (!valid && rows instanceof LedgerError) {
+    historyCalls.length = 0;
     expect(await Effect.runPromise(store.mailboxReceiptAt(address, operation, receiptCut))).toEqual(
       {
         status: "UNAVAILABLE",
       }
     );
+    expect(historyCalls).toEqual([typeHistoryCall(receipt, "receipt_type")]);
   }
 });
 

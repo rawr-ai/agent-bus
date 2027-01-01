@@ -8,6 +8,7 @@ import type {
   MailboxWrite,
   Pin,
 } from "@agent-bus/store/contract";
+import { literal as literalColumns } from "@agent-bus/store/format";
 import type { MailboxAck, MailboxFact, MailboxStart, MailboxState } from "@agent-bus/store/mailbox";
 import { expired } from "@agent-bus/store/observation";
 import { Effect, Option, Schema } from "effect";
@@ -44,8 +45,30 @@ const replaced = () =>
 const maybeString = Schema.NullOr(Schema.String);
 const maybeInt = Schema.NullOr(Schema.Int);
 const maybeBoolean = Schema.NullOr(Schema.Boolean);
-const HeadRows = Schema.Array(
-  Schema.Tuple([Schema.String, Schema.String, Schema.Int, Schema.Boolean, Schema.String])
+const headColumns = [Schema.String, ...literalColumns] as const;
+const HeadRows = Schema.Array(Schema.Tuple(headColumns));
+// A predicate on the receipt, even dispatchGuard, can never supply a head field.
+const emptyHead = [Schema.Null, Schema.Null, Schema.Null, Schema.Null, Schema.Null] as const;
+const link = [...emptyHead, Schema.String, Schema.String] as const;
+const LinkedRows = Schema.Array(
+  Schema.Union([
+    Schema.Tuple([...headColumns, ...emptyHead, Schema.Null, Schema.Null, Schema.Null]),
+    Schema.Tuple([
+      ...link,
+      Schema.Literals(["rdf:type", "@type", `${RDF}type`]),
+      Schema.String,
+      maybeInt,
+      Schema.Literal(false),
+      Schema.NullOr(Schema.Literal("@id")),
+      Schema.Literal(true),
+    ]),
+    Schema.Tuple([
+      ...link,
+      Schema.Literals(["bus:mailboxRecord", `${BUS}mailboxRecord`]),
+      ...literalColumns,
+      Schema.Literal(false),
+    ]),
+  ])
 );
 const ReceiptRows = Schema.Array(
   Schema.Tuple([
@@ -100,8 +123,21 @@ const decode =
   <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S) =>
   (value: unknown) =>
     Schema.decodeUnknownEffect(schema)(value).pipe(Effect.mapError(invalid));
-const validOperation = (value: string) =>
-  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+const operationPattern = "[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+const operationId = new RegExp(`^${operationPattern}$`);
+const validOperation = (value: string) => operationId.test(value);
+const receiptPrefix = mailboxReceiptIri("");
+const receiptArm = (key: string) => [
+  { "@id": key, "bus:mailboxHead": "?ref" },
+  ["filter", `(and (isLiteral ?ref) (regex ?ref "^${receiptPrefix}${operationPattern}$"))`],
+  ["bind", "?receipt", "(iri ?ref)"],
+  ["filter", "(bound ?receipt)"],
+  { "@id": "?receipt", "?field": { "@value": "?obj", "@t": "?t" } },
+  ["filter", "(>= (coalesce (t ?obj) 0) 0)"],
+  ["bind", "?isLit", "(isLiteral ?obj)"],
+  ["bind", "?dt", "(datatype ?obj)"],
+  ["bind", "?isIri", "(isIRI ?obj)"],
+];
 const validAddress = (value: string) => {
   try {
     encodeURIComponent(value);
@@ -386,6 +422,30 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
       })
     );
 
+  const validateReceipt = Effect.fnUntraced(function* (
+    operation: string,
+    cut: Pin,
+    type: string,
+    typeT: number | null,
+    json: string,
+    t: number
+  ) {
+    const record = decodeMailboxFact(json);
+    if (
+      Option.isNone(record) ||
+      record.value.operation !== operation ||
+      !sameType(type, record.value.kind) ||
+      t > cut.head ||
+      !validMailboxFactAt(record.value, t, cut.incarnation)
+    )
+      return { status: "MALFORMED" } satisfies ReceiptNode;
+    if (typeT === null || typeT === 0) {
+      if (!(yield* effectiveType("receipt_type", mailboxReceiptIri(operation), type, t, cut.head)))
+        return { status: "MALFORMED" } satisfies ReceiptNode;
+    } else if (typeT !== t) return { status: "MALFORMED" } satisfies ReceiptNode;
+    return { status: "FOUND", record: record.value, t } satisfies ReceiptNode;
+  });
+
   /** All predicates on one operation node, so extra values cannot be hidden by a selector. */
   const receiptNode = (operation: string, cut: Pin) =>
     Effect.gen(function* () {
@@ -430,6 +490,7 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
       if (
         rows.length !== 2 ||
         first === undefined ||
+        first[2] === null ||
         first[3] === null ||
         first[4] === null ||
         first[5] !== true ||
@@ -441,23 +502,7 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
         )
       )
         return { status: "MALFORMED" } satisfies ReceiptNode;
-      const record = decodeMailboxFact(first[3]);
-      if (
-        Option.isNone(record) ||
-        record.value.operation !== operation ||
-        !sameType(first[2], record.value.kind) ||
-        first[4] > cut.head ||
-        !validMailboxFactAt(record.value, first[4], cut.incarnation)
-      )
-        return { status: "MALFORMED" } satisfies ReceiptNode;
-      if (
-        first[2] === null ||
-        (first[7] !== null && first[7] !== 0 && first[7] !== first[4]) ||
-        ((first[7] === null || first[7] === 0) &&
-          !(yield* effectiveType("receipt_type", subject, first[2], first[4], cut.head)))
-      )
-        return { status: "MALFORMED" } satisfies ReceiptNode;
-      return { status: "FOUND", record: record.value, t: first[4] } satisfies ReceiptNode;
+      return yield* validateReceipt(operation, cut, first[2], first[7], first[3], first[4]);
     });
 
   /** The marker, single pointer and named receipt, at one immutable cut. */
@@ -465,7 +510,7 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
     key: string,
     cut: Pin,
     withDispatch: boolean,
-    checked?: Extract<ReceiptNode, { status: "FOUND" }>
+    proof?: "linked" | Extract<ReceiptNode, { status: "FOUND" }>
   ) =>
     Effect.gen(function* () {
       const absent: Head = {
@@ -489,19 +534,43 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
         key,
         `(or (= ?headField <${BUS}mailboxMarker>) (= ?headField <${BUS}mailboxHead>))`
       );
-      const fields = yield* transport
-        .at(cut.head, {
-          select: ["?headField", "?value", "?assertionT", "?literal", "?datatype"],
-          where: withDispatch
-            ? [["union", mailbox, arm(dispatchIri(key), `(= ?headField <${BUS}dispatchGuard>)`)]]
-            : mailbox,
-          limit: 4,
-        })
-        .pipe(Effect.flatMap(decode(HeadRows)));
-      if (fields.some(([, , , literal, datatype]) => !literal || !stringType(datatype)))
-        return yield* invalid();
+      const select = ["?headField", "?value", "?assertionT", "?literal", "?datatype"];
+      const arms = [mailbox];
+      if (withDispatch) arms.push(arm(dispatchIri(key), `(= ?headField <${BUS}dispatchGuard>)`));
+      // A direct proof or writer checks the receipt independently and can reuse it.
+      // A position read needs at most two head fields, one guard and two receipt fields.
+      const evidence =
+        proof === "linked"
+          ? yield* transport
+              .at(cut.head, {
+                select: [
+                  ...select,
+                  "?ref",
+                  "?receipt",
+                  "?field",
+                  "?obj",
+                  "?t",
+                  "?isLit",
+                  "?dt",
+                  "?isIri",
+                ],
+                where: [["union", ...arms, receiptArm(key)]],
+                limit: 6,
+              })
+              .pipe(Effect.flatMap(decode(LinkedRows)))
+          : yield* transport
+              .at(cut.head, {
+                select,
+                where: withDispatch ? [["union", ...arms]] : mailbox,
+                limit: 4,
+              })
+              .pipe(Effect.flatMap(decode(HeadRows)));
+      if (evidence.length >= 6) return yield* invalid();
+      const fields = evidence.filter((row) => row[0] !== null);
+      const linked = evidence.filter((row) => row[0] === null);
       const isGuard = ([p]: readonly [string, ...unknown[]]) =>
         p === dispatchField || p === `${BUS}dispatchGuard`;
+      if (!withDispatch && fields.some(isGuard)) return yield* invalid();
       const dispatch = yield* decodeDispatch(
         key,
         cut,
@@ -509,7 +578,7 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
       );
       const rows = fields.filter((row) => !isGuard(row));
       if (rows.length === 0) {
-        if ((yield* predicatesAt(key, cut)).length !== 0) return yield* invalid();
+        if (linked.length || (yield* predicatesAt(key, cut)).length !== 0) return yield* invalid();
         return { ...absent, dispatch };
       }
       const initial = rows.find(([p]) => p === "bus:mailboxMarker" || p === `${BUS}mailboxMarker`);
@@ -526,13 +595,28 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
         return yield* invalid();
       const [, , markerT] = initial;
       const [, reference, pointerT] = pointer;
-      const prefix = "urn:agent-bus:mailbox-receipt:";
-      const operation = reference.startsWith(prefix) ? reference.slice(prefix.length) : "";
+      const operation = reference.startsWith(receiptPrefix)
+        ? reference.slice(receiptPrefix.length)
+        : "";
       if (!validOperation(operation)) return yield* invalid();
-      const receipt =
-        checked?.record.operation === operation && checked.t === cut.head
-          ? checked
-          : yield* receiptNode(operation, cut);
+      let receipt: ReceiptNode;
+      if (proof === "linked") {
+        const type = linked.find((row) => row[12]);
+        const record = linked.find((row) => row[10]);
+        if (
+          linked.length !== 2 ||
+          !type ||
+          !record ||
+          linked.some((row) => row[5] !== reference || row[6] !== reference)
+        )
+          return yield* invalid();
+        receipt = yield* validateReceipt(operation, cut, type[8], type[9], record[8], record[9]);
+      } else {
+        receipt =
+          proof?.record.operation === operation && proof.t === cut.head
+            ? proof
+            : yield* receiptNode(operation, cut);
+      }
       if (
         receipt.status !== "FOUND" ||
         receipt.t !== pointerT ||
@@ -558,7 +642,7 @@ export const makeMailboxReceipts = (transport: ReceiptSource) => {
     bounded(
       Effect.gen(function* () {
         yield* present(cut);
-        const head = yield* headAt(mailboxIri(address), cut, guarded);
+        const head = yield* headAt(mailboxIri(address), cut, guarded, "linked");
         yield* present(cut);
         if (!guarded) return head.state;
         if (head.dispatch?.status === "OPEN") {

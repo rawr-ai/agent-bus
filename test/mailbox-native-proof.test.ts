@@ -76,7 +76,7 @@ const open = async ({
       const direct = selectDistinct?.join(" ") === "?t ?id ?json";
       const receiptType = Array.isArray(select) && select.join(" ") === "?type ?t ?asserted";
       const receipt =
-        Array.isArray(select) && select.includes("?typeT") && select.includes("?predicate");
+        Array.isArray(select) && select.includes("?headField") && select.includes("?receipt");
       queries.push({ path, presence, commands, direct, receipt, receiptType });
       scopedPresence = presence && path.includes("/query/");
       if (scopedPresence && path.includes("@commit:") && transport.fault === "presence_error")
@@ -151,10 +151,10 @@ const open = async ({
           faults.log
             ? Effect.fail(new LedgerError({ message: "unavailable standing" }))
             : base.log(t, presenceCut),
-        mailboxAt: (address, cut) =>
+        mailboxAt: (address, cut, guarded) =>
           faults.position
             ? Effect.fail(new LedgerError({ message: "unavailable position" }))
-            : base.mailboxAt(address, cut),
+            : base.mailboxAt(address, cut, guarded),
       })
     )
   ).pipe(Layer.provideMerge(store));

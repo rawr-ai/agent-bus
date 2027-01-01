@@ -1338,7 +1338,7 @@ describe("mailbox Fluree boundaries", () => {
   };
 
   test("dispatch fences delayed presence, start and ACK during open and after close", async () => {
-    const { store, key, basis, ack, delayed } = await dispatchFixture();
+    const { store, key, basis, ack, delayed, config } = await dispatchFixture();
     const a = key();
     let prior: string | null = null;
     for (const afterClose of [false, true]) {
@@ -1390,13 +1390,28 @@ describe("mailbox Fluree boundaries", () => {
       prior = state.revision;
     }
     // A fresh ACK of the same peek can use the new closed guard without changing its basis.
-    expect((await store.ack(ack(), basis)).status).toBe("APPLIED");
+    const fresh = ack();
+    const saved = await store.ack(fresh, basis);
+    if (saved.status !== "APPLIED") throw new Error("Fresh acknowledgement did not apply");
     expect((await store.admit(presence(), await store.cut())).status).toBe("ADMITTED");
     const next = presence();
     const cut = await store.cut();
     expect(
       (await store.start(next, { ...starting(next, cut, "replay"), position: 0 }, cut)).status
     ).toBe("ADMITTED");
+    // Reading behind the replay must recover both the ACK and its closed revision.
+    expect(await store.mailbox(address, saved.cut, true)).toMatchObject({
+      status: "FOUND",
+      dispatchRevision: prior,
+      current: { t: saved.cut.head, record: { operation: fresh.operation } },
+    });
+    // The sixth row cannot be hidden by a limit sized for the five expected facts.
+    await insertRaw(config, {
+      "@context": { bus: "https://rawr.ai/ns/agent-bus#" },
+      "@id": mailboxReceiptIri(next.id),
+      "bus:extra": "unexpected",
+    });
+    await expect(store.mailbox(address, await store.cut(), true)).rejects.toThrow();
   }, 30000);
 
   test.each(["presence", "ACK"] as const)(
@@ -1721,12 +1736,22 @@ describe("mailbox Fluree boundaries", () => {
     if (shortCut === undefined) throw new Error("missing short cut");
     const longCut = await direct.cut();
     const beforeShort = relay.queries();
-    expect((await observed.mailbox(address, shortCut)).status).toBe("FOUND");
+    expect(await observed.mailbox(address, shortCut, true)).toMatchObject({
+      status: "FOUND",
+      position: positions[15],
+      current: { t: shortCut.head },
+      dispatchRevision: null,
+    });
     const shortQueries = relay.queries() - beforeShort;
     const beforeLong = relay.queries();
-    expect((await observed.mailbox(address, longCut)).status).toBe("FOUND");
+    expect(await observed.mailbox(address, longCut, true)).toMatchObject({
+      status: "FOUND",
+      position: from,
+      current: { t: longCut.head },
+      dispatchRevision: null,
+    });
     const longQueries = relay.queries() - beforeLong;
-    expect(shortQueries).toBe(2);
+    expect(shortQueries).toBe(1);
     expect(longQueries).toBe(shortQueries);
     const beforeReceipt = relay.queries();
     expect((await observed.receipt(firstOperation, longCut)).status).toBe("FOUND");
@@ -2511,12 +2536,15 @@ describe("mailbox Fluree boundaries", () => {
     await expect(store.mailbox(address, await store.cut())).rejects.toThrow();
   });
 
-  const startWithoutPresence = async (types: string | string[]) => {
+  const startWithoutPresence = async (
+    types: string | string[],
+    damage?: "wrong mailbox" | "wrong operation" | "missing target"
+  ) => {
     const config = await freshLedger("mailbox-missing-presence");
     const store = await handle(layerFluree(config).pipe(Layer.provide(platform)) as LedgerLayer);
     const basis = await store.cut();
-    const entry = presence();
-    const operation = entry.id;
+    const entry = presence(damage === "wrong mailbox" ? "claude/other" : address);
+    const operation = damage === "wrong operation" ? Bun.randomUUIDv7() : entry.id;
     const value = starting(entry, basis);
     const json = encodeMailboxFact(mailboxFactOf(value, null));
     await insertRaw(config, {
@@ -2525,7 +2553,9 @@ describe("mailbox Fluree boundaries", () => {
         {
           "@id": mailboxIri(address),
           "bus:mailboxMarker": "v1",
-          "bus:mailboxHead": mailboxReceiptIri(operation),
+          "bus:mailboxHead": mailboxReceiptIri(
+            damage === "missing target" ? Bun.randomUUIDv7() : operation
+          ),
         },
         {
           "@id": mailboxReceiptIri(operation),
@@ -2536,6 +2566,16 @@ describe("mailbox Fluree boundaries", () => {
     });
     return { config, store, basis, value, entry };
   };
+
+  test.each(["wrong mailbox", "wrong operation", "missing target"] as const)(
+    "a valid mailbox pointer with a %s cannot establish a position",
+    async (damage) => {
+      const { store } = await startWithoutPresence("bus:MailboxStart", damage);
+      await expect(store.mailbox(address, await store.cut(), true)).rejects.toThrow(
+        "Invalid or incomplete mailbox data"
+      );
+    }
+  );
 
   test("a start receipt without the same-commit presence cannot admit a join", async () => {
     const { store, basis, value, entry } = await startWithoutPresence("bus:MailboxStart");
@@ -2587,7 +2627,7 @@ describe("mailbox Fluree boundaries", () => {
     const admitted = await store.start(owner, start, before);
     if (admitted.status !== "ADMITTED") throw new Error("fixture join was not admitted");
     const original = await store.mailbox(address, admitted.cut);
-    expect(original.status).toBe("FOUND");
+    if (original.status !== "FOUND") throw new Error("Missing original mailbox receipt");
     const context = { bus: "https://rawr.ai/ns/agent-bus#" };
     const subject = mailboxReceiptIri(owner.id);
     const other = { "@id": subject, "@type": "bus:MailboxAck" };
@@ -2604,8 +2644,20 @@ describe("mailbox Fluree boundaries", () => {
     expect(await store.mailbox(address, restored)).toEqual(original);
     expect(await store.mailbox(address, await store.cut())).toEqual(original);
     expect((await store.receipt(owner.id, ambiguous)).status).toBe("MALFORMED");
-    await insertRaw(config, { "@context": context, "@id": subject, "bus:extra": "unexpected" });
-    expect((await store.receipt(owner.id, await store.cut())).status).toBe("MALFORMED");
+    // A valid guard value on the receipt is an extra predicate, even with no real guard.
+    await insertRaw(config, {
+      "@context": context,
+      "@id": subject,
+      "bus:dispatchGuard": JSON.stringify({ status: "CLOSED", revision: "forged" }),
+    });
+    const damaged = await store.cut();
+    expect(await store.dispatch(damaged)).toEqual({ status: "CLOSED", revision: null });
+    await expect(store.mailbox(address, damaged, true)).rejects.toThrow();
+    expect((await store.receipt(owner.id, damaged)).status).toBe("MALFORMED");
+    expect(await store.mailbox(address, admitted.cut, true)).toEqual({
+      ...original,
+      dispatchRevision: null,
+    });
     expect((await store.receipt(owner.id, admitted.cut)).status).toBe("FOUND");
 
     // Restore the clean receipt, then change only the time of its original type.

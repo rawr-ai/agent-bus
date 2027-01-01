@@ -134,7 +134,9 @@ The stored v1 acknowledgement measures the original public fields, including ori
 
 ### Checking a mailbox receipt
 
-Each position read follows the current reference at the pinned commit. A missing or inconsistent reference stops the read. A lookup by operation id also checks that the reference pointed to this receipt at the receipt's own commit. Neither the receipt nor its reference is mail. The installation that holds the address performs the read. The position survives a move to another installation.
+The [writer](topology.md#two-machine-roles) reads the position for the installation that holds the address. The position survives a move to another installation. Neither the receipt nor its reference is mail.
+
+In one query at the pinned commit, the writer reads the marker and reference, follows that reference to the receipt, and checks the dispatch guard when required. It keeps the three sources separate. A guard predicate on the receipt cannot stand in for a guard on the mailbox. A missing or inconsistent reference on an initialized mailbox stops the read. A lookup by operation ID also checks that the reference pointed to this receipt at the receipt's own commit.
 
 The reader checks every predicate on the receipt. It requires exactly one record and one matching type, both asserted at the same commit. The [assertion time of the current type](../platforms/fluree.md#receipt-assertion-times) determines whether that type is still the original.
 
@@ -152,7 +154,7 @@ After dispatch, the writer checks the result afresh. When a receipt was written 
 
 ### Reading message history
 
-The Bus service’s mailbox history store selects the ranges and reconciles the evidence for reads, attention and [wake scans](delivery.md#reusing-a-native-mailbox-scan) on every installation. The Fluree provider binds each range to the admitted ledger, checks its history and enforces response limits and deadlines.
+The writer’s mailbox history store selects the ranges and reconciles the evidence for reads, attention and [wake scans](delivery.md#reusing-a-native-mailbox-scan) for both local and station callers. The Fluree provider binds each range to the admitted ledger, checks its history and enforces response limits and deadlines.
 
 The reader takes the position, membership and mail from one pinned cut. It reads encoded entries in windows of 500 commits. It also finds every subject typed as a message, including one missing an id, recipient or encoded entry. To find changes, it asks for events with their transaction and operation, then filters the predicate by its exact IRI. [Starting with a fixed predicate can miss an assertion and its retraction](../platforms/fluree.md#mailbox-history-visibility).
 
