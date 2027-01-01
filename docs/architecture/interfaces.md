@@ -843,12 +843,12 @@ Fixed in code, with no setting: `serve` binds only `127.0.0.1`; the MCP path is 
 
 #### Private station reads
 
-The optional `stationPeer` in `config.json` is the other installation's lowercase UUIDv4. Omit it in ordinary installations. This development path supports [isolated qualification](../runbooks/operate.md#run-an-isolated-bus-for-checks). It carries no native execution or switch commands.
+Omit `stationPeer` in `config.json` to serve only resident clients. Set it to the other installation’s lowercase UUIDv4 for a participant station without native Codex delivery. To allow [ordinary dispatch](#private-station-dispatch), supply `{"installation":"<station UUID>","codex":"ordinary"}` instead. Both forms use the same private listener. Neither enables account switching.
 
 The [participant entrypoint](../../apps/agent-bus/src/participant-station.ts) takes a port, a private directory and an expected target. It checks the required catalogue before opening loopback `/mcp`. Local clients can negotiate MCP `2025-11-25` or `2026-07-28`. The [station command](../../apps/agent-bus/src/station-bin.ts) is a separate build of the same Habitat application. The installed writer command never switches roles in response to a missing store.
 
-- The station reads `target.json` in the private `station/` directory under `AGENT_BUS_DIR` (default `~/.agent-bus`). Supply exactly `station`, `authority`, `ledger`, `incarnation`, `era` and `anchor`. The first two are the distinct installation IDs. The station ID must match the original private `installation-id` in the Bus state directory. The anchor contains `head` and `commit`. Use the enrolled ledger and history anchor. A live head changes with every write.
-- `verify-station-binding` checks that record, the authenticated connection and the required tools. Success is silent and starts no listener. `serve` checks the same binding before printing the loopback URL. The local port follows `AGENT_BUS_PORT` (default 8096).
+- The station reads `target.json` in the private `station/` directory under `AGENT_BUS_DIR` (default `~/.agent-bus`). Supply `station`, `authority`, `ledger`, `incarnation`, `era` and `anchor`. Add only `"codex": "ordinary"` to request delivery on the default home. The first two are the distinct installation IDs. The station ID must match the original private `installation-id` in the Bus state directory. The anchor contains `head` and `commit`. Use the enrolled ledger and history anchor. A live head changes with every write.
+- `verify-station-binding` checks that record, the authenticated connection and the required tools, including both Codex claims if requested. Success is silent and starts no listener. `serve` checks the same binding before printing the loopback URL. A running station can still narrow to manual use if it cannot open the local provider. Check both claim tools on the running listener. The local port follows `AGENT_BUS_PORT` (default 8096).
 - The [participant commands and hooks](../../apps/agent-bus/src/participant-commands.ts) use the same definitions in both binaries. The station package omits installation, writer and store commands. The [isolated check](../runbooks/operate.md#run-an-isolated-bus-for-checks) builds the station without selecting it for service.
 
 - Each end owns its own directory (0700) and regular enrollment files (0600). The [authority listener](../../apps/agent-bus/src/station.ts) uses `station/` under its Bus state directory. Each end has `<peer>.key` named for the participant installation, containing the same 32 random bytes encoded as 64 lowercase hex characters. Both have the independently provisioned public TLS leaf `authority.pem` for `bus-authority.test`. Only the authority holds `authority.key`.
@@ -861,7 +861,7 @@ The [participant entrypoint](../../apps/agent-bus/src/participant-station.ts) ta
 - A compact hook can look up the latest joined addresses for its exact session and runtime. It emits no context on failure or an empty result. Only a successful lookup establishes the set of holdings. A lookup never joins, acknowledges mail or triggers a wake.
 - The station refuses a `bus_peers` or `bus_history` result above 8,323,072 bytes across the text and structured channels. This leaves 64 KiB for framing. No partial result is returned. Lower the history limit or page with `bus_run_query`. Use `peers` for a roster, `history` for chronological messages and `search` for ranked matches. Follow each `next` cursor at the same commit, even after an empty page.
 - [Station and address ownership](topology.md#inside-one-machine) apply independently. Never supply an installation or actor in tool arguments. A lost reply causes no automatic reissue. For an uncertain read, use the same ID and allowance in the same run of joins.
-- Both the station and the authority restrict join and takeover to `other`, `human` or `claude` without a `codexThreadId`. A takeover still needs the exact holder from the refusal. If a join, takeover or leave loses its reply, check `bus_owned_addresses` for the session and runtime, then `bus_peers` for the current holder and topics. These checks establish current state. Leave a change already in effect alone.
+- By default, `bus_join` and `bus_takeover` accept `other`, `human` or `claude` with no `codexThreadId`. Both tools add `codex` only when the local driver is available and the authority offers both claims. Omit the thread ID for manual reading or supply your own session as the thread ID for wakes. The authority checks permission on every call, including takeover of a now vacant address. A takeover still needs the exact holder from the refusal. If a join, takeover or leave loses its reply, check `bus_owned_addresses` for the session and runtime, then `bus_peers` for the current holder and topics. These checks establish current state. Leave a change already in effect alone.
 - Directory and bulletin updates require an explicit `operation` and `expected` revision (null for creation). Repeat the identical request after an uncertain reply. A replay returns the original revision and notification even when a newer revision exists.
 - The local station supplies a missing `readId` on read or wait and a missing `operation` on publish. `maxResultBytes` defaults to 4,194,304 and accepts 216 through 4,194,304. The private link requires these fields. Activity still requires an explicit operation.
 - If a private call becomes uncertain, the station returns its effective recovery inputs. If the caller could lose contact with the station itself, preselect the read ID or a fresh lowercase UUIDv7 operation (`--operation` for CLI publication). Repeat only the identical request with the original key. An activity receipt describes its original commit. A newer change may already be in force.
@@ -873,10 +873,9 @@ The [participant entrypoint](../../apps/agent-bus/src/participant-station.ts) ta
 
 The [station link](../../apps/agent-bus/src/station-dispatch.ts) uses the same
 enrolled authority and expected ledger as [station reads](#private-station-reads).
-An explicit programmatic mount accepts JSON at `POST /station/v1/dispatch` on
-the private socket. Neither the installed command nor `stationPeer` enables
-that mount. It has no public tool. The trusted listener supplies the station
-identity to the [API plugin](../../plugins/server/api/station/src/index.ts).
+The authority mounts `POST /station/v1/dispatch` on the private socket
+only for an enrolled dispatch peer. It has no public tool. The trusted
+listener supplies the station identity to the [API plugin](../../plugins/server/api/station/src/index.ts).
 
 - `next` asks for one advisory visit. Supply `wait: false` for the rest of
   one pass or `wait: true` to wait for work for up to 20 seconds. The
@@ -1038,6 +1037,8 @@ Why addresses have owners, why `session` is an argument and optional in the sche
 - [Bun: runtime and TOML](../platforms/bun.md#runtime-and-toml): exact-runtime selection and caller-directory configuration.
 
 ## History
+
+- [Station delivery](../frames/station-delivery.md) checks both Codex claims at the private boundary.
 
 - [Station recovery](../frames/station-recovery.md) records the retirement-only client.
 - [Fixed home recovery](../frames/fixed-home-recovery.md) records the local inspection and settlement client.

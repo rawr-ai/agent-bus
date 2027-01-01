@@ -8,12 +8,15 @@ import type { Contract } from "./service/contract.js";
 import {
   type FixedRoute,
   makeDispatchExecutor,
+  makeVisitor,
   type OrdinaryRoute,
+  type VisitHome,
 } from "./service/modules/dispatch/model/policy/index.js";
 import { router } from "./service/router.js";
 
 export type Deps = Context["deps"];
 export type Client = RouterContractClient<Contract>;
+type Visits = Deps & VisitHome;
 type Recovery = RecoveryContext["deps"] & RecoveryContext["scope"];
 type Home = HomeContext["deps"] & HomeContext["scope"];
 type Live = Deps & {
@@ -36,9 +39,11 @@ function dispatchScope(route: DispatchRoute): Context["scope"] {
   return { executor, binding, joinId: route.joinId };
 }
 
-function select(options: Recovery | Live | Home) {
+function select(options: Visits | Recovery | Live | Home) {
   if ("inspection" in options)
     return { deps: { inspection: options.inspection }, scope: { journal: options.journal } };
+  if ("native" in options)
+    return { deps: { authority: options.authority }, scope: { visit: makeVisitor(options) } };
   if ("route" in options) {
     const scope = dispatchScope(options.route);
     if (options.route.kind === "ordinary")
@@ -49,12 +54,14 @@ function select(options: Recovery | Live | Home) {
 }
 
 export function createClient(options: Home): Pick<Client, "homes">;
+/** Keep cleanup receipts for this home for the life of this client. */
+export function createClient(options: Visits): { dispatch: Pick<Client["dispatch"], "visit"> };
 /** A journal-only caller can report outstanding actions but cannot dispatch. */
 export function createClient(options: Recovery): {
   dispatch: Pick<Client["dispatch"], "outstanding" | "retire">;
 };
 export function createClient(options: Live): { dispatch: Pick<Client["dispatch"], "dispatch"> };
-export function createClient(options: Recovery | Live | Home): Client {
+export function createClient(options: Visits | Recovery | Live | Home): Client {
   return createRouterClient(router, {
     context: {
       ...select(options),

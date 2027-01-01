@@ -3,16 +3,21 @@
 import {
   closeSync,
   constants,
+  existsSync,
   lstatSync,
+  mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type { DispatchReturn } from "@agent-bus/protocol/wake";
 import { BunFileSystem } from "@effect/platform-bun";
-import { Effect, FileSystem } from "effect";
+import { Effect, Exit, Fiber, FileSystem, Scope } from "effect";
 import { recordsAt } from "../resources/installation/providers/files/index.ts";
 import { CodexError, type DaemonIssue } from "../resources/native/contract.ts";
 import { makeAdmission } from "../resources/native/providers/codex/admission.ts";
@@ -20,6 +25,7 @@ import {
   codexConnections,
   ordinaryConnections,
 } from "../resources/native/providers/codex/connections.ts";
+import { defaultCodex } from "../resources/native/providers/codex/helper.ts";
 import { helperAdmissions } from "../resources/native/providers/codex/helper-admission.ts";
 import {
   ordinaryStore,
@@ -31,7 +37,7 @@ import {
   retireHome,
 } from "../services/bus/src/service/modules/wake/model/policy";
 import { residentSwitch } from "../services/bus/src/service/modules/wake/model/policy/switch.ts";
-import { createClient, type Deps } from "../services/station/src/client.ts";
+import type { Deps } from "../services/station/src/client.ts";
 
 export const installation = "00000000-0000-4000-8000-000000000001";
 export const openWriter = (
@@ -106,19 +112,23 @@ export function availableLock(path: string, kind: "shared" | "exclusive") {
 
 /** A synthetic queue peer which can stay at a request barrier after its writer dies.
  * Its test owner controls that barrier independently of the writer's RPC pipes. */
-export function installQueuePeer(root: string) {
+export function installQueuePeer(
+  root: string,
+  journey?: { busDir: string; interrupted: readonly string[] }
+) {
   const script = `#!${process.execPath}
-import { appendFileSync, existsSync, fstatSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, fstatSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const root = ${JSON.stringify(root)};
 const log = (event) => appendFileSync(join(root, "events"), event + "\\n");
 log("launch");
 const inherited = fstatSync(3, { bigint: true });
 const managed = join(root, "Library/Application Support/CodexInstanceManager", "desk.helpers.lock");
-const station = existsSync(join(root, "codex-ordinary"));
-const mode = station ? readFileSync(join(root, "mode"), "utf8") : "";
+const journey = ${JSON.stringify(journey ?? null)};
+const station = journey || existsSync(join(root, "codex-ordinary"));
+const mode = journey ? "journey" : station ? readFileSync(join(root, "mode"), "utf8") : "";
 const posted = join(root, "posted");
-const lock = statSync(existsSync(managed) ? managed : join(root, station ? "codex-ordinary" : "codex-switch", "helper.lock"), { bigint: true });
+const lock = statSync(existsSync(managed) ? managed : join(journey?.busDir ?? root, station ? "codex-ordinary" : "codex-switch", "helper.lock"), { bigint: true });
 if (lock.dev !== inherited.dev || lock.ino !== inherited.ino || process.argv[2] !== "app-server") process.exit(2);
 for await (const line of console) {
   if (!line.trim()) continue;
@@ -131,7 +141,43 @@ for await (const line of console) {
   if (method === "initialized") continue;
   let result;
   if (method === "initialize") result = { codexHome: process.env.CODEX_HOME };
-  else if (method === "thread/queue/list" && station) {
+  else if (journey) {
+    appendFileSync(join(root, "requests"), JSON.stringify({ pid: process.pid, id, method, params }) + "\\n");
+    const threadId = params.threadId;
+    if (!threadId || typeof threadId !== "string") process.exit(6);
+    const name = encodeURIComponent(threadId);
+    const file = join(root, "items-" + name);
+    const items = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+    const save = (next) => {
+      const pending = file + "." + process.pid;
+      writeFileSync(pending, JSON.stringify(next));
+      renameSync(pending, file);
+    };
+    if (method === "thread/read") {
+      const path = join(root, ".codex", "rollout-" + name + ".jsonl");
+      const status = journey.interrupted.includes(threadId)
+        ? { type: "turn_aborted", reason: "interrupted" } : { type: "task_complete" };
+      writeFileSync(path, [
+        { type: "session_meta", payload: { id: threadId } },
+        { type: "event_msg", payload: { type: "thread_settings_applied", thread_id: threadId,
+          thread_settings: { approval_policy: "never", collaboration_mode: { mode: "default" },
+            active_permission_profile: { id: ":read-only" } } } },
+        { type: "event_msg", payload: status },
+      ].map((row) => JSON.stringify(row)).join("\\n") + "\\n");
+      result = { thread: { id: threadId, path, historyMode: "legacy" } };
+    } else if (method === "thread/queue/list") {
+      result = { data: items, nextCursor: null };
+    } else if (method === "thread/queue/add") {
+      const queuedSubmission = { id: Bun.randomUUIDv7(), input: params.input, clientUserMessageId: params.clientUserMessageId };
+      save([...items, queuedSubmission]);
+      result = { queuedSubmission };
+    } else if (method === "thread/queue/delete") {
+      const next = items.filter((item) => item.id !== params.queuedSubmissionId);
+      if (next.length !== items.length - 1) process.exit(7);
+      save(next);
+      result = { deleted: true };
+    } else process.exit(6);
+  } else if (method === "thread/queue/list" && station) {
     result = { data: existsSync(posted) ? [JSON.parse(readFileSync(posted, "utf8"))] : [], nextCursor: null };
   } else if (method === "thread/queue/list" || (station && method === "thread/queue/add")) {
     if ((!station || mode === "orphan") && !existsSync(join(root, "finish"))) {
@@ -164,6 +210,53 @@ for await (const line of console) {
   return new Bun.CryptoHasher("sha256").update(script).digest("hex");
 }
 
+/** The test owns a fresh short HOME and the relocated application. No daemon
+ * request consumes a queued item implicitly. Stop the socket before removing HOME. */
+export async function stationCodexPeer(
+  home: string,
+  busDir: string,
+  interrupted: readonly string[] = []
+) {
+  const { daemonFixture } = await import("./delivery.ts");
+  const root = realpathSync.native(home);
+  if (root === realpathSync.native(homedir())) throw new Error("Expected a disposable HOME");
+  const codex = join(root, ".codex");
+  const control = join(codex, "app-server-control");
+  mkdirSync(control, { recursive: true, mode: 0o700 });
+  installQueuePeer(root, { busDir, interrupted });
+  const requests = join(root, "requests");
+  const { standIn, ok } = daemonFixture(() => codex);
+  const daemon = standIn(ok, join(control, "app-server-control.sock"));
+  return {
+    daemon,
+    executable: join(root, "codex"),
+    queue: (): Array<{
+      pid: number;
+      id: number;
+      method: string;
+      params: {
+        threadId: string;
+        clientUserMessageId?: string;
+        queuedSubmissionId?: string;
+        input?: { text: string }[];
+      };
+    }> =>
+      existsSync(requests)
+        ? readFileSync(requests, "utf8")
+            .trim()
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => JSON.parse(line))
+        : [],
+    items: (
+      threadId: string
+    ): Array<{ id: string; clientUserMessageId: string; input: { text: string }[] }> => {
+      const file = join(root, "items-" + encodeURIComponent(threadId));
+      return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+    },
+  };
+}
+
 // Only the disposable writer sees this fault. Let a real prefix reach the
 // helper, then throw synchronously before the rest of the frame can be sent.
 function partialFrame(executable: string, method: string) {
@@ -192,6 +285,9 @@ export const ordinaryThread = "018ff9a0-ae34-73a0-8a5a-27f03dc0ab27";
 function dispatchWriter(root: string, mode: string) {
   return Effect.scoped(
     Effect.gen(function* () {
+      const { createClient } = yield* Effect.promise(
+        () => import("../services/station/src/client.ts")
+      );
       const folder = join(root, "codex-ordinary");
       const executable = join(root, "codex");
       const retired: DispatchReturn[] = [];
@@ -336,6 +432,139 @@ function inspectWriter(root: string, mode: string, request: unknown) {
   );
 }
 
+// Only this disposable process can substitute the stand-in for the selected package.
+const stationLifetime = Effect.fnUntraced(function* (root: string, interrupted: string) {
+  const { openOrdinaryNative } = yield* Effect.promise(
+    () => import("../resources/native/providers/codex/index.ts")
+  );
+  const helper = defaultCodex();
+  Bun.spawn = new Proxy(Bun.spawn, {
+    apply(spawn, receiver, args) {
+      if (args[0][0] !== helper || args[0][1] !== "app-server")
+        throw new Error("Unexpected executable");
+      return Reflect.apply(spawn, receiver, [[join(root, "codex"), ...args[0].slice(1)], args[1]]);
+    },
+  });
+  const open = openOrdinaryNative(root, installation);
+  const rejected = Effect.scoped(open).pipe(
+    Effect.result,
+    Effect.map((r) => r._tag === "Failure")
+  );
+  process.env.CODEX_HOME = root;
+  const wrongHome = yield* rejected;
+  delete process.env.CODEX_HOME;
+  const conflict = join(root, "codex-switch", "enrolled");
+  mkdirSync(join(root, "codex-switch"));
+  writeFileSync(conflict, "");
+  const enrolled = yield* rejected;
+  unlinkSync(conflict);
+  const owner = yield* Effect.acquireRelease(Scope.make(), (scope) =>
+    Scope.close(scope, Exit.void)
+  );
+  const { store, native } = yield* Scope.provide(open, owner);
+  const admission = native.admission;
+  if (!admission) throw new Error("Missing admission");
+  const caller = yield* Effect.acquireRelease(Scope.make(), (scope) =>
+    Scope.close(scope, Exit.void)
+  );
+  const queue = yield* Scope.provide(native.openQueue, caller);
+  if (!queue.ordinary?.boundTo(store)) throw new Error("Mismatched ordinary queue");
+  yield* queue.list(ordinaryThread);
+  const eligible = yield* (yield* queue.rollout(ordinaryThread)).inspect;
+  const stopped = yield* (yield* queue.rollout(interrupted)).inspect;
+  const borrowed = yield* native.daemon.borrow(ordinaryThread, () => Effect.succeed(() => true));
+  const closing = yield* Effect.forkChild(Scope.close(owner, Exit.void), {
+    startImmediately: true,
+  });
+  while (!admission.isClosed()) yield* Effect.yieldNow;
+  const draining = !admission.isDrained() && store.current(store.defaultHome) && (yield* rejected);
+  const late = yield* Effect.result(Effect.scoped(native.openQueue));
+  yield* Scope.close(caller, Exit.void);
+  yield* Fiber.join(closing);
+  const released = admission.isDrained() && !store.current(store.defaultHome);
+  const reopened = yield* open;
+  return {
+    wrongHome,
+    enrolled,
+    eligible,
+    stopped,
+    borrowed,
+    draining,
+    late: late._tag,
+    released,
+    sameOriginal: reopened.store.identity === store.identity,
+  };
+}, Effect.scoped);
+
+// Keep the socket and shutdown barriers in one disposable process. A forced
+// close leaves the visitor joined so the borrower's abandonment timer cannot help.
+const stationHandback = Effect.fnUntraced(function* (root: string, late: boolean) {
+  const { openOrdinaryNative } = yield* Effect.promise(
+    () => import("../resources/native/providers/codex/index.ts")
+  );
+  const { daemonFixture } = yield* Effect.promise(() => import("./delivery.ts"));
+  const home = join(root, ".codex");
+  const control = join(home, "app-server-control");
+  mkdirSync(control);
+  const sent = Promise.withResolvers<void>();
+  const handback = Promise.withResolvers<void>();
+  const { standIn } = daemonFixture(() => home);
+  const server = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      standIn(
+        (method) => {
+          if (method === "thread/resume") sent.resolve();
+          if (method === "thread/unsubscribe") handback.resolve();
+          return "silent";
+        },
+        join(control, "app-server-control.sock")
+      )
+    ),
+    (peer) => Effect.promise(() => peer.stop())
+  );
+  const owner = yield* Effect.acquireRelease(Scope.make(), (scope) =>
+    Scope.close(scope, Exit.void)
+  );
+  const open = openOrdinaryNative(root, installation);
+  const { store, native } = yield* Scope.provide(open, owner);
+  const admission = native.admission;
+  if (!admission) throw new Error("Missing admission");
+  const visitor = yield* Effect.forkChild(
+    native.daemon.borrow(ordinaryThread, (action) =>
+      action === "resume" ? Effect.succeed(() => true) : Effect.die("Unexpected start")
+    )
+  );
+  yield* Effect.promise(() => sent.promise).pipe(Effect.timeout("2 seconds"));
+  if (late) yield* Fiber.interrupt(visitor);
+  const closing = yield* Effect.forkChild(Scope.close(owner, Exit.void), {
+    startImmediately: true,
+  });
+  while (!admission.isClosed()) yield* Effect.yieldNow;
+  if (late) {
+    server.late[0]!();
+    yield* Effect.promise(() => handback.promise).pipe(Effect.timeout("2 seconds"));
+    if (
+      closing.pollUnsafe() ||
+      !store.current(home) ||
+      (yield* Effect.result(Effect.scoped(open)))._tag !== "Failure"
+    )
+      throw new Error("Journal released before unsubscribe");
+    server.late[1]!();
+  }
+  yield* Fiber.join(closing).pipe(Effect.timeout("8 seconds"));
+  yield* server.disconnected;
+  const resumed = (yield* admission.drained).resumes;
+  const reopened = yield* open;
+  return {
+    methods: server.frames
+      .filter((r) => r.params?.threadId)
+      .map((r) => [r.method, r.params?.threadId]),
+    unanswered: resumed,
+    released: !store.current(home),
+    sameOriginal: reopened.store.identity === store.identity,
+  };
+}, Effect.scoped);
+
 if (import.meta.main) {
   const [root, evidence, request] = process.argv.slice(2);
   if (!root || !evidence || !request) throw new Error("missing disposable writer input");
@@ -372,6 +601,14 @@ if (import.meta.main) {
       )
     );
     console.log(JSON.stringify(result));
+  } else if (evidence === "station-lifetime") {
+    console.log(JSON.stringify(await Effect.runPromise(stationLifetime(root, request))));
+  } else if (evidence === "helper-station-late" || evidence === "helper-station-forced") {
+    console.log(
+      JSON.stringify(
+        await Effect.runPromise(stationHandback(root, evidence === "helper-station-late"))
+      )
+    );
   } else if (evidence.startsWith("helper-dispatch-")) {
     console.log(
       JSON.stringify(

@@ -293,15 +293,16 @@ Release requires the held receipt, a fresh verified generation and matching term
 
 #### Dispatch from a separate station
 
-In the [private qualification path](interfaces.md#private-station-dispatch)
-the authority makes the eligibility decision and the station alone can change
-its local Codex queue. The installed resident writer still performs both.
+The authority schedules each visit and checks eligibility. The [station](interfaces.md#private-station-dispatch)
+acts on the local Codex queue. The same service can exercise a fixed Desktop
+in isolation. The station command serves only the ordinary home on macOS.
 
-A station selects the original default home or an enrolled fixed Desktop.
-For an ordinary home it records the installation, canonical home and
-directory identity. It checks the configured listener before changing the
-queue. A helper inherits a shared lock so that a replacement process can
-tell when the old helper has actually exited.
+The station records the installation, canonical home and directory identity.
+It checks the configured listener before changing the queue. A helper inherits
+a shared lock so a replacement can tell when the old helper has exited.
+A conflicting owner selection, switch or Desktop enrollment rules out ordinary
+delivery. If the local provider cannot open, the station keeps serving manual
+reads without offering Codex joins or takeovers.
 
 A station asks for one useful visit. The authority checks the station’s
 joined Codex originals with the same sweep order as the resident. Each
@@ -425,10 +426,10 @@ The [local listener](../../apps/agent-bus/src/listener.ts) owns the HTTP idle ti
 | `MAX_FIRST_LINE` | 8 MiB | `resources/native/providers/codex/rollout.ts` | Maximum size of the first rollout record. A larger record rules out borrowing |
 | `ROLLOUT_CHUNK` | 64 KiB | `resources/native/providers/codex/rollout.ts` | The bytes read at a time, backwards from a rollout's end |
 | `BORROW_TIMEOUT` | 15 s | `resources/native/providers/codex/connections.ts` | Time the pass waits for connection, listing and resume including one closing retry |
-| `RESUME_GRACE` | 2 s | `resources/native/providers/codex/connections.ts` | Additional time a sent resume can wait for a reply in the background before unsubscribe |
+| `RESUME_GRACE` | 2 s | `resources/native/providers/codex/connections.ts`, `resources/native/providers/codex/index.ts` | Additional time a sent resume can wait for a reply in the background before unsubscribe |
 | `START_TIMEOUT` | 10 s | `resources/native/providers/codex/connections.ts` | `codex app-server daemon start`. Together with `BORROW_TIMEOUT` this sets a 25 s deadline for the whole borrow |
 | `CLOSING_RETRY` | 1 s | `resources/native/providers/codex/connections.ts` | The pause before asking again, once, for a thread that "is closing" |
-| `UNSUBSCRIBE_TIMEOUT` | 2 s | `resources/native/providers/codex/connections.ts` | `thread/unsubscribe` after the resume. Its failure doesn't fail the borrow |
+| `UNSUBSCRIBE_TIMEOUT` | 2 s | `resources/native/providers/codex/connections.ts`, `resources/native/providers/codex/index.ts` | `thread/unsubscribe` after the resume. Its failure doesn't fail the borrow |
 | `RELEASE_SECONDS` | 5 s | `resources/native/providers/codex/connections.ts`, `services/bus/src/service/modules/wake/model/policy/timing.ts` | The daemon keeps an idle, unsubscribed thread for this long after a borrow (`thread_unload_delay_secs`). The wake policy adds one second for `RESIDENT_RECHECK` |
 | `RESIDENT_RECHECK` | 6 s | `services/bus/src/service/modules/wake/model/policy/reminders.ts`, `services/bus/src/service/modules/wake/model/policy/visits.ts` | Minimum wait before checking a resident thread again for the same nudge |
 | `MAX_BORROWS` | 4 | `resources/native/providers/codex/connections.ts` | Active loads plus cutoffs that still occupy slots on one deliverer |
@@ -522,7 +523,14 @@ The optional private hosted [Events program](interfaces.md#hosted-events) consum
     Settlement preserves exclusions and wake marks. It cannot authorize
     another post, account change or resumption of a stopped turn.
 
-    Closing a Codex home fences new native requests while allowing handback. Local drain waits for queue helper exit, rollout inspection and daemon cleanup, including a resume whose caller stopped waiting. Unanswered adds, removals and resumes are counted separately. Local drain establishes neither remote completion nor permission to switch homes. Manual mailbox reads stay available.
+    Closing a Codex home fences new native requests while allowing handback.
+    Local drain waits for queue helper exit, rollout inspection and daemon
+    cleanup, including a resume whose caller stopped waiting. An ordinary
+    station allows the resume grace period plus the unsubscribe timeout
+    before forcing its connections closed. It releases the journal last.
+    Unanswered adds, removals and resumes are counted separately. Local drain
+    establishes neither remote completion nor permission to switch homes.
+    Manual mailbox reads stay available.
 
     The private recovery policy stores immutable close, bind and release receipts in installation files. Each names one installation, instance, retiring generation and attempt. Bind and release also name the replacement. An exact retry returns the original decision. Status checks the current hold and any successor before marking a receipt current. A local successor overrides stale release evidence. Missing authority or partial history keeps the home closed.
 
@@ -632,12 +640,13 @@ A loaded listing describes one daemon at one instant. A thread can change state 
 
 ### For Codex threads
 
-The separate station check exercises direct queue access on an ordinary
-home and on a fixed Desktop. It does not borrow a thread. A withdrawn assignment still needs
-its pinned recovery identity to close an outstanding dispatch. An interrupted
-native home may need independent reconciliation before new submissions.
-Keep unguarded writers and their delayed writes out of any deployment that
-enables this path.
+A station can borrow an eligible ordinary thread after observing its queued
+input. A stopped original can keep a fresh notification without a resume.
+Only an exact post receipt from the same running station permits cleanup.
+A restart loses that receipt. It preserves the journal needed to close any
+unfinished action. A withdrawn assignment still needs its pinned recovery
+identity. Keep unguarded writers and their delayed writes out of a deployment
+that enables this path.
 
 | Limit | Status |
 | --- | --- |
@@ -703,6 +712,8 @@ Antigravity ([platforms: Antigravity](../platforms/antigravity.md)):
 The [Fluree event stream](../platforms/fluree.md#the-event-stream) signals ledger changes. [Mailbox history visibility](../platforms/fluree.md#mailbox-history-visibility) determines which assertions and retractions a fresh scan can see.
 
 ## History
+
+- [Station delivery](../frames/station-delivery.md) exercises a guarded add, handback and restart.
 
 - [Station recovery](../frames/station-recovery.md) covers a lost writer and a withdrawn assignment.
 - [Fixed home recovery](../frames/fixed-home-recovery.md) covers the interrupted native lifetime after retirement.

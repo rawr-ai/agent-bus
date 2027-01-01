@@ -22,9 +22,7 @@ import {
   acceptsPublish,
   acceptsRead,
   projectStation,
-  publishGuide,
-  readGuide,
-  savedQueries,
+  stationInstructions,
   stationJoin,
   stationNames,
 } from "./station-scope";
@@ -85,17 +83,17 @@ function toolFailure(
 }
 
 /** Set by the admitting HTTP listener for this request only. A missing caller has no tools. */
-type Caller = "resident" | { readonly installation: string };
+type Caller = "resident" | { readonly installation: string; readonly dispatch: boolean };
 const BusCaller = Context.Reference<Caller | undefined>("agent-bus/mcp/caller", {
   defaultValue: () => undefined,
 });
 
 export const residentCaller = BusCaller.context("resident");
-export const stationMcp = {
-  project: projectStation,
-  instructions: [stationJoin, readGuide, publishGuide, savedQueries].join(" "),
-  caller: (installation: string) => BusCaller.context({ installation }),
-};
+export const stationMcp = (dispatch: boolean) => ({
+  project: projectStation(dispatch),
+  instructions: stationInstructions(dispatch),
+  caller: (installation: string) => BusCaller.context({ installation, dispatch }),
+});
 
 const visible = McpServer.visibility(({ target }) =>
   Effect.map(
@@ -123,8 +121,8 @@ export const busMcp = defineServerMcpPlugin({
       run: (client: View) => Effect.Effect<A, E>
     ) =>
       Effect.flatMap(BusCaller, (caller) =>
-        caller !== "resident" && !acceptsJoin(args)
-          ? Effect.fail(new InvalidQuery({ message: stationJoin }))
+        caller && caller !== "resident" && !acceptsJoin(args, caller.dispatch)
+          ? Effect.fail(new InvalidQuery({ message: stationJoin(caller.dispatch) }))
           : invoke(run)
       );
     const handlers = tools.toLayer({

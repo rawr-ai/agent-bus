@@ -87,7 +87,7 @@ export function localHost(
                 yield* listenStation(
                   {
                     ...options.station,
-                    ...stationMcp,
+                    ...stationMcp(options.station.dispatch === true),
                     handle: async (request) => {
                       const result = await dispatchApi.handle(request);
                       return result.matched ? result.response : undefined;

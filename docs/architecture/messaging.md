@@ -185,6 +185,9 @@ the queue helper can outlive the connection. Current reads check the
 dispatch record even for an exact replay. A presence change, atomic start
 or acknowledgement must still see the same closed revision when it commits.
 A new message can arrive while the queue action is outstanding.
+A station’s Codex join records a wake route only when the caller supplies
+its own thread ID. The `peers` query reports `no-codex-thread` for a manual
+Codex join and `recorded` for that route. Neither proves a turn ran.
 
 The Bus service constructs one ownership proof cache per admitted ledger. The same service stores prepare the successor slot for guarded sends, acknowledgements and presence changes. A join that starts a run writes its presence, successor, initial receipt and mailbox reference together. The Fluree provider executes the conditional update once and bounds each response. After an uncertain result the service checks the original entry or receipt before it reports an outcome.
 

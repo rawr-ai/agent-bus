@@ -521,7 +521,7 @@ A bus of your own lets you call tools, join addresses and break things without t
 command -v fluree && fluree --version
 command -v openssl && openssl version
 bun --no-env-file test test/station-transport.test.ts test/peer-batch-capacity.test.ts test/viewer-investigation-page.test.ts
-bun --no-env-file test test/habitat-mailbox.test.ts -t 'authenticated station|original station clients|station participants|station compact|station history|isolates station'
+bun --no-env-file test test/habitat-mailbox.test.ts -t 'authenticated station|original station clients|station participants|station compact|station history|isolates station|ordinary station driver'
 ```
 
 Expect both test commands to pass. The first checks private transport, query limits and viewer errors. The second exercises the CLI, hooks and viewer over a private connection. Verify these results.
@@ -536,6 +536,18 @@ Expect both test commands to pass. The first checks private transport, query lim
 - The resident listener starts with a warning after private key revocation. The tests remove their temporary state.
 
 *Rehearsed 2026-12-31.*
+
+On macOS the same commands also run a relocated station against a disposable
+authority and two simulated originals. Check that the ordinary station test
+actually ran. A manual join should gain a recorded route only after an explicit
+thread ID. Expect one queue item for each original and a resume and handback
+only for the compatible one. Reading a batch should remove only its own item.
+After a station restart the same read ID should return the first batch again.
+The private transport test interrupts a decision and checks that the new
+driver retires the old operation before issuing another.
+
+*Rehearsed 2027-01-01 with synthetic native peers.* Verify actual turn
+execution separately. A successful queue write cannot establish that.
 
 **Check private dispatch across a writer restart.** Use the same prepared
 checkout. The fixture supplies its own enrollment, disposable queue and
@@ -576,7 +588,7 @@ intact. *Rehearsed 2026-12-31.*
 ```sh
 command -v fluree && fluree --version
 bun --no-env-file test test/bus.test.ts -t 'station issue|partial resume write'
-bun --no-env-file test test/codex-home-recovery.test.ts -t 'ordinary station dispatch'
+bun --no-env-file test test/codex-home-recovery.test.ts -t 'ordinary station'
 ```
 
 Expect a separate grant for a start, resume and closing retry. A slow

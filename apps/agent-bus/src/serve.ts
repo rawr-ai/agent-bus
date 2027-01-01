@@ -114,7 +114,9 @@ export const serve = (input: { readonly codex: Option.Option<string> }, port: nu
         ? undefined
         : {
             root: join(busDir, "station"),
-            peer: serving.stationPeer,
+            ...(typeof serving.stationPeer === "string"
+              ? { peer: serving.stationPeer }
+              : { peer: serving.stationPeer.installation, dispatch: true }),
           }
     ).pipe(
       Effect.catchTag("UnknownError", ({ cause: error }) => {

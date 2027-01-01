@@ -65,6 +65,7 @@ import {
   retainedOriginProof,
   type StationFixture,
   stationCompactProof,
+  stationDriverProof,
   stationHistoryClientProof,
   stationHttpProof,
   stationMailboxProof,
@@ -392,7 +393,7 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
         changes: Stream.unwrap(
           Effect.gen(function* () {
             const origin = yield* RequestOrigin;
-            if (remote?.probe?.last) return opening.changes;
+            if (remote?.probe?.last || remote?.ordinary) return opening.changes;
             if (origin === "bus_wake") {
               if (scenario !== "claude") return opening.changes;
               // A finite feed lets an unchanged wake finish without a wall-clock timeout.
@@ -1268,7 +1269,7 @@ async function fixture(scenario?: Scenario, seed?: WriterSeed) {
   const host = localHost(0, Deferred.makeUnsafe<void>(), undefined, {
     station: remote && {
       root: remote.stationRoot,
-      dispatch: remote.dispatch !== undefined,
+      dispatch: remote.dispatch !== undefined || remote.ordinary === true,
       peer: remote.peer,
       binding,
     },
@@ -1573,6 +1574,14 @@ test(
 );
 
 for (const [name, proof] of [
+  ...(process.platform === "darwin"
+    ? [
+        [
+          "ordinary station driver isolates delivery, handback, replay and manual downgrade",
+          stationDriverProof,
+        ] as const,
+      ]
+    : []),
   [
     "original station clients recover committed publish and activity after authority replacement",
     stationWriteProof,
@@ -1604,9 +1613,11 @@ for (const [name, proof] of [
       });
       const seed = await newWriter();
       const remote = { stationRoot, peer, writes: true };
-      const open = (prepare?: StationFixture["prepare"]) =>
+      const open = (prepare?: StationFixture["prepare"], ordinary = false) =>
         Effect.gen(function* () {
-          const writer = yield* Effect.promise(() => fixture({ ...remote, prepare }, seed));
+          const writer = yield* Effect.promise(() =>
+            fixture({ ...remote, prepare, ordinary }, seed)
+          );
           yield* Effect.acquireRelease(
             Effect.promise(() => writer.start(writer.binding)),
             (started) => Effect.promise(() => started.stop())

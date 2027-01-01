@@ -48,15 +48,16 @@ The writer gives each plugin a separate client. [Local MCP](../../plugins/server
 
 The plugin supplies its actor when it calls `withInvocation`. The service copies the actor at that point and checks it on each privileged operation. Reusing or changing the caller’s object cannot change the role of a bound client. The paired listener verifies the signed request and the switch listener restricts access to its local socket.
 
-On an explicitly configured [station socket](interfaces.md#private-station-reads), the same MCP plugin receives the verified installation for this request. A station is the machine where the participant runs. The resident station runs beside the writer. The service checks the join separately. It shares one address lock and one record of holding changes across stations. Open waits and hook observations belong to the requesting station. Only the resident schedules local Codex delivery. The Claude hook runs on the requesting station.
+On an explicitly configured [station socket](interfaces.md#private-station-reads), the same MCP plugin receives the verified installation for this request. A station is the machine where the participant runs. The resident station runs beside the writer. The service checks the join separately. It shares one address lock and one record of holding changes across stations. Open waits and hook observations belong to the requesting station. The authority schedules visits by installation. The Claude hook runs on the requesting station.
 
 The optional [participant station](../../apps/agent-bus/src/participant-station.ts) serves the [station tools](interfaces.md#private-station-reads) over loopback, including the ownership lookup used by both compact hooks. The authority projects its existing tools for that installation and checks each invocation. The station owns local client sessions and calls the authority over a stateless connection. Its CLI and viewer calls share the resident query pool and retained rankings. It holds one private MCP client and the tool descriptions for the lifetime of its loopback listener. The authority owns the writer, the ledger binding and the decision to accept each request. The station can survive a compatible authority replacement at the same binding. During an outage the station cannot answer from local state. Deployments still use the resident path by default.
 
-The [station service](../../services/station/src/client.ts) can exercise
-[private dispatch](interfaces.md#private-station-dispatch) for the ordinary
-Codex home or a fixed Desktop. It owns local intent, execution and proof that an attempt has ended.
-The authority owns eligibility, address exclusion and the shared ledger. The
-ordinary participant listener cannot grant native queue operations.
+On a separately enrolled Mac, the [station driver](../../apps/agent-bus/src/station-driver.ts)
+serves the default Codex home. It runs one pull loop alongside the local MCP
+listener. The [station service](../../services/station/src/client.ts) owns the
+native intent, execution and proof that each attempt ended. The authority owns
+eligibility, address exclusion and the ledger. Only [private dispatch](interfaces.md#private-station-dispatch)
+can authorize a native action. Fixed Desktop execution stays with the resident.
 
 A remote working directory has no meaning on the writer's filesystem. A private join omits origin. When a resident request uses an existing join, the service looks up its stored path only if the join belongs to this installation.
 
@@ -207,6 +208,8 @@ Each LaunchAgent keeps its process alive (`KeepAlive`, restarted at most every 1
 - [Owned direct-tool MCP host](../platforms/mcp-openapi.md#direct-host-and-http-admission) (the hosted peer's host library, as observed).
 
 ## History
+
+- [Station delivery](../frames/station-delivery.md) runs the station beside its native consumer.
 
 - [Fixed station dispatch](../frames/station-dispatch.md) records the split between local execution and shared authority.
 
