@@ -19,7 +19,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileSha256, removeOwned, type Verdict, verify } from "../scripts/release.ts";
 import { authoredSkill } from "../scripts/skill-wire.ts";
-import { bunWrapper, fakeRelease, mutate, reseal as resealRelease } from "./release-fixture.ts";
+import {
+  bunWrapper,
+  fakeRelease,
+  mutate,
+  replaceSealed,
+  reseal as resealRelease,
+} from "./release-fixture.ts";
 
 const ID = "0.0.0-test";
 let root: string;
@@ -43,6 +49,23 @@ const refused = (verdict: Verdict, reason: string) => {
   expect(verdict.ok).toBe(false);
   expect(verdict.problems.join("\n")).toContain(reason);
 };
+
+test("station selection requires the sealed participant entry even with a working writer", () => {
+  refused(
+    verify(dir, { expect: digest, bun, role: "station" }),
+    "required file not listed: app/station.js"
+  );
+  const both = fakeRelease(root, "0.0.0-station", bun, { station: true });
+  const station = (anchor: string) => verify(both.dir, { expect: anchor, bun, role: "station" });
+  expect(station(both.digest).problems).toEqual([]);
+  const replacement = replaceSealed(
+    both.dir,
+    "app/station.js",
+    readFileSync(join(both.dir, "app/cli.js"), "utf8")
+  );
+  expect(station(both.digest).ok).toBe(false);
+  refused(station(replacement), "does not expose the station command set");
+});
 
 test("an intact release verifies, here and after relocation, and reports only identities", () => {
   const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));

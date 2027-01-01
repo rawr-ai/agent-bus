@@ -18,7 +18,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { VERSION } from "@agent-bus/protocol/version";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -27,7 +27,15 @@ import { Effect, Layer, Schema } from "effect";
 import { McpClient, McpProtocol } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
 import { modernHttp, modernRequest } from "../scripts/private-modern-http.ts";
-import { bundle, externalImports, removeOwned, sourceEntry } from "../scripts/release.ts";
+import {
+  bundle,
+  bundleStation,
+  externalImports,
+  fileSha256,
+  releaseLauncher,
+  removeOwned,
+  sourceEntry,
+} from "../scripts/release.ts";
 import { authoredSkill, verifySkillWire } from "../scripts/skill-wire.ts";
 import { flureeServer, ledgerOn } from "./fluree-server.ts";
 import { copyReleaseSource } from "./release-fixture.ts";
@@ -38,6 +46,7 @@ const repo = resolve(import.meta.dir, "..");
 const ID = "0.0.0-releasebundle";
 let root: string;
 let cliJs: string;
+let stationJs: string;
 let decoy: string;
 let poisonMark: string;
 type Server = { port: number; dir: string; process: Supervised; client: Client };
@@ -178,7 +187,8 @@ function copyApp(destination: string) {
 }
 
 beforeAll(async () => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), "agent-bus-release-bundle-")));
+  // Station enrollment checks the Unix socket path length before reading the target.
+  root = realpathSync(mkdtempSync("/tmp/agent-bus-release-bundle-"));
   // Build from a disposable source copy, then remove the source and stage before running.
   const sourceCopy = join(root, "source");
   mkdirSync(sourceCopy);
@@ -196,9 +206,14 @@ beforeAll(async () => {
     bun: process.execPath,
     id: ID,
   });
+  // The station graph check follows workspace symlinks back to their owning projects.
+  bundleStation({ src: repo, outfile: join(stage, "station.js"), bun: process.execPath, id: ID });
   mkdirSync(join(root, "relocated/app"), { recursive: true });
   cliJs = join(root, "relocated/app/cli.js");
   cpSync(join(stage, "cli.js"), cliJs);
+  stationJs = join(root, "relocated/app/station.js");
+  cpSync(join(stage, "station.js"), stationJs);
+  writeFileSync(join(root, "relocated/app/bunfig.toml"), "");
   removeOwned(stage);
   removeOwned(sourceCopy);
   if (process.platform === "darwin" && !sourceIsolationRefusesRead(repo))
@@ -250,6 +265,38 @@ test("each serve runs on its own installation identity, initialized by its own b
   expect(ids[0]).not.toBe(ids[1]);
 });
 
+// Supervise even expected refusals in case the command starts a listener.
+async function refused(command: string[], env: Record<string, string>) {
+  const child = spawnSupervised(command, { cwd: decoy, env, stdout: "pipe", stderr: "pipe" });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let outcome: [number, string, string] | "still running";
+  try {
+    outcome = await Promise.race([
+      Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]),
+      new Promise<"still running">((settle) => {
+        timer = setTimeout(() => settle("still running"), 10_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await child.exited;
+    }
+  }
+  if (outcome === "still running")
+    throw new Error(
+      `Command neither exited nor closed its output within 10 s (exit ${child.exitCode ?? "none"})`
+    );
+  const [code, stdout, stderr] = outcome;
+  expect({ code, stdout }).toEqual({ code: 1, stdout: "" });
+  return stderr;
+}
+
 test("each build's serve refuses a store without an identity and creates none", async () => {
   for (const kind of ["source", "bundle"] as const) {
     // A configured store whose identity was never initialized: serve's own loader, bundled
@@ -260,46 +307,70 @@ test("each build's serve refuses a store without an identity and creates none", 
       cpSync(join(servers[kind]!.dir, name), join(dir, name));
     const before = readdirSync(dir).sort();
     const port = freePort();
-    // Supervised, so a regression that serves instead of refusing cannot outlive this run,
-    // even if the test process is killed; a bounded wait then stops it and awaits its exit.
-    const child = spawnSupervised(
+    const stderr = await refused(
       [process.execPath, "--no-env-file", entryOf(kind), "serve", "--codex", "/usr/bin/false"],
-      {
-        cwd: decoy,
-        env: { ...cleanEnv(servers[kind]!), AGENT_BUS_DIR: dir, AGENT_BUS_PORT: String(port) },
-        stdout: "pipe",
-        stderr: "pipe",
-      }
+      { ...cleanEnv(servers[kind]!), AGENT_BUS_DIR: dir, AGENT_BUS_PORT: String(port) }
     );
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let outcome: [number, string, string] | "still running";
-    try {
-      outcome = await Promise.race([
-        Promise.all([
-          child.exited,
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-        ]),
-        new Promise<"still running">((settle) => {
-          timer = setTimeout(() => settle("still running"), 10_000);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-      if (child.exitCode === null && child.signalCode === null) {
-        child.kill();
-        await child.exited;
-      }
-    }
-    if (outcome === "still running")
-      throw new Error(
-        `${kind} serve neither exited nor closed its output within 10 s (exit ${child.exitCode ?? "none"})`
-      );
-    const [code, stdout, stderr] = outcome;
-    expect({ kind, code, stdout }).toEqual({ kind, code: 1, stdout: "" });
     expect(stderr).toContain("Missing installation-id");
     expect({ kind, files: readdirSync(dir).sort() }).toEqual({ kind, files: before });
   }
+}, 30_000);
+
+test("a relocated station refuses another installation's target even with a working writer binding", async () => {
+  const server = servers.bundle!;
+  const launcher = join(root, "station");
+  writeFileSync(launcher, releaseLauncher(join(root, "relocated"), process.execPath, "station"), {
+    mode: 0o755,
+  });
+  const dir = join(server.dir, "station");
+  mkdirSync(dir, { mode: 0o700 });
+  const { ledger, incarnation, era, anchor } = JSON.parse(
+    readFileSync(join(server.dir, ".serve-binding-v1"), "utf8")
+  );
+  writeFileSync(
+    join(dir, "target.json"),
+    JSON.stringify({
+      station: crypto.randomUUID(),
+      authority: crypto.randomUUID(),
+      ledger,
+      incarnation,
+      era,
+      anchor,
+    }),
+    { mode: 0o600 }
+  );
+  expect(await run("bundle", ["verify-serve-binding"])).toMatchObject({
+    code: 0,
+    stdout: "serve-binding-v1",
+  });
+  const snapshot = () =>
+    [
+      "config.json",
+      "fluree-token",
+      ".serve-binding-v1",
+      "installation-id",
+      "station/target.json",
+    ].map((name) => fileSha256(join(server.dir, name)));
+  const before = snapshot();
+  const env = { ...cleanEnv(server), AGENT_BUS_PORT: String(freePort()) };
+  for (const command of [
+    "initialize-installation",
+    "bind-existing-ledger",
+    "verify-serve-binding",
+  ]) {
+    const result = Bun.spawnSync(sourceIsolated([launcher, command], repo), {
+      cwd: decoy,
+      env,
+      timeout: 5000,
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(`Unknown subcommand "${command}"`);
+  }
+  for (const command of ["serve", "verify-station-binding"]) {
+    const stderr = await refused(sourceIsolated([launcher, command], repo), env);
+    expect(stderr).toBe("Station installation does not match this target.\n");
+  }
+  expect(snapshot()).toEqual(before);
 }, 30_000);
 
 test("the bundle reports its release and the source reports itself as source", async () => {
@@ -587,10 +658,12 @@ test("neither run loaded the decoy directory's modules or dotenv", () => {
 });
 
 test("the bundle is self-contained and names no build or home path", () => {
-  const code = readFileSync(cliJs, "utf8");
-  expect(externalImports(code)).toEqual([]);
-  expect(code.includes(repo)).toBe(false);
-  expect(code.includes(homedir())).toBe(false);
+  for (const entry of [cliJs, stationJs]) {
+    const code = readFileSync(entry, "utf8");
+    expect(externalImports(code)).toEqual([]);
+    expect(code.includes(repo)).toBe(false);
+    expect(code.includes(homedir())).toBe(false);
+  }
   // The scanner itself sees an external import in each form a bundle could keep.
   for (const form of [
     'import{x}from"sparqljs";',

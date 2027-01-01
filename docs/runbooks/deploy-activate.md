@@ -4,7 +4,7 @@ Bind the launcher, serve, viewer and plugins to a reviewed packaged release or s
 
 ## Before you start
 
-Start with [deploy's prerequisites](deploy.md#before-you-start). For an ordinary upgrade or source rollback, run the [binding preflight](deploy.md#check-a-paired-admission-target). If a paired R1 handoff is incomplete, [stop and reconcile both installations](deploy-transitions.md#diagnose-an-unfinished-paired-r1-handoff).
+Start with [deploy's prerequisites](deploy.md#before-you-start). For a participant station, follow [station qualification](deploy.md#qualify-a-packaged-station). The ordinary binding check and restart below apply to writers. For an ordinary upgrade or source rollback, run the [binding preflight](deploy.md#check-a-paired-admission-target). If a paired R1 handoff is incomplete, [stop and reconcile both installations](deploy-transitions.md#diagnose-an-unfinished-paired-r1-handoff).
 
 ## Deploy a packaged release
 
@@ -21,7 +21,7 @@ Use this procedure for an established installation with a valid delivery identit
      --bun "$approved_bun" --out "$releases" --commit "$candidate"
    ```
 
-   The builder reads the version from the selected commit’s [protocol package](../../packages/protocol/src/version.ts). When building a predecessor that lacks that file, it reads the same declaration from the earlier location in that export. The builder also checks that the selected export contains exactly one supported CLI entry matching its package bin. The current app uses `apps/agent-bus/src/bin.ts`. Earlier exports use `src/bin.ts`. Both produce `app/cli.js`.
+   The builder reads the version from the selected commit’s [protocol package](../../packages/protocol/src/version.ts). When building a predecessor that lacks that file, it reads the same declaration from the earlier location in that export. The builder also checks that the selected export contains exactly one supported CLI entry matching its package bin. The current app uses `apps/agent-bus/src/bin.ts`. Earlier exports use `src/bin.ts`. Both produce `app/cli.js`. Current releases also build `app/station.js` from the same export. Distribute one sealed directory and manifest digest for both roles on the same platform. Earlier writer-only packages cannot run a station.
 
    Record the printed id and manifest digest in the release decision. Copy the complete read-only directory, preserving modes. Set `R` to its absolute destination root and `D` to that externally recorded digest, not a freshly trusted value read from the candidate. Before executing any bundled code, use system tools:
 
@@ -130,6 +130,8 @@ Use this procedure for an established installation with a valid delivery identit
    Expected: every remaining build has a named use, the running bindings are unchanged and the same checks pass. *Observed live 2026-12-27* on both installations for the writers, paired wake sockets, served Viewer assets and private origin challenge.
 
 ### Release rollback and partial failure
+
+If the launcher selects a station or a role change was interrupted, follow [station recovery](deploy.md#qualify-a-packaged-station) before any writer or source rollback.
 
 If a [paired update](deploy.md#deploy-a-packaged-release) stops between writers, inspect both running builds. Keep users informed that long scans on the requester are unavailable while the builds differ. Finish the second installation promptly if its preflight still holds and the first passed its local checks. Otherwise return the changed writer to the verified common release only if it still meets the rollback conditions below. If neither path is safe, keep the affected path out of the all-clear and repair forward. Repeat the [paired wake check](deploy-checks.md#check-the-paired-wake-path) after convergence. Preserve mailbox positions and accepted operations.
 

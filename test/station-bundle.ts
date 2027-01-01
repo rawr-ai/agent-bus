@@ -6,62 +6,21 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { BUILD } from "@agent-bus/protocol/version";
 import { Effect } from "effect";
 import type { StationTarget } from "../apps/agent-bus/src/station-transport.ts";
-import { externalImports } from "../scripts/release.ts";
+import { bundleStation } from "../scripts/release.ts";
 import { stationCodexPeer } from "./codex-home-writer.ts";
 import { firstLine } from "./processes.ts";
 import { sourceIsolated } from "./source-isolation.ts";
 import { spawnSupervised } from "./supervised.ts";
 
 const repo = resolve(import.meta.dir, "..");
-
-async function buildStation(entry: string) {
-  const result = await Bun.build({
-    entrypoints: [join(repo, "apps/agent-bus/src/station-bin.ts")],
-    target: "bun",
-    env: "disable",
-    minify: { syntax: true, whitespace: true },
-    define: { AGENT_BUS_RELEASE: JSON.stringify(BUILD) },
-    metafile: true,
-  });
-  if (!result.success || !result.metafile) throw new Error("Station bundle failed.");
-  // Check emitted bytes across every output, including lazy imports. Resolve
-  // workspace links before classifying inputs as dependencies.
-  const emitted = new Set<string>();
-  for (const output of Object.values(result.metafile.outputs)) {
-    for (const [file, input] of Object.entries(output.inputs)) {
-      if (input.bytesInOutput > 0) emitted.add(relative(repo, realpathSync(resolve(repo, file))));
-    }
-  }
-  expect(emitted.has("apps/agent-bus/src/participant-station.ts")).toBe(true);
-  const forbidden = [...emitted].filter((file) => {
-    if (
-      file === "resources/installation/private-record.ts" ||
-      file === "resources/native/contract.ts" ||
-      file === "resources/native/runtime.ts" ||
-      file.startsWith("resources/native/providers/codex/")
-    )
-      return false;
-    return (
-      /^services\/(bus|installation)\//.test(file) ||
-      /^resources\/(store|coordination|native|installation)\//.test(file) ||
-      /^apps\/agent-bus\/(server|cli|src\/(serve|installation|local-host|station))\.ts$/.test(file)
-    );
-  });
-  expect(forbidden).toEqual([]);
-  expect(result.outputs).toHaveLength(1);
-  const bundle = result.outputs[0]!;
-  expect(externalImports(await bundle.text())).toEqual([]);
-  await Bun.write(entry, bundle);
-}
 
 const prepare = Effect.fnUntraced(function* (authority: string, target: StationTarget) {
   const home = yield* Effect.acquireRelease(
@@ -70,7 +29,7 @@ const prepare = Effect.fnUntraced(function* (authority: string, target: StationT
   );
   mkdirSync(join(home, "app"));
   const entry = join(home, "app/station.js");
-  yield* Effect.promise(() => buildStation(entry));
+  bundleStation({ src: repo, outfile: entry, bun: process.execPath, id: BUILD });
   const dir = join(home, "bus");
   const root = join(dir, "station");
   mkdirSync(root, { recursive: true, mode: 0o700 });

@@ -8,7 +8,7 @@
  *   release built from it. This checkout is only read: its installed dependency
  *   and status are the same afterwards.
  * - Both releases pin the external Bun used to build them and omit its binary.
- *   The relocated writer and viewer run with that same executable.
+ *   The relocated writer, station and viewer run with that same executable.
  * - Self-contained: no bundle loads a module from outside itself, and no file
  *   names the build root, this checkout or the home directory.
  * - Native-only: the production install needs no private-host archive; neither
@@ -266,7 +266,12 @@ try {
   }
 
   // 3. Static scans of what a release runs and ships.
-  for (const bundled of ["app/cli.js", "app/release.js", "app/dist/viewer/main.js"])
+  for (const bundled of [
+    "app/cli.js",
+    "app/station.js",
+    "app/release.js",
+    "app/dist/viewer/main.js",
+  ])
     check(
       `noExternalImports:${bundled}`,
       externalImports(readFileSync(join(a.dir, bundled), "utf8")).length === 0
@@ -288,7 +293,8 @@ try {
   removeOwned(join(root, "out-a"));
   removeOwned(join(root, "out-b"));
   const rel = join(moved, a.id);
-  check("relocatedVerifies", verify(rel, { expect: a.manifestSha256, bun }).ok);
+  // Station selection requires both entries and checks their embedded identities.
+  check("relocatedVerifies", verify(rel, { expect: a.manifestSha256, bun, role: "station" }).ok);
 
   // A decoy caller directory: a dotenv, and a bunfig that preloads a marker writer.
   const decoy = join(root, "decoy");
@@ -325,6 +331,22 @@ try {
     version.status === 0 && version.stdout.trim() === `agent-bus v${a.id}`
   );
   check("launcherIgnoresCallerBunfig", !existsSync(preloadMark));
+
+  const station = join(root, "agent-bus-station");
+  writeFileSync(station, releaseLauncher(rel, bun, "station"), { mode: 0o755 });
+  const stationVersion = runIn([station, "--version"]);
+  const stationHelp = runIn([station, "--help"]);
+  check(
+    "relocatedStationLauncherSelectsParticipantCommands",
+    stationVersion.status === 0 &&
+      stationVersion.stdout.trim() === `agent-bus v${a.id}` &&
+      stationHelp.status === 0 &&
+      /^\s+verify-station-binding\b/m.test(stationHelp.stdout) &&
+      !/^\s+(initialize-installation|bind-existing-ledger|verify-serve-binding)\b/m.test(
+        stationHelp.stdout
+      ) &&
+      !existsSync(preloadMark)
+  );
 
   // The retired commands must not be registered by the sealed successor.
   const commands = runIn([launcher, "--help"]);
@@ -446,27 +468,32 @@ try {
   // Exercise the command graph from the frozen export, with no checkout
   // access and no installation or ledger configuration for the caller.
   const noStore = join(root, "participant-no-store");
-  const [clientExe, ...clientArgs] = sourceIsolated(
-    [launcher, "orient", "--t", String(pin.head)],
-    repo,
-    deniedClientPaths
-  );
-  const orientation = spawnSync(clientExe!, clientArgs, {
-    cwd: decoy,
-    env: { ...empty, AGENT_BUS_PORT: String(serverPort), AGENT_BUS_DIR: noStore },
-    encoding: "utf8",
-    timeout: 20_000,
-  });
-  const cut = orientation.status === 0 ? JSON.parse(orientation.stdout).cut : undefined;
-  check(
-    "relocatedParticipantReadsPinnedCut",
-    orientation.status === 0 &&
-      orientation.stderr === "" &&
-      cut?.head === pin.head &&
-      cut?.incarnation === pin.incarnation &&
-      !existsSync(noStore) &&
-      !existsSync(preloadMark)
-  );
+  for (const [name, executable] of [
+    ["relocatedParticipantReadsPinnedCut", launcher],
+    ["relocatedStationCliReadsPinnedCut", station],
+  ] as const) {
+    const [clientExe, ...clientArgs] = sourceIsolated(
+      [executable, "orient", "--t", String(pin.head)],
+      repo,
+      deniedClientPaths
+    );
+    const orientation = spawnSync(clientExe!, clientArgs, {
+      cwd: decoy,
+      env: { ...empty, AGENT_BUS_PORT: String(serverPort), AGENT_BUS_DIR: noStore },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    const cut = orientation.status === 0 ? JSON.parse(orientation.stdout).cut : undefined;
+    check(
+      name,
+      orientation.status === 0 &&
+        orientation.stderr === "" &&
+        cut?.head === pin.head &&
+        cut?.incarnation === pin.incarnation &&
+        !existsSync(noStore) &&
+        !existsSync(preloadMark)
+    );
+  }
 
   // 6. The relocated viewer observes the fixture only through the relocated writer.
   const viewerPort = freePort();

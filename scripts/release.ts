@@ -5,7 +5,7 @@
  * never file contents.
  *
  *   release.ts build --bun /abs/bun --out /abs/releases [--commit REV]
- *   release.ts verify /abs/releases/<id> --expect <manifest sha256> [--bun /abs/approved-bun]
+ *   release.ts verify /abs/releases/<id> --expect <manifest sha256> [--bun /abs/approved-bun] [--role writer|station]
  *   release.ts plugin /abs/releases/<id> --expect <sha256> --marketplace /abs/dir
  *   release.ts viewer /abs/releases/<id> --expect <sha256> [--plist PATH] [--viewer-label LABEL]
  *   release.ts viewer-restore --from /abs/bindings/<record>.plist [--plist PATH]
@@ -48,7 +48,16 @@ import {
 } from "node:fs";
 import { builtinModules } from "node:module";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, normalize, posix, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  normalize,
+  posix,
+  relative,
+  resolve,
+} from "node:path";
 
 import { installedCodexRoot } from "@agent-bus/native/providers/codex/helper";
 
@@ -193,7 +202,11 @@ const safePath = (path: unknown): path is string =>
  */
 export function verify(
   dir: string,
-  options: { readonly expect: string; readonly bun?: string | undefined }
+  options: {
+    readonly expect: string;
+    readonly role?: ReleaseRole | undefined;
+    readonly bun?: string | undefined;
+  }
 ): Verdict {
   const problems: string[] = [];
   let root: string | null = null;
@@ -271,6 +284,9 @@ export function verify(
     if (listed.has(entry.path)) problems.push(`manifest lists a path twice: ${entry.path}`);
     listed.set(entry.path, entry);
   }
+  const hasStation = listed.has("app/station.js");
+  if (options.role === "station" && !hasStation)
+    problems.push("required file not listed: app/station.js");
   for (const path of REQUIRED)
     if (!listed.has(path)) problems.push(`required file not listed: ${path}`);
   for (const path of entries.keys())
@@ -322,15 +338,41 @@ export function verify(
         "the installed CLI does not select the sealed Codex helper at the manifest version"
       );
   }
+  const station = join(root, "app/station.js");
+  if (hasStation) {
+    const command = [bun, "--no-env-file", config, station];
+    const version = run([...command, "--version"]);
+    if (version.status !== 0 || version.stdout.trim() !== `agent-bus v${id}`)
+      problems.push("app/station.js does not report this release");
+    const help = run([...command, "--help"]);
+    const names = new Set(help.stdout.split(/\s+/));
+    if (
+      help.status !== 0 ||
+      !names.has("serve") ||
+      !names.has("verify-station-binding") ||
+      [
+        "verify-serve-binding",
+        "initialize-installation",
+        "bind-existing-ledger",
+        "codex-path",
+        "check-desktop-routes",
+        "rex",
+      ].some((name) => names.has(name))
+    )
+      problems.push("app/station.js does not expose the station command set");
+  }
   const cliVersion = run([bun, "--no-env-file", config, cli, "--version"]);
   if (cliVersion.status !== 0 || cliVersion.stdout.trim() !== `agent-bus v${id}`)
     problems.push("app/cli.js does not report this release");
   for (const client of [".claude-plugin", ".codex-plugin"]) {
     const plugin = JSON.parse(readFileSync(join(root, "plugin", client, "plugin.json"), "utf8"));
     if (plugin.version !== id) problems.push(`plugin ${client} version is not the release id`);
-    for (const sub of hookSubcommands(plugin))
+    for (const sub of hookSubcommands(plugin)) {
       if (run([bun, "--no-env-file", config, cli, sub, "--help"]).status !== 0)
         problems.push(`hook subcommand missing from this release's CLI: ${sub}`);
+      if (hasStation && run([bun, "--no-env-file", config, station, sub, "--help"]).status !== 0)
+        problems.push(`hook subcommand missing from this release's station: ${sub}`);
+    }
   }
   return done(id, digest);
 }
@@ -456,6 +498,7 @@ export function bundle(options: {
   readonly bun: string;
   readonly env?: Record<string, string>;
   readonly id?: string;
+  readonly metafile?: string;
 }) {
   must(
     [
@@ -469,6 +512,7 @@ export function bundle(options: {
       ...(options.id === undefined
         ? []
         : [`--define=AGENT_BUS_RELEASE=${JSON.stringify(options.id)}`]),
+      ...(options.metafile ? [`--metafile=${options.metafile}`] : []),
       `--outfile=${options.outfile}`,
     ],
     `bundling ${options.entry}`,
@@ -498,6 +542,53 @@ export function externalImports(code: string): ReadonlyArray<string> {
     )
       found.add(path);
   return [...found].sort();
+}
+
+const STATION_SOURCE = "apps/agent-bus/src/station-bin.ts";
+
+/** Inspect the shipped bytes, including lazy imports through workspace links. */
+export function bundleStation(options: {
+  readonly src: string;
+  readonly outfile: string;
+  readonly bun: string;
+  readonly env?: Record<string, string>;
+  readonly id: string;
+}) {
+  const scratch = mkdtempSync(join(tmpdir(), "agent-bus-metafile-"));
+  try {
+    const metafile = join(scratch, "station.json");
+    bundle({ ...options, entry: STATION_SOURCE, metafile });
+    const graph: Bun.BuildMetafile = JSON.parse(readFileSync(metafile, "utf8"));
+    const outputs = Object.values(graph.outputs);
+    if (outputs.length !== 1) throw new Error("expected one station bundle");
+    const src = realpathSync(options.src);
+    let participant = false;
+    for (const [path, input] of Object.entries(outputs[0]!.inputs)) {
+      if (input.bytesInOutput <= 0) continue;
+      const file = relative(src, realpathSync(resolve(src, path)));
+      if (file === "apps/agent-bus/src/participant-station.ts") participant = true;
+      if (
+        file === "resources/installation/private-record.ts" ||
+        file === "resources/native/contract.ts" ||
+        file === "resources/native/runtime.ts" ||
+        file.startsWith("resources/native/providers/codex/")
+      )
+        continue;
+      if (
+        /^services\/(bus|installation)\//.test(file) ||
+        /^resources\/(store|coordination|native|installation)\//.test(file) ||
+        /^apps\/agent-bus\/(server|cli|src\/(bin|serve|installation|local-host|station))\.ts$/.test(
+          file
+        )
+      )
+        throw new Error(`writer dependency in station bundle: ${file}`);
+    }
+    if (!participant) throw new Error("station bundle lacks the participant station");
+    const imports = externalImports(readFileSync(options.outfile, "utf8"));
+    if (imports.length) throw new Error(`external station imports: ${imports.join(", ")}`);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 export type Built = { readonly id: string; readonly dir: string; readonly manifestSha256: string };
@@ -580,6 +671,9 @@ export function build(options: {
     mkdirSync(join(stage, "app/dist"), { recursive: true });
     mkdirSync(join(stage, "runtime"));
     bundle({ src, entry, outfile: join(stage, "app/cli.js"), bun, env, id });
+    // Historical writer-only revisions remain buildable for recovery.
+    if (existsSync(join(src, STATION_SOURCE)))
+      bundleStation({ src, outfile: join(stage, "app/station.js"), bun, env, id });
     // The release's own activation tools: this script bundled, and the installer.
     bundle({ src, entry: "scripts/release.ts", outfile: join(stage, "app/release.js"), bun, env });
     writeFileSync(
@@ -1021,12 +1115,15 @@ export function restoreViewer(options: {
 // status
 
 /** What a launcher binds: a source checkout (v1), a release (v3), or neither. */
-export function readLauncher(
-  path: string
-):
+export function readLauncher(path: string):
   | { readonly kind: "absent" | "foreign" }
   | { readonly kind: "source"; readonly entry: string }
-  | { readonly kind: "release"; readonly release: string; readonly bun: string } {
+  | {
+      readonly kind: "release";
+      readonly release: string;
+      readonly bun: string;
+      readonly role: ReleaseRole;
+    } {
   let stat: ReturnType<typeof lstatSync>;
   try {
     stat = lstatSync(path);
@@ -1047,8 +1144,10 @@ export function readLauncher(
 
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
-export const releaseLauncher = (release: string, bun: string) =>
-  `${LAUNCHER_HEADER}${quote(bun)} --no-env-file --config=${quote(join(release, RELEASE_BUNFIG))} ${quote(join(release, "app/cli.js"))} "$@"\n`;
+type ReleaseRole = "writer" | "station";
+const releaseEntry = (role: ReleaseRole) => (role === "station" ? "app/station.js" : "app/cli.js");
+export const releaseLauncher = (release: string, bun: string, role: ReleaseRole = "writer") =>
+  `${LAUNCHER_HEADER}${quote(bun)} --no-env-file --config=${quote(join(release, RELEASE_BUNFIG))} ${quote(join(release, releaseEntry(role)))} "$@"\n`;
 
 export function parseReleaseLauncher(text: string) {
   if (!text.startsWith(LAUNCHER_HEADER)) return null;
@@ -1059,17 +1158,30 @@ export function parseReleaseLauncher(text: string) {
   if (match === null) return null;
   const bun = match[1]!.replaceAll("'\\''", "'");
   const release = match[2]!.replaceAll("'\\''", "'");
-  return [bun, release].every(
-    (path) => isAbsolute(path) && normalize(path) === path && !path.includes("\n")
-  ) && releaseLauncher(release, bun) === text
-    ? { release, bun }
-    : null;
+  if (
+    ![bun, release].every(
+      (path) => isAbsolute(path) && normalize(path) === path && !path.includes("\n")
+    )
+  )
+    return null;
+  for (const role of ["writer", "station"] as const)
+    if (releaseLauncher(release, bun, role) === text) return { release, bun, role };
+  return null;
 }
 
-function runtimeMatches(release: string, bun: string) {
+function runtimeMatches(release: string, bun: string, role: ReleaseRole) {
   try {
     const manifest: Manifest = JSON.parse(readFileSync(join(release, "manifest.json"), "utf8"));
-    return lstatSync(bun).isFile() && fileSha256(bun) === manifest.bun.sha256;
+    const path = releaseEntry(role);
+    const file = join(release, path);
+    const entries = manifest.files.filter((entry) => entry.path === path);
+    return (
+      entries.length === 1 &&
+      lstatSync(file).isFile() &&
+      fileSha256(file) === entries[0]!.sha256 &&
+      lstatSync(bun).isFile() &&
+      fileSha256(bun) === manifest.bun.sha256
+    );
   } catch {
     return false;
   }
@@ -1103,8 +1215,8 @@ const psCommand = (pid: string) => {
 };
 
 /** The exact command lines a release's serve and viewer run as. */
-export const releaseCommands = (release: string, bun: string) => ({
-  serve: `${bun} --no-env-file --config=${release}/${RELEASE_BUNFIG} ${release}/app/cli.js serve`,
+export const releaseCommands = (release: string, bun: string, role: ReleaseRole = "writer") => ({
+  serve: `${bun} --no-env-file --config=${release}/${RELEASE_BUNFIG} ${release}/${releaseEntry(role)} serve`,
   viewer: `${bun} --no-env-file ${release}/app${VIEWER_MAIN}`,
 });
 
@@ -1526,7 +1638,9 @@ export function status(options: {
   const release = launcher.kind === "release" ? launcher.release : null;
   const id = release === null ? null : basename(release);
   const expected =
-    launcher.kind === "release" ? releaseCommands(launcher.release, launcher.bun) : null;
+    launcher.kind === "release"
+      ? releaseCommands(launcher.release, launcher.bun, launcher.role)
+      : null;
   const marketplace = inspectMarketplace(options.marketplace, release);
   const serve = jobState(launchd, options.label, processOf);
   let viewer: "absent" | "foreign" | "source" | "release" | "unknown" = "absent";
@@ -1592,12 +1706,21 @@ export function status(options: {
   return {
     launcher: launcher.kind,
     launcherRelease: id,
+    launcherRole: launcher.kind === "release" ? launcher.role : null,
     marketplace: marketplace.state,
     pluginRelease: marketplace.release,
     serve: serve.state,
+    serveRole:
+      serve.state !== "running"
+        ? null
+        : /\/app\/station\.js serve$/.test(serve.command)
+          ? "station"
+          : /\/app\/cli\.js serve$/.test(serve.command)
+            ? "writer"
+            : null,
     serveRelease:
       serve.state === "running"
-        ? releaseIn(serve.command, /\/releases\/([^/ ]+)\/app\/cli\.js serve$/)
+        ? releaseIn(serve.command, /\/releases\/([^/ ]+)\/app\/(?:cli|station)\.js serve$/)
         : null,
     viewer,
     viewerRelease: viewerBinding === null ? null : releaseOfRoot(viewerBinding.root),
@@ -1616,7 +1739,7 @@ export function status(options: {
       serve.state === "running" &&
       serve.command === expected.serve &&
       launcher.kind === "release" &&
-      runtimeMatches(release, launcher.bun) &&
+      runtimeMatches(release, launcher.bun, launcher.role) &&
       (viewer === "absent"
         ? viewerJob.state === "absent"
         : viewer === "release" &&
@@ -1688,7 +1811,10 @@ export function main(
     case "verify": {
       const dir = positional[0];
       if (dir === undefined) throw new Error("verify needs a release directory");
-      const verdict = verify(dir, { expect: required("--expect"), bun: named.get("--bun") });
+      const role = named.get("--role");
+      if (role !== undefined && role !== "station" && role !== "writer")
+        throw new Error("invalid --role");
+      const verdict = verify(dir, { expect: required("--expect"), bun: named.get("--bun"), role });
       console.log(JSON.stringify(verdict));
       return verdict.ok ? 0 : 1;
     }
