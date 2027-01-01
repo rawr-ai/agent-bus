@@ -11,6 +11,9 @@ export const MAX_CONCURRENT_READS = 8;
 /** The one business tool the viewer calls. */
 export const QUERY_TOOL = "bus_run_query";
 
+const isPageCeiling = Schema.is(
+  Schema.Struct({ type: Schema.Literal("integer"), maximum: Schema.Int })
+);
 // A station may lose its authority while its own MCP endpoint is healthy.
 // Keep ordinary tool refusals distinct without inspecting diagnostic text.
 const isToolErrorInfo = Schema.is(McpSchema.ToolErrorInfo);
@@ -60,12 +63,17 @@ export const connect = (options: ConnectionOptions): Effect.Effect<Pages, never,
           yield* RcRef.invalidate(connection);
           return yield* new PageReadError({ reason: "unavailable" });
         }
+        const ceiling = tool.inputSchema.properties?.maxPageBytes;
+        const requested = call.maxPageBytes;
         return yield* client.callTool({
           tool,
           schema: Schema.Unknown,
           arguments: {
             name: call.name,
             args: call.args,
+            ...(requested !== undefined && isPageCeiling(ceiling) && ceiling.maximum >= requested
+              ? { maxPageBytes: requested }
+              : {}),
             ...(call.t === undefined ? {} : { t: call.t }),
             ...(call.cursor === undefined ? {} : { cursor: call.cursor }),
           },

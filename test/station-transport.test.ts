@@ -250,6 +250,7 @@ type Fault = "rpc" | "internal" | "lost" | "mismatch" | "extra" | "text" | "appe
 interface StationOptions {
   readonly dispatch?: boolean;
   readonly ordinaryCodex?: boolean;
+  readonly historyRows?: ReadonlyArray<Args>;
 }
 
 const fixture = Effect.fnUntraced(function* (options: StationOptions) {
@@ -270,13 +271,13 @@ const fixture = Effect.fnUntraced(function* (options: StationOptions) {
     t: target.anchor.head,
     unit: "message",
     args: {},
-    rows: [],
+    rows: options.historyRows ?? [],
     damage: "checked",
     damaged: 0,
     damagedTotal: 0,
     exhausted: true,
     complete: true,
-    note: "No messages at this commit.",
+    note: "Fixture history.",
   } as const;
   const calls: Array<{ name: string; arguments: Args }> = [];
   const gate = () => ({
@@ -885,6 +886,43 @@ test("Codex claims preserve consent and a cached catalogue cannot authorize eith
       expect(sessionId()).toBe(session);
     },
     { dispatch: true, ordinaryCodex: true }
+  ));
+
+test("the station forwards a whole first history page only within the requested byte ceiling", () =>
+  withStation(
+    async ({ page, july, november, catalog, calls }) => {
+      const tool = catalog.tools.find((entry) => entry.name === "bus_run_query");
+      expect(tool?.inputSchema.properties?.maxPageBytes).toMatchObject({ maximum: 524_288 });
+      const request = { name: "history", args: { direction: "backward", limit: 2 } };
+      const text = JSON.stringify(page);
+      const bytes = Buffer.byteLength(text);
+      expect(text.length).toBeLessThan(65_536);
+      expect(bytes).toBeGreaterThan(65_536);
+      for (const call of [july, november]) {
+        const wide = { ...request, maxPageBytes: bytes };
+        const result = await call("bus_run_query", wide);
+        expect(calls.at(-1)).toEqual({ name: "bus_run_query", arguments: wide });
+        expect(result.structuredContent).toEqual(page);
+        expect(result.content).toEqual([{ type: "text", text }]);
+        // The fixture authority always returns the same page, even when it exceeds the request.
+        for (const input of [request, { ...request, maxPageBytes: bytes - 1 }]) {
+          const refused = await call("bus_run_query", input);
+          expect(refused.isError).toBe(true);
+          expect(refused.structuredContent).toBeUndefined();
+        }
+        const before = calls.length;
+        expect((await call("bus_run_query", { ...request, maxPageBytes: 524_289 })).isError).toBe(
+          true
+        );
+        expect(calls).toHaveLength(before);
+      }
+    },
+    {
+      historyRows: ["second", "first"].map((id) => ({
+        id,
+        body: "€".repeat(9_000) + '"\\'.repeat(1_800),
+      })),
+    }
   ));
 
 test("the station refuses mismatched pages and forwards a full July request once", () =>

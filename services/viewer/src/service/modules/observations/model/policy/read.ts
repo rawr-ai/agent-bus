@@ -51,6 +51,9 @@ const rowCount = (page: unknown): number => {
   return Array.isArray(rows) ? rows.length : 0;
 };
 
+const pageBytes = 64 * 1024;
+const windowBytes = MAX_PAGES * pageBytes;
+
 export const makeObservations = ({ permits, timeout, runQuery }: Pages): Observations => {
   /**
    * Follows `next` with the same name and args, so every page reads the first page's
@@ -64,6 +67,13 @@ export const makeObservations = ({ permits, timeout, runQuery }: Pages): Observa
     t?: number
   ) =>
     Effect.gen(function* () {
+      // The live history defaults to messages. Keep filters, pins and cursor
+      // reads on ordinary pages, even when discovery allows a wider first read.
+      const liveWindow =
+        name === "history" &&
+        t === undefined &&
+        args.direction === "backward" &&
+        Object.keys(args).every((key) => key === "direction" || key === "limit");
       const pages: unknown[] = [];
       let rows = 0;
       let cursor: string | undefined;
@@ -71,12 +81,23 @@ export const makeObservations = ({ permits, timeout, runQuery }: Pages): Observa
         const page = yield* runQuery({
           name,
           args,
+          ...(liveWindow && cursor === undefined ? { maxPageBytes: windowBytes } : {}),
           ...(t === undefined ? {} : { t }),
           ...(cursor === undefined ? {} : { cursor }),
         });
         pages.push(page);
         rows += rowCount(page);
         cursor = nextOf(page);
+        if (liveWindow) {
+          // Only a first page that finishes the window can spend the whole
+          // allowance. Refuse a wide partial page before following its cursor.
+          const whole = pages.length === 1 && (cursor === undefined || rows >= enough);
+          const bytes = yield* Effect.try({
+            try: () => Buffer.byteLength(JSON.stringify(page), "utf8"),
+            catch: () => new ObservationUnavailable(),
+          });
+          if (bytes > (whole ? windowBytes : pageBytes)) return yield* new ObservationUnavailable();
+        }
       } while (cursor !== undefined && rows < enough && pages.length < MAX_PAGES);
       return pages;
     });

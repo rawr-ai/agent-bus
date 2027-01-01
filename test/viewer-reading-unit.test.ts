@@ -313,7 +313,7 @@ test("labels name the commit and come from the bus's exhaustion, damage and rank
   expect(upstreamNotes(at, 0)).toEqual([]);
   // Visible text says "commit N"; each note keeps the raw t it names for its tooltip.
   expect(upstreamNotes({ ...at, currentHeadT: 815 }, 2)).toEqual([
-    { text: "2 entries unreadable at commit 812", t: 812 },
+    { text: "This read found 2 unreadable entries at commit 812", t: 812 },
     { text: "The bus reached commit 815 while this was read", t: 815 },
   ]);
 });

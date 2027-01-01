@@ -51,6 +51,7 @@ import {
   CatalogueResult,
   HistoryInput,
   MAX_ENVELOPE_BYTES,
+  MAX_HISTORY_PAGE_BYTES,
   MAX_SPARQL_ROWS,
   Peers,
   QueryEnvelope,
@@ -220,7 +221,7 @@ export const Query = Tool.make("bus_query", {
 }).annotateMerge(Lookup);
 
 export const RunQuery = Tool.make("bus_run_query", {
-  description: `Run one saved query from the catalogue (bus_queries lists them, with argument and row schemas) at one commit t, and return one page. Pass next back as cursor, with the same name and args, for the following page at the same t (search continues the ranking of its first page while the bus holds it: see its note and selection). exhausted means no page follows; complete means exhausted with every record read, which ranked, predicate-only and work-filtered queries never claim. Whole rows fit in at most ${MAX_ENVELOPE_BYTES} UTF-8 JSON bytes by default, or in maxPageBytes when supplied. The call has ${SAVED_QUERY_DEADLINE_SECONDS} seconds, including waiting for a query permit.`,
+  description: `Run one saved query from the catalogue (bus_queries lists them, with argument and row schemas) at one commit t, and return one page. Pass next back as cursor, with the same name and args, for the following page at the same t (search continues the ranking of its first page while the bus holds it: see its note and selection). exhausted means no page follows; complete means exhausted with every record read, which ranked, predicate-only and work-filtered queries never claim. Whole rows fit in ${MAX_ENVELOPE_BYTES} UTF-8 JSON bytes by default. Set maxPageBytes to lower that ceiling. Only history with direction backward, message kind alone and no filters, ledger, t or cursor accepts a larger ceiling up to ${MAX_HISTORY_PAGE_BYTES}. It applies only if the whole requested count fits or the result fits through exhaustion. Otherwise ordinary paging applies. Omit the larger ceiling on continuation. The call has ${SAVED_QUERY_DEADLINE_SECONDS} seconds, including waiting for a query permit.`,
   parameters: SavedQueryInput,
   success: QueryEnvelope,
   failure: Failure,

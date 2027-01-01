@@ -89,7 +89,12 @@ export function upstreamNotes(snapshot: Snapshot, damaged: number): UpstreamNote
   const head = snapshot.currentHeadT;
   return [
     ...(damaged > 0
-      ? [{ text: `${entries(damaged)} unreadable at ${commitLabel(snapshot.t)}`, t: snapshot.t }]
+      ? [
+          {
+            text: `This read found ${damaged} unreadable ${damaged === 1 ? "entry" : "entries"} at ${commitLabel(snapshot.t)}`,
+            t: snapshot.t,
+          },
+        ]
       : []),
     ...(head === undefined
       ? []

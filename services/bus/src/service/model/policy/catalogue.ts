@@ -25,6 +25,7 @@ import {
   WakeStanding,
 } from "@agent-bus/protocol/messages";
 import {
+  MAX_ENVELOPE_BYTES,
   MAX_QUERY_LENGTH,
   MAX_SPARQL_ROWS,
   operationNames,
@@ -736,7 +737,7 @@ const run = <S extends Schema.Top & { readonly DecodingServices: never }, Row, R
   spec: Spec<S, Row, R>,
   args: S["Type"],
   input: RunInput,
-  budget: number | undefined
+  requestedBytes: number | undefined
 ) =>
   Effect.gen(function* () {
     const { gateway, normalized, hash, size, cursor, position, retained, snapshot, identity } =
@@ -874,7 +875,20 @@ const run = <S extends Schema.Top & { readonly DecodingServices: never }, Row, R
       });
 
     const all = fetched.items.length;
-    if (budget === undefined || bytes(envelope(all)) <= budget) return yield* serve(all);
+    if (requestedBytes === undefined) return yield* serve(all);
+    const budget = Math.min(requestedBytes, MAX_ENVELOPE_BYTES);
+    const full = envelope(all);
+    const length = bytes(full);
+    if (length <= budget) return yield* serve(all);
+    // Only a whole first history window can spend more. Damage can leave fewer readable
+    // rows than requested. In that case or with an unusable cursor, trim this same fetch.
+    if (
+      spec.name === SavedQuery.history &&
+      length <= requestedBytes &&
+      (full.exhausted || full.rows.length === size) &&
+      (full.next === undefined || full.next.length <= MAX_CURSOR_LENGTH)
+    )
+      return yield* serve(all);
     // Without pages, a result is whole or refused: a trimmed one would pair some rows with
     // totals over all of them, and offer a cursor that nothing accepts.
     if (spec.paging === "none") {

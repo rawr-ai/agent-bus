@@ -533,7 +533,9 @@ export const OlderEntriesDamageAndMovedHead: Story = {
         )
       )[0]
     ).toBeVisible();
-    await expect(canvas.getAllByText("2 entries unreadable at commit 7")[0]).toBeVisible();
+    await expect(
+      canvas.getAllByText("This read found 2 unreadable entries at commit 7")[0]
+    ).toBeVisible();
     await expect(
       canvas.getAllByText("The bus reached commit 9 while this was read")[0]
     ).toBeVisible();
@@ -576,7 +578,7 @@ export const RetainedReadingKeepsCaveats: Story = {
     );
     await expect(label).toHaveAttribute("data-t", "3");
     await expect(label).toHaveAttribute("title", "Ledger t=3");
-    await expect(pane.getByText("2 entries unreadable at commit 3")).toBeVisible();
+    await expect(pane.getByText("This read found 2 unreadable entries at commit 3")).toBeVisible();
     await expect(pane.getByText("The bus reached commit 4 while this was read")).toBeVisible();
     await expect(pane.getByText("1 record omitted")).toBeVisible();
     // No longer being read: no receipt or loading line for the frozen unit.
