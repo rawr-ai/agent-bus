@@ -75,6 +75,8 @@ Use this after a [role change](deploy.md#qualify-a-packaged-station), a compatib
 3. Choose an eligible, already joined original whose owner can verify a normal exchange. Record a single directed message ID. Have its owner distinguish a native notification from an already running turn, then confirm the exact message with the original session's `bus_read`. Repeat the same keyed read and compare the returned batch and acknowledgement. Verify there was only one cursor advance.
 4. Check the matching queue entry settled, any borrow was handed back and the sibling stayed usable. [Station traces](operate.md#trace-station-delivery) can identify a proposed visit or resume. Neither proves that a thread executed or read its mail. Report a missing witness as unverified. For a lost reply, follow [recovery](recover.md#the-tunnel-is-down) without reposting.
 
+If Codex asks for sign-in again, [check the original exchange](recover.md#attribute-a-codex-turn-failure) without resending the request.
+
 ## Check the bus end to end
 
 Use `curl` and `jq` for this check before and after deployment and after a rollback. In a [rolling deployment](deploy.md#deploy-a-packaged-release), send the linked return as soon as service is available. Check one installation at a time. Run the writer-only health and raw query controls on the authority. Each health request has two seconds and each MCP request has five. Each wait allows 30 seconds for attempts within a 90-second window. A call in progress and its cleanup can finish later.
