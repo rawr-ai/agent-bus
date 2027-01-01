@@ -387,7 +387,11 @@ Use one writer for separate Codex homes with logins fixed. Keep manual readers u
 
 **Reserve the address and the original thread before the first join.** Even on an enrolled home, a new pair can otherwise take the ordinary route. A manager pause cannot reserve it. If the owner already joined or lost the reply, reconcile the current holding and [any accepted input](recover.md#when-a-fixed-desktop-has-mail) with the owner before changing routes. Do not retry the join, take over or start an extra listener.
 
-*Rehearsed 2026-12-29* on disposable homes with two native backends and a test holder command. For a signed-in installation verify the installed manager and each actual original separately.
+*Rehearsed 2027-01-01* with two disposable originals already held by
+[separate signed-in Desktops](../platforms/codex.md#who-can-run-pending-input).
+The operator used an existing enrollment and journal. *Rehearsed
+2026-12-29* on isolated homes with a test holder command, including a
+user Stop.
 
 1. **Verify the original.** For each opt-in, get the proposed address and the top-level original’s own `CODEX_THREAD_ID` privately. Keep session IDs and observations out of Bus messages, including direct mail. Treat a reported `CODEX_HOME` as a hint. Match the instance and canonical home to the local manager registry. Never infer them from a working directory or assume the default.
 
@@ -443,7 +447,32 @@ Use one writer for separate Codex homes with logins fixed. Keep manual readers u
 
 4. **Grant only the verified pairs.** Recheck the holder. Match the address, original, installation, instance, generation and current join to the evidence. Move the pair from `held` into `assignments` in the complete proposal. Repeat the replacement, restart and checks in step 2. To withdraw a grant, move the pair back to `held` and repeat that sequence. Previously reserved identities stay out of ordinary delivery even if omitted.
 
-5. **Verify execution.** Send each willing owner a distinct disposable message from another joined address. Match the publication ID to that original's turn and receipt. Repeat the identical keyed read and require the same messages, read positions and `replayed: true`. Check the sibling remains usable. Repeat in reverse order across a normal writer restart. No duplicate input should run. A notification waiting after a user Stop must remain under Desktop control. See [missed Desktop wakes](recover.md#when-a-fixed-desktop-has-mail).
+5. **Verify execution.** From another joined address, send a distinct
+   message to each test original in turn. Use a fresh operation ID for each
+   send. Before sending the next message, check all three results.
+
+   - [Match the accepted nudge](recover.md#record-a-codex-wake-diagnosis-without-acting)
+     to one completed turn in the intended original. Check the sibling
+     stayed usable and received no copy.
+   - Have that owner read with a fresh read ID. Match the returned message
+     ID to the publication. Repeat the identical keyed read. Require the
+     same IDs and positions, with `replayed` first false and then true.
+   - Check that the original is still held by its Desktop and has no
+     pending test input. If the user stopped it, leave any pending input
+     under Desktop control. See [missed Desktop wakes](recover.md#when-a-fixed-desktop-has-mail).
+
+   Restart the writer normally with both grants unchanged. Repeat in
+   reverse order. Each new read must start at that owner's previous end
+   position if there were no intervening reads.
+
+6. **Retire disposable routes.** Once every accepted input is accounted
+   for, have each test owner confirm the inbox is clear and call
+   [`bus_leave`](../architecture/interfaces.md#bus_leave) from the same
+   original. Check both departures. Restore the previous inventory using
+   step 2, preserving any unrelated changes and the enrollment journal.
+   Confirm ordinary service and announce the return. For a standing
+   address that needs manual access, use the hold in step 4 and keep the
+   owner joined.
 
 ## Protect managed homes during account changes
 
