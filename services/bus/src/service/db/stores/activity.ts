@@ -24,7 +24,17 @@ import type { Transition } from "./ownership";
 
 const iri = (value: string) => ({ "@type": "@id", "@value": value });
 
-// Pin identity ties evidence to one read. Only the bounded byte pair can outlive those pins.
+// Limit eligibility by the size of the presence response on the wire. The original
+// budget still applies to the pair. Validated rows are acyclic schema values, including
+// Message, Presence and Origin instances. Freeze their fields without losing prototypes.
+const MAX_DECODED_PRESENCE_BYTES = 2 * 1024 * 1024;
+const freezeWitness = (value: unknown): void => {
+  if (typeof value !== "object" || value === null) return;
+  for (const child of Object.values(value)) freezeWitness(child);
+  Object.freeze(value);
+};
+
+// Pin identity ties the transition map and permission to use a witness to one read.
 export const makeActivityStore = (
   source: ActivitySource,
   { instance, incarnation: guardedIncarnation }: Pick<GuardedSource, "instance" | "incarnation">
@@ -61,6 +71,7 @@ export const makeActivityStore = (
     readonly commit: string;
     readonly head: number;
     readonly bytes: ArrayBuffer;
+    decoded?: ReadonlyArray<LocatedPresence> | undefined;
     transferable: boolean;
     commands?: Uint8Array;
   }
@@ -90,8 +101,8 @@ export const makeActivityStore = (
         // Inside that pair, independently resolve the observed height on every reuse.
         const shown = yield* Effect.option(showCommit(cut.head));
         if (Option.isSome(shown) && shown.value.id === commit) {
-          const response = yield* decodeJsonBody(cached.bytes);
-          return Option.some({ response, bytes: cached.bytes, alreadyConfirmed: true, ticket });
+          const response = cached.decoded ? undefined : yield* decodeJsonBody(cached.bytes);
+          return { response, bytes: cached.bytes, same: cached, alreadyConfirmed: true, ticket };
         }
       }
       if (cached?.transferable && cached.commands !== undefined && cut.head === cached.head + 1) {
@@ -104,21 +115,22 @@ export const makeActivityStore = (
             unchangedActivity(shown.value.raw, cached.commit, response)
           ) {
             // A late command response may populate H only while its original slot owns H.
-            previousPresence = { ...cached, head: cut.head, commit };
-            return Option.some({
+            previousPresence = { ...cached, head: cut.head, commit, decoded: undefined };
+            return {
               response,
               bytes: cached.bytes,
+              same: undefined,
               alreadyConfirmed: true,
               ticket,
-            });
+            };
           }
         }
       }
       if (latestPresenceRead === ticket && previousPresence === cached)
         previousPresence = undefined;
-      return (yield* source.nativePresence(commit, cut.head, PRESENCE_NODES)).pipe(
-        Option.map((result) => ({ ...result, alreadyConfirmed: false, ticket }))
-      );
+      const fresh = yield* source.nativePresence(commit, cut.head, PRESENCE_NODES);
+      if (Option.isSome(fresh))
+        return { ...fresh.value, same: undefined, alreadyConfirmed: false, ticket };
     });
   const presenceAt = (at?: number) =>
     bounded(
@@ -131,12 +143,13 @@ export const makeActivityStore = (
         const native =
           nativeCommit !== undefined && (yield* NativePresenceRead)
             ? yield* nativePresence(cut, nativeCommit)
-            : Option.none();
+            : undefined;
         // Both reads are complete or fail. Only the optional retained witness has a byte cap.
-        const response = Option.isSome(native)
-          ? native.value.response
+        const response = native
+          ? native.response
           : yield* source.presence("presence", head, PRESENCE_NODES);
-        const read = yield* presencesOf(response, head);
+        const slot = native?.same;
+        const read = slot?.decoded ?? (yield* presencesOf(response, head));
         const entries = read.map((entry) => entry.message);
         if ((yield* guardedIncarnation) !== id) return yield* replaced();
         witnesses.set(cut, read);
@@ -153,23 +166,37 @@ export const makeActivityStore = (
         transitions.set(cut, latest);
         if (
           nativeCommit !== undefined &&
-          Option.isSome(native) &&
-          native.value.bytes.byteLength <= source.retainedBytes &&
-          (native.value.alreadyConfirmed || (yield* confirmedPresenceCut(cut, nativeCommit)))
+          native !== undefined &&
+          native.bytes.byteLength <= source.retainedBytes &&
+          (native.alreadyConfirmed || (yield* confirmedPresenceCut(cut, nativeCommit)))
         ) {
           activityWitnesses.set(cut, read);
           if (
-            !native.value.alreadyConfirmed &&
-            latestPresenceRead === native.value.ticket &&
+            !native.alreadyConfirmed &&
+            latestPresenceRead === native.ticket &&
             previousPresence === undefined &&
             read.every(({ message }) => message.kind === "presence")
           ) {
             previousPresence = {
               commit: nativeCommit,
               head,
-              bytes: native.value.bytes,
+              bytes: native.bytes,
               transferable: source.reuseUnchanged && datedPresences(response, head),
             };
+          }
+          // Pay for deep freezing only on a repeat. Advancing heads still use the
+          // original bytes and the full command and successor checks.
+          if (
+            slot !== undefined &&
+            previousPresence === slot &&
+            slot.decoded === undefined &&
+            slot.bytes.byteLength <= MAX_DECODED_PRESENCE_BYTES
+          ) {
+            freezeWitness(read);
+            slot.decoded = read;
+          } else if (source.reuseUnchanged && slot?.decoded !== read) {
+            // orderedActivity uses message.from to rule out tied commands.
+            for (const { message } of read) Object.freeze(message);
           }
         }
         return { entries, cut } satisfies PresenceRead;
