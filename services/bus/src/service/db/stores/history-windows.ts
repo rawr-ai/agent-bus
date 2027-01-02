@@ -1,6 +1,8 @@
 import type { LedgerError } from "@agent-bus/protocol/errors";
 import { Effect } from "effect";
 
+export const HISTORY_BATCH_WINDOWS = 8;
+
 /** One ascending scan, one pin, one projection. Callers still ask for their original,
  * cursor-relative windows. Only unrestricted history can change the query's end t. */
 export const historyWindows = <A>(
@@ -26,7 +28,7 @@ export const historyWindows = <A>(
       if (start > through || start < first || (start - first) % size !== 0) {
         if (stop === head) return yield* read(start, stop, false);
         first = start;
-        through = Math.min(start + 8 * size - 1, head);
+        through = Math.min(start + HISTORY_BATCH_WINDOWS * size - 1, head);
         windows = undefined;
         const rows = yield* read(first, through, true).pipe(
           Effect.catchIf(

@@ -12,18 +12,19 @@ import { Effect, Schema } from "effect";
 import { MAILBOX_WINDOW as READ_WINDOW } from "../../model/policy/mailbox-read";
 import { type makeRecipientHints, RECENT_COMMITS } from "../../model/policy/recipient-hints";
 import type { makeActivityStore } from "./activity";
-import { historyWindows } from "./history-windows";
-import { scanMailboxCandidates } from "./mailbox-candidate-scan";
+import { HISTORY_BATCH_WINDOWS, historyWindows } from "./history-windows";
+import { candidateHistory, scanMailboxCandidates } from "./mailbox-candidate-scan";
 import {
   advanceEvents,
   assertions,
   candidateEvents,
   changedRoutes,
   mailboxEvents,
+  mailboxHistoryEvents,
   messageTypes,
   routingEvents,
 } from "./mailbox-projections";
-import { decodeCarriers, mailboxWindow } from "./mailbox-window";
+import { decodeCarriers, invalidCarrier, mailboxWindow } from "./mailbox-window";
 
 type MailboxHistoryFactory = (
   source: MailboxHistorySource &
@@ -45,21 +46,24 @@ const routeValue = [Schema.Unknown, Schema.Int, Schema.Boolean, Schema.Unknown] 
 const RoutingRow = Schema.Tuple([Schema.String, Schema.String, ...routeValue]);
 const RoutingRows = Schema.Array(RoutingRow);
 const ChangedRows = Schema.Array(Schema.Tuple([Schema.String, Schema.Int]));
-const typeEvent = [
+const typeColumns = [
   Schema.String,
   Schema.Literals([RDF_TYPE, "rdf:type", "@type"]),
   Schema.Literals(["bus:Message", `${BUS}Message`]),
   Schema.Int,
   Schema.Boolean,
   Schema.Literal("@id"),
-  Schema.Literal(true),
 ] as const;
-const routingEvent = [
+const routingColumns = [
   Schema.String,
   Schema.Literals(routingFields.flatMap((field) => [`bus:${field}`, `${BUS}${field}`])),
   ...routeValue,
-  Schema.Literal(false),
 ] as const;
+const typeEvent = [...typeColumns, Schema.Literal(true)] as const;
+const routingEvent = [...routingColumns, Schema.Literal(false)] as const;
+const HistoryRows = Schema.Array(
+  Schema.Union([Schema.Tuple(typeColumns), Schema.Tuple(routingColumns)])
+);
 const CandidateHistoryRows = Schema.Array(
   Schema.Union([Schema.Tuple(typeEvent), Schema.Tuple(routingEvent)])
 );
@@ -292,7 +296,8 @@ export const makeMailboxHistory: MailboxHistoryFactory = ({
       return { typed, carriers };
     });
 
-  const separateCandidates = (from: number, head: number) => {
+  type Prefix = ReturnType<typeof candidateHistory>;
+  const separateCandidates = (from: number, head: number, prefix?: Prefix) => {
     const types = historyWindows(
       head,
       READ_WINDOW,
@@ -324,18 +329,19 @@ export const makeMailboxHistory: MailboxHistoryFactory = ({
           ? broad(start, stop)
           : routes("targeted_routes", start, stop, subjects),
       routeOverflow,
-      invalidResponse
+      invalidResponse,
+      prefix
     );
   };
 
-  const mailboxCandidatesAt = (from: number, cut: Pin) =>
+  const mailboxCandidatesAt = (from: number, cut: Pin, prefix?: Prefix) =>
     bounded(
       Effect.gen(function* () {
         yield* checkEntryCut(from, cut);
         const { head } = cut;
         // Only a capacity error permits a retry with separate projections.
         const combined =
-          head > from && head - from <= READ_WINDOW
+          prefix === undefined && head > from && head - from <= READ_WINDOW
             ? yield* history("candidate_events", from + 1, head, candidateEvents).pipe(
                 Effect.flatMap(decode(CandidateHistoryRows)),
                 Effect.flatMap((rows) => partition(rows, from + 1, head)),
@@ -345,7 +351,7 @@ export const makeMailboxHistory: MailboxHistoryFactory = ({
                 )
               )
             : undefined;
-        const candidates = combined?.typed ?? (yield* separateCandidates(from, head));
+        const candidates = combined?.typed ?? (yield* separateCandidates(from, head, prefix));
         yield* checkEntryCut(from, cut);
         return candidates;
       }),
@@ -357,29 +363,81 @@ export const makeMailboxHistory: MailboxHistoryFactory = ({
     const entries = yield* decodeCarriers(start, head, decodeMessage)(carriers);
     return { raw: slice(entries, head), typed };
   });
-  const mailboxEvidenceAt = (from: number, cut: Pin) => {
-    const separate = () =>
-      Effect.all(
-        { raw: readAt(from, cut), typed: mailboxCandidatesAt(from, cut) },
-        { concurrency: 2 }
+  const separateEvidence = (from: number, cut: Pin, prefix?: Prefix) =>
+    Effect.all(
+      { raw: readAt(from, cut), typed: mailboxCandidatesAt(from, cut, prefix) },
+      { concurrency: 2 }
+    );
+
+  const longEvidence = Effect.fnUntraced(function* (from: number, cut: Pin) {
+    const entries: Array<LocatedSlice["entries"][number]> = [];
+    const scan = candidateHistory();
+    const width = HISTORY_BATCH_WINDOWS * READ_WINDOW;
+    for (let first = from + 1; first <= cut.head; first += width) {
+      const last = Math.min(first + width - 1, cut.head);
+      const rows = yield* history("mailbox_evidence", first, last, mailboxHistoryEvents).pipe(
+        Effect.flatMap(decode(HistoryRows)),
+        Effect.catchIf(
+          (error) => error === carrierOverflow,
+          () => Effect.succeed(undefined)
+        )
       );
+      if (rows === undefined) {
+        // Continue at the first unread window. Only this read owns the earlier proofs.
+        const { raw, typed } = yield* separateEvidence(first - 1, cut, scan);
+        return { raw: slice(entries.concat(raw.entries), cut.head, raw.borrowedPresence), typed };
+      }
+      const windows = Array.from({ length: Math.ceil((last - first + 1) / READ_WINDOW) }, () => ({
+        types: new Array<typeof CandidateRow.Type>(),
+        routing: new Array<typeof RoutingRow.Type>(),
+      }));
+      const carriers: Array<readonly [string, string, number]> = [];
+      for (const row of rows) {
+        const [subject, predicate, value, t, asserted] = row;
+        if (asserted && (predicate === "bus:json" || predicate === BUS + "json")) {
+          if (typeof value !== "string") return yield* invalidCarrier();
+          carriers.push([subject, value, t]);
+          continue;
+        }
+        const window = windows[Math.floor((t - first) / READ_WINDOW)];
+        if (!window || t > last) return yield* invalidResponse();
+        if (predicate === RDF_TYPE || predicate === "rdf:type" || predicate === "@type")
+          window.types.push([subject, t, asserted]);
+        else window.routing.push(row);
+      }
+      // Decode in provider order across the whole response, before sorting for delivery.
+      for (const entry of yield* decodeCarriers(first, last, decodeMessage)(carriers))
+        entries.push(entry);
+      for (const { types, routing } of windows) {
+        const window = scan.window(types, true);
+        for (const row of routing) window.collect(row);
+        window.finish();
+      }
+    }
+    return { raw: slice(entries, cut.head), typed: scan.candidates };
+  });
+
+  const mailboxEvidenceAt = (from: number, cut: Pin) => {
     const head = cut.head;
-    if (!unfiltered || head <= from || head - from > READ_WINDOW) return separate();
+    if (!unfiltered || head <= from) return separateEvidence(from, cut);
 
     // Only an over-budget response can retry. The fallback shares the
     // original deadline and retains each branch's own cut checks and limits.
     return bounded(
       Effect.gen(function* () {
         yield* checkEntryCut(from, cut);
-        const rows = yield* history("mailbox_evidence", from + 1, head, mailboxEvents).pipe(
-          Effect.flatMap(decode(EvidenceRows)),
-          Effect.catchIf(
-            (error) => error === carrierOverflow,
-            () => Effect.succeed(undefined)
-          )
-        );
-        if (rows === undefined) return yield* separate();
-        const result = yield* evidence(rows, from + 1, head);
+        const result =
+          head - from > READ_WINDOW
+            ? yield* longEvidence(from, cut)
+            : yield* history("mailbox_evidence", from + 1, head, mailboxEvents).pipe(
+                Effect.flatMap(decode(EvidenceRows)),
+                Effect.flatMap((rows) => evidence(rows, from + 1, head)),
+                Effect.catchIf(
+                  (error) => error === carrierOverflow,
+                  () => Effect.succeed(undefined)
+                )
+              );
+        if (result === undefined) return yield* separateEvidence(from, cut);
         yield* checkEntryCut(from, cut);
         return result;
       }),

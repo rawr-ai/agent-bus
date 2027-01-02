@@ -244,11 +244,12 @@ test(
     const config = await freshLedger("registration-wide-window");
     const root = mkdtempSync(join(tmpdir(), "agent-bus-registration-wide-window-"));
     const carrierRanges: Array<readonly [string, string]> = [];
+    const batchRanges: Array<readonly [string, string]> = [];
     const historyRequest = Schema.decodeUnknownOption(
       Schema.Struct({
         from: Schema.String,
         to: Schema.String,
-        select: Schema.Tuple([Schema.Literal("?m"), Schema.Literal("?json"), Schema.Literal("?t")]),
+        select: Schema.Array(Schema.String),
         values: Schema.optionalKey(Schema.Unknown),
       })
     );
@@ -257,9 +258,17 @@ test(
       Effect.map(HttpClient.HttpClient, (client) =>
         HttpClient.mapRequest(client, (request) => {
           if (request.url.endsWith("/query") && request.body._tag === "Uint8Array") {
-            const query = historyRequest(JSON.parse(new TextDecoder().decode(request.body.body)));
-            if (Option.isSome(query) && query.value.values === undefined)
-              carrierRanges.push([query.value.from, query.value.to]);
+            const payload = new TextDecoder().decode(request.body.body);
+            const query = historyRequest(JSON.parse(payload));
+            if (Option.isSome(query) && query.value.values === undefined) {
+              const { from, to, select } = query.value;
+              if (select.join() === "?m,?json,?t") carrierRanges.push([from, to]);
+              if (
+                select.join() === "?m,?p,?value,?t,?op,?datatype" &&
+                payload.includes("#Message>")
+              )
+                batchRanges.push([from, to]);
+            }
           }
           return request;
         })
@@ -297,12 +306,14 @@ test(
       expect(await head(a)).toBe(through);
 
       carrierRanges.length = 0;
+      batchRanges.length = 0;
       const readId = Bun.randomUUIDv7();
       const operation = Effect.flatMap(BusFixture, (bus) =>
         makeMailboxReader(bus.mailbox).read({ address: inbox, session: owner, readId })
       );
       const first = await a.runPromise(operation);
       const at = (t: number) => `${config.ledger}@t:${t}`;
+      expect(batchRanges).toEqual([[at(position + 1), at(through)]]);
       expect(carrierRanges).toEqual([
         [at(position + 1), at(through)],
         [at(position + 1), at(position + 500)],
@@ -321,8 +332,10 @@ test(
       );
       try {
         carrierRanges.length = 0;
+        batchRanges.length = 0;
         const replay = await restarted.runPromise(operation);
-        expect(carrierRanges).toEqual([[at(position + 1), at(through)]]);
+        expect(batchRanges).toEqual([[at(position + 1), at(through)]]);
+        expect(carrierRanges).toEqual([]);
         expect(replay.messages).toEqual(first.messages);
         expect(replay.receipt).toEqual({ readId, from: position, through, replayed: true });
         expect(await mailbox(restarted)).toEqual(acknowledged);

@@ -94,6 +94,7 @@ const guardRow = (subject: string, t: number) => [
 ];
 interface HistoryRequest {
   readonly kind:
+    | "batch"
     | "advance"
     | "evidence"
     | "carrier"
@@ -195,12 +196,13 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override, wrap }: P
     const start = Number(body.from.match(/@t:(\d+)$/)?.[1]);
     const stop = Number(body.to.match(/@t:(\d+)$/)?.[1]);
     const values = "values" in body ? JSON.stringify(body.values) : undefined;
-    const kind =
+    const projection =
       "select" in body
         ? historyKinds.get(JSON.stringify(body.select))
         : "selectDistinct" in body && JSON.stringify(body.selectDistinct) === '["?m","?t"]'
           ? "changes"
           : undefined;
+    const kind = projection === "routes" && payload.includes("#Message>") ? "batch" : projection;
     if (kind === undefined || !Number.isSafeInteger(start) || !Number.isSafeInteger(stop))
       return new Response(null, { status: 400 });
     const query: HistoryRequest = { kind, start, stop, values, payload };
@@ -230,6 +232,14 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override, wrap }: P
         return Response.json(selected.map(({ message, t }) => [messageIri(message.id), t]));
       case "types":
         return Response.json(selected.map(({ message, t }) => [messageIri(message.id), t, true]));
+      case "batch":
+        return Response.json([
+          ...selected.flatMap(({ message, t }) => [
+            [messageIri(message.id), "rdf:type", "bus:Message", t, true, "@id"],
+            [messageIri(message.id), "bus:json", JSON.stringify(message), t, true, "xsd:string"],
+          ]),
+          ...[...routing, ...routeEdits].filter(([, , , t]) => within(t)),
+        ]);
       case "routes":
         return Response.json(
           [...routing, ...routeEdits].filter(([subject, , , t]) => within(t) && bound(subject))
@@ -303,7 +313,10 @@ const fixture = ({ cutAt, entries, routeEdits = [], visible, override, wrap }: P
     historyRequests: () => requests.map(({ payload }) => payload).sort(),
     carrierRanges: () =>
       requests
-        .filter(({ kind }) => kind === "advance" || kind === "evidence" || kind === "carrier")
+        .filter(
+          ({ kind }) =>
+            kind === "batch" || kind === "advance" || kind === "evidence" || kind === "carrier"
+        )
         .map(({ start, stop }) => [start, stop]),
     ranges: (kind: HistoryRequest["kind"], selective = false) =>
       requests
@@ -510,21 +523,20 @@ test.each([false, true])(
       expect(f.ranges("evidence")).toEqual(unified ? [[4, cutAt]] : []);
       expect(f.ranges("candidates")).toEqual(combined && !unified ? [[4, cutAt]] : []);
       expect(firstBin(requestSummary, "candidate_events")).toEqual(
-        combined ? [1, 1, 0, 0, 0, 1, 0, 0] : undefined
+        combined || (unfilteredHistory && cutAt === 504) ? [1, 1, 0, 0, 0, 1, 0, 0] : undefined
       );
       if (cutAt === 503) {
         const plain = fixture({ cutAt, entries });
         expect(await plain.checked({ unfilteredHistory })).toEqual(slice);
         expect(plain.historyRequests()).toEqual(f.historyRequests());
       }
+      expect(f.ranges("batch")).toEqual(unfilteredHistory && cutAt === 504 ? [[4, 504]] : []);
       const split =
-        cutAt === 504
-          ? unfilteredHistory
-            ? [[4, 504]]
-            : [
-                [4, 503],
-                [504, 504],
-              ]
+        cutAt === 504 && !unfilteredHistory
+          ? [
+              [4, 503],
+              [504, 504],
+            ]
           : [];
       expect(f.ranges("types")).toEqual(split);
       expect(f.ranges("carrier")).toEqual(combined && !unified ? [[4, cutAt]] : split);
@@ -578,56 +590,61 @@ test("a failed or inconsistent union cannot be retried as a different history", 
   }
 });
 
-test("an over-budget union leaves only its remaining time for both fallback requests", async () => {
-  const started = Promise.withResolvers<void>();
-  const first = Promise.withResolvers<Response>();
-  const pending = Promise.withResolvers<Response>();
-  const waiting = Promise.withResolvers<void>();
-  const active = new Set<string>();
-  const deadlines: string[] = [];
-  const f = fixture({
-    cutAt: 4,
-    entries: [],
-    override: ({ kind }, signal) => {
-      if (kind === "evidence") {
-        started.resolve();
-        return first.promise;
-      }
-      active.add(kind);
-      signal.addEventListener("abort", () => active.delete(kind), { once: true });
-      if (active.has("carrier") && active.has("candidates")) waiting.resolve();
-      return pending.promise;
-    },
-  });
-  try {
-    await f.run(
-      (service) =>
-        Effect.gen(function* () {
-          const read = service.mailboxEvidenceAt(from, f.cut);
-          const fiber = yield* Effect.forkChild(Effect.flip(read));
-          yield* Effect.promise(() => started.promise);
-          yield* TestClock.adjust("8 seconds");
-          first.resolve(new Response("[] "));
-          yield* Effect.promise(() => waiting.promise);
-          yield* TestClock.adjust("2 seconds");
-          expect((yield* Fiber.join(fiber)).message).toBe("Fluree request timed out.");
-        }).pipe(
-          Effect.provideService(DeadlineLog, (stage) =>
-            Effect.sync(() => {
-              deadlines.push(stage);
-            })
+test.each([4, 4004])(
+  "overflow at %i leaves only the remaining time for both fallback requests",
+  async (cutAt) => {
+    const started = Promise.withResolvers<void>();
+    const first = Promise.withResolvers<Response>();
+    const pending = Promise.withResolvers<Response>();
+    const waiting = Promise.withResolvers<void>();
+    const active = new Set<string>();
+    const deadlines: string[] = [];
+    const f = fixture({
+      cutAt,
+      entries: [],
+      override: ({ kind, start }, signal) => {
+        if (kind === "batch" && start === 4) return;
+        if (kind === "evidence" || kind === "batch") {
+          started.resolve();
+          return first.promise;
+        }
+        active.add(kind);
+        signal.addEventListener("abort", () => active.delete(kind), { once: true });
+        if (active.has("carrier") && active.has(cutAt === 4 ? "candidates" : "types"))
+          waiting.resolve();
+        return pending.promise;
+      },
+    });
+    try {
+      await f.run(
+        (service) =>
+          Effect.gen(function* () {
+            const read = service.mailboxEvidenceAt(from, f.cut);
+            const fiber = yield* Effect.forkChild(Effect.flip(read));
+            yield* Effect.promise(() => started.promise);
+            yield* TestClock.adjust("8 seconds");
+            first.resolve(new Response("[] "));
+            yield* Effect.promise(() => waiting.promise);
+            yield* TestClock.adjust("2 seconds");
+            expect((yield* Fiber.join(fiber)).message).toBe("Fluree request timed out.");
+          }).pipe(
+            Effect.provideService(DeadlineLog, (stage) =>
+              Effect.sync(() => {
+                deadlines.push(stage);
+              })
+            ),
+            Effect.provide(TestClock.layer())
           ),
-          Effect.provide(TestClock.layer())
-        ),
-      { ...unfiltered, mailboxHistoryBytes: 2 }
-    );
-    expect(deadlines).toEqual(["evidence"]);
-    expect(active.size).toBe(0);
-  } finally {
-    first.resolve(Response.json([]));
-    pending.resolve(Response.json([]));
+        { ...unfiltered, mailboxHistoryBytes: 2 }
+      );
+      expect(deadlines).toEqual(["evidence"]);
+      expect(active.size).toBe(0);
+    } finally {
+      first.resolve(Response.json([]));
+      pending.resolve(Response.json([]));
+    }
   }
-});
+);
 
 const overBudget = () => {
   const mib = new Uint8Array(1024 * 1024).fill(32);
@@ -778,7 +795,7 @@ const denseHistory = () => {
   return { unread, entries: [...unread, ...other] };
 };
 
-test("batched carrier, type and broad route reads preserve mail at logical and physical boundaries", async () => {
+test("one signed request per batch preserves mail at logical and physical boundaries", async () => {
   const { unread, entries } = denseHistory();
   const evidence = {
     cutAt: 4004,
@@ -797,12 +814,210 @@ test("batched carrier, type and broad route reads preserve mail at logical and p
   expect(await batched.checked({ ...unfiltered, requestSummary })).toEqual(expected);
   for (const kind of ["carrier", "types", "routes"] as const) {
     expect(stock.ranges(kind)).toHaveLength(9);
-    expect(batched.ranges(kind)).toEqual([
-      [4, 4003],
-      [4004, 4004],
-    ]);
+    expect(batched.ranges(kind)).toEqual([]);
   }
-  expect(firstBin(requestSummary, "candidate_routes")).toEqual([2, 2, 0, 0, 0, 2, 0, 0]);
+  expect(batched.requests.map(({ kind, start, stop }) => [kind, start, stop])).toEqual([
+    ["batch", 4, 4003],
+    ["batch", 4004, 4004],
+  ]);
+  expect(firstBin(requestSummary, "candidate_events")).toEqual([2, 2, 0, 0, 0, 2, 0, 0]);
+});
+
+test.each([false, true])(
+  "a type-free later batch can invalidate an earlier sibling (overflow %p)",
+  async (overflow) => {
+    const first = mail(4, "first");
+    const sibling = mail(4003, "sibling", "other/peer");
+    const f = fixture({
+      cutAt: 4005,
+      entries: [first, mail(4003, "last"), sibling],
+      routeEdits: [
+        route("sibling", "other/peer", 4004, false),
+        route("sibling", "other/peer", 4005),
+      ],
+      override: ({ kind, start }) =>
+        overflow && kind === "batch" && start === 4004
+          ? new Response("[]".padEnd(4097))
+          : undefined,
+    });
+    expect(await f.checked({ ...unfiltered, mailboxHistoryBytes: 4096 })).toEqual({
+      entries: [{ message: first.message, end: first.t }],
+      damage: 4003,
+    });
+    expect(f.ranges("batch")).toEqual([
+      [4, 4003],
+      [4004, 4005],
+    ]);
+    expect(f.ranges("carrier")).toEqual(overflow ? [[4004, 4005]] : []);
+    expect(f.ranges("routes", true)).toEqual(overflow ? [[4004, 4005]] : []);
+  }
+);
+
+const sparseOptions = { ...unfiltered, mailboxHistoryBytes: 4096 };
+const overflowSecondBatch = ({ kind, start }: HistoryRequest) =>
+  kind === "batch" && start === 4004 ? new Response("[]".padEnd(4097)) : undefined;
+
+test("one sparse lookup catches a withdrawal forty windows after the completed batch", async () => {
+  const f = fixture({
+    cutAt: 24003,
+    entries: [mail(4, "early")],
+    routeEdits: [route("early", address, 24003, false)],
+    override: overflowSecondBatch,
+  });
+  expect(await f.checked(sparseOptions)).toEqual({ entries: [], damage: 4 });
+  expect(f.ranges("routes", true)).toEqual([[4004, 24003]]);
+  expect(f.ranges("routes")).toEqual([]);
+  expect(f.requests.filter(({ start }) => start < 4004)).toMatchObject([
+    { kind: "batch", start: 4, stop: 4003 },
+  ]);
+});
+
+test("a sparse lookup releases unchanged subjects and checks a repeated type in its own window", async () => {
+  const f = fixture({
+    cutAt: 6003,
+    entries: [mail(4, "repeat"), mail(5, "stable"), mail(4504, "repeat"), mail(4504, "new")],
+    routeEdits: [route("repeat", address, 4503, false), route("new", "other/stray", 4503)],
+    override: overflowSecondBatch,
+  });
+  // The damaged first group hides later candidates in a reconciled read.
+  const { typed } = await f.run((service) => service.mailboxEvidenceAt(from, f.cut), sparseOptions);
+  expect(typed).toHaveLength(4);
+  expect(typed.map(({ end, routing }) => [end, routing?.id])).toEqual(
+    expect.arrayContaining([
+      [4, undefined],
+      [5, "stable"],
+      [4504, "repeat"],
+      [4504, "new"],
+    ])
+  );
+  expect(f.ranges("routes", true)).toEqual([
+    [4004, 6003],
+    [4504, 6003],
+  ]);
+  const lookups = f.requests.filter(({ kind }) => kind === "routes");
+  expect(lookups[0]?.values).toContain(messageIri("stable"));
+  expect(lookups[1]?.values).not.toContain(messageIri("stable"));
+});
+
+test("only a capacity failure splits a retained subject lookup into disjoint windows", async () => {
+  for (const overflow of [false, true]) {
+    const f = fixture({
+      cutAt: 5503,
+      entries: [mail(4, "early")],
+      routeEdits: [route("early", address, 5503, false)],
+      override: (query) => {
+        if (query.kind === "routes" && query.start === 4004 && query.stop === 5503)
+          return overflow ? overBudget() : new Response(null, { status: 502 });
+        return overflowSecondBatch(query);
+      },
+    });
+    const result = f.checked(sparseOptions);
+    if (overflow) expect(await result).toEqual({ entries: [], damage: 4 });
+    else await expect(result).rejects.toThrow("HTTP 502");
+    const windows = [
+      [4004, 4503],
+      [4504, 5003],
+      [5004, 5503],
+    ];
+    expect(f.ranges("routes", true)).toEqual([[4004, 5503], ...(overflow ? windows : [])]);
+  }
+});
+
+test("fallback preserves earlier mail and the original window of a new subject", async () => {
+  const entries = [mail(4003, "first"), mail(4504, "later")];
+  const f = fixture({
+    cutAt: 4504,
+    entries,
+    routeEdits: [route("later", "other/stray", 4503)],
+    override: overflowSecondBatch,
+  });
+  expect(await f.checked(sparseOptions)).toEqual({
+    entries: entries.map(({ t, message }) => ({ end: t, message })),
+    damage: undefined,
+  });
+  expect(f.ranges("carrier")).toEqual([[4004, 4504]]);
+});
+
+test("a later encoding withdrawal without a type invalidates the original commit", async () => {
+  const entry = mail(4003, "last");
+  const f = fixture({
+    cutAt: 4004,
+    entries: [entry],
+    routeEdits: [
+      [messageIri("last"), "bus:json", JSON.stringify(entry.message), 4004, false, "xsd:string"],
+    ],
+  });
+  expect(await f.checked(unfiltered)).toEqual({ entries: [], damage: 4003 });
+});
+
+test("long evidence refuses a failed or malformed response in provider order without retry", async () => {
+  const invalid = (t: number) => ["urn:untyped", "bus:json", "{", t, true, "xsd:string"];
+  for (const [response, reason] of [
+    [new Response(null, { status: 502 }), "502"],
+    [Response.json([invalid(505)]), "carrier inventory is inconsistent"],
+    [Response.json([invalid(504), invalid(505)]), "entry at t=504 could not be decoded"],
+    [Response.json([invalid(504), invalid(4)]), "entry at t=504 could not be decoded"],
+    [
+      Response.json([["urn:m", "rdf:type", "bus:Message", 4, true, "xsd:string"]]),
+      "invalid response",
+    ],
+  ] as const) {
+    const f = fixture({
+      cutAt: 504,
+      entries: [],
+      override: ({ kind }) => (kind === "batch" ? response : undefined),
+    });
+    await expect(f.checked(unfiltered)).rejects.toMatchObject({
+      _tag: "LedgerError",
+      message: expect.stringContaining(reason),
+    });
+    expect(f.requests.map(({ kind }) => kind)).toEqual(["batch"]);
+  }
+});
+
+test("cancelling the second batch aborts transport and a new read starts at the receipt", async () => {
+  const started = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<Response>();
+  let aborted = false;
+  const f = fixture({
+    cutAt: 4004,
+    entries: [],
+    override: ({ kind, start }, signal) => {
+      if (kind !== "batch" || start !== 4004 || aborted) return;
+      signal.addEventListener(
+        "abort",
+        () => {
+          aborted = true;
+          held.resolve(Response.json([]));
+        },
+        { once: true }
+      );
+      started.resolve();
+      return held.promise;
+    },
+  });
+  try {
+    await f.run(
+      (service) =>
+        Effect.gen(function* () {
+          const read = service.mailboxEvidenceAt(from, f.cut);
+          const fiber = yield* Effect.forkChild(read);
+          yield* Effect.promise(() => started.promise);
+          yield* Fiber.interrupt(fiber);
+          expect(aborted).toBe(true);
+          expect((yield* read).raw.next).toBe(4004);
+        }),
+      unfiltered
+    );
+    expect(f.requests.map(({ kind, start }) => [kind, start])).toEqual([
+      ["batch", 4],
+      ["batch", 4004],
+      ["batch", 4],
+      ["batch", 4004],
+    ]);
+  } finally {
+    held.resolve(Response.json([]));
+  }
 });
 
 test("aggregate carrier overflow keeps the allowance of each original window", async () => {
@@ -866,7 +1081,7 @@ test("a later route edit refuses reconstruction at the original damaged commit",
         "The complete mailbox group at t=504 could not be established; nothing was acknowledged.",
     });
     if (options === unfiltered)
-      expect(f.ranges("routes")).toEqual([
+      expect(f.ranges("batch")).toEqual([
         [4, 4003],
         [4004, 4004],
       ]);
@@ -1397,11 +1612,13 @@ test.each(["carrier", "routes", "changes"] as const)(
         (service) =>
           Effect.gen(function* () {
             const guard = service.mailboxAdvanceAt;
-            if (!guard) throw new Error("Missing route guard");
             // Start the guard after the wake timer to avoid a tie between deadlines.
             const reader = wake({
               ...service,
-              mailboxAdvanceAt: (...args) => Effect.delay(guard(...args), "1 second"),
+              mailboxAdvanceAt: (...args) => {
+                if (!guard) throw new Error("Missing route guard");
+                return Effect.delay(guard(...args), "1 second");
+              },
             });
             if (stalled === "changes") yield* reader.check(503);
             // The same cut one position later is exactly 32,000 commits and needs no route.
@@ -1434,7 +1651,7 @@ test.each(["carrier", "routes", "changes"] as const)(
             ),
             Effect.provide(TestClock.layer())
           ),
-        stalled === "changes" ? { ...unfiltered, mailboxHistoryBytes: 1024 } : unfiltered
+        stalled === "changes" ? { ...unfiltered, mailboxHistoryBytes: 1024 } : undefined
       );
       expect(deadlines).toEqual([
         [
@@ -1699,6 +1916,14 @@ test("a type after the boundary cannot take routing from its subject in a closed
     cutAt: 504,
     entries: [mail(8, uid(1)), late],
     override: ({ kind, start, stop }) => {
+      if (kind === "batch")
+        return Response.json([
+          [subject, "rdf:type", "bus:Message", 504, true, "@id"],
+          [subject, "bus:json", JSON.stringify(late.message), 504, true, "xsd:string"],
+          [subject, "bus:id", late.message.id, 503, true, "xsd:string"],
+          [subject, "bus:from", late.message.from, 503, true, "xsd:string"],
+          route(late.message.id, address, 503),
+        ]);
       if (start !== 504 || stop !== 504) return;
       // Preserve the late type event. Its route assertions are in the closed window.
       if (kind === "advance")
@@ -1800,7 +2025,7 @@ test("a partial guard is a refusal and a retry checks the same old proof again",
     { ...unfiltered, requestSummary }
   );
   expect(firstBin(requestSummary, "route_changes")).toEqual([2, 2, 0, 0, 0, 1, 1, 0]);
-  expect(firstBin(requestSummary, "targeted_routes")).toEqual([1, 1, 0, 0, 0, 1, 0, 0]);
+  expect(firstBin(requestSummary, "candidate_events")).toEqual([2, 2, 0, 0, 0, 2, 0, 0]);
 });
 
 test.each([false, true])(
@@ -1830,7 +2055,12 @@ test.each([false, true])(
           expect(f.ranges("changes")).toEqual([[505, 505]]);
           expect(f.carrierRanges()).toEqual([
             [504, 505],
-            [overflow ? 4 : 504, 505],
+            ...(overflow
+              ? [
+                  [4, 505],
+                  [4, 505],
+                ]
+              : [[504, 505]]),
           ]);
         }),
       { ...unfiltered, mailboxHistoryBytes: 1024 }
