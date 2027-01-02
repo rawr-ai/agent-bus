@@ -28,6 +28,7 @@ export function makeWriterWake(
     return binding.handle;
   };
   let destinations: CodexDestinations | undefined;
+  let prepare = Effect.void;
   return {
     observer: makeWakeObserver(wake),
     resolveSwitch,
@@ -42,11 +43,15 @@ export function makeWriterWake(
           // route replacement withdraws the whole view until restart.
           const inventory = desktopInventory(native.desktops, ownership.installation);
           destinations = { inventory };
-          yield* inventory() === undefined
+          const view = inventory();
+          if (view) prepare = view.recoverHelpers(holds);
+          yield* view === undefined
             ? Effect.logWarning("Codex Desktop inventory unavailable at first reconcile")
             : Effect.logInfo("Codex Desktop inventory loaded at first reconcile");
         }
       }
+      // No mailbox lock or native visit may span a fixed provider replacement.
+      yield* prepare;
       return yield* deliverOnce(local, destinations, holds, writer.recentRecipients, hints);
     }),
   };

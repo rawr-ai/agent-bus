@@ -162,6 +162,8 @@ export const codexProvider = (options: CodexOptions, connect = codexConnections)
                     },
                     desktops.helpers?.(home, instanceId)
                   );
+                  // A fixed queue can be replaced after its admission has retired.
+                  for (const prior of queues) if (prior.isDrained()) queues.delete(prior);
                   queues.add(gate.admission);
                   return {
                     admission: gate.admission,

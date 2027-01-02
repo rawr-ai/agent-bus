@@ -3,6 +3,7 @@ import {
   CodexError,
   type DesktopWakes,
   type HomeActivity,
+  type HomeAdmission,
   type HomeControl,
   SWITCH_PROOF_BYTES,
   type SwitchStore,
@@ -15,6 +16,7 @@ import {
   marker,
   matchesAdd,
   nonce,
+  recoverable,
   reservations,
   scopeKey,
   validSubmissions,
@@ -28,7 +30,7 @@ import {
   SwitchRequest as request,
 } from "@agent-bus/protocol/switch";
 import { Effect, Schema, Semaphore } from "effect";
-import type { CodexHome, CodexInventory } from "./codex";
+import type { CodexHome, CodexInventory, Holds } from "./codex";
 import { homeId, RecoveryRefused } from "./recovery";
 
 import { recoveryCase, settle } from "./settlement";
@@ -63,6 +65,8 @@ const verification = Schema.Struct({
 // Native identifiers use a restricted ASCII alphabet and have a fixed maximum length.
 const maxOutstanding = 256;
 const strict = { onExcessProperty: "error" } as const;
+const sameData = Schema.toEquivalence(data);
+const sameMarker = Schema.toEquivalence(marker);
 const legacy = Schema.Struct({ ...data.fields, active: Schema.Boolean, unanswered: counters });
 type State = typeof data.Type & typeof marker.Type;
 type Row = State["submissions"][number];
@@ -147,6 +151,60 @@ function resident(store: SwitchStore, home: Home, initial: State, split: boolean
       throw error;
     }
   };
+  // Only a completed local finalizer can leave this narrow marker. In particular,
+  // neither an active predecessor nor an uncertain add is a helper-only interruption.
+  const recoverHelper = Effect.fnUntraced(function* (
+    desktops: DesktopWakes,
+    admission: HomeAdmission,
+    exclusions: string,
+    sessions: ReadonlyMap<string, unknown>,
+    replace: () => void
+  ) {
+    const before = s;
+    if (
+      mode !== "desktop" ||
+      !desktops.inspection ||
+      !split ||
+      local ||
+      before.active ||
+      before.history.length ||
+      !before.unanswered.helpers ||
+      !recoverable(before, []) ||
+      before.submissions.some((r) => r.disposition === "reserved" || !sessions.has(r.threadId))
+    )
+      return false;
+    // A transient current() refusal alone must never retire a healthy gate.
+    yield* admission.close;
+    const current = () =>
+      s === before &&
+      !local &&
+      admission.isDrained() &&
+      !admission.lostEvidence() &&
+      desktops.current() &&
+      valid() &&
+      store.dispatchAddresses?.().length === 0;
+    const fd = yield* store.exclusive;
+    const guard = yield* desktops.inspection(home.instanceId, home.home, fd, current);
+    const authorized = () => current() && guard.current();
+    // Compare the persisted generation and evidence with the resident copy before
+    // writing. SQLite rechecks both lifetimes after the write, before commit.
+    if (!authorized()) return false;
+    const saved = journalEntries(store);
+    const key = scopeKey(home.instanceId);
+    const scope = saved.get(key);
+    const bytes = saved.get(home.instanceId);
+    if (!scope || !bytes || saved.get("@desktops") !== exclusions) return false;
+    const persisted = restore(home, bytes, scope, mode);
+    if (!sameMarker(before, persisted) || !sameData(before, persisted)) return false;
+    const next = { ...persisted, unanswered: clear, cohortId: null, revision: nonce() };
+    const { history, submissions, ...markerOnly } = next;
+    // A contested lease rolls this one write back. Leave the old gate closed
+    // and its evidence intact so a later sweep can try again.
+    store.commit(new Map([[key, JSON.stringify(markerOnly)]]), authorized);
+    s = next;
+    replace();
+    return true;
+  }, Effect.scoped);
   const activity = (): HomeActivity => {
     const bound = generation(home, s);
     const current = () =>
@@ -534,6 +592,7 @@ function resident(store: SwitchStore, home: Home, initial: State, split: boolean
   return {
     home,
     generation: () => generation(home, s),
+    recoverHelper,
     activity,
     decide,
     serial: Semaphore.makeUnsafe(1),
@@ -627,12 +686,16 @@ export function residentSwitch(store: SwitchStore) {
   return { control, handle };
 }
 
+type FixedInventory = CodexInventory & {
+  readonly recoverHelpers: (holds: Holds) => Effect.Effect<void>;
+};
+
 /** Fixed desktops share the enrolled journal, never the switch handler or a borrower.
  * Keep grant identity stable across checks, including the one at the native write. */
 export function desktopInventory(
   desktops: DesktopWakes | "disabled",
   installation: string
-): () => CodexInventory | undefined {
+): () => FixedInventory | undefined {
   if (desktops === "disabled") return () => undefined;
   try {
     const { store } = desktops;
@@ -664,15 +727,19 @@ export function desktopInventory(
     if (previous !== next) store.commit(new Map([["@desktops", next]]), desktops.current);
 
     // Do not attach any queue until the entire snapshot is known to be unambiguous.
-    const used = new Map<string, CodexHome>();
+    type Desktop = Extract<CodexHome, { kind: "desktop" }>;
+    const used = new Map<string, Desktop>();
+    const connect = (instanceId: string): Desktop => {
+      const slot = slots.get(instanceId) ?? invalid();
+      return {
+        kind: "desktop",
+        native: desktops.connect(instanceId, slot.home.home, slot.activity()),
+      };
+    };
     const assignments = checked.assignments.map(({ instanceId, binding, joinId }) => {
       let home = used.get(instanceId);
       if (!home) {
-        const slot = slots.get(instanceId) ?? invalid();
-        home = {
-          kind: "desktop",
-          native: desktops.connect(instanceId, slot.home.home, slot.activity()),
-        };
+        home = connect(instanceId);
         used.set(instanceId, home);
       }
       homes.set(binding.session, home);
@@ -680,7 +747,41 @@ export function desktopInventory(
     });
     const primary = [...slots.values()].find((slot) => slot.home.home === store.defaultHome);
     const ordinary = desktops.ordinary(primary?.home.instanceId);
-    const view: CodexInventory = {
+    const warned = new Set<string>();
+    const recoverHelpers = Effect.fnUntraced(function* (holds: Holds) {
+      for (const [instance, home] of used) {
+        const admission = home.native.admission;
+        if (!admission.isClosed()) {
+          warned.delete(instance);
+          continue;
+        }
+        const slot = slots.get(instance) ?? invalid();
+        const recovered = yield* slot
+          .recoverHelper(desktops, admission, next, homes, () => {
+            const fresh = connect(instance);
+            used.set(instance, fresh);
+            for (const [index, grant] of assignments.entries()) {
+              if (grant.home !== home) continue;
+              assignments[index] = { ...grant, home: fresh };
+              homes.set(grant.binding.session, fresh);
+            }
+            // Same grant and journal. Only the retired admission identity changes.
+            for (const [address, hold] of holds)
+              if (hold.home === admission)
+                holds.set(address, { ...hold, home: fresh.native.admission });
+          })
+          .pipe(Effect.catchCause(() => Effect.succeed(false)));
+        if (recovered) {
+          warned.delete(instance);
+          yield* Effect.logInfo(`Codex Desktop helper recovery completed for ${instance}`);
+        } else if (!warned.has(instance)) {
+          warned.add(instance);
+          yield* Effect.logWarning(`Codex Desktop admission remains closed for ${instance}`);
+        }
+      }
+    });
+    const view: FixedInventory = {
+      recoverHelpers,
       homes,
       assignments,
       ordinary: { home: { kind: "default", native: ordinary }, reservedAddresses: addresses },

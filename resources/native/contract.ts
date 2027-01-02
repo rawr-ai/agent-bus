@@ -274,6 +274,8 @@ export type DesktopQueue = Pick<CodexConnections, "openQueue"> & {
 /** Only local installation data supplies homes and assignments. The service
  * matches them to a fresh holding before selecting a queue. */
 export interface DesktopWakes {
+  /** Only configured CIM homes can prove helper admission through a writer recovery. */
+  readonly inspection?: FixedInspection;
   readonly store: SwitchStore;
   readonly routes: unknown;
   readonly current: () => boolean;
