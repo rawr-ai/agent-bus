@@ -99,8 +99,9 @@ async function start(
       stderr: inventory ? "pipe" : "ignore",
     })
   );
-  // Drain both pipes before polling. Keep only selection, inventory and addresses deferred before helper launch.
+  // Drain both pipes before polling. Keep only selection, inventory, recovery and pre-launch deferrals.
   let helperSelected = false;
+  const admissions: string[] = [];
   const helperDeferrals = new Set<string>();
   const drained = Promise.all(
     [server.stdout, server.stderr].map(async (stream) => {
@@ -108,6 +109,11 @@ async function start(
       for await (const line of createInterface({ input: Readable.from(stream) })) {
         const text = Bun.stripANSI(line);
         if (text.endsWith("Codex Desktop helper admission selected")) helperSelected = true;
+        const recovery =
+          /Codex Desktop (helper recovery completed|admission remains closed) for [a-z0-9_-]+$/.exec(
+            text
+          );
+        if (recovery) admissions.push(recovery[0]);
         const deferred = /Codex wake deferred for ([^:]+): Codex helper admission deferred$/.exec(
           text
         );
@@ -187,6 +193,7 @@ async function start(
       port,
       drained,
       helperDeferrals,
+      admissions,
       helperSelected: () => helperSelected,
       listTools: client.listTools,
     };
@@ -1245,7 +1252,7 @@ test("the resident writer checks helper admission before launch and Desktop owne
     await writeFile(
       bin,
       `#!${process.execPath}
-import { appendFileSync, fstatSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, fstatSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 const file=${JSON.stringify(trace)};
 appendFileSync(file,"launch "+process.env.CODEX_HOME+"\\n");
@@ -1271,6 +1278,13 @@ for await (const line of createInterface({input:process.stdin})) {
     else process.exit(2);
   }
   console.log(JSON.stringify({jsonrpc:"2.0",id,result}));
+}
+// A signal exit after the refused holder probe leaves only a helper marker.
+if (process.env.CODEX_HOME===${JSON.stringify(b.home)} && !existsSync(process.env.HOME+"/signalled")){
+  appendFileSync(process.env.HOME+"/signalled","1",{flag:"wx"});
+  appendFileSync(${JSON.stringify(studio.intent)},"{}",{flag:"wx",mode:0o600});
+  appendFileSync(file,"signal\\n");
+  process.kill(process.pid,"SIGKILL");
 }
 `,
       { mode: 0o700 }
@@ -1348,12 +1362,13 @@ if [ "$2" = studio ] && [ ! -f "$HOME/allow" ]; then echo extra; fi
       to: [left.address, right.address],
       body: "two homes",
     });
-    const wait = async (row: string | undefined, deferred?: string) => {
+    const wait = async (row: string | undefined, deferred?: string, admissions?: string[]) => {
       const deadline = Date.now() + 10_000;
       while (Date.now() < deadline) {
         const lines = (await log()).split("\n");
         if (
           (row === undefined || lines.includes(row)) &&
+          (!admissions || admissions.length > 0) &&
           (deferred === undefined || first.helperDeferrals.has(deferred))
         )
           return;
@@ -1418,7 +1433,20 @@ if [ "$2" = studio ] && [ ! -f "$HOME/allow" ]; then echo extra; fi
     expect(await retry.ok("bus_read", { ...right, peek: true })).toMatchObject({
       messages: [{ id: next }],
     });
+    // Prompt a new sweep with a pending CIM intent. Keep it through shutdown
+    // so the next writer must recover before the first successful add.
+    await wait("signal");
+    await retry.ok("bus_publish", {
+      from: sender.address,
+      session: sender.session,
+      operation: Bun.randomUUIDv7(),
+      to: [sender.address],
+      body: "next sweep",
+    });
+    await wait(undefined, undefined, retry.admissions);
     await stop(retry);
+    expect(retry.admissions).toEqual(["Codex Desktop admission remains closed for studio"]);
+    await rm(studio.intent);
     expect(await log()).toContain("launch " + b.home);
     expect(await log()).not.toContain(addRight);
     // An empty listing on restart is deliberate. The first home already spent
@@ -1436,10 +1464,11 @@ if [ "$2" = studio ] && [ ! -f "$HOME/allow" ]; then echo extra; fi
       }
     }
     await stop(second);
+    expect(second.admissions).toEqual(["Codex Desktop helper recovery completed for studio"]);
     const lines = (await log())
       .trim()
       .split("\n")
-      .filter((l) => !/^(thread\/queue\/list|history|launch) /.test(l));
+      .filter((l) => l !== "signal" && !/^(thread\/queue\/list|history|launch) /.test(l));
     expect(lines.filter((l) => !l.startsWith("desktop-holder "))).toEqual([addLeft, addRight]);
     expect(lines).toContain("desktop-holder main " + left.session + " " + a.home);
     expect(lines.filter((l) => l === checkRight)).toHaveLength(2);

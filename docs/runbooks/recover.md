@@ -416,6 +416,10 @@ Start [before diagnosing a missed wake](#before-diagnosing-a-missed-wake). For [
 
 *Rehearsed 2026-12-29* on isolated homes. The Bus never borrows a [fixed Desktop original](operate.md#enroll-fixed-desktops). Use a peek from the original to check unread mail without advancing its position.
 
+If several originals on one home go quiet, look for `Codex Desktop admission remains closed for <instance>` in this writer’s log. The warning appears once per closure. With the same login and [helper admission](operate.md#protect-managed-homes-during-account-changes), a later pass can resolve [an interrupted helper](../architecture/delivery.md#codex-threads). Look for `Codex Desktop helper recovery completed for <instance>` and allow the original retry delay. Check each receipt separately.
+
+If the home stays closed or the account may have changed, preserve the journal, routes and pending inputs. Give the installation operator the instance, time and last known login continuity for [fixed home inspection](../architecture/interfaces.md#private-station-dispatch). Never change accounts or replay a nudge to test recovery. *Rehearsed 2027-01-02* with disposable homes. Signed-in recovery remains *Unverified* for this automatic path.
+
 For a `desktop-holder` timeout, check the time of the warning and the next
 visit to that address. The logged delay tells you when a retry becomes
 eligible. A long delivery pass can reach the address later. A holder

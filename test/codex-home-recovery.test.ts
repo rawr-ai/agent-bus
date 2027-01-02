@@ -18,7 +18,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { type DispatchKey, MAX_DISPATCH_BYTES } from "@agent-bus/protocol/wake";
-import { Deferred, Effect, Fiber } from "effect";
+import { Deferred, Duration, Effect, Fiber, Logger } from "effect";
 import {
   type CodexConnections,
   CodexError,
@@ -31,6 +31,10 @@ import {
   type SwitchStore,
 } from "../resources/native/contract.ts";
 import { makeAdmission } from "../resources/native/providers/codex/admission.ts";
+import {
+  appServerQueue,
+  fixedInspection,
+} from "../resources/native/providers/codex/connections.ts";
 import { helperAdmissions } from "../resources/native/providers/codex/helper-admission.ts";
 import { openJournal } from "../resources/native/providers/codex/journal.ts";
 import {
@@ -41,6 +45,7 @@ import {
   type HomeObservation,
   retireHome,
 } from "../services/bus/src/service/modules/wake/model/policy";
+import type { Holds } from "../services/bus/src/service/modules/wake/model/policy/codex.ts";
 import {
   desktopInventory,
   residentSwitch,
@@ -54,7 +59,7 @@ import {
   ordinaryThread,
   stationCodexPeer,
 } from "./codex-home-writer.ts";
-import { ownership } from "./processes.ts";
+import { identify, ownership } from "./processes.ts";
 import { fixedQueue } from "./station-dispatch.ts";
 
 const key = { instanceId: "desk", oldGenerationId: "g1", attemptId: "one" };
@@ -356,6 +361,7 @@ function residentFixture(options?: {
 }
 
 function desktopFixture(fixture = residentFixture()) {
+  const gates: ReturnType<typeof makeAdmission>[] = [];
   const { store, invalidate, writes } = fixture;
   const denied = Effect.fail(new CodexError({ method: "fixture", message: "No native calls" }));
   const ordinary = { openQueue: denied, daemon: { borrow: () => denied } };
@@ -363,7 +369,9 @@ function desktopFixture(fixture = residentFixture()) {
   const connect: DesktopWakes["connect"] = (instance, home, activity) => {
     expect([instance, home]).toEqual(["desk", enrolled.home]);
     activities.push(activity);
-    return { enrolled: true, admission: makeAdmission(activity).admission, openQueue: denied };
+    const gate = makeAdmission(activity);
+    gates.push(gate);
+    return { enrolled: true, admission: gate.admission, openQueue: denied };
   };
   const binding = {
     address: "codex/a",
@@ -377,10 +385,11 @@ function desktopFixture(fixture = residentFixture()) {
   const held = { address: "codex/b", session: Bun.randomUUIDv7() };
   const snapshot = { version: 1, assignments: [route], held: [held] };
   const selected: Array<string | undefined> = [];
-  const open = (routes: unknown) =>
+  const open = (routes: unknown, inspection?: DesktopWakes["inspection"]) =>
     desktopInventory(
       {
         store,
+        ...(inspection && { inspection }),
         current: () => store.current(enrolled.home),
         connect,
         routes,
@@ -391,7 +400,7 @@ function desktopFixture(fixture = residentFixture()) {
       },
       installation
     );
-  return { open, selected, activities, route, binding, held, snapshot, invalidate, writes };
+  return { open, selected, activities, route, binding, held, snapshot, invalidate, writes, gates };
 }
 
 test("ordinary dispatch selects only the enrolled default home even without fixed assignments", () => {
@@ -511,6 +520,318 @@ function accept(activity: HomeActivity, id: string, threadId = "thread-" + id) {
   });
   return { ...row, itemId: "item-" + id, turnId: "turn-" + id, completedAt: 100 };
 }
+
+function siblingDesktop(f = residentFixture()) {
+  const d = desktopFixture({ ...f, store: { dispatchAddresses: () => [], ...f.store } });
+  const sibling = {
+    ...d.binding,
+    address: "codex/c",
+    session: Bun.randomUUIDv7(),
+    run: Bun.randomUUIDv7(),
+  };
+  const routes = {
+    ...d.snapshot,
+    assignments: [d.route, { ...d.route, joinId: Bun.randomUUIDv7(), binding: sibling }],
+  };
+  let admitted = true;
+  let inspections = 0;
+  const start = (protectedHome = true) =>
+    d.open(
+      routes,
+      protectedHome
+        ? () => {
+            inspections++;
+            return Effect.succeed({
+              current: () => admitted,
+              list: () => Effect.die("unexpected queue lookup"),
+            });
+          }
+        : undefined
+    );
+  const siblingQueue = (read: ReturnType<typeof start>) => {
+    const home = read()?.homes.get(sibling.session);
+    if (!home || home === "held" || home.kind !== "desktop") throw new Error("missing sibling");
+    return home.native;
+  };
+  return {
+    ...d,
+    f,
+    start,
+    sibling,
+    siblingQueue,
+    admit: (value: boolean) => {
+      admitted = value;
+    },
+    inspections: () => inspections,
+  };
+}
+
+test.each([false, true])(
+  "a fixed Desktop initialize timeout fences siblings only on uncertain exit (forced=%s)",
+  (forced) =>
+    fixture(async (root) => {
+      const bin = join(root, "stalled");
+      const report = join(root, "request");
+      writeFileSync(
+        bin,
+        `#!${process.execPath}
+import { exitWithParent } from ${JSON.stringify(join(import.meta.dir, "processes.ts"))};
+if (${forced}) exitWithParent();
+for await (const line of console) {
+  if (!line.trim()) continue;
+  await Bun.write(${JSON.stringify(report)}, JSON.stringify([process.pid, JSON.parse(line).method]));
+}
+`,
+        { mode: 0o700 }
+      );
+      const f = residentFixture();
+      const d = siblingDesktop({
+        ...f,
+        store: { ...f.store, shared: () => openSync(bin, constants.O_RDONLY) },
+      });
+      const read = d.start();
+      const gate = d.gates[0];
+      const activity = d.activities[0];
+      if (!gate || !activity) throw new Error("missing shared admission");
+      const first = d.binding.session;
+      expect(activity.enter()).toBe(true);
+      const row = accept(activity, "spent", first);
+      activity.listed?.(first, []);
+      activity.observed?.(first, [
+        {
+          turnId: row.turnId,
+          status: "interrupted",
+          completedAt: 100,
+          users: [
+            {
+              itemId: row.itemId,
+              clientId: row.clientUserMessageId,
+              plainText: true,
+              text: "nudge",
+            },
+          ],
+        },
+      ]);
+      activity.leave(settled);
+      const saved = f.journal.get("desk");
+      expect(saved).toContain('"consumed"');
+      expect(d.siblingQueue(read).admission.isClosed()).toBe(false);
+      const result = await run(
+        Effect.result(Effect.scoped(appServerQueue(bin, root, Duration.seconds(1), gate)))
+      );
+      expect(result._tag === "Failure" && result.failure.method).toBe("initialize");
+      expect(result._tag === "Failure" && result.failure.message).toContain("no answer within");
+      const [pid, method] = JSON.parse(readFileSync(report, "utf8"));
+      expect(method).toBe("initialize");
+      expect(identify(pid)).toBeUndefined();
+      expect(JSON.parse(f.journal.get("@scope:desk") ?? "null")).toMatchObject({
+        active: false,
+        unanswered: { ...settled, helpers: forced ? 1 : 0 },
+        hazard: null,
+        cohortId: expect.any(String),
+      });
+      expect(d.siblingQueue(read).admission.isClosed()).toBe(forced);
+      const restored = d.start();
+      const prior = d.siblingQueue(restored).admission;
+      expect(prior.isClosed()).toBe(forced);
+      const view = restored();
+      if (!view?.recoverHelpers) throw new Error("missing fixed reconciliation");
+      await run(view.recoverHelpers(new Map()));
+      expect(d.inspections()).toBe(forced ? 1 : 0);
+      expect(prior.isClosed()).toBe(forced);
+      expect(d.siblingQueue(restored).admission.isClosed()).toBe(false);
+      if (forced) {
+        const fresh = d.activities.at(-1);
+        if (!fresh) throw new Error("missing replacement");
+        expect(fresh.enter()).toBe(true);
+        expect(fresh.reserve(first, "duplicate", "nudge", [digest("spent")])).toBe(false);
+        expect(fresh.reserve(first, "new", "nudge", [digest("news")])).toBe(true);
+        fresh.refused(first, "new");
+        fresh.leave(settled);
+      }
+      expect(f.journal.get("desk")).toBe(saved);
+    })
+);
+
+test("a transient current check leaves the same healthy fixed Desktop usable", async () => {
+  const f = residentFixture();
+  let miss = false;
+  const d = siblingDesktop({
+    ...f,
+    store: {
+      ...f.store,
+      current: () => {
+        if (!miss) return true;
+        miss = false;
+        return false;
+      },
+    },
+  });
+  const read = d.start();
+  const view = read();
+  if (!view) throw new Error("missing fixed inventory");
+  const original = d.siblingQueue(read);
+  const before = new Map(f.journal);
+  const writes = f.writes.length;
+  const logs: string[] = [];
+  const capture = Logger.make(({ message }) => logs.push(String(message)));
+  const sweep = view.recoverHelpers(new Map()).pipe(Effect.provide(Logger.layer([capture])));
+  for (const count of [1, 2]) {
+    miss = true;
+    await run(sweep);
+    expect(miss).toBe(false);
+    expect(original.admission.isClosed()).toBe(false);
+    await run(sweep);
+    expect(logs.length).toBe(count);
+    expect(d.siblingQueue(read)).toBe(original);
+  }
+  expect(d.inspections()).toBe(0);
+  expect(f.writes.length).toBe(writes);
+  expect(f.journal).toEqual(before);
+});
+
+test("fixed Desktop replaces only a drained gate and keeps holds after a deferred attempt", async () => {
+  const d = siblingDesktop();
+  const read = d.start();
+  const view = read();
+  const gate = d.gates[0];
+  const activity = d.activities[0];
+  if (!gate || !activity || !view?.recoverHelpers) throw new Error("missing fixed reconciliation");
+  const hold = {
+    home: gate.admission,
+    binding: { ...d.binding, runtime: "codex" as const },
+    joinId: d.route.joinId,
+    refused: true,
+    failures: 3,
+    until: 500,
+    backlog: { cursor: 1, id: "mail", since: 1n, warned: true },
+    posted: { id: "q", clientUserMessageId: "client", text: "nudge" },
+  };
+  const other = { ...hold, home: makeAdmission().admission };
+  const holds: Holds = new Map([
+    [d.binding.address, hold],
+    ["codex/other", other],
+  ]);
+  const recover = view.recoverHelpers(holds);
+  const grant = view.assignments[0];
+  await run(
+    gate.use(
+      Effect.sync(() => {
+        accept(activity, "pending", d.binding.session);
+        gate.uncertainHelper();
+      })
+    )
+  );
+  const before = new Map(d.f.journal);
+  d.admit(false);
+  await run(recover);
+  expect(d.f.journal).toEqual(before);
+  expect(d.gates.length).toBe(1);
+  expect(holds.get(d.binding.address)).toBe(hold);
+  d.admit(true);
+  await run(recover);
+  const current = d.siblingQueue(read);
+  expect(d.inspections()).toBe(2);
+  expect(current.admission).not.toBe(gate.admission);
+  expect(current.admission.isClosed()).toBe(false);
+  expect((await run(Effect.result(gate.use(Effect.void))))._tag).toBe("Failure");
+  expect(read()?.assignments[0]?.binding).toBe(grant?.binding);
+  for (const assignment of view.assignments) {
+    expect(view.homes.get(assignment.binding.session)).toBe(assignment.home);
+    expect(view.homes.get(d.sibling.session)).toBe(assignment.home);
+  }
+  expect(read()?.homes.get(d.held.session)).toBe("held");
+  expect(d.selected).toEqual(["desk"]);
+  expect(holds.get(d.binding.address)).toEqual({ ...hold, home: current.admission });
+  expect(holds.get("codex/other")).toBe(other);
+  expect([...(d.writes.at(-1)?.keys() ?? [])]).toEqual(["@scope:desk"]);
+  expect(d.f.journal.get("desk")).toBe(before.get("desk"));
+  expect(d.f.journal.get("@desktops")).toBe(before.get("@desktops"));
+  expect(JSON.parse(d.f.journal.get("@scope:desk") ?? "null")).toMatchObject({
+    cohortId: null,
+    unanswered: settled,
+  });
+  await run(recover);
+  expect(d.gates.length).toBe(2);
+});
+
+test.each([
+  "active",
+  "missing cohort",
+  "no CIM",
+  "comparison",
+  "hazard",
+  "adds",
+  "resumes",
+  "removals",
+  "reservation",
+  "history",
+  "dispatch",
+  "stale revision",
+  "changed receipt",
+  "changed exclusions",
+  "lost evidence",
+  "withdrawn",
+])("fixed Desktop keeps a helper fence with %s", async (kind) => {
+  const f = residentFixture();
+  const d = siblingDesktop({
+    ...f,
+    store: { ...f.store, dispatchAddresses: () => (kind === "dispatch" ? ["codex/a"] : []) },
+  });
+  d.start();
+  const first = d.activities[0];
+  if (!first) throw new Error("missing fixed activity");
+  expect(first.enter()).toBe(true);
+  if (kind === "reservation")
+    expect(first.reserve(d.binding.session, "id", "notice", [digest("mail")])).toBe(true);
+  if (kind === "changed receipt") accept(first, "prior", d.binding.session);
+  if (kind === "comparison") first.beginCompare?.();
+  if (kind === "hazard") first.hazard?.("conflict");
+  first.leave({
+    ...settled,
+    helpers: 1,
+    ...(["adds", "resumes", "removals"].includes(kind) ? { [kind]: 1 } : {}),
+  });
+  const scope = JSON.parse(f.journal.get("@scope:desk") ?? "null");
+  if (kind === "missing cohort") scope.cohortId = null;
+  if (kind === "active") scope.active = true;
+  if (kind === "history")
+    f.journal.set(
+      "desk",
+      JSON.stringify({
+        history: [{ oldGenerationId: "g1", attemptId: "attempt" }],
+        submissions: [],
+      })
+    );
+  f.journal.set("@scope:desk", JSON.stringify(scope));
+  const read = d.start(kind !== "no CIM");
+  const view = read();
+  const gate = d.gates.at(-1);
+  if (!gate || !view?.recoverHelpers) throw new Error("missing restored view");
+  if (kind === "lost evidence")
+    gate.record(() => {
+      throw new Error("lost observation");
+    });
+  if (kind === "withdrawn") d.invalidate();
+  if (kind === "changed receipt")
+    f.journal.set("desk", (f.journal.get("desk") ?? "").replace("q-prior", "q-other"));
+  if (kind === "changed exclusions")
+    f.journal.set("@desktops", JSON.stringify({ addresses: [], sessions: [] }));
+  if (kind === "stale revision")
+    f.journal.set("@scope:desk", JSON.stringify({ ...scope, revision: digest("other") }));
+  const before = new Map(f.journal);
+  const writes = f.writes.length;
+  const logs: string[] = [];
+  const capture = Logger.make(({ message }) => logs.push(String(message)));
+  const attempt = view.recoverHelpers(new Map()).pipe(Effect.provide(Logger.layer([capture])));
+  await run(attempt);
+  await run(attempt);
+  expect(logs).toEqual(["Codex Desktop admission remains closed for desk"]);
+  expect(f.journal).toEqual(before);
+  expect(f.writes.length).toBe(writes);
+  expect(gate.admission.isClosed()).toBe(true);
+  expect(d.gates.length).toBe(2);
+});
 
 test("a dead writer cannot lose an in-flight helper, reservation or hold by reopening", async () => {
   const f = residentFixture();
@@ -1171,41 +1492,151 @@ test("a full home can reconcile before exchange and can prove every outstanding 
   });
 });
 
+function desktopCase(
+  recoveryCase: string,
+  check: (
+    root: string,
+    control: string,
+    put: (name: string, value: string) => void,
+    home: string,
+    bytes: string
+  ) => Promise<void>
+) {
+  return fixture(async (root) => {
+    // The journal binds to the process's canonical default home at startup.
+    if (process.env.BUS_TEST_DESKTOP_RECOVERY !== recoveryCase) {
+      mkdirSync(join(root, ".codex"), { mode: 0o700 });
+      const child = Bun.spawnSync(
+        [
+          process.execPath,
+          "--no-env-file",
+          "--config=/dev/null",
+          "test",
+          import.meta.path,
+          "-t",
+          recoveryCase,
+        ],
+        {
+          env: { HOME: root, PATH: process.env.PATH, BUS_TEST_DESKTOP_RECOVERY: recoveryCase },
+          stderr: "inherit",
+          timeout: 10000,
+        }
+      );
+      expect(child.exitCode).toBe(0);
+      return;
+    }
+    const control = join(root, "codex-desktops");
+    mkdirSync(control, { mode: 0o700 });
+    const home = realpathSync.native(join(homedir(), ".codex"));
+    expect(home).toBe(realpathSync.native(join(process.env.HOME ?? "", ".codex")));
+    const bytes = JSON.stringify({ version: 1, installation, homes: [{ ...enrolled, home }] });
+    const put = (file: string, value: string) =>
+      writeFileSync(join(control, file), value, { mode: 0o600, flag: "wx" });
+    put("enrollment.json", bytes);
+    await check(root, control, put, home, bytes);
+  });
+}
+
+const lifetimeCase = "Fixed Desktop retains both lifetime locks through helper recovery";
+test.skipIf(process.platform !== "darwin")(
+  lifetimeCase,
+  () =>
+    desktopCase(lifetimeCase, async (_root, control, put) => {
+      const { availableLock } = await import("./codex-home-writer.ts");
+      const descriptor = managedHelper(realpathSync.native(homedir()));
+      const lifetime = join(control, "helper.lock");
+      put("routes.json", JSON.stringify(desktopFixture().snapshot));
+      const denied = Effect.fail(new CodexError({ method: "fixture", message: "No native calls" }));
+      await run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const options = yield* desktopStore(control, installation);
+            const store = options.store;
+            let inject = false;
+            let replaceRoutes = false;
+            const locks: boolean[][] = [];
+            const gates: ReturnType<typeof makeAdmission>[] = [];
+            const read = desktopInventory(
+              {
+                ...options,
+                inspection: fixedInspection(store, { helperAdmission: [descriptor] }),
+                store: {
+                  ...store,
+                  commit: (changes, current) =>
+                    store.commit(changes, () => {
+                      if (replaceRoutes) {
+                        put("replacement", readFileSync(join(control, "routes.json"), "utf8"));
+                        renameSync(join(control, "replacement"), join(control, "routes.json"));
+                      }
+                      if (inject) {
+                        locks.push([
+                          availableLock(lifetime, "shared"),
+                          availableLock(descriptor.lifetime.path, "exclusive"),
+                        ]);
+                        writeFileSync(descriptor.intent, "{}", { flag: "wx", mode: 0o600 });
+                      }
+                      return current?.() ?? true;
+                    }),
+                },
+                ordinary: () => ({ openQueue: denied, daemon: { borrow: () => denied } }),
+                connect: (_id, _home, activity) => {
+                  const gate = makeAdmission(activity);
+                  gates.push(gate);
+                  return { enrolled: true, admission: gate.admission, openQueue: denied };
+                },
+              },
+              installation
+            );
+            const view = read();
+            const old = gates[0];
+            if (!old || !view?.recoverHelpers) throw new Error("missing fixed reconciliation");
+            yield* old.use(Effect.sync(old.uncertainHelper));
+            const before = store.read();
+            const recover = view.recoverHelpers(new Map());
+            const child = store.shared();
+            try {
+              yield* recover;
+              expect(store.read()).toEqual(before);
+              expect(gates.length).toBe(1);
+            } finally {
+              closeSync(child);
+            }
+            inject = true;
+            yield* recover;
+            expect(locks).toEqual([[false, false]]);
+            expect(store.read()).toEqual(before);
+            expect(old.admission.isClosed()).toBe(true);
+            expect(gates.length).toBe(1);
+            inject = false;
+            rmSync(descriptor.intent);
+            yield* recover;
+            expect(gates[1]?.admission.isClosed()).toBe(false);
+            expect(old.admission.isClosed()).toBe(true);
+            expect(availableLock(lifetime, "exclusive")).toBe(true);
+            expect(availableLock(descriptor.lifetime.path, "exclusive")).toBe(true);
+            const fresh = gates[1];
+            if (!fresh) throw new Error("missing replacement");
+            yield* fresh.use(Effect.sync(fresh.uncertainHelper));
+            const fenced = store.read();
+            replaceRoutes = true;
+            yield* recover;
+            expect(read()).toBeUndefined();
+            expect(store.current(descriptor.home.path)).toBe(true);
+            expect(store.read()).toEqual(fenced);
+            expect(gates.length).toBe(2);
+            expect(fresh.admission.isClosed()).toBe(true);
+          })
+        )
+      );
+    }),
+  15000
+);
+
 const recoveryCase = "Desktop recovery opens only the original journal after route withdrawal";
 test.skipIf(process.platform !== "darwin")(
   recoveryCase,
   () =>
-    fixture(async (root) => {
-      // The journal binds to the process's canonical default home at startup.
-      if (!process.env.BUS_TEST_DESKTOP_RECOVERY) {
-        mkdirSync(join(root, ".codex"), { mode: 0o700 });
-        const child = Bun.spawnSync(
-          [
-            process.execPath,
-            "--no-env-file",
-            "--config=/dev/null",
-            "test",
-            import.meta.path,
-            "-t",
-            recoveryCase,
-          ],
-          {
-            env: { HOME: root, PATH: process.env.PATH, BUS_TEST_DESKTOP_RECOVERY: "1" },
-            stderr: "inherit",
-            timeout: 10000,
-          }
-        );
-        expect(child.exitCode).toBe(0);
-        return;
-      }
-      const control = join(root, "codex-desktops");
-      mkdirSync(control, { mode: 0o700 });
-      const home = realpathSync.native(join(homedir(), ".codex"));
-      expect(home).toBe(realpathSync.native(join(process.env.HOME ?? "", ".codex")));
-      const bytes = JSON.stringify({ version: 1, installation, homes: [{ ...enrolled, home }] });
-      const put = (file: string, value: string) =>
-        writeFileSync(join(control, file), value, { mode: 0o600, flag: "wx" });
-      put("enrollment.json", bytes);
+    desktopCase(recoveryCase, async (root, control, put, home, bytes) => {
       const recover = recoverDesktopStore(control, installation);
       const files = () =>
         readdirSync(control)
