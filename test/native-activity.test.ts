@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
+import { Message, Origin, Presence } from "@agent-bus/protocol/messages";
 import { Ledger, type Logged } from "@agent-bus/store/contract";
-import { Effect, Exit, Layer, ManagedRuntime, Scheduler } from "effect";
+import { Effect, Exit, Layer, ManagedRuntime, Option, Scheduler } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { makeActivityStore } from "../services/bus/src/service/db/stores/activity.ts";
 import { commandIri, messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
 import {
   mailboxIri,
@@ -245,6 +247,122 @@ const nativePresenceRows = (head: number) => {
   return [[messageIri(id(head)), head, head, id(head), body, "codex/a"]];
 };
 const expectedCut = (head: number) => ({ head, ids: [id(head)] });
+
+for (const extra of [0, 1]) {
+  test(`only repeated native presence within the decoded limit is shared (+${extra} bytes)`, async () => {
+    const held = {
+      id: id(2),
+      from: "codex/a",
+      ts: "2026-01-01T00:00:00Z",
+      kind: "presence",
+      body: "joined",
+      to: ["*"],
+      pierce: ["codex/b"],
+      issueRef: { namespace: "linear/project", id: "issue" },
+      origin: { host: "host" },
+      presence: {
+        session: "a",
+        runtime: "codex",
+        status: "joined",
+        topics: ["team"],
+        associations: [{ directory: "project", concerns: ["docs"] }],
+      },
+    } satisfies Message;
+    const rows = [[messageIri(held.id), 5, 5, held.id, JSON.stringify(held), held.from]];
+    const bytes = new TextEncoder().encode(JSON.stringify(rows).padEnd(2 * 1024 * 1024 + extra));
+    let head = 8;
+    const requests: string[] = [];
+    const commit = () =>
+      Effect.sync(() => {
+        requests.push("show:" + head);
+        return { id: head === 8 ? "ba" : "bb", raw: delta(flakes) };
+      });
+    const store = makeActivityStore(
+      {
+        retainedBytes: 32 * 1024 * 1024,
+        reuseUnchanged: true,
+        bounded: (read) => read,
+        tip: Effect.sync(() => ({ head, nativeCommit: head === 8 ? "ba" : "bb" })),
+        showCommit: commit,
+        checkedCommitAt: commit,
+        decodeJsonBody: (body) =>
+          Effect.sync(() => {
+            if (body instanceof ArrayBuffer) requests.push("decode");
+            return JSON.parse(new TextDecoder().decode(body)) as unknown;
+          }),
+        nativePresence: () =>
+          Effect.sync(() => {
+            requests.push("presence");
+            return Option.some({ response: rows, bytes: bytes.buffer });
+          }),
+        nativeCommands: (_commit, _head, _body, observe) =>
+          Effect.sync(() => {
+            requests.push("commands");
+            observe(new TextEncoder().encode("[]"));
+            return [];
+          }),
+        presence: () => Effect.die("unexpected presence"),
+        log: () => Effect.die("unexpected log"),
+        direct: () => Effect.die("unexpected direct"),
+      },
+      { instance: "one", incarnation: Effect.succeed("one") }
+    );
+    const read = () =>
+      Effect.runPromise(store.presenceAt().pipe(Effect.provideService(NativePresenceRead, true)));
+    const cold = await read();
+    expect(Reflect.set(cold.entries[0]!, "from", "other")).toBe(false);
+    await Effect.runPromise(store.log(head, cold.cut));
+    const warm = await read();
+    const original = warm.entries[0]!;
+    const log = await Effect.runPromise(store.log(head, warm.cut));
+    const item = log[0];
+    if (item?.kind !== "presence") throw new Error("missing presence");
+    expect(original).toBeInstanceOf(Message);
+    expect(original.origin).toBeInstanceOf(Origin);
+    expect(original.presence).toBeInstanceOf(Presence);
+    expect(original).not.toBe(cold.entries[0]);
+    if (!extra) {
+      for (const value of [
+        original,
+        original.origin,
+        original.issueRef,
+        original.to,
+        original.pierce,
+        original.presence,
+        original.presence?.topics,
+        original.presence?.associations,
+        original.presence?.associations?.[0],
+        original.presence?.associations?.[0]?.concerns,
+      ])
+        expect(Object.isFrozen(value)).toBe(true);
+      expect(Reflect.set(item.message.presence!.topics, "0", "other")).toBe(false);
+    }
+    Reflect.set(warm.entries, "0", undefined);
+    Reflect.set(item, "t", 0);
+    const next = await read();
+    expect(next.cut).not.toBe(warm.cut);
+    expect(next.entries).not.toBe(warm.entries);
+    expect(next.entries[0] === original).toBe(extra === 0);
+    expect(next.entries[0]).toEqual(held);
+    expect(await Effect.runPromise(store.log(head, next.cut))).toEqual([
+      { kind: "presence", t: 5, message: held },
+    ]);
+    expect(requests).toEqual([
+      "presence",
+      "show:8",
+      "commands",
+      "show:8",
+      "decode",
+      "show:8",
+      ...(extra ? ["decode"] : []),
+    ]);
+    head++;
+    const successor = await read();
+    expect(successor.entries[0]).not.toBe(original);
+    expect(successor.entries).toEqual([held]);
+    expect(requests.slice(-2)).toEqual(["show:9", "decode"]);
+  });
+}
 
 test("warm presence resolves the tip independently inside its own incarnation checks", async () => {
   const trace: string[] = [];
