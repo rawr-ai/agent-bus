@@ -36,6 +36,9 @@ const platform = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, FetchHttpCli
 const sender = "claude/sender";
 const receiver = "claude/receiver";
 const other = "claude/other";
+// Git cannot run below a device file. A branch lookup timing out between the
+// sizing probe and the send must not change the fixture's encoded length.
+const fixtureCwd = "/dev/null/agent-bus-fixture";
 const sid = (address: string) => `session:${address}`;
 const TIMEOUT = 20_000;
 
@@ -128,7 +131,7 @@ const serve = (
             address,
             runtime: "claude",
             session: sid(address),
-            cwd: process.cwd(),
+            cwd: fixtureCwd,
             ...extra,
           })
         )
@@ -384,7 +387,7 @@ describe("publish with an operation (jsonl)", () => {
       lookups = 0;
       const call = { body: "once", operation: Bun.randomUUIDv7() };
       const first = sent(await bus.publish(call));
-      expect(first.message.origin?.host).toBe("first");
+      expect(first.message.origin).toEqual({ host: "first", cwd: fixtureCwd });
       expect(lookups).toBe(1);
 
       name = "second";
@@ -399,7 +402,7 @@ describe("publish with an operation (jsonl)", () => {
       expect(lookups).toBe(1);
 
       const fresh = sent(await bus.publish({ ...call, operation: Bun.randomUUIDv7() }));
-      expect(fresh.message.origin?.host).toBe("second");
+      expect(fresh.message.origin).toEqual({ host: "second", cwd: fixtureCwd });
       expect(lookups).toBe(2);
     },
     TIMEOUT
