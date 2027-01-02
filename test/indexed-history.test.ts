@@ -4,7 +4,10 @@ import { Ledger } from "@agent-bus/store/contract";
 import { ownershipEra } from "@agent-bus/store/format";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { messageTypes } from "../services/bus/src/service/db/stores/mailbox-projections.ts";
+import {
+  mailboxHistoryEvents,
+  messageTypes,
+} from "../services/bus/src/service/db/stores/mailbox-projections.ts";
 import { toNode } from "../services/bus/src/service/db/stores/message-entry.ts";
 import { messageIri } from "../services/bus/src/service/model/policy/entry-identity.ts";
 import { type FileFlureeServer, startFileFlureeServer } from "./fluree-file-server.ts";
@@ -111,26 +114,46 @@ test("a whole message removed in one index interval stays in history after reope
         expect(await runtime.runPromise(ledger.sourceCommitAt(removed))).toBe(cid);
         // The standalone type query also runs after a capacity fallback and
         // in longer scans. A bare damaged candidate does not expose its sign.
-        const response = await fetch(`${api}/query`, {
-          method: "POST",
-          headers: { ...headers, "content-type": "application/json" },
-          body: JSON.stringify({
-            "@context": context,
-            from: `${config.ledger}@t:${added.head}`,
-            to: `${config.ledger}@t:${removed.head}`,
-            ...messageTypes,
-          }),
-        });
-        expect(response.ok).toBe(true);
+        const changes = async (projection: typeof messageTypes | typeof mailboxHistoryEvents) => {
+          const response = await fetch(`${api}/query`, {
+            method: "POST",
+            headers: { ...headers, "content-type": "application/json" },
+            body: JSON.stringify({
+              "@context": context,
+              from: `${config.ledger}@t:${added.head}`,
+              to: `${config.ledger}@t:${removed.head}`,
+              ...projection,
+            }),
+          });
+          expect(response.ok).toBe(true);
+          return response.json();
+        };
         const events = Schema.decodeUnknownSync(
           Schema.Array(Schema.Tuple([Schema.String, Schema.Int, Schema.Boolean]))
-        )(await response.json());
+        )(await changes(messageTypes));
         const expectedTypes = subjects.flatMap((subject) => [
           [subject, added.head, true],
           [subject, removed.head, false],
         ]);
         const key = (row: ReadonlyArray<unknown>) => JSON.stringify(row);
         expect(events.map(key).sort()).toEqual(expectedTypes.map(key).sort());
+        // Exercise the long reader's query directly over the same index interval.
+        const history = Schema.decodeUnknownSync(Schema.Array(Schema.Array(Schema.Unknown)))(
+          await changes(mailboxHistoryEvents)
+        );
+        const expectedEvents = nodes.flatMap((node) =>
+          [
+            ["http://www.w3.org/1999/02/22-rdf-syntax-ns#type", "bus:Message", "@id"],
+            ["bus:id", node["bus:id"], "xsd:string"],
+            ["bus:from", node["bus:from"], "xsd:string"],
+            ["bus:to", node["bus:to"][0], "xsd:string"],
+            ["bus:json", node["bus:json"], "xsd:string"],
+          ].flatMap(([p, value, datatype]) => [
+            [node["@id"], p, value, added.head, true, datatype],
+            [node["@id"], p, value, removed.head, false, datatype],
+          ])
+        );
+        expect(history.map(key).sort()).toEqual(expectedEvents.map(key).sort());
         // The two witnesses must survive separately, even though a single scan deduplicates subjects.
         for (const [from, cut] of [
           [before, added],

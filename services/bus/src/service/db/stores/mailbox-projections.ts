@@ -27,6 +27,8 @@ export const routingEvents = {
 // A closed window skips the original type and carrier scans. Either sign of
 // either event can invalidate a message even when its routing is unchanged.
 const changed = ["filter", `(or ${message} ${route} ${carrier})`];
+// A long unrestricted read needs the full multiset, including untyped events.
+export const mailboxHistoryEvents = { select: routeColumns, where: [event, changed, datatype] };
 export const changedRoutes = {
   selectDistinct: ["?m", "?t"],
   where: [event, changed],

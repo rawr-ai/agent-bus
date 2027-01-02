@@ -11,7 +11,7 @@ type Body = Record<string, unknown>;
 const Rows = Schema.Array(Schema.Tuple([Schema.String, Schema.String, Schema.Int]));
 const Slots = Schema.Array(Schema.Tuple([Schema.String, Schema.Int]));
 const { where, select } = carrierAssertions;
-const invalid = () =>
+export const invalidCarrier = () =>
   new LedgerError({ message: "The mailbox carrier inventory is inconsistent." });
 const key = (subject: string, t: number) => JSON.stringify([subject, t]);
 
@@ -20,7 +20,7 @@ export const decodeCarriers =
   (raw: typeof Rows.Type) =>
     Effect.forEach(raw, ([subject, json, end]) =>
       end < start || end > stop
-        ? Effect.fail(invalid())
+        ? Effect.fail(invalidCarrier())
         : Effect.map(decodeMessage(json, end), (message) => ({ subject, end, message }))
     );
 
@@ -36,7 +36,7 @@ export const mailboxWindow = (
   const rows = (body: Body) =>
     history(body).pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(Rows)),
-      Effect.catchTag("SchemaError", () => Effect.fail(invalid()))
+      Effect.catchTag("SchemaError", () => Effect.fail(invalidCarrier()))
     );
   const decoded = decodeCarriers(start, stop, decodeMessage);
   const all = rows({ select, where }).pipe(Effect.flatMap(decoded));
@@ -52,17 +52,17 @@ export const mailboxWindow = (
           // it is the very value decoded by the presence read, not a re-encoding of that value.
           const inventory = yield* history({ select: ["?m", "?t"], where }).pipe(
             Effect.flatMap(Schema.decodeUnknownEffect(Slots)),
-            Effect.catchTag("SchemaError", () => Effect.fail(invalid()))
+            Effect.catchTag("SchemaError", () => Effect.fail(invalidCarrier()))
           );
           const slots = new Map<string, { subject: string; end: number; count: number }>();
           for (const [subject, end] of inventory) {
-            if (end < start || end > stop) return yield* invalid();
+            if (end < start || end > stop) return yield* invalidCarrier();
             const k = key(subject, end);
             const slot = slots.get(k);
             if (slot === undefined) slots.set(k, { subject, end, count: 1 });
             else slot.count++;
           }
-          if (slots.size === 0) return yield* invalid();
+          if (slots.size === 0) return yield* invalidCarrier();
           const proof = yield* presences([...new Set(inventory.map(([subject]) => subject))]);
           const entries: Array<LocatedSlice["entries"][number]> = [];
           for (const { subject, entryT, message } of proof) {
@@ -96,10 +96,10 @@ export const mailboxWindow = (
           for (const [subject, , end] of remainder) {
             const k = key(subject, end);
             const slot = slots.get(k);
-            if (slot === undefined) return yield* invalid();
+            if (slot === undefined) return yield* invalidCarrier();
             if (--slot.count === 0) slots.delete(k);
           }
-          if (slots.size !== 0) return yield* invalid();
+          if (slots.size !== 0) return yield* invalidCarrier();
           for (const entry of yield* decoded(remainder)) entries.push(entry);
           return entries;
         })

@@ -725,6 +725,8 @@ The [Fluree event stream](../platforms/fluree.md#the-event-stream) signals ledge
 
 ## History
 
+- [Writer presence and history](../frames/writer-presence-history.md) measures the cost of checking the same roster across independent reads.
+
 - [Station delivery](../frames/station-delivery.md) exercises a guarded add, handback and restart.
 
 - [Station recovery](../frames/station-recovery.md) covers a lost writer and a withdrawn assignment.
