@@ -2475,7 +2475,7 @@ describe("codex delivery", () => {
     });
 
   const desktopFixture = Effect.gen(function* () {
-    const { bus, join, holds } = yield* setup;
+    const { bus, join, holds, send } = yield* setup;
     const fixed = fakeQueue();
     const holder = {
       confirmed: true,
@@ -2535,6 +2535,7 @@ describe("codex delivery", () => {
       bus,
       holds,
       destinations,
+      send,
       fixed,
       holder,
       ordinary,
@@ -2734,6 +2735,133 @@ describe("codex delivery", () => {
       })
     ));
 
+  const pendingDesktop = () => logs.filter((line) => line.includes("Desktop queue still lists"));
+
+  test("fixed Desktop reports a listed acceptance once across new mail, partial reads and reminders", () =>
+    run(
+      Effect.gen(function* () {
+        const { bus, fixed, holder, ordinary, send, sweep, join, grant } = yield* desktopFixture;
+        fixed.queueState.clientUserMessageId = Bun.randomUUIDv7();
+        yield* sweep;
+        expect(pendingDesktop()).toEqual([]);
+        yield* join;
+        yield* grant();
+        yield* send("two");
+        yield* sweep;
+        const notice = "Info: Desktop queue still lists the accepted nudge for codex/a";
+        expect(pendingDesktop()).toEqual([notice]);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1", 1))).toEqual(["hi"]);
+        yield* sweep;
+        yield* TestClock.adjust("5 minutes");
+        yield* sweep;
+        expect(fixed.waiting("t-1")).toEqual([formatNudge("codex/a")]);
+        expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["two"]);
+        yield* sweep;
+        expect(pendingDesktop()).toEqual([notice]);
+        expect(holder.listings).toEqual([undefined, undefined, undefined, undefined, "cleanup"]);
+        expect(holder.checks).toEqual(["t-1"]);
+        expect(fixed.queueState.removed).toEqual(["q1"]);
+        expect(ordinary.queueState.opened).toBe(0);
+
+        fixed.queueState.clientUserMessageId = Bun.randomUUIDv7();
+        yield* send("three");
+        yield* sweep;
+        yield* TestClock.adjust("5 minutes");
+        yield* sweep;
+        expect(pendingDesktop()).toEqual([notice, notice]);
+      })
+    ));
+
+  const desktopListings: Array<[string, (item: Queued, copy: Queued) => Queued[], number]> = [
+    ["distinct copy first", (item, copy) => [copy, item], 1],
+    ["owner copy only", (_, copy) => [copy], 0],
+    ["duplicate", (item) => [item, item], 0],
+    ["same queue ID", (item, copy) => [item, { ...copy, id: item.id, text: "other" }], 0],
+    [
+      "same client",
+      (item, copy) => [
+        item,
+        { ...copy, clientUserMessageId: item.clientUserMessageId, text: "other" },
+      ],
+      0,
+    ],
+    [
+      "crossed IDs",
+      (item) => [item, { ...item, id: item.clientUserMessageId, clientUserMessageId: item.id }],
+      0,
+    ],
+    ["changed client", (item) => [{ ...item, clientUserMessageId: Bun.randomUUIDv7() }], 0],
+    ["changed queue ID", (item) => [{ ...item, id: "replacement" }], 0],
+    ["edited", (item) => [{ ...item, text: item.text + " edited" }], 0],
+    ["rich input", (item) => [{ ...item, plainText: false }], 0],
+  ];
+  test.each(desktopListings)("fixed Desktop checks the entire listing (%s)", (_, listing, count) =>
+    run(
+      Effect.gen(function* () {
+        const { fixed, sweep, holder } = yield* desktopFixture;
+        fixed.queueState.clientUserMessageId = Bun.randomUUIDv7();
+        yield* sweep;
+        const first = fixed.queued("t-1")[0];
+        if (!first) throw new Error("missing accepted item");
+        const before = listing(first, fixed.put("t-1", first.text));
+        fixed.queued("t-1").splice(0, 2, ...before);
+        yield* TestClock.adjust("5 minutes");
+        yield* sweep;
+        expect(pendingDesktop()).toHaveLength(count);
+        expect(holder.listings).toHaveLength(2);
+        expect(holder.checks).toEqual(["t-1"]);
+        expect(fixed.queued("t-1")).toEqual(before);
+      })
+    )
+  );
+
+  test.each(["withdrawn", "provider", "replay", "restart", "unanswered"] as const)(
+    "fixed Desktop requires its own acceptance under current authority (%s)",
+    (change) =>
+      run(
+        Effect.gen(function* () {
+          const { bus, fixed, sweep, holder, withdraw, grant, destinations, holds } =
+            yield* desktopFixture;
+          fixed.queueState.clientUserMessageId = Bun.randomUUIDv7();
+          if (change === "unanswered") fixed.queueState.queue = "lands, then fails";
+          yield* sweep;
+          fixed.queueState.queue = "accept";
+          let next = sweep;
+          if (change === "withdrawn") withdraw();
+          if (change === "restart") next = sweepHomes(bus, destinations, new Map());
+          if (change === "replay") {
+            yield* bus.join({
+              address: "codex/a",
+              runtime: "codex",
+              session: "t-1",
+              cwd: process.cwd(),
+              codexThreadId: "t-1",
+              replay: true,
+            });
+            yield* grant();
+          }
+          if (change === "provider") {
+            const current = destinations.inventory()?.homes.get("t-1");
+            if (!current || current === "held" || current.kind !== "desktop")
+              throw new Error("missing Desktop");
+            // Even a replacement sharing the admission and listing cannot claim the old add.
+            const home = { ...current, native: { ...current.native } };
+            const view = {
+              homes: new Map([["t-1", home]]),
+              assignments: [{ ...(yield* holding(bus)), home }],
+            };
+            next = sweepHomes(bus, { inventory: () => view }, holds);
+          }
+          yield* TestClock.adjust("5 minutes");
+          yield* next;
+          expect(holder.listings).toHaveLength(2);
+          expect(holder.checks).toEqual(["t-1"]);
+          expect(fixed.waiting("t-1")).toEqual([formatNudge("codex/a")]);
+          expect(pendingDesktop()).toEqual([]);
+        })
+      )
+  );
+
   test("fixed Desktop logs an input reference only for a fresh, distinct add", () =>
     run(
       Effect.gen(function* () {
@@ -2758,10 +2886,14 @@ describe("codex delivery", () => {
         expect(fixed.waiting("t-1")).toEqual([text]);
         expect(observations()).toEqual([`${accepted} nudgeRef=${reference(first)}`]);
 
+        expect(pendingDesktop()).toHaveLength(1);
         // The listing is empty. Only the cached receipt exposes the reused client ID.
         fixed.dropNext("t-1");
         yield* TestClock.adjust("15 minutes");
         yield* sweep;
+        yield* TestClock.adjust("1 hour");
+        yield* sweep;
+        expect(pendingDesktop()).toHaveLength(1);
         fixed.dropNext("t-1");
         fixed.queueState.clientUserMessageId = next;
         yield* TestClock.adjust("1 hour");
@@ -2769,6 +2901,7 @@ describe("codex delivery", () => {
         expect(bodies(yield* takeMail(bus, "codex/a", "t-1"))).toEqual(["hi"]);
         yield* sweep;
         expect(fixed.queueState.removed).toEqual(["q3"]);
+        expect(pendingDesktop()).toHaveLength(1);
         expect(ordinary.daemonState.borrows).toEqual([]);
         expect(observations()).toEqual([
           `${accepted} nudgeRef=${reference(first)}`,

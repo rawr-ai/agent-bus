@@ -40,18 +40,34 @@ interface Posted {
   readonly id: string;
   readonly clientUserMessageId: string;
   readonly text: string;
+  /** Only the provider that accepted a distinct Desktop add can report it once. */
+  readonly observeOn?: DesktopQueue | undefined;
 }
 
-const postedOf = ({ id, clientUserMessageId, text, plainText }: Queued): Posted | undefined =>
+const postedOf = (
+  { id, clientUserMessageId, text, plainText }: Queued,
+  observeOn: DesktopQueue | undefined
+): Posted | undefined =>
   !plainText || id === undefined || clientUserMessageId === undefined
     ? undefined
-    : { id, clientUserMessageId, text };
+    : { id, clientUserMessageId, text, observeOn };
 
 const matchesPost = (item: Queued, posted: Posted) =>
   item.plainText &&
   item.id === posted.id &&
   item.clientUserMessageId === posted.clientUserMessageId &&
   item.text === posted.text;
+
+const overlapsIdentity = (id: string, clientUserMessageId: string) => (item: Posted | Queued) =>
+  item.id === id ||
+  item.id === clientUserMessageId ||
+  item.clientUserMessageId === id ||
+  item.clientUserMessageId === clientUserMessageId;
+
+function uniquelyListed(listed: readonly Queued[], posted: Posted) {
+  const matches = listed.filter(overlapsIdentity(posted.id, posted.clientUserMessageId));
+  return matches.length === 1 && matches[0] !== undefined && matchesPost(matches[0], posted);
+}
 
 // The native add checks the echo of its generated client ID. Only this reply
 // can identify a fresh input. A matching listing or cleanup receipt cannot.
@@ -71,11 +87,7 @@ function addReferenceSuffix(
     id === clientUserMessageId
   )
     return "";
-  const overlaps = (item: Posted | Queued) =>
-    item.id === id ||
-    item.id === clientUserMessageId ||
-    item.clientUserMessageId === id ||
-    item.clientUserMessageId === clientUserMessageId;
+  const overlaps = overlapsIdentity(id, clientUserMessageId);
   if ((previous && overlaps(previous)) || listed.some(overlaps)) return "";
   const ref = inputDigest(
     JSON.stringify(["agent-bus.codex.add.v1", threadId, clientUserMessageId, text])
@@ -361,6 +373,7 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       };
       // Keep the queue observation even if the later rollout lookup or borrow fails.
       let queueObservation: string | undefined;
+      let listedDesktop: Posted | undefined;
       const current = () => {
         const hold = holds.get(peer.address);
         return selected &&
@@ -526,16 +539,26 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
                 if (!authorized()) return undefined;
                 const item = yield* queue.add(threadId, ours, unanswered, deadline, marks);
                 const previous = current()?.posted;
-                update({ posted: postedOf(item) });
                 reference = addReferenceSuffix(threadId, ours, item, previous, listed);
+                update({
+                  posted: postedOf(
+                    item,
+                    target.kind === "desktop" && reference ? target.native : undefined
+                  ),
+                });
               }
               // The resident Desktop alone decides when to consume the item, including after Stop.
               if (target.kind === "desktop") {
                 hold({ covered: { coverage, at: now, reconciles }, queued: undefined });
-                if (!waiting)
+                if (!waiting) {
                   yield* Effect.logInfo(
                     `Desktop queue accepted a nudge for ${peer.address}${reference}`
                   );
+                } else {
+                  const posted = current()?.posted;
+                  if (posted?.observeOn === target.native && uniquelyListed(listed, posted))
+                    listedDesktop = posted;
+                }
                 return undefined;
               }
               const posted = current()?.posted;
@@ -679,6 +702,11 @@ export const deliverOnce = Effect.fn("Codex.deliverOnce")(
       if (!authorized()) continue;
 
       if (outcome._tag === "Success") {
+        // Wait for the existing authority check. Cleanup keeps the original receipt.
+        if (listedDesktop && current()?.posted === listedDesktop) {
+          update({ posted: { ...listedDesktop, observeOn: undefined } });
+          yield* Effect.logInfo(`Desktop queue still lists the accepted nudge for ${peer.address}`);
+        }
         const woken = outcome.success;
         if (woken === undefined) continue;
         const at = yield* Clock.currentTimeMillis;
